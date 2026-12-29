@@ -41,6 +41,7 @@ import {
 } from "../lib/ipc";
 
 export interface RemotePairModalProps {
+  clientOnly?: boolean;
   open: boolean;
   onClose: () => void;
   onStatusChange?: (status: RemoteStatusInfo) => void;
@@ -71,6 +72,7 @@ function formatRemaining(expiresAt: string | null, nowMs: number): string {
 }
 
 export function RemotePairModal({
+  clientOnly,
   open,
   onClose,
   onStatusChange,
@@ -288,7 +290,7 @@ export function RemotePairModal({
       }
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        <SegmentedControl
+        {!clientOnly && <SegmentedControl
           fullWidth
           value={roleTab}
           onChange={setRoleTab}
@@ -308,7 +310,7 @@ export function RemotePairModal({
                 : "Share your GPU with another device",
             },
           ]}
-        />
+        />}
 
         {roleTab === "client" && (
           <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>

@@ -1031,6 +1031,9 @@ impl BackgroundServers {
     }
 
     async fn start_remote_host(&self, controller: &Arc<AppController>) -> Result<String, String> {
+        if ow_platform::edition::client_only() {
+            return Err("Sharing this computer requires the full edition of OpenWhisper.".into());
+        }
         {
             let guard = self
                 .remote_host

@@ -354,6 +354,9 @@ pub struct UiOverlayLabelParts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiAppSettings {
+    /// Derived from the package. Never imported or persisted as a preference.
+    #[serde(default)]
+    pub client_only: bool,
     // General
     pub auto_paste: bool,
     pub copy_to_clipboard: bool,
@@ -2180,7 +2183,11 @@ impl AppController {
 
     #[must_use]
     pub fn app_info(&self) -> AppInfo {
-        AppInfo::current()
+        let mut info = AppInfo::current();
+        if ow_platform::edition::client_only() {
+            info.name = "OpenWhisper Client".into();
+        }
+        info
     }
 
     #[must_use]
@@ -2549,7 +2556,9 @@ impl AppController {
                     return;
                 }
                 let _ = ctrl.recover_unacknowledged_recordings();
-                let _ = ctrl.check_gpu_crash_offer();
+                if !ow_platform::edition::client_only() {
+                    let _ = ctrl.check_gpu_crash_offer();
+                }
                 ctrl.notify_recoverable_meetings_if_any();
                 match ow_audio::recover_recordings(
                     &ctrl.paths.recorded_audio_file(),
@@ -2908,12 +2917,7 @@ impl AppController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut next = match routing {
                 Some((change, offers)) => change
-                    .apply(
-                        &guard,
-                        offers,
-                        std::env::var("OPENWHISPER_EDITION")
-                            .is_ok_and(|e| e.eq_ignore_ascii_case("client")),
-                    )
+                    .apply(&guard, offers, ow_platform::edition::client_only())
                     .map_err(ControllerError::InvalidInput)?,
                 None => guard.clone(),
             };
@@ -2950,6 +2954,10 @@ impl AppController {
             }
             if speech_changed {
                 let backend = next.speech.selected_model.as_str();
+                if catalog::is_local_backend(backend) {
+                    ow_platform::edition::require_local_speech()
+                        .map_err(ControllerError::InvalidInput)?;
+                }
                 if !catalog::is_local_backend(backend) && !matches!(backend, "remote" | "api") {
                     return Err(ControllerError::InvalidInput(
                         "Unsupported speech provider.".into(),
@@ -6417,7 +6425,10 @@ impl AppController {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let info = self.speech_scheduler.runtime_info();
         let backend = map_core_backend_to_ui(&settings.speech.selected_model).to_owned();
-        let ready = matches!(info.state, ReadyState::Ready);
+        let blocked = catalog::is_local_backend(&settings.speech.selected_model)
+            .then(ow_platform::edition::require_local_speech)
+            .and_then(Result::err);
+        let ready = blocked.is_none() && matches!(info.state, ReadyState::Ready);
         let device_active = match info.active_device {
             Some(device) => device.label().to_owned(),
             None if backend == "remote" => String::new(),
@@ -6430,7 +6441,9 @@ impl AppController {
                     .map_or_else(|| key.to_owned(), |m| m.label.to_owned())
             })
         });
-        let message = if !info.device_info.trim().is_empty() {
+        let message = if let Some(reason) = blocked {
+            reason
+        } else if !info.device_info.trim().is_empty() {
             info.device_info.clone()
         } else {
             match info.state {
@@ -8953,6 +8966,13 @@ impl AppController {
     }
 
     pub fn adopt_existing_models(&self, source_dir: &str) -> AdoptModelsResult {
+        if let Err(reason) = ow_platform::edition::require_local_speech() {
+            return AdoptModelsResult {
+                adopted_runtimes: 0,
+                adopted_models: 0,
+                warnings: vec![reason],
+            };
+        }
         let Some(_claim) = self.model_jobs.local("adopt-existing-models") else {
             return AdoptModelsResult {
                 adopted_runtimes: 0,
@@ -9467,6 +9487,7 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
         .unwrap_or_default();
 
     UiAppSettings {
+        client_only: ow_platform::edition::client_only(),
         auto_paste: s.paste.auto_paste,
         copy_to_clipboard: s.paste.copy_clipboard,
         restore_clipboard: s.paste.restore_clipboard,

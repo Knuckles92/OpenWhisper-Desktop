@@ -21,6 +21,7 @@ import { BarChart, ShareRows, Trend, WeekGrid, YearMap, changeText, hoursText } 
 export type StatsScope = "local" | "host" | "paired";
 
 export interface StatsModalProps {
+  clientOnly?: boolean;
   open: boolean;
   initialScope?: StatsScope;
   onClose: () => void;
@@ -56,7 +57,7 @@ function count(value: number, one: string, many = `${one}s`): string {
   return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
-export function StatsModal({ open, initialScope = "local", onClose, onNotify }: StatsModalProps) {
+export function StatsModal({ open, initialScope = "local", clientOnly, onClose, onNotify }: StatsModalProps) {
   const [scope, setScope] = useState<StatsScope>(initialScope);
   const [span, setSpan] = useState<PeriodKey>("week");
   const [usage, setUsage] = useState<UsageSummary | null>(null);
@@ -159,7 +160,7 @@ export function StatsModal({ open, initialScope = "local", onClose, onNotify }: 
             onChange={setScope}
             options={[
               { value: "local", label: "This computer" },
-              { value: "host", label: "As a host" },
+              ...(!clientOnly ? [{ value: "host" as const, label: "As a host" }] : []),
               ...(pairedName ? [{ value: "paired" as const, label: pairedName }] : []),
             ]}
           />

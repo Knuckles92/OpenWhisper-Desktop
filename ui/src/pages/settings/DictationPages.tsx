@@ -439,6 +439,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNavigate } = ctx;
   const backend = settings.selectedBackend;
   const engine = LOCAL_ENGINES.find((e) => e.id === backend);
+  const needsProvider = settings.clientOnly && !!engine;
   const models = ctx.models.filter((m) => m.backend === backend);
   const installedCount = models.filter((m) => m.installed).length;
   const runtime = ctx.runtime?.backend === backend ? ctx.runtime : null;
@@ -455,7 +456,8 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             <span className="ow-field__label">Recording engine</span>
             <select className="ow-select" value={backend}
               onChange={(e) => void onUpdateSettings({ selectedBackend: e.target.value as SpeechBackendId })}>
-              {LOCAL_ENGINES.map((e) => (
+              {needsProvider && <option value={backend} disabled>Choose an engine</option>}
+              {!settings.clientOnly && LOCAL_ENGINES.map((e) => (
                 <option key={e.id} value={e.id}>{e.label}</option>
               ))}
               <option value="remote">Remote computer</option>
@@ -463,13 +465,14 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             </select>
           </label>
           <span className="ow-voice-caption">
-            {engine ? "Runs on this computer." : backend === "remote"
+            {needsProvider ? "OpenWhisper Client uses a paired computer or a speech API."
+              : engine ? "Runs on this computer." : backend === "remote"
               ? "Sends recordings to the paired computer for transcription."
               : "Sends recordings to the configured speech service."}
             {runtime?.ready && engine && ` Using ${runtime.deviceActive}.`}
           </span>
 
-          {backend !== "remote" && (
+          {!needsProvider && backend !== "remote" && (
             <div className="ow-voice-fields">
               <label className="ow-field">
                 <span className="ow-field__label">Model</span>
@@ -515,9 +518,9 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
               onManage={() => onNavigate("downloads","Manage host models")}/>
           )}
 
-          <DictationLanguagesField ctx={ctx} />
+          {!needsProvider && <DictationLanguagesField ctx={ctx} />}
 
-          {settings.selectedBackend === "cohere_transcribe" && (
+          {!needsProvider && settings.selectedBackend === "cohere_transcribe" && (
             <label className="ow-field" style={{ marginTop: "6px" }}>
               <span className="ow-field__label">Transcript</span>
               <select
@@ -571,7 +574,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
       {runtime && !runtime.ready && (
         <StatusBanner tone="warning" title={runtime.runtimeName} message={runtime.message} />
       )}
-      {engine && (
+      {!settings.clientOnly && engine && (
         <div className="ow-sd-group">
           <h3 className="ow-sd-group__title">On this computer</h3>
           <div className="ow-voice-inventory">
@@ -1145,7 +1148,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
     if (/find a computer|another computer|job|paired host|send all|copy existing/i.test(target)) return "client";
     return null;
   });
-  const role = roleChoice ?? (remoteStatus?.hostModeEnabled && !pairedHost && !remoteStatus.pendingPairingSave ? "host" : "client");
+  const role = settings.clientOnly ? "client" : roleChoice ?? (remoteStatus?.hostModeEnabled && !pairedHost && !remoteStatus.pendingPairingSave ? "host" : "client");
   const { hosts, scanning, scan, message } = useNearbyHosts(role === "client" && !pairedHost);
   const [tailnet, setTailnet] = useState<RemoteTailnetStatus>();
   const showNetwork = role === "host" || (!pairedHost && !scanning);
@@ -1188,7 +1191,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
 
   return (
     <div className="ow-remote-stack">
-      <SegmentedControl
+      {!settings.clientOnly && <SegmentedControl
         fullWidth
         value={role}
         ariaLabel="Remote engine role"
@@ -1207,7 +1210,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
               : "Off",
           },
         ]}
-      />
+      />}
 
       {role === "client" && remoteStatus?.pendingPairingSave && <PairingRecovery
         key={remoteStatus.pendingPairingSave.id} pending={remoteStatus.pendingPairingSave}

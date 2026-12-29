@@ -17,6 +17,7 @@ export interface CustomTitleBarProps {
   activeTab: ActiveMainTab;
   compactMode: boolean;
   hostMode: boolean;
+  clientOnly?: boolean;
   hostView: HostViewMode;
   sidebarOpen: boolean;
   availableUpdateVersion?: string | null;
@@ -52,6 +53,7 @@ export function CustomTitleBar({
   activeTab,
   compactMode,
   hostMode,
+  clientOnly,
   hostView,
   sidebarOpen,
   availableUpdateVersion,
@@ -276,6 +278,7 @@ export function CustomTitleBar({
                 <span className="ow-menu-row__label">Compact Mode</span>
                 <span className="ow-menu-row__shortcut">Ctrl+Shift+C</span>
               </button>
+              {!clientOnly && <>
               <button
                 type="button"
                 role="menuitemcheckbox"
@@ -331,6 +334,7 @@ export function CustomTitleBar({
                   </div>
                 )}
               </div>
+              </>}
 
               <div className="ow-menu-sep" role="separator" />
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenScratchpad)}>
@@ -401,7 +405,7 @@ export function CustomTitleBar({
       >
         {!compactMode && (
           <span className="ow-titlebar__title" data-tauri-drag-region>
-            {hostMode ? "OpenWhisper Host" : "OpenWhisper"}
+            {clientOnly ? "OpenWhisper Client" : hostMode ? "OpenWhisper Host" : "OpenWhisper"}
           </span>
         )}
       </div>
@@ -421,7 +425,7 @@ export function CustomTitleBar({
           </button>
         )}
 
-        {!compactMode && (
+        {!compactMode && !clientOnly && (
           <button
             id="titleHostModeButton"
             type="button"

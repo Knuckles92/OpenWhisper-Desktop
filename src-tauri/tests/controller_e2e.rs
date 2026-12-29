@@ -1220,6 +1220,71 @@ fn component_listing_hf_consent_and_gpu_crash_offer_dismiss_flow() {
     assert_eq!(harness.controller.get_settings().compute_device, "cpu");
 }
 
+#[test]
+fn client_edition_blocks_local_speech_and_sharing_without_changing_saved_choices() {
+    // Scope the development override to this test's child process. Parallel
+    // Full tests and the executable directory must stay untouched.
+    const CHILD: &str = "OW_TEST_CLIENT_EDITION";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .env("OPENWHISPER_EDITION", "client")
+            .args([
+                "--exact",
+                "client_edition_blocks_local_speech_and_sharing_without_changing_saved_choices",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let harness = build_harness(vec![]);
+    let ctrl = Arc::new(harness.controller);
+    let initial = ctrl.get_settings();
+    assert!(initial.client_only);
+    assert_eq!(ctrl.app_info().name, "OpenWhisper Client");
+    let status = ctrl.get_runtime_status();
+    assert!(
+        !status.ready,
+        "a ready local fake must not bypass the edition"
+    );
+    assert!(status.message.contains("paired computer"));
+    assert!(
+        ctrl.update_settings(UiAppSettingsPatch {
+            selected_backend: Some("parakeet_unified".into()),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    let download = ctrl.download_component("parakeet-v3", false);
+    assert!(!download.started);
+    assert_eq!(download.status, "unavailable");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        assert!(ctrl.set_remote_host_mode(true).await.is_err());
+        assert!(ctrl.set_server_enabled("remote_host", true).await.is_err());
+    });
+    assert_eq!(
+        ctrl.get_settings().selected_backend,
+        initial.selected_backend
+    );
+    let cloud = ctrl
+        .update_settings(UiAppSettingsPatch {
+            selected_backend: Some("openai_api".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(cloud.selected_backend, "openai_api");
+}
+
 #[tokio::test]
 async fn background_servers_start_status_dashboard_http_and_clean_shutdown() {
     let harness = build_harness(vec![]);

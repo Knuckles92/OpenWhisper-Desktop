@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 pub const EDITION_FILE: &str = "edition.json";
+pub const CLIENT_SPEECH_HINT: &str = "OpenWhisper Client needs a paired computer or a speech API. Choose a recording engine in Settings.";
 const MAX_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +105,14 @@ pub fn current() -> Result<Edition, String> {
 #[must_use]
 pub fn client_only() -> bool {
     current() != Ok(Edition::Full)
+}
+
+/// Applies to both dictation and the independently selected meeting runtime.
+pub fn require_local_speech() -> Result<(), String> {
+    match current()? {
+        Edition::Client => Err(CLIENT_SPEECH_HINT.into()),
+        Edition::Full => Ok(()),
+    }
 }
 
 #[cfg(test)]

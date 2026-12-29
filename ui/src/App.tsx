@@ -357,6 +357,7 @@ export function App() {
   }, []);
 
   const handleToggleHostMode = useCallback(() => {
+    if (!initialized || settings.clientOnly) return;
     setHostMode((prev) => {
       const next = !prev;
       if (next) {
@@ -365,7 +366,7 @@ export function App() {
       }
       return next;
     });
-  }, []);
+  }, [initialized, settings.clientOnly]);
 
   const handleSelectHostView = useCallback((view: HostViewMode) => {
     setHostView(view);
@@ -611,6 +612,7 @@ export function App() {
           activeTab={activeTab}
           compactMode={compactMode}
           hostMode={hostMode}
+          clientOnly={settings.clientOnly}
           hostView={hostView}
           sidebarOpen={sidebarOpen}
           availableUpdateVersion={
@@ -961,6 +963,7 @@ export function App() {
 
         {/* Secondary Modals */}
         <StatsModal
+          clientOnly={settings.clientOnly}
           open={statsOpen}
           initialScope={statsScope}
           onClose={() => setStatsOpen(false)}

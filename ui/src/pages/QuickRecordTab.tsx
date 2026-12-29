@@ -683,7 +683,9 @@ export function QuickRecordTab({
     if (runtimeStatus && !runtimeStatus.ready) {
       if (pairedRemote) return reconnect();
       onNotify("warning", runtimeStatus.message);
-      if (!isLocalBackend(settings.selectedBackend)) {
+      if (settings.clientOnly && isLocalBackend(settings.selectedBackend)) {
+        onOpenSettings("voice_model");
+      } else if (!isLocalBackend(settings.selectedBackend)) {
         onOpenSettings(settings.selectedBackend === "remote" ? "remote_engine" : "api_keys");
       } else {
         setSetupOpen(true);
@@ -1423,7 +1425,7 @@ export function QuickRecordTab({
                     });
                   }}
                   options={[
-                    { value: "parakeet", label: "Local", disabled: locked },
+                    ...(!settings.clientOnly ? [{ value: "parakeet" as const, label: "Local", disabled: locked }] : []),
                     { value: "openai_api", label: "Cloud API", disabled: locked },
                     {
                       value: "remote",
@@ -1439,7 +1441,7 @@ export function QuickRecordTab({
               </div>
 
               {/* Source-specific fields */}
-              {isLocalBackend(settings.selectedBackend) && (
+              {!settings.clientOnly && isLocalBackend(settings.selectedBackend) && (
                 <div className="ow-qr-fields-row ow-qr-fields-row--local">
                   <label className="ow-qr-field">
                     <span className="ow-qr-field-label">Model</span>
@@ -1613,11 +1615,11 @@ export function QuickRecordTab({
               )}
               <div className="ow-stage__head">
                 <span className="ow-muted">{statusSummaryText}</span>
-                {!pairedRemote && <button type="button" className="ow-studio-link" onClick={() => onOpenSettings("downloads")}>
+                {!settings.clientOnly && !pairedRemote && <button type="button" className="ow-studio-link" onClick={() => onOpenSettings("downloads")}>
                   Downloads
                 </button>}
               </div>
-              {setupOpen && !locked && !runtimeStatus?.ready && isLocalBackend(settings.selectedBackend) && (
+              {!settings.clientOnly && setupOpen && !locked && !runtimeStatus?.ready && isLocalBackend(settings.selectedBackend) && (
                 <SpeechSetup settings={settings} onSettings={() => onOpenSettings("downloads")} />
               )}
               {remoteStatus?.hostModeEnabled && remoteStatus.connectedClients.length > 0 && (

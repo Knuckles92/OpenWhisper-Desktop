@@ -93,6 +93,7 @@ export type AppSettingsPatch = Partial<AppSettings> & {
 };
 
 export interface AppSettings {
+  readonly clientOnly: boolean;
   // General
   autoPaste: boolean;
   copyToClipboard: boolean;
@@ -568,6 +569,7 @@ export const DEFAULT_OVERLAY_LABEL_PARTS: OverlayLabelPartsConfig = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  clientOnly: false,
   autoPaste: true,
   copyToClipboard: true,
   restoreClipboard: false,

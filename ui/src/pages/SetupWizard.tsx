@@ -112,7 +112,7 @@ export function SetupWizard({
     setStep("welcome");
     setMicTesting(false);
     setTryText("");
-    setRole(settings.selectedBackend === "remote" ? "client" : "local");
+    setRole(settings.clientOnly || settings.selectedBackend === "remote" ? "client" : "local");
     void Promise.all([listAudioDevices(), listSpeechModels()])
       .then(([d, m]) => {
         setDevices(d);
@@ -192,7 +192,8 @@ export function SetupWizard({
 
   const recordShortcut = settings.globalHotkeysEnabled ? shortcutLabel(settings.recordToggleHotkey) : "";
   const activeModel = models.find((m) => m.id === settings.selectedModelId);
-  const local = isLocalBackend(settings.selectedBackend);
+  const local = !settings.clientOnly && isLocalBackend(settings.selectedBackend);
+  const connectFirst = settings.clientOnly && !speechReady;
   const activeCleanupLevel: "light" | "medium" | "high" =
     settings.cleanupLevel === "light" || settings.cleanupLevel === "high"
       ? settings.cleanupLevel
@@ -322,17 +323,27 @@ export function SetupWizard({
                 </span>
                 <div>
                   <h2 style={{ fontSize: "24px", fontWeight: 700, margin: 0, color: "var(--ow-text-heading)" }}>
-                    Welcome to OpenWhisper
+                    Welcome to OpenWhisper{settings.clientOnly ? " Client" : ""}
                   </h2>
                   <p className="ow-muted" style={{ fontSize: "13.5px", marginTop: "4px" }}>
-                    Speak, and your words appear wherever you&apos;re typing. Three quick choices
-                    and you&apos;re ready.
+                    {connectFirst
+                      ? "Pair with a computer running OpenWhisper, or choose a speech API to transcribe your recordings."
+                      : "Speak, and your words appear wherever you’re typing. Three quick choices and you’re ready."}
                   </p>
                 </div>
               </div>
 
               {/* Role Cards: Local | Client | Host */}
-              <div className="ow-gs-roles">
+              {connectFirst && (
+                <div className="ow-gs-card">
+                  <strong>Where should speech be transcribed?</strong>
+                  <p className="ow-muted">With a paired computer, your audio goes directly to that computer. A cloud API sends recordings to your chosen service.</p>
+                  <button className="ow-btn ow-btn--neutral" onClick={() => openSettingsDest("voice_model")}>
+                    Configure a speech API
+                  </button>
+                </div>
+              )}
+              {!settings.clientOnly && <div className="ow-gs-roles">
                 {(
                   [
                     {
@@ -370,7 +381,7 @@ export function SetupWizard({
                     </span>
                   </button>
                 ))}
-              </div>
+              </div>}
 
               {/* 3-Step Overview Card */}
               <div className="ow-gs-card" style={{ gap: "12px" }}>
@@ -793,9 +804,9 @@ export function SetupWizard({
               <button
                 type="button"
                 className="ow-btn ow-btn--primary"
-                onClick={() => setStep("record")}
+                onClick={() => connectFirst ? openSettingsDest("remote_engine") : setStep("record")}
               >
-                Get started
+                {connectFirst ? settings.remotePairedHost ? "Check connection" : "Pair a computer" : "Get started"}
               </button>
             </>
           ) : step === "ready" ? (

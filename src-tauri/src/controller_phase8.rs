@@ -1515,7 +1515,9 @@ impl AppController {
 
     /// Share again if this computer was sharing when it last closed.
     pub fn resume_sharing(self: &Arc<Self>) {
-        if !self.core_settings_snapshot().remote.remote_host_enabled {
+        if ow_platform::edition::client_only()
+            || !self.core_settings_snapshot().remote.remote_host_enabled
+        {
             return;
         }
         let app = Arc::clone(self);

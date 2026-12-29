@@ -194,6 +194,13 @@ impl AppController {
         };
         match catalog::meeting_speech_plan(s, active) {
             Err(error) => result.speech_error = Some(error),
+            Ok(MeetingSpeechPlan::Loaded | MeetingSpeechPlan::Local { .. })
+                if ow_platform::edition::client_only() =>
+            {
+                result.speech_error = Some(
+                    "To record meetings with OpenWhisper Client, pair a computer and send meeting speech to it.".into(),
+                );
+            }
             Ok(MeetingSpeechPlan::Loaded) => {
                 result.speech = loaded
                     .model_label

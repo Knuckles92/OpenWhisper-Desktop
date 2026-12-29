@@ -968,6 +968,7 @@ export function SettingsDialog({
 
       {/* Remote Pairing & Host Mode Modal */}
       <RemotePairModal
+        clientOnly={settings.clientOnly}
         open={remoteModalOpen}
         onClose={() => setRemoteModalOpen(false)}
         onStatusChange={setRemoteStatus}

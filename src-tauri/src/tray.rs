@@ -88,29 +88,30 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
 
-    let menu = MenuBuilder::new(app)
-        .items(&[
-            &show_hide,
-            &sep1,
-            &toggle_rec,
-            &copy_raw,
-            &languages,
-            &sep2,
-            &start_wt,
-            &take_shot,
-            &toggle_meeting,
-            &open_dashboard,
-            &scratchpad,
-            &sep3,
-            &share,
-            &stats,
-            &settings,
-            &quit,
-        ])
-        .build()?;
+    let menu = MenuBuilder::new(app).items(&[
+        &show_hide,
+        &sep1,
+        &toggle_rec,
+        &copy_raw,
+        &languages,
+        &sep2,
+        &start_wt,
+        &take_shot,
+        &toggle_meeting,
+        &open_dashboard,
+        &scratchpad,
+        &sep3,
+    ]);
+    let client = ow_platform::edition::client_only();
+    let menu = if client { menu } else { menu.item(&share) };
+    let menu = menu.items(&[&stats, &settings, &quit]).build()?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("OpenWhisper")
+        .tooltip(if client {
+            "OpenWhisper Client"
+        } else {
+            "OpenWhisper"
+        })
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {

@@ -291,6 +291,7 @@ pub fn auto_discover_and_load_runtime(
     settings: &AppSettings,
     speech_backend: &Arc<dyn SpeechBackend>,
 ) -> Result<(), String> {
+    ow_platform::edition::require_local_speech()?;
     let device_str =
         catalog::selected_device_for_backend(settings, &settings.speech.selected_model);
     let device_pref = parse_device_preference(&device_str);
@@ -499,6 +500,13 @@ pub fn start_component_download(
     cancel: PlatformCancelToken,
     emitter: Arc<dyn EventEmitter>,
 ) -> DownloadComponentResult {
+    if let Err(message) = ow_platform::edition::require_local_speech() {
+        return DownloadComponentResult {
+            started: false,
+            status: "unavailable".into(),
+            message,
+        };
+    }
     let canonical = normalize_component_id(component_id).to_owned();
     let platform = catalog::PlatformTag::current().unwrap_or(catalog::PlatformTag::WinAmd64);
 

@@ -58,6 +58,18 @@ export function DownloadsPage({ ctx, target }: { ctx: SettingsSharedContext; tar
   const [where, setWhere] = useState<"here" | "host">(
     target === "Manage host models" ? "host" : "here"
   );
+  if (ctx.settings.clientOnly) {
+    if (host) return <HostModelsPage key={ctx.remoteStatus?.pairedFingerprint ?? host} host={host} local={ctx.models}/>;
+    return (
+      <div className="ow-sd-subcard">
+        <h3>Manage models on another computer</h3>
+        <p className="ow-muted">OpenWhisper Client uses the speech models on your paired host.</p>
+        <button className="ow-btn ow-btn--primary" onClick={() => ctx.onNavigate("remote_engine")}>
+          Pair a computer
+        </button>
+      </div>
+    );
+  }
   if (!host) return <LocalDownloads ctx={ctx}/>;
   return <>
     <div className="ow-model-location">
