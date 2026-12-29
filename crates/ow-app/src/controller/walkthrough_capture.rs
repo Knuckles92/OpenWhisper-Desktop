@@ -243,10 +243,7 @@ impl AppController {
         ))
     }
 
-    pub(crate) fn capture_frame(
-        &self,
-        region: Option<CaptureRegionInput>,
-    ) -> ControllerResult<RgbaImage> {
+    pub fn capture_frame(&self, region: Option<CaptureRegionInput>) -> ControllerResult<RgbaImage> {
         let rect = match region {
             Some(r) if r.width > 0 && r.height > 0 => CaptureRect {
                 x: r.x,
@@ -286,7 +283,7 @@ impl AppController {
         self.capture_shot(id, || self.capture_frame(region), false)
     }
 
-    pub(crate) fn capture_drawing(
+    pub fn capture_drawing(
         &self,
         id: &str,
         shot: ow_walkthrough::live::Shot,
@@ -300,14 +297,23 @@ impl AppController {
                     .map_err(ControllerError::Platform)?;
                 if !monitors.iter().any(|m| {
                     m.name == shot.display_name
-                        && crate::snap_windows::geometry(m.bounds) == shot.display
+                        && ow_walkthrough::snap::Rect::new(
+                            m.bounds.x,
+                            m.bounds.y,
+                            m.bounds.width as i32,
+                            m.bounds.height as i32,
+                        ) == shot.display
                 }) {
                     return Err(ControllerError::Busy(
                         "The display layout changed. Select the capture area again.".into(),
                     ));
                 }
-                let mut image =
-                    self.capture_frame(Some(crate::snap_windows::region(shot.bounds)))?;
+                let mut image = self.capture_frame(Some(CaptureRegionInput {
+                    x: shot.bounds.x,
+                    y: shot.bounds.y,
+                    width: shot.bounds.width as u32,
+                    height: shot.bounds.height as u32,
+                }))?;
                 shot.paint(&mut image);
                 Ok(image)
             },
@@ -316,7 +322,7 @@ impl AppController {
     }
 
     /// Live controls never need the full-resolution PNG over IPC.
-    pub(crate) fn capture_live_shot(
+    pub fn capture_live_shot(
         &self,
         id: &str,
         region: Option<CaptureRegionInput>,

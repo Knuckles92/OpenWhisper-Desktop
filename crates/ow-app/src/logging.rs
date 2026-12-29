@@ -16,9 +16,9 @@ use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::registry::LookupSpan;
 
 /// Our own crates at info, libraries only when something is wrong. `RUST_LOG` overrides it.
-const DEFAULT_FILTER: &str = "warn,openwhisper_app_lib=info,ow_ai=info,ow_audio=info,\
-    ow_automation=info,ow_core=info,ow_db=info,ow_engine=info,ow_meeting=info,ow_platform=info,\
-    ow_remote=info,ow_walkthrough=info";
+const DEFAULT_FILTER: &str = "warn,openwhisper_app_lib=info,openwhisper_rune=info,ow_app=info,\
+    ow_ai=info,ow_audio=info,ow_automation=info,ow_core=info,ow_db=info,ow_engine=info,\
+    ow_meeting=info,ow_platform=info,ow_remote=info,ow_walkthrough=info";
 
 #[must_use]
 pub fn log_file(paths: &AppPaths) -> PathBuf {
@@ -92,7 +92,7 @@ where
     }
 }
 
-pub(crate) fn reveal(file: &Path) -> Result<(), String> {
+pub fn reveal(file: &Path) -> Result<(), String> {
     if file.is_file() {
         #[cfg(windows)]
         if Command::new("explorer.exe")

@@ -234,7 +234,7 @@ pub struct BackgroundServers {
     mcp_change: tokio::sync::Mutex<()>,
     remote_host: Mutex<Option<RemoteHostServer>>,
     pub(crate) engine_updates: HostEngineUpdates,
-    pub(crate) tailnet: Arc<ow_remote::tailscale::Tailnet>,
+    pub tailnet: Arc<ow_remote::tailscale::Tailnet>,
     host_devices: OnceLock<Arc<DeviceRegistry>>,
     approval_watcher: Mutex<Option<JoinHandle<()>>>,
     discovery_responder: Mutex<Option<DiscoveryResponder>>,

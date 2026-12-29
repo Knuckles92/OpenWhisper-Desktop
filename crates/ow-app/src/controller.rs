@@ -59,8 +59,7 @@ pub use ports::{
 pub use quick_record::UiRecordingProfile;
 pub(crate) use remote::PeerSessions;
 pub(crate) use remote::lan_interfaces;
-#[cfg(windows)]
-pub(crate) use settings::parse_recording_overlay_look;
+pub use settings::parse_recording_overlay_look;
 use settings::{core_settings_to_ui, overlay_look};
 use speech::{build_recorder_config, map_core_backend_to_ui};
 pub(crate) use updates::Updates;
@@ -390,8 +389,8 @@ pub struct AppController {
     clipboard: Arc<dyn ClipboardPort>,
     synthetic_keys: Arc<dyn SyntheticKeysPort>,
     pub(crate) focus_context: Arc<dyn FocusContextPort>,
-    pub(crate) screen_capture: Arc<dyn ScreenCapturePort>,
-    pub(crate) file_picker: Arc<dyn FilePickerPort>,
+    pub screen_capture: Arc<dyn ScreenCapturePort>,
+    pub file_picker: Arc<dyn FilePickerPort>,
     pub(crate) remote_host_record_store: Arc<HostRecordStore>,
     pub(crate) manual_record_sync: Arc<ManualRecordSync>,
     pub(crate) pairing_saves: Mutex<pairing_save::PairingSaves>,
@@ -1136,7 +1135,7 @@ impl AppController {
     // -----------------------------------------------------------------------
 
     #[must_use]
-    pub(crate) fn pending_update_error(&self) -> Option<String> {
+    pub fn pending_update_error(&self) -> Option<String> {
         self.bootstrap_report.pending_update_error.clone()
     }
 

@@ -120,7 +120,7 @@ impl AppController {
         // model catalog, pairing details and settings for each speech packet.
         let mut audio = self.speech_router.remote_backend().audio_updates();
         let subscriber = weak.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             while audio.changed().await.is_ok() {
                 let Some(ctrl) = subscriber.upgrade() else {
                     break;
@@ -135,7 +135,7 @@ impl AppController {
             }
         });
         let mut changes = self.speech_router.remote_backend().link_updates();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let mut revision = 0;
             loop {
                 let Some(ctrl) = weak.upgrade() else {

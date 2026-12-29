@@ -290,7 +290,7 @@ fn recording_overlay_look_to_ui(look: RecordingOverlayLook) -> &'static str {
     }
 }
 
-pub(crate) fn parse_recording_overlay_look(raw: &str) -> RecordingOverlayLook {
+pub fn parse_recording_overlay_look(raw: &str) -> RecordingOverlayLook {
     match raw.trim().to_ascii_lowercase().as_str() {
         "ribbon" | "live" | "waveform" => RecordingOverlayLook::Ribbon,
         "wave" | "mirror_wave" | "waveform_line" | "ocean_wave" => RecordingOverlayLook::Wave,
@@ -588,7 +588,7 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
 }
 
 impl AppController {
-    pub(crate) fn dictation_preferences(&self, s: &AppSettings) -> DictationLanguages {
+    pub fn dictation_preferences(&self, s: &AppSettings) -> DictationLanguages {
         let host = if s.speech.selected_model == "remote" {
             self.speech_router.remote_backend().dictation_languages()
         } else {
@@ -935,7 +935,7 @@ impl AppController {
     }
 
     /// Save an edited copy of the settings under the write lock, then tell the windows.
-    pub(crate) fn commit_core_settings(
+    pub fn commit_core_settings(
         &self,
         edit: impl FnOnce(&AppSettings) -> ControllerResult<AppSettings>,
     ) -> ControllerResult<()> {

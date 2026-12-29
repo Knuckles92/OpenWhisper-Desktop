@@ -82,7 +82,7 @@ impl AppController {
     pub(super) fn prefetch_clipboard(&self) -> oneshot::Receiver<ClipboardPrefetch> {
         let (tx, rx) = oneshot::channel();
         let engine = Arc::downgrade(&self.dictation.auto_paste);
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             tokio::time::sleep(ClipboardPrefetch::DELAY).await;
             if tx.is_closed() {
                 return;
@@ -115,7 +115,7 @@ impl AppController {
     pub(super) fn schedule_clipboard_restore(&self, lease: ClipboardLease, delay: Duration) {
         let engine = Arc::downgrade(&self.dictation.auto_paste);
         let events = self.event_emitter.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             tokio::time::sleep(delay).await;
             let _ = tokio::task::spawn_blocking(move || {
                 let Some(engine) = engine.upgrade() else {

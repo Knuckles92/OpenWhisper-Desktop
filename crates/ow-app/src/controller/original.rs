@@ -28,7 +28,7 @@ impl AppController {
             .latest(&self.history_repo, host_only)?)
     }
 
-    pub(crate) fn can_copy_last_original(&self) -> bool {
+    pub fn can_copy_last_original(&self) -> bool {
         matches!(self.latest_dictation(), Ok(Some(entry)) if entry.edited)
     }
 

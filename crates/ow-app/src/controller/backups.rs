@@ -67,9 +67,9 @@ impl AppController {
         Ok(status)
     }
 
-    pub(crate) fn start_backup_scheduler(self: &Arc<Self>) {
+    pub fn start_backup_scheduler(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let period = Duration::from_secs(60);
             let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -81,7 +81,7 @@ impl AppController {
                 if controller.is_shutting_down() {
                     break;
                 }
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = tokio::task::spawn_blocking(move || {
                     if let Err(err) = controller.run_scheduled_backup_with_clock(Utc::now) {
                         warn!("Automatic backup failed: {err}");
                     }

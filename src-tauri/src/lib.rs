@@ -9,41 +9,28 @@
 #[macro_use]
 mod commands;
 
-pub mod adapters;
 #[cfg(feature = "bindings")]
 pub mod bindings;
-pub mod bootstrap;
-pub mod call_watch;
-pub mod consent;
-pub mod controller;
-pub mod controller_hooks;
-pub mod controller_host;
-pub mod controller_paired_records;
-pub mod controller_plugins;
-pub mod controller_storage;
-mod host_ai;
-pub mod hotkeys_runtime;
+pub mod hotkeys_runtime {
+    pub use ow_app::hotkeys_runtime::*;
+}
 pub mod ipc;
 pub mod live_windows;
 pub mod log_review;
-pub mod logging;
-pub mod mcp_app_tools;
-pub mod meeting_runtime;
-pub mod meeting_setup;
 #[cfg(target_os = "linux")]
 mod omarchy;
 pub mod overlay;
-pub mod phase8_dtos;
-pub mod remote_ai;
-mod remote_models;
-pub mod runtime_discovery;
-pub mod servers;
 pub mod snap_windows;
-mod speakers;
-pub mod speech_router;
 pub mod startup;
 pub mod tray;
 pub mod windows;
+
+pub use ow_app::{
+    adapters, bootstrap, call_watch, consent, controller, controller_hooks, controller_host,
+    controller_paired_records, controller_plugins, controller_storage, logging, mcp_app_tools,
+    meeting_runtime, meeting_setup, phase8_dtos, remote_ai, runtime_discovery, servers,
+    speech_router,
+};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -127,6 +114,22 @@ pub fn maybe_run_health_check_cli(args: &[String]) -> Option<i32> {
     }
 }
 
+struct TauriAsyncSpawner;
+
+impl ow_app::runtime::AsyncSpawner for TauriAsyncSpawner {
+    fn spawn(&self, fut: ow_app::runtime::BoxFuture) {
+        tauri::async_runtime::spawn(fut);
+    }
+
+    fn spawn_blocking(&self, f: ow_app::runtime::BoxBlocking) {
+        tauri::async_runtime::spawn_blocking(f);
+    }
+}
+
+fn install_tauri_spawner() {
+    ow_app::runtime::install_spawner(Arc::new(TauriAsyncSpawner));
+}
+
 fn enqueue_invite(handle: &tauri::AppHandle, invite: InviteLink) {
     if handle.state::<InviteInbox>().push(invite) {
         let _ = handle.emit_to(MAIN_WINDOW_LABEL, "remote:invite", ());
@@ -164,6 +167,7 @@ pub fn run() {
         std::process::exit(i32::from(!valid));
     }
     startup.mark("assets_ready");
+    install_tauri_spawner();
     let error_log = logging::init();
     startup.mark("logging_ready");
 

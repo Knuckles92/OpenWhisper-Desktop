@@ -163,7 +163,7 @@ impl AppController {
         report_paste(&ready, events.as_ref(), &file, message, true);
         self.emit_ui_event("toast", json!({"tone":"info","message":message}));
         let closed = self.root_cancel_flag.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             tokio::time::sleep(PDF_READ_DELAY).await;
             let result = tokio::task::spawn_blocking(move || pending.paste()).await;
             if closed.load(std::sync::atomic::Ordering::Acquire) {

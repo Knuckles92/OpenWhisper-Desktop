@@ -15,7 +15,7 @@ impl AppController {
         self.servers.statuses(&settings)
     }
 
-    pub(crate) fn copy_reviewed_log(&self, bytes: &[u8]) -> Result<(), String> {
+    pub fn copy_reviewed_log(&self, bytes: &[u8]) -> Result<(), String> {
         self.clipboard
             .write_text(&String::from_utf8_lossy(bytes))
             .map_err(|e| e.to_string())
@@ -65,7 +65,7 @@ impl AppController {
             && self.meetings.engine.active_meeting_id().as_deref() != Some(trimmed)
         {
             let append_query = |url: &str| -> String {
-                let Ok(mut url) = tauri::Url::parse(url) else {
+                let Ok(mut url) = url::Url::parse(url) else {
                     return String::new();
                 };
                 url.query_pairs_mut().append_pair("history", trimmed);

@@ -820,22 +820,14 @@ pub(crate) fn spawn_async<F>(fut: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(fut);
-    } else {
-        tauri::async_runtime::spawn(fut);
-    }
+    crate::runtime::spawn(fut);
 }
 
 fn spawn_blocking_task<F>(f: F)
 where
     F: FnOnce() + Send + 'static,
 {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn_blocking(f);
-    } else {
-        tauri::async_runtime::spawn_blocking(f);
-    }
+    crate::runtime::spawn_blocking(f);
 }
 
 fn toggle_dictation_async(controller: &Arc<AppController>) {
