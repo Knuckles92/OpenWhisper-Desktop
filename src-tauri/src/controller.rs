@@ -6983,6 +6983,10 @@ impl AppController {
                     .max(0))
                     / 1000
             }
+            None if !preview && matches!(m.status.as_str(), "active" | "paused") => self
+                .meeting_engine
+                .elapsed_seconds(&m.id)
+                .unwrap_or_else(|| (Utc::now() - m.started_at).num_seconds().max(0)),
             None => (Utc::now() - m.started_at).num_seconds().max(0),
         };
         let finishing = self.refinalize_coordinator.is_busy(&m.id);

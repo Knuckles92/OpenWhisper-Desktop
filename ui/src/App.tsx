@@ -10,6 +10,7 @@ import { HistoryCalendarModal } from "./components/HistoryCalendarModal";
 import { HistorySidebar, type SidebarTab } from "./components/HistorySidebar";
 import { HostDashboard, type HostViewMode } from "./components/HostDashboard";
 import { Modal } from "./components/Modal";
+import { MeetingRecoveryBanner, MeetingRecoveryDialog, useMeetingRecovery } from "./components/MeetingRecovery";
 import { SidebarEdgeTab } from "./components/SidebarEdgeTab";
 import { StatsModal, type StatsScope } from "./components/StatsModal";
 import { StatusBanner } from "./components/StatusBanner";
@@ -102,6 +103,8 @@ export function App() {
   // Primary window layout states
   const [reviewWalkthroughId, setReviewWalkthroughId] = useState<string>();
   const [meetingSetupRequested, setMeetingSetupRequested] = useState(false);
+  // Keep explicit background choices when changing tabs or entering Compact Mode.
+  const backgroundMeetings = useRef(new Set<string>());
   const [selectedTab, setActiveTab] = useState<ActiveMainTab | null>(null);
   const activeTab = selectedTab ?? "quick_record";
   const [showMeetingNotice, setShowMeetingNotice] = useState(false);
@@ -111,6 +114,8 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   const [compactMode, setCompactMode] = useState<boolean>(false);
   const [hostMode, setHostMode] = useState<boolean>(false);
+  const recovery = useMeetingRecovery(initialized, !compactMode && !hostMode && activeTab === "meeting");
+  const showRecovery = !compactMode && !hostMode && Boolean(recovery.meetings.length || recovery.failure);
   const [hostView, setHostView] = useState<HostViewMode>(loadSavedHostView);
   const [sidebarRefreshToken, setSidebarRefreshToken] = useState<number>(0);
 
@@ -641,8 +646,9 @@ export function App() {
         <div className="ow-shell__body">
           <div className="ow-shell__main">
             {/* Global recovery banners (only in non-compact mode) */}
-            {!compactMode && (pendingUpdateError || gpuCrashOffer) && (
+            {!compactMode && (pendingUpdateError || gpuCrashOffer || showRecovery) && (
               <div className="ow-shell__banners">
+                {showRecovery && <MeetingRecoveryBanner recovery={recovery} />}
                 {pendingUpdateError && (
                   <StatusBanner
                     tone="danger"
@@ -793,6 +799,8 @@ export function App() {
                   )}
                   {activeTab === "meeting" && (
                     <MeetingModeTab
+                      backgroundMeetings={backgroundMeetings.current}
+                      recovery={recovery}
                       pendingMeeting={pendingMeeting}
                       setupRequested={meetingSetupRequested}
                       onSetupShown={() => setMeetingSetupRequested(false)}
@@ -843,6 +851,13 @@ export function App() {
           onOpenSettings={() => handleOpenSettings()}
           onQuit={handleQuit}
         />}
+
+        {showRecovery && recovery.open && recovery.meetings.length > 0 && (
+          <MeetingRecoveryDialog recovery={recovery} notify={notify} onChanged={detail => {
+            setSidebarRefreshToken(n => n + 1);
+            if (detail && activeTab === "meeting") setPendingMeeting(detail);
+          }} />
+        )}
 
         {/* SettingsDialog modal (30 destinations) */}
         {settingsOpen && (

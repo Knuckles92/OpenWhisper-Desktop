@@ -3039,10 +3039,15 @@ pub async fn ask_meeting_question(
 }
 
 #[tauri::command]
-pub fn list_recoverable_meetings(
+pub async fn list_recoverable_meetings(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<Vec<RecoverableMeeting>, String> {
-    ctrl.list_recoverable_meetings().map_err(map_err)
+    let controller = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.list_recoverable_meetings().map_err(map_err)
+    })
+    .await
+    .map_err(|err| format!("meeting recovery scan worker failed: {err}"))?
 }
 
 #[tauri::command]

@@ -3035,6 +3035,7 @@ export interface RecoverableMeeting {
 export interface MeetingRecoverableEvent {
   count: number;
   meetings: RecoverableMeeting[];
+  error?: string;
 }
 
 export interface UploadProgressEvent {
@@ -6575,6 +6576,7 @@ export async function resolveRecoverableMeeting(
       insights: [],
     };
     mockMeetings = [recovered, ...mockMeetings];
+    emitMockEvent("meeting:updated", { meetingId: id, status: "completed" });
     return { ok: true, message: `Recovered "${found.title}"`, detail: recovered };
   }
   return {

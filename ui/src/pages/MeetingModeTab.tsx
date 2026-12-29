@@ -14,13 +14,12 @@ import {
   Pause,
   Play,
   Plus,
-  RotateCcw,
   Send,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import { AudioLevelMeter, Modal, SegmentedControl, StatusBanner, Switch } from "../components";
+import { AudioLevelMeter, Modal, SegmentedControl, Switch } from "../components";
 import {
   askMeetingQuestion,
   playPairedRecord,
@@ -36,13 +35,11 @@ import {
   isTauriRuntime,
   listAudioDevices,
   listMeetings,
-  listRecoverableMeetings,
   openMeetingDashboard,
   openMeetingFolder,
   onDashboardAccessChanged,
   pauseMeeting,
   rerunMeetingStep,
-  resolveRecoverableMeeting,
   resumeMeeting,
   setMeetingInsightsEnabled,
   startMeeting,
@@ -59,10 +56,10 @@ import {
   type MeetingQuestionAnswer,
   type MeetingRerunStep,
   type MeetingSummary,
-  type RecoverableMeeting,
 } from "../lib/ipc";
 import { locationLabel, mergeCopies, openMeeting, recordKey, removePairedCopy, usePairedRecords } from "../lib/pairedRecords";
 import { MeetingScreenshots } from "../components/MeetingScreenshots";
+import type { Recovery } from "../components/MeetingRecovery";
 import { MeetingSetup } from "./MeetingSetup";
 import { MeetingLine } from "../components/MeetingLine";
 import { MeetingAgentCard } from "../components/MeetingAgentCard";
@@ -121,6 +118,8 @@ const LiveTranscript = memo(function LiveTranscript({ detail, drafts, paused }: 
 });
 
 export interface MeetingModeTabProps {
+  backgroundMeetings?: Set<string>;
+  recovery?: Recovery;
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onOpenSettings: (destination?: string) => void;
@@ -234,6 +233,8 @@ function MeetingPlaybackPosition({ onEnded, onNotify }: {
 }
 
 export function MeetingModeTab({
+  backgroundMeetings,
+  recovery,
   settings,
   onUpdateSettings,
   onOpenSettings,
@@ -273,7 +274,7 @@ export function MeetingModeTab({
   const [meetingBrief, setMeetingBrief] = useState("");
 
   // Live / Paused session state
-  const { run, begin, leave, restore, finish, current } = useMeetingFinish();
+  const { run, begin, leave, restore, finish, current } = useMeetingFinish(backgroundMeetings);
   const endingHere = useRef(new Set<string>());
   const listRevision = useRef(0);
   const [liveMeetingId, setLiveMeetingId] = useState<string | null>(null);
@@ -374,11 +375,6 @@ export function MeetingModeTab({
   const [qaResult, setQaResult] = useState<MeetingQuestionAnswer | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
-  // Interrupted meeting recovery
-  const [recoverableMeetings, setRecoverableMeetings] = useState<RecoverableMeeting[]>([]);
-  const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
-  const [resolvingRecoveryId, setResolvingRecoveryId] = useState<string | null>(null);
-
   // Browser-preview-only consent modal (Tauri desktop runtime delegates to Rust ConsentPromptModal!)
   const [previewConsent, setPreviewConsent] = useState<BrowserPreviewConsent | null>(null);
   const cancelConsentRef = useRef<HTMLButtonElement | null>(null);
@@ -433,16 +429,10 @@ export function MeetingModeTab({
         setDevices(devs);
       })
       .catch(() => {});
-    void listRecoverableMeetings()
-      .then((rec) => {
-        setRecoverableMeetings(rec);
-        if (rec.length > 0) setRecoveryModalOpen(true);
-      })
-      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Subscriptions: meeting:updated, meeting:recoverable, audio:level
+  // Subscriptions: meeting:updated, audio:level
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
@@ -490,12 +480,6 @@ export function MeetingModeTab({
             if (active) setResultDetail((prev) => prev?.id === ev.meetingId && !prev.storedOn ? d : prev);
           }).catch(() => {});
         }
-      }),
-      subscribeEvent("meeting:recoverable", (ev) => {
-        if (!active) return;
-        const list = ev.meetings ?? [];
-        setRecoverableMeetings(list);
-        if (list.length > 0) setRecoveryModalOpen(true);
       }),
       subscribeEvent("audio:level", (ev) => {
         if (!active) return;
@@ -573,8 +557,8 @@ export function MeetingModeTab({
       begin(item.id, item.title, item.backgroundAvailable);
       return;
     }
-    if (item.status === "needs_recovery" && recoverableMeetings.some((m) => m.id === item.id)) {
-      setRecoveryModalOpen(true);
+    if (!item.storedOn && item.status === "needs_recovery" && recovery?.meetings.some(m => m.id === item.id)) {
+      recovery.setOpen(true);
       return;
     }
     try {
@@ -939,28 +923,6 @@ export function MeetingModeTab({
     }
   };
 
-  const handleResolveRecovery = async (id: string, action: "recover" | "discard") => {
-    setResolvingRecoveryId(id);
-    try {
-      const res = await resolveRecoverableMeeting(id, action);
-      onNotify(res.ok ? "success" : "warning", res.message);
-      const remaining = await listRecoverableMeetings();
-      setRecoverableMeetings(remaining);
-      if (remaining.length === 0) setRecoveryModalOpen(false);
-      await loadMeetings();
-      onMeetingsChanged?.();
-      if (res.detail) {
-        setResultDetail(res.detail);
-        setTitleDraft(res.detail.title);
-        setNotesDraft(res.detail.notesMarkdown ?? "");
-      }
-    } catch (err) {
-      onNotify("error", `Could not resolve meeting recovery: ${String(err)}`);
-    } finally {
-      setResolvingRecoveryId(null);
-    }
-  };
-
   const handleDeleteMeeting = async (id: string) => {
     try {
       if (!resultDetail || resultDetail.id !== id) return;
@@ -1224,29 +1186,6 @@ export function MeetingModeTab({
 
         {/* RIGHT STAGE (#meetingStagePane): 3 mutually exclusive panes */}
         <main id="meetingStagePane" className="ow-studio-stage">
-          {/* Interrupted Meeting Recovery Banner */}
-          {recoverableMeetings.length > 0 && (
-            <div style={{ marginBottom: "14px" }}>
-              <StatusBanner
-                tone="warning"
-                title={`${recoverableMeetings.length} interrupted meeting${
-                  recoverableMeetings.length > 1 ? "s" : ""
-                } did not finish`}
-                message="Their audio is safe on disk. Finalize to keep them in history, or discard."
-                actions={
-                  <button
-                    type="button"
-                    className="ow-btn ow-btn--primary ow-btn--sm"
-                    onClick={() => setRecoveryModalOpen(true)}
-                  >
-                    <RotateCcw size={13} />
-                    Recover ({recoverableMeetings.length})
-                  </button>
-                }
-              />
-            </div>
-          )}
-
           {run ? (
             <FinishingMeeting run={run} onBackground={leave}/>
           ) : liveMeetingId ? (
@@ -1996,7 +1935,7 @@ export function MeetingModeTab({
           else startWithConsent();
         }} />}
       <Modal open={loaded && !introClosed && !settings.meetingModeIntroSeen && !liveMeetingId &&
-        !run && !setupRequested && !setup && !resultDetail && !pendingMeeting && !recoveryModalOpen && !starting}
+        !run && !setupRequested && !setup && !resultDetail && !pendingMeeting && !recovery?.open && !starting}
         title="Welcome to Meeting Mode" subtitle="Meeting Mode is in beta. Check the audio and ask participants for permission before recording."
         onClose={dismissIntro} footer={<>
           <button className="ow-btn ow-btn--neutral" onClick={dismissIntro}>Skip</button>
@@ -2011,58 +1950,6 @@ export function MeetingModeTab({
             <div>Use Meeting setup to check your microphone, speakers and speech files. Choose how to transcribe meetings and identify speakers in Settings.</div>
           </section>
           <small>This introduction appears once.</small>
-        </div>
-      </Modal>
-
-      {/* Interrupted Meetings Recovery Modal (matches meeting_recovery_dialog/two-rows PNG) */}
-      <Modal
-        open={recoveryModalOpen && recoverableMeetings.length > 0}
-        wide
-        title="Some meetings did not finish"
-        subtitle="Finalize a meeting to transcribe the available audio on this computer and keep it in history. Discard permanently deletes the meeting and its audio."
-        onClose={() => setRecoveryModalOpen(false)}
-        footer={
-          <button
-            type="button"
-            className="ow-btn ow-btn--neutral"
-            onClick={() => setRecoveryModalOpen(false)}
-          >
-            Close
-          </button>
-        }
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-          {recoverableMeetings.map((rec) => {
-            const busy = resolvingRecoveryId === rec.id;
-            return (
-              <div key={rec.id} className="ow-mtg-recovery-row">
-                <div className="ow-mtg-recovery-info">
-                  <strong>{rec.title || "Untitled meeting"}</strong>
-                  <div className="ow-muted">
-                    {formatMeetingDateLine(rec.startedAt)} · {formatBytes(rec.audioBytes)}
-                  </div>
-                </div>
-                <div className="ow-row" style={{ gap: "8px" }}>
-                  <button
-                    type="button"
-                    className="ow-btn ow-btn--primary"
-                    disabled={busy}
-                    onClick={() => void handleResolveRecovery(rec.id, "recover")}
-                  >
-                    {busy ? "Finalizing…" : "Finalize"}
-                  </button>
-                  <button
-                    type="button"
-                    className="ow-btn ow-btn--danger"
-                    disabled={busy}
-                    onClick={() => void handleResolveRecovery(rec.id, "discard")}
-                  >
-                    Discard
-                  </button>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </Modal>
 

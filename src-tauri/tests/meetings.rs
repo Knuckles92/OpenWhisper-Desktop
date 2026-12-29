@@ -833,6 +833,38 @@ async fn meeting_agent_save_failure_only_stops_the_listener_it_started() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_and_resumed_meetings_show_the_capture_clock_when_reopened() {
+    let (c, _h) = app();
+    let id = c
+        .start_meeting("Paused timer".into(), false)
+        .await
+        .unwrap()
+        .id;
+    c.pause_meeting(&id).unwrap();
+    // Simulate a long wall-clock pause without waiting or changing the system clock.
+    c.database()
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE meetings SET started_at = '2024-01-01T00:00:00Z' WHERE id = ?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let paused = c.get_meeting_detail(&id).unwrap().unwrap();
+    assert_eq!(paused.status, "paused");
+    assert_eq!(
+        Some(paused.duration_sec),
+        c.meeting_engine().elapsed_seconds(&id)
+    );
+    c.resume_meeting(&id).unwrap();
+    let resumed = c.get_meeting_detail(&id).unwrap().unwrap();
+    assert_eq!(resumed.status, "live");
+    assert!(resumed.duration_sec < 3600);
+    c.stop_meeting(&id).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn protect_live_spool_and_recover_a_failed_save_without_restarting() {
     let (c, h) = app();
     h.speech

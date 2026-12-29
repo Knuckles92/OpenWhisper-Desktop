@@ -3845,6 +3845,10 @@ impl AppController {
                     fs::remove_dir_all(&target.spool_dir)?;
                 }
                 self.meetings_repo.delete(id)?;
+                self.event_emitter.emit(
+                    "meeting:updated",
+                    json!({ "meetingId": id, "status": "completed", "deleted": true }),
+                );
                 Ok(ResolveRecoverableMeetingResult {
                     ok: true,
                     message: "Discarded interrupted meeting recording.".to_owned(),
@@ -3861,6 +3865,10 @@ impl AppController {
                     &cancel,
                 )?;
                 let detail = self.get_meeting_detail(id)?;
+                self.event_emitter.emit(
+                    "meeting:updated",
+                    json!({ "meetingId": id, "status": "completed" }),
+                );
                 Ok(ResolveRecoverableMeetingResult {
                     ok: true,
                     message: format!(
@@ -4296,19 +4304,14 @@ impl AppController {
             .set_remote_host_tailscale_trust(s.remote.remote_host_tailscale_trust);
     }
 
-    /// Emit a `"meeting:recoverable"` event if any interrupted meeting spools exist on startup.
+    /// Report scan errors separately so the studio can offer a retry.
     pub fn notify_recoverable_meetings_if_any(&self) {
-        if let Ok(list) = self.list_recoverable_meetings()
-            && !list.is_empty()
-        {
-            self.event_emitter.emit(
-                "meeting:recoverable",
-                json!({
-                    "count": list.len(),
-                    "meetings": list,
-                }),
-            );
-        }
+        let payload = match self.list_recoverable_meetings() {
+            Ok(list) if list.is_empty() => return,
+            Ok(list) => json!({ "count": list.len(), "meetings": list }),
+            Err(error) => json!({ "count": 0, "meetings": [], "error": error.to_string() }),
+        };
+        self.event_emitter.emit("meeting:recoverable", payload);
     }
 
     /// The queue pins the selected route for the lifetime of this upload.

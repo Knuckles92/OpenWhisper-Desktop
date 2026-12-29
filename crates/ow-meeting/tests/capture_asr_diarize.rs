@@ -201,6 +201,70 @@ fn fbank_online_diarizer_clustering_pins_and_onnx_loader_error() {
 }
 
 #[test]
+fn recovery_survives_a_failed_commit_and_keeps_the_original_stop_time() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("meetings");
+    assert!(scan_interrupted_meetings(&root).unwrap().is_empty());
+    std::fs::write(&root, "unavailable").unwrap();
+    assert!(scan_interrupted_meetings(&root).is_err());
+    std::fs::remove_file(&root).unwrap();
+    drop(MeetingSpool::open(&root, "recover", "Interrupted", false).unwrap());
+    let item = scan_interrupted_meetings(&root).unwrap().remove(0);
+    let db = Database::in_memory().unwrap();
+    let repo = Arc::new(MeetingsRepository::new(db.clone()));
+    let row = repo
+        .create(ow_db::NewMeeting {
+            id: Some(item.meeting_id.clone()),
+            title: item.title.clone(),
+            status: Some("needs_recovery".into()),
+            state_json: Some(
+                r#"{"meeting_id":"recover","extra_field":17,"capture":{"audio_incomplete":true}}"#
+                    .into(),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+    let stopped = repo.get(&row.id).unwrap().unwrap().started_at + chrono::Duration::seconds(73);
+    repo.update(
+        &row.id,
+        ow_db::MeetingUpdate {
+            ended_at: Some(Some(stopped)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let asr = MeetingAsrWorker::new(
+        Arc::new(FakeSpeechBackend::new()),
+        MeetingAsrConfig::default(),
+    );
+    let recover =
+        || finalize_recovered_meeting(&item, Arc::clone(&repo), &asr, &CancellationToken::none());
+    db.with_conn(|conn| {
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_save BEFORE UPDATE ON meetings WHEN new.status IN ('ended','failed')
+          BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(recover().is_err());
+    assert_eq!(scan_interrupted_meetings(&root).unwrap().len(), 1);
+    db.with_conn(|conn| {
+        conn.execute_batch("DROP TRIGGER fail_save;")?;
+        Ok(())
+    })
+    .unwrap();
+    recover().unwrap();
+    let saved = repo.get(&row.id).unwrap().unwrap();
+    assert_eq!(saved.ended_at, Some(stopped));
+    assert_eq!(saved.status, "failed");
+    let doc: serde_json::Value =
+        serde_json::from_str(saved.state_json.as_deref().unwrap()).unwrap();
+    assert_eq!(doc["extra_field"], 17);
+    assert!(scan_interrupted_meetings(&root).unwrap().is_empty());
+}
+
+#[test]
 fn crash_recovery_salvages_pcm_tails_and_keeps_remote_audio_local() {
     let tmp = tempdir().expect("tmp");
     let spool =

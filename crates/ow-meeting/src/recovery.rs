@@ -46,11 +46,13 @@ pub struct RecoveryOutcome {
 
 /// Scan `spool_root` for meetings whose process crashed before finalization completed.
 pub fn scan_interrupted_meetings(spool_root: &Path) -> MeetingResult<Vec<InterruptedMeeting>> {
-    if !spool_root.exists() || !spool_root.is_dir() {
-        return Ok(Vec::new());
-    }
+    let entries = match std::fs::read_dir(spool_root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(spool_root)? {
+    for entry in entries {
         let entry = entry?;
         let dir = entry.path();
         if !plain(&dir, true) || dir.join(".deleted").exists() {
@@ -285,8 +287,9 @@ pub fn finalize_recovered_meeting(
 
     let store = match MeetingStateStore::open_from_db(Arc::clone(&repo), &interrupted.meeting_id) {
         Ok(s) => s,
-        Err(_) => {
-            let initial = MeetingState::new(&interrupted.meeting_id, &interrupted.title);
+        Err(MeetingError::NotFound(_)) => {
+            let mut initial = MeetingState::new(&interrupted.meeting_id, &interrupted.title);
+            initial.started_at.clone_from(&interrupted.started_at);
             let s = MeetingStateStore::new(initial, Some(Arc::clone(&repo)));
             s.ensure_persisted(
                 Some(&interrupted.spool_dir.to_string_lossy()),
@@ -294,8 +297,21 @@ pub fn finalize_recovered_meeting(
             )?;
             s
         }
+        Err(error) => return Err(error),
     };
 
+    // Retain unknown imported fields before a transcript replacement serializes
+    // the modeled state. A retry can never reconstruct dropped capture blocks.
+    let row = repo
+        .get(&interrupted.meeting_id)?
+        .ok_or_else(|| MeetingError::NotFound(interrupted.meeting_id.clone()))?;
+    let original = row
+        .state_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let incomplete = original
+        .as_ref()
+        .is_some_and(|value| value["capture"]["audio_incomplete"].as_bool() == Some(true));
     // Decode both restored tracks together so that cross-channel echo removal still works.
     let recovered_segs: Vec<StoredSegment> = if mic_wav.is_some() || lb_wav.is_some() {
         let mut outcome = asr_worker.redecode_saved(
@@ -315,20 +331,53 @@ pub fn finalize_recovered_meeting(
         store.segments()
     };
 
-    let now = Utc::now().to_rfc3339();
-    store.update_runtime(|s| {
-        s.status = "ended".to_owned();
-        s.ended_at = Some(now.clone());
-        s.finalization.status = "complete".to_owned();
-        s.finalization.headline = "Recovered meeting ready".to_owned();
-        s.finalization.detail = if interrupted.remote_asr_used {
-            "Recovered locally on this computer.".to_owned()
-        } else {
-            "Recovered from interrupted spool.".to_owned()
-        };
-        s.finalization.updated_at = now.clone();
-    });
     store.repair();
+    // Only retire the spool after a successful database commit. A later
+    // retry must never add the waiting time to the original recording.
+    let now = Utc::now();
+    let ended_at = row.ended_at.unwrap_or(now);
+    let mut state = store.snapshot();
+    state.status = "ended".into();
+    state.ended_at = Some(ended_at.to_rfc3339());
+    state.seq = state.seq.saturating_add(1);
+    state.finalization.status = "complete".into();
+    state.finalization.headline = "Recovered meeting ready".into();
+    state.finalization.detail = if interrupted.remote_asr_used {
+        "Recovered locally on this computer.".into()
+    } else {
+        "Recovered from interrupted spool.".into()
+    };
+    state.finalization.updated_at = now.to_rfc3339();
+    if incomplete {
+        state.status = "failed".into();
+        state.finalization.status = "incomplete".into();
+        state.finalization.headline = "Partial meeting recovered".into();
+        state.finalization.detail =
+            "Transcription finished, but some audio was not recorded.".into();
+    }
+    for step in &mut state.finalization.steps {
+        if matches!(step.status.as_str(), "running" | "pending") {
+            step.status = "skipped".into();
+        }
+    }
+    // Preserve additional state belonging to imported meetings.
+    let mut document = serde_json::to_value(&state)?;
+    if let Some(serde_json::Value::Object(original)) = original
+        && let Some(current) = document.as_object_mut()
+    {
+        for (key, value) in original {
+            current.entry(key).or_insert(value);
+        }
+    }
+    repo.update(
+        &row.id,
+        ow_db::MeetingUpdate {
+            status: Some(state.status.clone()),
+            ended_at: Some(Some(ended_at)),
+            state_json: Some(Some(document.to_string())),
+            ..Default::default()
+        },
+    )?;
 
     // Mark spool manifest as recovered so startup does not prompt again.
     let manifest_path = interrupted.spool_dir.join("manifest.json");

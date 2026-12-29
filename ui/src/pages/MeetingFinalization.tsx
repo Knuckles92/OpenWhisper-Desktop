@@ -12,12 +12,20 @@ interface Finishing {
   finalization?: MeetingFinalization;
 }
 
+export function foregroundMeeting(list: MeetingSummary[], background: Set<string>) {
+  for (const m of list) {
+    if (m.status !== "processing") background.delete(m.id);
+  }
+  if (list.some(m => m.status === "live" || m.status === "paused")) return;
+  return list.find(m => m.status === "processing" && !background.has(m.id));
+}
+
 // The tab can be closed and reopened while speech or notes are running.
 // A completed background task must never replace a newer live meeting.
-export function useMeetingFinish() {
+export function useMeetingFinish(backgroundMeetings?: Set<string>) {
   const [run, setRun] = useState<Finishing | null>(null);
   const current = useRef<Finishing | null>(null);
-  const dismissed = useRef(new Set<string>());
+  const dismissed = useRef(backgroundMeetings ?? new Set<string>());
 
   const update = useCallback((next: Finishing | null) => {
     current.current = next;
@@ -46,8 +54,7 @@ export function useMeetingFinish() {
   }, [update]);
 
   const restore = useCallback((list: MeetingSummary[]) => {
-    if (list.some(m => m.status === "live" || m.status === "paused")) return;
-    const row = list.find(m => m.status === "processing" && !dismissed.current.has(m.id));
+    const row = foregroundMeeting(list, dismissed.current);
     if (row && (!current.current || current.current.id === row.id)) {
       begin(row.id, row.title, row.backgroundAvailable);
     }

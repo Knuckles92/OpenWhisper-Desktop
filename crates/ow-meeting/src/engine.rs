@@ -468,6 +468,14 @@ impl MeetingEngine {
             .message()
     }
 
+    /// The live timer excludes both the current pause and all completed pauses.
+    pub fn elapsed_seconds(&self, meeting_id: &str) -> Option<i64> {
+        let session = self.session.lock().ok()?;
+        let active = session.as_ref().filter(|s| s.meeting_id == meeting_id)?;
+        let elapsed = active.notes.capture().clock.elapsed_s();
+        Some(elapsed as i64)
+    }
+
     pub fn capture_status(&self, meeting_id: &str) -> Option<CaptureStatus> {
         let session = self.session.lock().ok()?;
         session.as_ref().filter(|s| s.meeting_id == meeting_id)?;
