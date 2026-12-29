@@ -12,6 +12,7 @@ members = [
     "crates/ow-remote",
     "crates/ow-platform",
     "crates/ow-app",
+    "crates/ow-rune",
     "crates/ow-cli",
     "src-tauri",
 ]

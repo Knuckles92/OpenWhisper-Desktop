@@ -29,6 +29,7 @@ Read the relevant area spec in `docs/port/` before porting a feature, and preser
 - Test entire Rust workspace: `cargo test --workspace`
 - Frontend typecheck: `npm run ui:typecheck`
 - Frontend build: `npm run ui:build`
+- Run Rune GPU desktop app: `cargo run -p openwhisper-rune`
 - Run Tauri desktop app in dev mode: `npm run dev`
 - Update the UI's command types after changing a command: `npm run bindings`
 - Run headless CLI: `cargo run -p ow-cli`
@@ -49,6 +50,8 @@ Keep crates small and strictly layered so `cargo check -p <crate>` stays fast:
 | `ow-automation` | Local HTTP/SSE Agent API, MCP server, actions, webhooks | `ow-core`, `ow-db` |
 | `ow-remote` | Remote Engine pairing, TLS transport, audio streaming, record sync | `ow-core`, `ow-engine` |
 | `ow-platform` | OS hooks (hotkeys, mouse buttons, auto-paste, focus, clipboard, keyring, capture) | `ow-core` |
+| `ow-app` | UI-framework-agnostic desktop composition root (`AppController`, bootstrap, hotkeys runtime, background servers) | All `ow-*` domain/platform crates |
+| `ow-rune` | Native GPU desktop UI (`openwhisper-rune`) built with Rune directly over `ow-app` | `ow-app` and `ow-*` crates |
 | `ow-cli` | Headless CLI (`openwhisper-cli`) | Core/service crates (no Tauri/UI) |
 | `src-tauri` | Thin Tauri v2 desktop shell wiring crates to `ui/` over typed IPC | All crates |
 | `ui/` | React + TypeScript + Vite desktop UI | Talks to Rust exclusively via `ui/src/lib/ipc.ts` |

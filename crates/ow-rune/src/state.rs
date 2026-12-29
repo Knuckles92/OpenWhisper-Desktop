@@ -1,0 +1,1156 @@
+//! Centralized UI state for the OpenWhisper Rune desktop app, synced live from `ow-app`'s
+//! `AppController` via `RuneEventEmitter` and background Tokio commands.
+
+use crate::bridge::BackendBridge;
+use crate::looks::{listen, smooth, tidy, verdict, work};
+use crate::theme::theme;
+use crate::voice::{self, Voice};
+use ow_ai::text::profiles::CleanupProfile;
+use ow_app::controller::{
+    ApiKeyStatus, AudioPlaybackState, CleanupProfileLibrary, UiAppSettings, UiAppStyleRule,
+    UiAudioDevice, UiBackupStatus, UiCleanupRule, UiDictionaryEntry, UiHistoryEntry,
+    UiMeetingDetail, UiMeetingSummary, UiRuntimeStatus, UiSnippetEntry, UiSpeechModelInfo,
+    UiStatsSummary, UiUploadJob,
+};
+use ow_app::controller_hooks::HooksState;
+use ow_app::controller_plugins::PluginsState;
+use ow_app::controller_storage::SaveFoldersState;
+use ow_app::phase8_dtos::{
+    DiagnosticsSummary, InstalledAgentInfo, RemoteStatusSummary, UiAppUsageBreakdown,
+    UpdateCheckOutcome,
+};
+use ow_app::servers::{MeetingDashboardLinks, ServerStatuses};
+use ow_core::{DictationState, RecordingOverlayLook};
+use ow_walkthrough::desktop::{UiWalkthroughDetail, UiWalkthroughSummary};
+use rune::{LiveRev, LiveShape, Shape, TextEdit, Tx};
+use std::cell::Cell;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const OVERLAY_PILL_W: f32 = 300.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    QuickRecord,
+    Walkthrough,
+    Meeting,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OverlayPhase {
+    Idle,
+    Recording,
+    Transcribing,
+    Cleaning,
+    Done,
+    Canceled,
+    Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DropdownMenu {
+    Mic,
+    Lang,
+    Look,
+    MeetingMic,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsGroup {
+    General,
+    AudioSpeech,
+    AiCleanup,
+    Appearance,
+    Personalize,
+    MeetingsWalkthrough,
+    Automation,
+    Remote,
+    StorageUpdates,
+}
+
+impl SettingsGroup {
+    pub const ALL: [Self; 9] = [
+        Self::General,
+        Self::AudioSpeech,
+        Self::AiCleanup,
+        Self::Appearance,
+        Self::Personalize,
+        Self::MeetingsWalkthrough,
+        Self::Automation,
+        Self::Remote,
+        Self::StorageUpdates,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::AudioSpeech => "Audio & Speech",
+            Self::AiCleanup => "AI & Cleanup",
+            Self::Appearance => "Overlay & Look",
+            Self::Personalize => "Personalize",
+            Self::MeetingsWalkthrough => "Meetings & Guide",
+            Self::Automation => "Automation & MCP",
+            Self::Remote => "Remote Engine",
+            Self::StorageUpdates => "Storage & Updates",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MeetingReaderTab {
+    Transcript,
+    Notes,
+    Insights,
+    Summary,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PersonalizeTab {
+    Dictionary,
+    Snippets,
+    AppStyles,
+    CleanupRules,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToastNotice {
+    pub message: String,
+    pub tone: ToastTone,
+    pub remaining: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConsentDialogState {
+    pub request_id: String,
+    pub title: String,
+    pub detail: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuitConfirmState {
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LogEntryRow {
+    pub level: String,
+    pub line: String,
+}
+
+pub struct AppState {
+    // Live backend bridge (None only in pure offline --snap scene mode)
+    pub backend: Option<Arc<BackendBridge>>,
+    pub demo_mode: bool,
+
+    // Navigation & layout
+    pub page: Page,
+    pub dark_override: Option<bool>,
+    pub painted_dark: Cell<bool>,
+    pub menu: Option<DropdownMenu>,
+    pub history_open: bool,
+    pub settings_open: bool,
+    pub settings_group: SettingsGroup,
+    pub settings_query: TextEdit,
+    pub stats_open: bool,
+    pub scratchpad_open: bool,
+    pub logs_open: bool,
+    pub setup_wizard_open: bool,
+    pub quit_confirm: Option<QuitConfirmState>,
+    pub consent_prompt: Option<ConsentDialogState>,
+
+    // Real backend snapshots
+    pub settings: UiAppSettings,
+    pub profiles: Vec<CleanupProfile>,
+    pub selected_profile_id: String,
+    pub devices: Vec<UiAudioDevice>,
+    pub models: Vec<UiSpeechModelInfo>,
+    pub runtime_status: UiRuntimeStatus,
+    pub installed_agents: Vec<InstalledAgentInfo>,
+
+    // Live Dictation & Overlay
+    pub dictation_state: DictationState,
+    pub overlay_phase: OverlayPhase,
+    pub overlay_age: f32,
+    pub recording_secs: u64,
+    pub live_preview_text: String,
+    pub live_audio_level: f32,
+    pub mic_test_active: bool,
+    pub last_result_id: Option<String>,
+    pub pill_hover: bool,
+    pub look: RecordingOverlayLook,
+    pub voice: Voice,
+    pub clock: f64,
+    pub band: LiveShape,
+    pub demo_band: LiveShape,
+    pub demo_voice: Voice,
+    pub meter_voice: Arc<Mutex<Voice>>,
+    pub meter_rev: LiveRev,
+    pub overlay_window: Option<rune::WindowHandle>,
+    pub tray_available: bool,
+
+    // Quick Record uploads
+    pub upload_jobs: Vec<UiUploadJob>,
+
+    // History & Transcript Viewer
+    pub history: Vec<UiHistoryEntry>,
+    pub history_query: TextEdit,
+    pub history_last_query: String,
+    pub history_starred_only: bool,
+    pub history_source_filter: Option<String>,
+    pub viewing_entry: Option<UiHistoryEntry>,
+    pub viewing_raw_tab: bool,
+    pub editing_title: TextEdit,
+    pub editing_notes: TextEdit,
+    pub copied_key: Option<(String, f32)>,
+    pub playback: AudioPlaybackState,
+
+    // Meetings
+    pub meetings: Vec<UiMeetingSummary>,
+    pub selected_meeting: Option<UiMeetingDetail>,
+    pub active_meeting_id: Option<String>,
+    pub meeting_recording: bool,
+    pub meeting_paused: bool,
+    pub meeting_elapsed_secs: u64,
+    pub meeting_tab: MeetingReaderTab,
+    pub meeting_title_input: TextEdit,
+    pub meeting_question_input: TextEdit,
+    pub meeting_last_answer: Option<String>,
+    pub meeting_dashboard_links: Option<MeetingDashboardLinks>,
+    pub meeting_play_head: Arc<AtomicU32>,
+    pub meeting_head_rev: LiveRev,
+    pub meeting_busy: bool,
+
+    // Walkthroughs
+    pub walkthroughs: Vec<UiWalkthroughSummary>,
+    pub active_walkthrough: Option<UiWalkthroughDetail>,
+    pub selected_walkthrough: Option<UiWalkthroughDetail>,
+    pub walkthrough_recording: bool,
+    pub walkthrough_paused: bool,
+    pub walkthrough_writing: bool,
+    pub walkthrough_title_input: TextEdit,
+
+    // Personalization (Settings -> Personalize)
+    pub personalize_tab: PersonalizeTab,
+    pub dictionary: Vec<UiDictionaryEntry>,
+    pub snippets: Vec<UiSnippetEntry>,
+    pub app_styles: Vec<UiAppStyleRule>,
+    pub cleanup_rules: Vec<UiCleanupRule>,
+    pub dict_phrase_input: TextEdit,
+    pub dict_replace_input: TextEdit,
+    pub snippet_trigger_input: TextEdit,
+    pub snippet_expand_input: TextEdit,
+    pub style_app_input: TextEdit,
+    pub style_tone_input: TextEdit,
+    pub rule_name_input: TextEdit,
+    pub rule_inst_input: TextEdit,
+
+    // AI keys & custom prompt
+    pub api_keys: Vec<ApiKeyStatus>,
+    pub api_key_provider: String,
+    pub api_key_input: TextEdit,
+    pub custom_prompt_input: TextEdit,
+
+    // Stats
+    pub stats: UiStatsSummary,
+    pub app_breakdown: Vec<UiAppUsageBreakdown>,
+
+    // Storage, Backups, Updates, Servers, Automation, Remote
+    pub backup_status: Option<UiBackupStatus>,
+    pub save_folders: Option<SaveFoldersState>,
+    pub server_statuses: Option<ServerStatuses>,
+    pub hooks_state: Option<HooksState>,
+    pub plugins_state: Option<PluginsState>,
+    pub remote_status: Option<RemoteStatusSummary>,
+    pub remote_pair_host_input: TextEdit,
+    pub remote_pair_code_input: TextEdit,
+    pub update_outcome: Option<UpdateCheckOutcome>,
+    pub update_checking: bool,
+    pub diagnostics: Option<DiagnosticsSummary>,
+
+    // Scratchpad & Logs
+    pub scratchpad_text: TextEdit,
+    pub log_lines: Vec<LogEntryRow>,
+    pub log_filter: TextEdit,
+    pub log_level_filter: Option<String>,
+
+    // Toasts
+    pub toast: Option<ToastNotice>,
+}
+
+impl AppState {
+    #[must_use]
+    pub fn new_with_backend(backend: Option<Arc<BackendBridge>>, demo_mode: bool) -> Self {
+        let mut s = Self {
+            backend,
+            demo_mode,
+            page: Page::QuickRecord,
+            dark_override: None,
+            painted_dark: Cell::new(true),
+            menu: None,
+            history_open: false,
+            settings_open: false,
+            settings_group: SettingsGroup::General,
+            settings_query: TextEdit::new(""),
+            stats_open: false,
+            scratchpad_open: false,
+            logs_open: false,
+            setup_wizard_open: false,
+            quit_confirm: None,
+            consent_prompt: None,
+            settings: default_ui_settings(),
+            profiles: Vec::new(),
+            selected_profile_id: "plain-dictation".into(),
+            devices: Vec::new(),
+            models: Vec::new(),
+            runtime_status: UiRuntimeStatus {
+                recognition_hints: false,
+                live_preview_supported: true,
+                backend: "local".into(),
+                runtime_name: "Starting…".into(),
+                device_active: "CPU".into(),
+                loaded_model_id: None,
+                loaded_model_name: None,
+                ready: false,
+                vram_mb: None,
+                message: "Initializing speech engine…".into(),
+            },
+            installed_agents: Vec::new(),
+            dictation_state: DictationState::Idle,
+            overlay_phase: OverlayPhase::Idle,
+            overlay_age: 0.0,
+            recording_secs: 0,
+            live_preview_text: String::new(),
+            live_audio_level: 0.0,
+            mic_test_active: false,
+            last_result_id: None,
+            pill_hover: false,
+            look: RecordingOverlayLook::Bars,
+            voice: Voice::new(),
+            clock: 0.0,
+            band: LiveShape::new(Shape::new()),
+            demo_band: LiveShape::new(Shape::new()),
+            demo_voice: Voice::sample(),
+            meter_voice: Arc::new(Mutex::new(Voice::new())),
+            meter_rev: LiveRev::new(),
+            overlay_window: None,
+            tray_available: false,
+            upload_jobs: Vec::new(),
+            history: Vec::new(),
+            history_query: TextEdit::new(""),
+            history_last_query: String::new(),
+            history_starred_only: false,
+            history_source_filter: None,
+            viewing_entry: None,
+            viewing_raw_tab: false,
+            editing_title: TextEdit::new(""),
+            editing_notes: TextEdit::new(""),
+            copied_key: None,
+            playback: AudioPlaybackState {
+                playing: false,
+                path: None,
+                position_ms: 0,
+                duration_ms: 0,
+            },
+            meetings: Vec::new(),
+            selected_meeting: None,
+            active_meeting_id: None,
+            meeting_recording: false,
+            meeting_paused: false,
+            meeting_elapsed_secs: 0,
+            meeting_tab: MeetingReaderTab::Transcript,
+            meeting_title_input: TextEdit::new(""),
+            meeting_question_input: TextEdit::new(""),
+            meeting_last_answer: None,
+            meeting_dashboard_links: None,
+            meeting_play_head: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+            meeting_head_rev: LiveRev::new(),
+            meeting_busy: false,
+            walkthroughs: Vec::new(),
+            active_walkthrough: None,
+            selected_walkthrough: None,
+            walkthrough_recording: false,
+            walkthrough_paused: false,
+            walkthrough_writing: false,
+            walkthrough_title_input: TextEdit::new(""),
+            personalize_tab: PersonalizeTab::Dictionary,
+            dictionary: Vec::new(),
+            snippets: Vec::new(),
+            app_styles: Vec::new(),
+            cleanup_rules: Vec::new(),
+            dict_phrase_input: TextEdit::new(""),
+            dict_replace_input: TextEdit::new(""),
+            snippet_trigger_input: TextEdit::new(""),
+            snippet_expand_input: TextEdit::new(""),
+            style_app_input: TextEdit::new(""),
+            style_tone_input: TextEdit::new(""),
+            rule_name_input: TextEdit::new(""),
+            rule_inst_input: TextEdit::new(""),
+            api_keys: Vec::new(),
+            api_key_provider: "openai".into(),
+            api_key_input: TextEdit::new(""),
+            custom_prompt_input: TextEdit::new(""),
+            stats: UiStatsSummary {
+                total_dictations: 0,
+                today_words: 0,
+                total_words: 0,
+                average_wpm: 0.0,
+                time_saved_minutes: 0,
+                streak_days: 0,
+                storage_used_mb: 0,
+            },
+            app_breakdown: Vec::new(),
+            backup_status: None,
+            save_folders: None,
+            server_statuses: None,
+            hooks_state: None,
+            plugins_state: None,
+            remote_status: None,
+            remote_pair_host_input: TextEdit::new(""),
+            remote_pair_code_input: TextEdit::new(""),
+            update_outcome: None,
+            update_checking: false,
+            diagnostics: None,
+            scratchpad_text: TextEdit::new(""),
+            log_lines: Vec::new(),
+            log_filter: TextEdit::new(""),
+            log_level_filter: None,
+            toast: None,
+        };
+        if s.backend.is_some() {
+            s.sync_initial_from_backend();
+        } else {
+            s.seed_snapshot_samples();
+        }
+        s
+    }
+
+    pub fn sync_initial_from_backend(&mut self) {
+        let Some(bridge) = self.backend.as_ref().cloned() else {
+            return;
+        };
+        let ctrl = bridge.controller();
+        self.settings = ctrl.get_settings();
+        self.apply_theme_from_settings();
+        self.look = ow_app::controller::parse_recording_overlay_look(&self.settings.overlay_look);
+        self.custom_prompt_input = TextEdit::new(&self.settings.cleanup_custom_prompt);
+        let profile_lib: CleanupProfileLibrary = ctrl.list_cleanup_profiles();
+        self.profiles = profile_lib.profiles;
+        self.selected_profile_id = profile_lib.selected_id;
+        self.devices = ctrl.list_audio_devices().unwrap_or_default();
+        self.models = ctrl.list_speech_models();
+        self.runtime_status = ctrl.get_runtime_status();
+        self.dictation_state = ctrl.get_dictation_state();
+        self.history = ctrl
+            .query_history(ow_app::controller::UiHistoryQuery {
+                limit: Some(150),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+        self.meetings = ctrl.list_meetings().unwrap_or_default();
+        if let Some(first) = self.meetings.first() {
+            self.selected_meeting = ctrl.get_meeting_detail(&first.id).ok().flatten();
+        }
+        self.walkthroughs = ctrl.list_walkthroughs();
+        if let Some(first) = self.walkthroughs.first() {
+            self.selected_walkthrough = ctrl.get_walkthrough_detail(&first.id);
+        }
+        self.dictionary = ctrl.list_dictionary().unwrap_or_default();
+        self.snippets = ctrl.list_snippets().unwrap_or_default();
+        self.app_styles = ctrl.list_app_styles().unwrap_or_default();
+        self.cleanup_rules = ctrl.list_cleanup_rules().unwrap_or_default();
+        self.api_keys = ctrl.list_api_key_status();
+        self.stats = ctrl.get_stats_summary().unwrap_or(self.stats.clone());
+        self.app_breakdown = ctrl.get_app_breakdown_stats().unwrap_or_default();
+        self.backup_status = ctrl.backup_status().ok();
+        self.save_folders = Some(ctrl.describe_save_folders());
+        self.server_statuses = Some(ctrl.get_server_statuses());
+        self.hooks_state = Some(ctrl.hooks_state());
+        self.plugins_state = Some(ctrl.plugins_state());
+        self.remote_status = Some(ctrl.get_remote_status());
+        self.diagnostics = Some(ctrl.get_diagnostics());
+        self.installed_agents = ctrl.list_installed_agents();
+        self.upload_jobs = ctrl.list_upload_jobs();
+        self.playback = ctrl.audio_playback_state();
+        self.refresh_logs_from_disk();
+    }
+
+    pub fn apply_theme_from_settings(&mut self) {
+        self.dark_override = match self.settings.theme_mode.as_str() {
+            "dark" => Some(true),
+            "light" => Some(false),
+            _ => None,
+        };
+    }
+
+    pub fn seed_snapshot_samples(&mut self) {
+        self.runtime_status = UiRuntimeStatus {
+            recognition_hints: true,
+            live_preview_supported: true,
+            backend: "parakeet".into(),
+            runtime_name: "Parakeet TDT v3 (CUDA)".into(),
+            device_active: "GPU (RTX 2060)".into(),
+            loaded_model_id: Some("parakeet-tdt-0.6b-v3".into()),
+            loaded_model_name: Some("Parakeet TDT 0.6B v3".into()),
+            ready: true,
+            vram_mb: Some(1120),
+            message: "Ready".into(),
+        };
+        self.devices = vec![
+            UiAudioDevice {
+                id: "default".into(),
+                name: "System Default Microphone".into(),
+                host_api: "WASAPI".into(),
+                is_default: true,
+                is_connected: true,
+                sample_rate_hz: 48_000,
+                channels: 1,
+            },
+            UiAudioDevice {
+                id: "headset".into(),
+                name: "Studio USB Mic".into(),
+                host_api: "WASAPI".into(),
+                is_default: false,
+                is_connected: true,
+                sample_rate_hz: 48_000,
+                channels: 1,
+            },
+        ];
+        self.models = vec![
+            UiSpeechModelInfo {
+                id: "parakeet-tdt-0.6b-v3".into(),
+                name: "Parakeet TDT 0.6B v3".into(),
+                backend: "parakeet".into(),
+                family: "NeMo".into(),
+                size_mb: 640,
+                languages: "25 languages".into(),
+                installed: true,
+                active: true,
+                description: "Fast multilingual streaming & batch ASR".into(),
+                streaming_supported: true,
+                english_only: false,
+            },
+            UiSpeechModelInfo {
+                id: "whisper-large-v3-turbo".into(),
+                name: "Whisper Large v3 Turbo".into(),
+                backend: "whisper".into(),
+                family: "Whisper".into(),
+                size_mb: 809,
+                languages: "99 languages".into(),
+                installed: true,
+                active: false,
+                description: "High-accuracy multilingual speech recognition".into(),
+                streaming_supported: false,
+                english_only: false,
+            },
+        ];
+        self.profiles = vec![
+            CleanupProfile {
+                id: "standard-cleanup".into(),
+                name: "Standard cleanup".into(),
+                instructions: "Fixes punctuation, grammar, and removes filler words.".into(),
+                hotkey: String::new(),
+                use_learned_rules: true,
+                targets: Vec::new(),
+                color: String::new(),
+                icon: String::new(),
+            },
+            CleanupProfile {
+                id: "email".into(),
+                name: "Email".into(),
+                instructions: "Formats spoken thoughts into a crisp email with a subject line."
+                    .into(),
+                hotkey: String::new(),
+                use_learned_rules: true,
+                targets: Vec::new(),
+                color: String::new(),
+                icon: String::new(),
+            },
+            CleanupProfile {
+                id: "support-ticket".into(),
+                name: "Support ticket".into(),
+                instructions: "Turns a bug report into a structured issue with repro steps.".into(),
+                hotkey: String::new(),
+                use_learned_rules: true,
+                targets: Vec::new(),
+                color: String::new(),
+                icon: String::new(),
+            },
+        ];
+        self.selected_profile_id = "standard-cleanup".into();
+        self.history = vec![
+            UiHistoryEntry {
+                id: "sample-1".into(),
+                source_name: Some("Quick Record".into()),
+                dictation_stats: None,
+                origin_device_id: None,
+                origin_device_name: None,
+                reference: Some("R-042".into()),
+                title: "Rune native UI architecture".into(),
+                text: "Let's keep the desktop shell thin and share ow-app across both Rune and Tauri so every workflow runs directly in Rust.".into(),
+                raw_text: "um let's keep the desktop shell thin and share ow-app across both Rune and Tauri so like every workflow runs directly in Rust".into(),
+                version: None,
+                ai_text: None,
+                created_at: "2026-12-29T14:10:00Z".into(),
+                duration_ms: 8400,
+                word_count: 23,
+                source: "dictation".into(),
+                model_id: "parakeet-tdt-0.6b-v3".into(),
+                app_context: Some("VS Code".into()),
+                tags: vec!["architecture".into(), "rune".into()],
+                starred: true,
+                cleaned_up: true,
+                annotations: Some("Key milestone note".into()),
+                audio_path: None,
+            },
+            UiHistoryEntry {
+                id: "sample-2".into(),
+                source_name: Some("Quick Record".into()),
+                dictation_stats: None,
+                origin_device_id: None,
+                origin_device_name: None,
+                reference: Some("R-041".into()),
+                title: "Overlay frame budget check".into(),
+                text: "The GPU overlay launches in under 80 ms and uses a third of the memory while keeping all eleven looks smooth.".into(),
+                raw_text: "the GPU overlay launches in under 80 ms and uses a third of the memory while keeping all eleven looks smooth".into(),
+                version: None,
+                ai_text: None,
+                created_at: "2026-12-29T13:20:00Z".into(),
+                duration_ms: 6100,
+                word_count: 21,
+                source: "dictation".into(),
+                model_id: "parakeet-tdt-0.6b-v3".into(),
+                app_context: Some("Terminal".into()),
+                tags: vec!["perf".into()],
+                starred: false,
+                cleaned_up: false,
+                annotations: None,
+                audio_path: None,
+            },
+        ];
+        self.meetings = vec![UiMeetingSummary {
+            id: "meeting-sample-1".into(),
+            origin_device_id: None,
+            origin_device_name: None,
+            reference: Some("M-014".into()),
+            title: "OpenWhisper Rune UI Kickoff".into(),
+            started_at: "2026-12-29T11:00:00Z".into(),
+            duration_sec: 1860,
+            speaker_count: 3,
+            word_count: 2450,
+            status: "completed".into(),
+            finalization_status: Some("complete".into()),
+            background_available: false,
+            has_notes: true,
+            has_insights: true,
+            engine_label: "Parakeet TDT v3".into(),
+            audio_path: None,
+        }];
+        self.selected_meeting = Some(UiMeetingDetail {
+            capture: None,
+            note_taker_message: None,
+            id: "meeting-sample-1".into(),
+            origin_device_id: None,
+            origin_device_name: None,
+            reference: Some("M-014".into()),
+            title: "OpenWhisper Rune UI Kickoff".into(),
+            started_at: "2026-12-29T11:00:00Z".into(),
+            duration_sec: 1860,
+            speaker_count: 3,
+            word_count: 2450,
+            status: "completed".into(),
+            finalization_status: Some("complete".into()),
+            background_available: false,
+            finalization: None,
+            has_notes: true,
+            has_insights: true,
+            engine_label: "Parakeet TDT v3".into(),
+            audio_path: None,
+            has_audio: false,
+            has_recording_folder: false,
+            reader_revision: "1".into(),
+            speakers: Vec::new(),
+            agent_annotation: None,
+            reader_report: None,
+            summary_markdown: "Agreed to build a full native Rune UI branch backed directly by the shared `ow-app` Rust controller.".into(),
+            notes_markdown: "- Extract `ow-app` from `src-tauri` with zero Tauri deps.\n- Port all 11 overlay looks and desktop tray.\n- Wire Quick Record, History, Meetings, Walkthroughs, Settings, and Stats.".into(),
+            captured_notes_markdown: String::new(),
+            segments: vec![
+                ow_app::controller::UiMeetingSpeakerSegment {
+                    id: "seg-1".into(),
+                    speaker_key: Some("you".into()),
+                    channel_label: "Mic".into(),
+                    speaker: "You".into(),
+                    speaker_color: "#0a84ff".into(),
+                    start_sec: 4.0,
+                    end_sec: 14.0,
+                    text: "Startup dropped from 643 ms down to 77 ms with Rune, so let's wire the real backend on a dedicated branch.".into(),
+                },
+                ow_app::controller::UiMeetingSpeakerSegment {
+                    id: "seg-2".into(),
+                    speaker_key: Some("maya".into()),
+                    channel_label: "System".into(),
+                    speaker: "Maya Lin".into(),
+                    speaker_color: "#ff9f0a".into(),
+                    start_sec: 15.0,
+                    end_sec: 28.0,
+                    text: "AppController is already decoupled from Tauri window handles, so extracting ow-app lets both shells share 100% of the logic.".into(),
+                },
+            ],
+            insights: vec![ow_app::controller::UiMeetingInsight {
+                id: "ins-1".into(),
+                kind: "action".into(),
+                text: "Verify all 11 recording overlay looks and tray behavior on Windows.".into(),
+                owner: Some("You".into()),
+                timestamp_sec: Some(22.0),
+            }],
+        });
+        self.walkthroughs = vec![UiWalkthroughSummary {
+            id: "wt-sample-1".into(),
+            reference: Some("W-007".into()),
+            title: "Configure Parakeet GPU Acceleration".into(),
+            created_at: "2026-12-28T16:30:00Z".into(),
+            shot_count: 3,
+            duration_sec: 95,
+            status: "completed".into(),
+            export_format: "markdown".into(),
+            written_up: true,
+        }];
+        self.selected_walkthrough = Some(UiWalkthroughDetail {
+            id: "wt-sample-1".into(),
+            reference: Some("W-007".into()),
+            title: "Configure Parakeet GPU Acceleration".into(),
+            created_at: "2026-12-28T16:30:00Z".into(),
+            shot_count: 3,
+            duration_sec: 95,
+            status: "completed".into(),
+            export_format: "markdown".into(),
+            writeup_markdown: "## Step 1: Open Settings\nSelect Audio & Speech and choose Parakeet TDT v3.\n\n## Step 2: Select CUDA\nPick your NVIDIA GPU and test your microphone.".into(),
+            shots: vec![
+                ow_walkthrough::desktop::UiWalkthroughShot {
+                    id: "shot-1".into(),
+                    step_number: 1,
+                    timestamp_sec: 8.0,
+                    title: "Open Audio & Speech settings".into(),
+                    narration: "Click Settings in the lower-left rail and open Audio & Speech.".into(),
+                    agent_notes: Vec::new(),
+                    window_title: "OpenWhisper".into(),
+                    annotation_summary: "Highlighted Audio & Speech tab".into(),
+                    aspect_color: "#0a84ff".into(),
+                    included: true,
+                    image_data_url: None,
+                    image_path: None,
+                },
+                ow_walkthrough::desktop::UiWalkthroughShot {
+                    id: "shot-2".into(),
+                    step_number: 2,
+                    timestamp_sec: 34.0,
+                    title: "Choose GPU Compute Device".into(),
+                    narration: "Switch compute device from CPU to CUDA for instant transcription.".into(),
+                    agent_notes: Vec::new(),
+                    window_title: "OpenWhisper".into(),
+                    annotation_summary: "Arrow pointing to CUDA toggle".into(),
+                    aspect_color: "#30d158".into(),
+                    included: true,
+                    image_data_url: None,
+                    image_path: None,
+                },
+            ],
+            ..Default::default()
+        });
+        self.stats = UiStatsSummary {
+            total_dictations: 318,
+            today_words: 1420,
+            total_words: 48_920,
+            average_wpm: 152.4,
+            time_saved_minutes: 612,
+            streak_days: 14,
+            storage_used_mb: 1325,
+        };
+        self.app_breakdown = vec![
+            UiAppUsageBreakdown {
+                app_name: "VS Code".into(),
+                dictations: 124,
+                words: 19_400,
+                percentage: 40.0,
+            },
+            UiAppUsageBreakdown {
+                app_name: "Slack".into(),
+                dictations: 82,
+                words: 12_100,
+                percentage: 25.0,
+            },
+            UiAppUsageBreakdown {
+                app_name: "Browser".into(),
+                dictations: 68,
+                words: 10_200,
+                percentage: 21.0,
+            },
+        ];
+    }
+
+    pub fn toast(&mut self, message: impl Into<String>, tone: ToastTone, tx: &mut Tx) {
+        self.toast = Some(ToastNotice {
+            message: message.into(),
+            tone,
+            remaining: 3.0,
+        });
+        tx.wake_after(Duration::ZERO);
+    }
+
+    pub fn copy_text(&mut self, key: impl Into<String>, content: String, tx: &mut Tx) {
+        tx.copy(content);
+        self.copied_key = Some((key.into(), 1.6));
+        tx.wake_after(Duration::ZERO);
+    }
+
+    #[must_use]
+    pub fn is_busy_dictating(&self) -> bool {
+        matches!(
+            self.overlay_phase,
+            OverlayPhase::Recording | OverlayPhase::Transcribing | OverlayPhase::Cleaning
+        )
+    }
+
+    #[must_use]
+    pub fn needs_animation_frame(&self) -> bool {
+        self.overlay_phase != OverlayPhase::Idle
+            || self.mic_test_active
+            || self.toast.is_some()
+            || self.copied_key.is_some()
+            || self.meeting_recording
+            || self.walkthrough_recording
+            || (self.settings_open && self.settings_group == SettingsGroup::Appearance)
+    }
+
+    /// Advance timers, smooth live voice levels, and repaint live GPU shapes.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let mut rebuild = false;
+        if let Some((_, left)) = &mut self.copied_key {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.copied_key = None;
+                rebuild = true;
+            }
+        }
+        if let Some(toast) = &mut self.toast {
+            toast.remaining -= dt;
+            if toast.remaining <= 0.0 {
+                self.toast = None;
+                rebuild = true;
+            }
+        }
+
+        if self.settings_open && self.settings_group == SettingsGroup::Appearance {
+            let lvl = voice::sample_level(self.demo_voice.time + dt);
+            self.demo_voice.advance(dt, lvl);
+            let dark = self.painted_dark.get();
+            let look = self.look;
+            let v = &self.demo_voice;
+            self.demo_band
+                .update(|s| listen(s, look, v, OVERLAY_PILL_W, 1.0, dark));
+        }
+
+        if self.mic_test_active {
+            self.voice.advance(dt, self.live_audio_level);
+            if let Ok(mut shared) = self.meter_voice.lock() {
+                shared.clone_from(&self.voice);
+            }
+            self.meter_rev.bump();
+        }
+
+        if self.overlay_phase != OverlayPhase::Idle {
+            self.overlay_age += dt;
+            match self.overlay_phase {
+                OverlayPhase::Recording => {
+                    let secs = self.overlay_age as u64;
+                    if secs != self.recording_secs {
+                        self.recording_secs = secs;
+                        rebuild = true;
+                    }
+                    let level = if self.backend.is_some() {
+                        self.live_audio_level
+                    } else {
+                        voice::sample_level(self.overlay_age)
+                    };
+                    self.voice.advance(dt, level);
+                }
+                OverlayPhase::Transcribing => {
+                    self.voice.work(dt);
+                }
+                OverlayPhase::Cleaning => {
+                    self.voice.work(dt);
+                }
+                OverlayPhase::Done if self.overlay_age > 1.5 => {
+                    self.overlay_phase = OverlayPhase::Idle;
+                    rebuild = true;
+                }
+                OverlayPhase::Canceled | OverlayPhase::Error if self.overlay_age > 1.1 => {
+                    self.overlay_phase = OverlayPhase::Idle;
+                    rebuild = true;
+                }
+                _ => {}
+            }
+            self.repaint_live_shapes(self.painted_dark.get());
+        }
+
+        rebuild
+    }
+
+    pub fn repaint_live_shapes(&mut self, dark: bool) {
+        let t = theme(dark);
+        let look = self.look;
+        let v = &self.voice;
+        let age = self.overlay_age;
+        let w = OVERLAY_PILL_W;
+        self.band.update(|s| match self.overlay_phase {
+            OverlayPhase::Recording => listen(s, look, v, w, smooth(age / 0.35), dark),
+            OverlayPhase::Transcribing => work(s, look, v, w, smooth(age / 0.5), age, dark),
+            OverlayPhase::Cleaning => tidy(s, w, age, t.text, t.purple),
+            OverlayPhase::Done => verdict(s, w, age, true, t.green, [t.accent, t.amber, t.purple]),
+            OverlayPhase::Canceled | OverlayPhase::Error => {
+                verdict(s, w, age, false, t.red, [t.red; 3])
+            }
+            OverlayPhase::Idle => s,
+        });
+        if self.overlay_phase == OverlayPhase::Recording || self.mic_test_active {
+            if let Ok(mut shared) = self.meter_voice.lock() {
+                shared.clone_from(&self.voice);
+            }
+            self.meter_rev.bump();
+        }
+    }
+
+    pub fn refresh_logs_from_disk(&mut self) {
+        let Some(bridge) = self.backend.as_ref() else {
+            return;
+        };
+        let path = ow_app::logging::log_file(bridge.controller().paths());
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let lines: Vec<LogEntryRow> = content
+                .lines()
+                .rev()
+                .take(250)
+                .map(|line| {
+                    let level = if line.contains(" ERROR ") {
+                        "ERROR"
+                    } else if line.contains(" WARN ") {
+                        "WARN"
+                    } else if line.contains(" DEBUG ") {
+                        "DEBUG"
+                    } else {
+                        "INFO"
+                    }
+                    .to_string();
+                    LogEntryRow {
+                        level,
+                        line: line.to_string(),
+                    }
+                })
+                .collect();
+            self.log_lines = lines;
+        }
+    }
+
+    pub fn dispatch_toggle_dictation(&mut self, tx: &mut Tx) {
+        if self.backend.is_none() {
+            if self.overlay_phase == OverlayPhase::Recording {
+                self.overlay_phase = OverlayPhase::Done;
+                self.overlay_age = 0.0;
+            } else {
+                self.overlay_phase = OverlayPhase::Recording;
+                self.overlay_age = 0.0;
+                self.recording_secs = 0;
+                self.voice = Voice::new();
+                self.live_preview_text =
+                    "Live native GPU dictation powered by OpenWhisper + Rune.".into();
+                crate::overlay::open_overlay(self, tx);
+            }
+            tx.wake_after(Duration::ZERO);
+            return;
+        }
+
+        let Some(bridge) = self.backend.clone() else {
+            return;
+        };
+        if self.dictation_state == DictationState::Recording
+            || self.overlay_phase == OverlayPhase::Recording
+        {
+            bridge.stop_dictation();
+        } else {
+            bridge.start_dictation(None);
+        }
+    }
+
+    pub fn dispatch_cancel_dictation(&mut self, tx: &mut Tx) {
+        if let Some(bridge) = self.backend.clone() {
+            bridge.cancel_dictation();
+        } else {
+            self.overlay_phase = OverlayPhase::Canceled;
+            self.overlay_age = 0.0;
+            tx.wake_after(Duration::ZERO);
+        }
+    }
+
+    pub fn dispatch_patch_settings(&mut self, patch: ow_app::controller::UiAppSettingsPatch) {
+        if let Some(bridge) = self.backend.clone() {
+            bridge.update_settings(patch);
+        } else {
+            if let Some(look) = patch.overlay_look {
+                self.settings.overlay_look = look.clone();
+                self.look = ow_app::controller::parse_recording_overlay_look(&look);
+            }
+            if let Some(theme_mode) = patch.theme_mode {
+                self.settings.theme_mode = theme_mode;
+                self.apply_theme_from_settings();
+            }
+            if let Some(v) = patch.auto_paste {
+                self.settings.auto_paste = v;
+            }
+            if let Some(v) = patch.copy_to_clipboard {
+                self.settings.copy_to_clipboard = v;
+            }
+            if let Some(v) = patch.restore_clipboard {
+                self.settings.restore_clipboard = v;
+            }
+            if let Some(v) = patch.minimize_to_tray {
+                self.settings.minimize_to_tray = v;
+            }
+            if let Some(v) = patch.launch_at_login {
+                self.settings.launch_at_login = v;
+            }
+            if let Some(v) = patch.streaming_enabled {
+                self.settings.streaming_enabled = v;
+            }
+            if let Some(v) = patch.echo_cancellation {
+                self.settings.echo_cancellation = v;
+            }
+            if let Some(v) = patch.noise_suppression {
+                self.settings.noise_suppression = v;
+            }
+            if let Some(v) = patch.vad_enabled {
+                self.settings.vad_enabled = v;
+            }
+            if let Some(v) = patch.cleanup_enabled {
+                self.settings.cleanup_enabled = v;
+            }
+            if let Some(v) = patch.meeting_auto_notes {
+                self.settings.meeting_auto_notes = v;
+            }
+            if let Some(v) = patch.meeting_insights_enabled {
+                self.settings.meeting_insights_enabled = v;
+            }
+            if let Some(v) = patch.walkthrough_ai_writeup {
+                self.settings.walkthrough_ai_writeup = v;
+            }
+            if let Some(v) = patch.mcp_allow_write_tools {
+                self.settings.mcp_allow_write_tools = v;
+            }
+            if let Some(v) = patch.check_for_updates {
+                self.settings.check_for_updates = v;
+            }
+            if let Some(v) = patch.developer_mode {
+                self.settings.developer_mode = v;
+            }
+        }
+    }
+}
+
+fn default_ui_settings() -> UiAppSettings {
+    UiAppSettings {
+        auto_paste: true,
+        copy_to_clipboard: true,
+        restore_clipboard: true,
+        minimize_to_tray: true,
+        launch_at_login: false,
+        retention_mode: "forever".into(),
+        retention_max_count: 500,
+        retention_max_mb: 1024,
+        audio_input_device_id: None,
+        audio_input_priority: Vec::new(),
+        echo_cancellation: false,
+        noise_suppression: true,
+        vad_enabled: true,
+        selected_backend: "parakeet".into(),
+        selected_model_id: "parakeet-tdt-0.6b-v3".into(),
+        compute_device: "auto".into(),
+        language: "en".into(),
+        engine_language: "en".into(),
+        language_options: vec![
+            "auto".into(),
+            "en".into(),
+            "es".into(),
+            "de".into(),
+            "fr".into(),
+        ],
+        dictation_languages: vec!["en".into(), "es".into(), "de".into()],
+        active_language: "en".into(),
+        streaming_enabled: true,
+        hf_access_policy: "default".into(),
+        record_toggle_hotkey: "Ctrl+Shift+Space".into(),
+        global_hotkeys_enabled: true,
+        hands_free_latch: false,
+        cancel_hotkey: "Escape".into(),
+        toggle_hotkey: "Ctrl+Shift+Space".into(),
+        minimize_tray_hotkey: String::new(),
+        scratchpad_hotkey: String::new(),
+        route_by_voice_hotkey: String::new(),
+        paste_original_hotkey: String::new(),
+        switch_language_hotkey: String::new(),
+        screenshot_hotkey: String::new(),
+        record_mode: "toggle".into(),
+        meeting_toggle_hotkey: String::new(),
+        walkthrough_hotkey: String::new(),
+        paste_walkthrough_hotkey: String::new(),
+        command_mode_hotkey: String::new(),
+        theme_mode: "system".into(),
+        accent_color: "#0a84ff".into(),
+        font_scale: 100,
+        last_tab_index: 0,
+        meeting_mode_notice: None,
+        overlay_look: "bars".into(),
+        overlay_visible_look: "bars".into(),
+        overlay_show_labels: true,
+        overlay_label_parts: None,
+        preview_layout: "above".into(),
+        preview_font_size_pt: 13,
+        cleanup_enabled: true,
+        cleanup_level: "standard".into(),
+        cleanup_preset: "standard-cleanup".into(),
+        cleanup_provider: "openai".into(),
+        cleanup_model: "gpt-4o-mini".into(),
+        cleanup_custom_prompt: String::new(),
+        meeting_setup_complete: true,
+        meeting_mode_intro_seen: true,
+        meeting_separate_engine: false,
+        meeting_auto_notes: true,
+        meeting_insights_enabled: true,
+        meeting_past_recall_enabled: true,
+        meeting_dashboard_bind: "localhost".into(),
+        meeting_dashboard_port: 8765,
+        meeting_llm_provider: "openai".into(),
+        meeting_llm_model: "gpt-4o-mini".into(),
+        walkthrough_default_export: "markdown".into(),
+        walkthrough_ai_writeup: true,
+        mcp_session_active: false,
+        mcp_port: 8766,
+        mcp_allow_write_tools: false,
+        remote_paired_host: None,
+        remote_host_address: String::new(),
+        remote_connected: false,
+        check_for_updates: true,
+        notify_updates: true,
+        beta_channel: false,
+        developer_mode: false,
+    }
+}

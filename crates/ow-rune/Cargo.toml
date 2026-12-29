@@ -1,0 +1,68 @@
+[package]
+name = "openwhisper-rune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OpenWhisper desktop application powered by the native GPU Rune UI framework"
+
+[lib]
+name = "openwhisper_rune"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openwhisper-rune"
+path = "src/main.rs"
+
+[features]
+default = []
+snap-tooling = ["rune/tooling"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+ow-ai.workspace = true
+ow-app.workspace = true
+ow-audio.workspace = true
+ow-automation.workspace = true
+ow-core.workspace = true
+ow-db.workspace = true
+ow-engine.workspace = true
+ow-meeting.workspace = true
+ow-platform.workspace = true
+ow-remote.workspace = true
+ow-walkthrough.workspace = true
+rune = { default-features = false, git = "https://github.com/anomalyco/rune", rev = "9f5126a8ce8e92dda7b061b36487900e30b3219a", features = [
+    "desktop-shell",
+    "accessibility",
+    "headless",
+    "dx12-backend",
+    "metal-backend",
+    "x11",
+    "dbus",
+    "wgsl-compiler",
+    "metal-wgsl-compiler",
+    "embedded-fonts",
+    "text-full",
+    "text-edit",
+    "text-selection",
+    "icons",
+    "svg",
+    "png",
+    "jpeg",
+    "json",
+    "virtual-list",
+    "retained-paint",
+    "partial-damage",
+    "layer-effects",
+    "cpu-boot",
+] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
