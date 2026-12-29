@@ -8,6 +8,7 @@ import {
   type ActionEdit, type ActionLibrary, type ActionOutput, type ActionParams, type ActionPreset,
   type InstalledAgentInfo, type SavedAction, type SavedActionKind, type TestAutomationActionResult,
 } from "../../lib/ipc";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 const kinds = {
@@ -413,17 +414,17 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
 }
 
 export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave: Leave }) {
-  const [data, setData] = useState<ActionLibrary>({ actions: [], presets: [] });
+  const [data, setData, dataKnown] = useKept<ActionLibrary>("actions", { actions: [], presets: [] });
   const [view, setView] = useState<"list" | "gallery" | ActionEdit>("list");
-  const [found, setFound] = useState<InstalledAgentInfo[] | null>(null);
-  const [agent, setAgent] = useState("");
+  const [found, setFound] = useKept<InstalledAgentInfo[] | null>("action_agents", null);
+  const [agent, setAgent] = useState(() => found ? preferredAgent(found, "") : "");
   const [remove, setRemove] = useState<SavedAction | null>(null);
   const [error, setError] = useState("");
   const top = useRef<HTMLDivElement>(null);
   const refresh = () => actionLibrary().then(setData).catch((e) => setError(String(e)));
-  const scan = () => {
-    setFound(null);
-    void listInstalledAgents().then((list) => {
+  const scan = (again = false) => {
+    if (again) setFound(null);
+    void listInstalledAgents(again).then((list) => {
       setFound(list);
       setAgent((previous) => preferredAgent(list, previous));
     }).catch((e) => { setFound([]); setError(String(e)); });
@@ -517,7 +518,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
     onClick={() => setView("gallery")}><Plus size={14} />{actions.length ? "Add action" : "Add an action"}</button>;
 
   return <div ref={top} className="ow-actions">
-    {view === "list" && (special ? <div className="ow-action-card ow-action-agent ow-action-editor" aria-busy={saving}>
+    {view === "list" && dataKnown && (special ? <div className="ow-action-card ow-action-agent ow-action-editor" aria-busy={saving}>
       <div className="ow-action-head" inert={saving || !!trial}>
         <KindIcon kind="agent" /><div><strong>{special.name}</strong><small>{actionSummary(special)}</small></div>
         <Switch checked={special.enabled} label={special.name + " on"} onChange={(v) => toggle(special, v)} />
@@ -540,7 +541,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
         <button className={normal} disabled={saving || !!trial}
           onClick={() => { setMessage(""); setError(""); setView({ baseline: special, draft: special }); }}>Customize</button>
         <button className="ow-sd-link" disabled={saving || !!trial} onClick={() => setRemove(special)}>Remove</button>
-        <button className="ow-sd-link" disabled={!found || saving || !!trial} onClick={scan}>Look again</button>
+        <button className="ow-sd-link" disabled={!found || saving || !!trial} onClick={() => scan(true)}>Look again</button>
         {special.spoken_names[0] && <span className="ow-action-chip">Say “{special.spoken_names[0]}”</span>}
       </div>
       {message && <small role="status">{message}</small>}
@@ -554,7 +555,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
       <div className="ow-row ow-row--wrap">
         <button className={normal} disabled={!preset || !agent || full || !found || (agent === "remote_host" && !pairedHost(ctx))}
           onClick={() => preset && void saveAgent(presetDraft(preset, data.actions, agent))}>Set it up</button>
-        <button className="ow-sd-link" disabled={!found} onClick={scan}>Look again</button>
+        <button className="ow-sd-link" disabled={!found} onClick={() => scan(true)}>Look again</button>
         {found && !agent && <small>{pairedHost(ctx)
           ? "Select the paired host for quick answers or install a local agent."
           : "Install Claude Code, Codex or OpenCode to get started."}</small>}
@@ -566,7 +567,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
     </div>
     {error && <small role="alert" className="ow-action-warning">{error}</small>}
     {view === "list" ? <>
-      {actions.length ? <div className="ow-action-grid">{actions.map(card)}</div> :
+      {actions.length ? <div className="ow-action-grid">{actions.map(card)}</div> : !dataKnown ? null :
         <div className="ow-action-card ow-action-empty"><strong>No actions yet</strong>
           <small>Send what you say to a chat, a webhook or your own program.</small>{addButton}</div>}
       <SettingTile icon={<Mic size={17} className="ow-ic-blue" />} title="Route by voice"

@@ -63,6 +63,7 @@ import {
 } from "../../lib/ipc";
 import type { SettingsSharedContext } from "./destinations";
 import { ProfileAppearance, ProfileLibrary, ProfileTargets, ProfileTrial } from "./ProfileFields";
+import { useKept } from "../../lib/useKept";
 import { RuleComposer } from "./RuleComposer";
 import {
   blankProfile, dirtyProfile, duplicateProfile, openProfile, PROFILE_APPS, PROFILE_IDEAS, profileToSave,
@@ -79,7 +80,7 @@ function supportsCursorText(ctx: SettingsSharedContext) {
 
 export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onNavigate, onNotify } = ctx;
-  const [entries, setEntries] = useState<DictionaryEntry[]>([]);
+  const [entries, setEntries, entriesKnown] = useKept<DictionaryEntry[]>("dictionary", []);
   const [spellings, setSpellings] = useState(0);
   const [moving, setMoving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -266,7 +267,7 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
         description="Star words to prioritize them in speech and cleanup hints."
         trailing={
           <Badge size="sm" tone="neutral">
-            {entries.length} / 500
+            {entriesKnown ? entries.length : "…"} / 500
           </Badge>
         }
         fullWidthBody
@@ -275,7 +276,7 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
           <input type="search" className="ow-input" placeholder="Find a word or spelling"
             value={search} onChange={(e) => setSearch(e.target.value)} />
         )}
-        {entries.length === 0 ? (
+        {!entriesKnown ? null : entries.length === 0 ? (
           <EmptyState
             icon={<BookOpen size={20} />}
             title="No words yet"
@@ -405,7 +406,7 @@ export function SnippetsPage({ ctx, leave }: {
   leave?: React.MutableRefObject<null | ((next: () => void) => void)>;
 }) {
   const { onNotify } = ctx;
-  const [snippets, setSnippets] = useState<SnippetEntry[]>([]);
+  const [snippets, setSnippets, snippetsKnown] = useKept<SnippetEntry[]>("snippets", []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [trigger, setTrigger] = useState("");
   const [category, setCategory] = useState("General");
@@ -559,7 +560,7 @@ export function SnippetsPage({ ctx, leave }: {
         icon={<FileCode size={17} className="ow-ic-blue" />}
         title="Your snippets"
         description="Pick a snippet to edit, or create a new voice trigger."
-        trailing={<Badge size="sm">{snippets.length} / 200</Badge>}
+        trailing={<Badge size="sm">{snippetsKnown ? snippets.length : "…"} / 200</Badge>}
         fullWidthBody
       >
         <div className="ow-sd-master-detail" inert={busy || !!prompt}>
@@ -767,7 +768,7 @@ const STYLE_EXAMPLES: Record<string, Record<StyleToneChoice, string>> = {
 
 export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onNavigate, onNotify } = ctx;
-  const [styles, setStyles] = useState<AppStyleRule[]>([]);
+  const [styles, setStyles] = useKept<AppStyleRule[]>("app_styles", []);
   const { core, onPatchCore } = ctx;
   const appAware = core.app_context_enabled;
   const neverReadApps = core.app_context_excluded_apps;
@@ -1105,7 +1106,7 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
 
 export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNotify } = ctx;
-  const [rules, setRules] = useState<CleanupRule[]>([]);
+  const [rules, setRules, rulesKnown] = useKept<CleanupRule[]>("cleanup_rules", []);
   const [addedId, setAddedId] = useState("");
   const [editingRule, setEditingRule] = useState<CleanupRule | null>(null);
   const [editName, setEditName] = useState("");
@@ -1161,12 +1162,12 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
         description="Active instructions combined with your chosen cleanup level."
         trailing={
           <Badge size="sm" tone="neutral">
-            {rules.length} / 50
+            {rulesKnown ? rules.length : "…"} / 50
           </Badge>
         }
         fullWidthBody
       >
-        {rules.length === 0 ? (
+        {!rulesKnown ? null : rules.length === 0 ? (
           <EmptyState
             icon={<ListChecks size={20} />}
             title="No rules yet"
@@ -1579,7 +1580,7 @@ export function CleanupProfilesPage({ ctx, active, leave, startNew, initialId }:
 
 export function CommandsPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, core, onPatchCore, onNavigate, onNotify } = ctx;
-  const [transforms, setTransforms] = useState<TextTransform[]>([]);
+  const [transforms, setTransforms] = useKept<TextTransform[]>("transforms", []);
   useEffect(() => {
     listTransforms()
       .then(setTransforms)
