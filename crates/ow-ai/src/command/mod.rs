@@ -10,9 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use ow_core::BatchRelation;
+use ow_core::{AppSettings, BatchRelation};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::agents::{
     AgentScopeDecision, CleanupOrigin, InstalledAgentRunner, PassRequest,
@@ -311,7 +310,7 @@ impl CommandPipeline {
     pub async fn run_command_mode(
         &self,
         spoken_instruction: &str,
-        settings: &Value,
+        settings: &AppSettings,
         cancel: &CancelToken,
     ) -> AiResult<CommandRewriteResult> {
         cancel.check()?;
@@ -337,10 +336,7 @@ impl CommandPipeline {
             SelectionValue::Text(t) => t,
         };
 
-        let allow_insert = settings
-            .get("command_mode_insert_without_selection")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let allow_insert = settings.paste.command_mode_insert_without_selection;
 
         if selection.trim().is_empty() && !allow_insert {
             return Err(AiError::CommandRefused(
@@ -349,10 +345,7 @@ impl CommandPipeline {
         }
 
         let dict_block = dictionary_prompt_block(&load_dictionary(settings));
-        let use_caret_text = settings
-            .get("app_context_read_text")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let use_caret_text = settings.paste.app_context_read_text;
         let ctx_block = if use_caret_text {
             focus_prompt_block(snapshot.as_ref())
         } else {
@@ -378,7 +371,7 @@ impl CommandPipeline {
     pub async fn run_transform_by_id(
         &self,
         transform_id: &str,
-        settings: &Value,
+        settings: &AppSettings,
         cancel: &CancelToken,
     ) -> AiResult<CommandRewriteResult> {
         let transform = find_transform(settings, transform_id)
@@ -390,7 +383,7 @@ impl CommandPipeline {
     pub async fn run_transform(
         &self,
         transform: &TextTransform,
-        settings: &Value,
+        settings: &AppSettings,
         cancel: &CancelToken,
     ) -> AiResult<CommandRewriteResult> {
         cancel.check()?;
@@ -418,10 +411,7 @@ impl CommandPipeline {
         }
 
         let dict_block = dictionary_prompt_block(&load_dictionary(settings));
-        let use_caret_text = settings
-            .get("app_context_read_text")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let use_caret_text = settings.paste.app_context_read_text;
         let ctx_block = if use_caret_text {
             focus_prompt_block(snapshot.as_ref())
         } else {
@@ -454,7 +444,7 @@ impl CommandPipeline {
         &self,
         text: &str,
         instruction: &str,
-        settings: &Value,
+        settings: &AppSettings,
         cancel: &CancelToken,
     ) -> AiResult<String> {
         cancel.check()?;
@@ -490,7 +480,7 @@ pub struct CleanupInfo {
 /// Inputs to one dictation/upload cleanup pass.
 #[derive(Debug, Clone)]
 pub struct CleanupStageInput {
-    pub settings: Value,
+    pub settings: AppSettings,
     pub origin: CleanupOrigin,
     pub snapshot: Option<FocusSnapshot>,
     pub profile: Option<CleanupProfile>,
@@ -521,7 +511,7 @@ pub struct CleanupStageOutcome {
 /// stay strictly local.
 #[must_use]
 pub fn compose_dictation_cleanup_prompt(
-    settings: &Value,
+    settings: &AppSettings,
     snapshot: Option<&FocusSnapshot>,
     profile: Option<&CleanupProfile>,
     plan: &SnippetPlan,
@@ -552,10 +542,7 @@ pub fn compose_dictation_cleanup_prompt(
     }
 
     let mut parts = Vec::new();
-    let styles_enabled = settings
-        .get("app_styles_enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let styles_enabled = settings.personalize.app_styles_enabled;
     let style = if profile.is_none() && styles_enabled {
         style_for(snapshot, settings)
     } else {
@@ -575,10 +562,7 @@ pub fn compose_dictation_cleanup_prompt(
     parts.push(dictionary_prompt_block(&load_dictionary(settings)));
     parts.push(snippet_prompt_guard(plan));
 
-    let read_caret = settings
-        .get("app_context_read_text")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let read_caret = settings.paste.app_context_read_text;
     if read_caret {
         parts.push(focus_prompt_block(snapshot));
     }
@@ -595,7 +579,7 @@ pub fn compose_dictation_cleanup_prompt(
     prompt
 }
 
-fn cleanup_level_tag(settings: &Value, has_profile: bool) -> String {
+fn cleanup_level_tag(settings: &AppSettings, has_profile: bool) -> String {
     if has_profile {
         return "profile".to_owned();
     }
@@ -644,11 +628,7 @@ impl CleanupStage {
         }
 
         let terms = load_dictionary(&input.settings);
-        let snippets_enabled = input
-            .settings
-            .get("snippets_enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let snippets_enabled = input.settings.personalize.snippets_enabled;
         let snippets = if snippets_enabled {
             load_snippets(&input.settings)
         } else {
@@ -676,12 +656,7 @@ impl CleanupStage {
             }
         };
 
-        let enabled = input.profile.is_some()
-            || input
-                .settings
-                .get("transcript_cleanup_enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        let enabled = input.profile.is_some() || input.settings.ai.transcript_cleanup_enabled;
         if !input.allow_ai || !enabled || plan.whole.is_some() {
             return finish_without_ai(None);
         }
@@ -971,7 +946,7 @@ pub struct BatchCleanupOutcome {
 pub async fn run_batch_cleanup(
     stage: &CleanupStage,
     request: &BatchCleanupRequest,
-    settings: &Value,
+    settings: &AppSettings,
     profile: Option<&CleanupProfile>,
     cancel: &CancelToken,
 ) -> BatchCleanupOutcome {

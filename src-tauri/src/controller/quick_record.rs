@@ -65,11 +65,8 @@ impl AppController {
                 ControllerError::NotFound("This dictation is no longer available.".into())
             })?;
         let settings = self.core_settings_snapshot();
-        let profile = RecordingProfile::resolve(
-            &serde_json::to_value(&settings).unwrap_or(Value::Null),
-            profile_id,
-        )
-        .ok_or_else(|| ControllerError::NotFound("Cleanup profile no longer exists.".into()))?;
+        let profile = RecordingProfile::resolve(&settings, profile_id)
+            .ok_or_else(|| ControllerError::NotFound("Cleanup profile no longer exists.".into()))?;
         self.preview_cleanup(&entry.raw_text, profile.named(), &settings)
     }
 

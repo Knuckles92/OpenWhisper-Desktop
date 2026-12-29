@@ -5,12 +5,18 @@ use ow_ai::text::profiles::{
 };
 use serde_json::json;
 
+/// Load a fixture the way the app loads its settings file.
+fn settings_from(saved: serde_json::Value) -> ow_core::AppSettings {
+    ow_core::AppSettings::from_json_str(&saved.to_string()).expect("settings fixture")
+}
+
 #[test]
 fn editing_an_imported_library_keeps_profiles_beyond_fifty_and_long_instructions() {
     let rows: Vec<_> = (0..55).map(|n| json!({
         "id":format!("p{n}"), "name":format!("Profile {n}"), "instructions":"Earlier instructions"
     })).collect();
-    let mut settings = json!({"quick_record_profile":"p54", "transcript_cleanup_profiles":rows});
+    let mut settings =
+        settings_from(json!({"quick_record_profile":"p54", "transcript_cleanup_profiles":rows}));
     let mut tail = find_cleanup_profile(&settings, "p54").unwrap();
     tail.instructions = "Complete this paragraph. ".repeat(250).trim_end().into();
     tail.targets = vec!["Notepad".into()];
@@ -27,12 +33,12 @@ fn editing_an_imported_library_keeps_profiles_beyond_fifty_and_long_instructions
     assert_eq!(profiles.len(), 55);
     assert_eq!(profiles[53], tail);
     assert_eq!(profiles[54], next);
-    assert_eq!(settings["quick_record_profile"], "p54");
+    assert_eq!(settings.hotkeys.quick_record_profile, "p54");
 }
 
 #[test]
 fn standard_cleanup_name_is_reserved_even_with_an_empty_library() {
-    let mut settings = json!({"transcript_cleanup_profiles":[]});
+    let mut settings = settings_from(json!({"transcript_cleanup_profiles":[]}));
     let mut draft = starter_profiles().remove(0);
     draft.name = "  sTANDARD cleanup  ".into();
     let err = save_cleanup_profile(&mut settings, &draft).unwrap_err();
@@ -40,15 +46,15 @@ fn standard_cleanup_name_is_reserved_even_with_an_empty_library() {
         err.to_string()
             .contains("A profile with that name already exists.")
     );
-    assert_eq!(settings, json!({"transcript_cleanup_profiles":[]}));
+    assert_eq!(settings.ai.transcript_cleanup_profiles, Some(json!([])));
 }
 
 #[test]
 fn imported_profiles_keep_their_assignments_and_reject_new_conflicts() {
-    let mut settings = json!({"transcript_cleanup_profiles":[
+    let mut settings = settings_from(json!({"transcript_cleanup_profiles":[
         {"id":"old", "name":"Standard cleanup", "instructions":"Imported", "targets":["Code.exe"]},
         {"id":"other", "name":"Straße", "instructions":"Imported", "targets":["VS Code", "Gmail", "GMAIL"]}
-    ]});
+    ]}));
     let profiles = load_cleanup_profiles(&settings);
     assert_eq!(profiles.len(), 2);
     assert_eq!(profiles[1].targets, ["VS Code", "Gmail"]);
@@ -88,7 +94,7 @@ fn overlapping_targets_follow_the_actual_app_and_allow_editing_its_owner() {
         ("Straße", "STRASSE"),
     ] {
         for (first, second) in [(alias, id), (id, alias)] {
-            let mut settings = json!({});
+            let mut settings = settings_from(json!({}));
             let mut profiles = starter_profiles();
             assign(&mut profiles[0], first);
             save_cleanup_profile(&mut settings, &profiles[0]).unwrap();
@@ -113,16 +119,17 @@ fn overlapping_targets_follow_the_actual_app_and_allow_editing_its_owner() {
 #[test]
 fn sparse_settings_reserve_default_and_action_shortcuts_in_both_editors() {
     use ow_ai::text::{profiles::profile_hotkey_conflict, transforms::transform_hotkey_conflict};
-    let mut settings = json!({"hotkeys":{"record_toggle":""},"actions":[
+    let mut settings = settings_from(json!({"hotkeys":{"record_toggle":""},"actions":[
         {"name":"Draft","id":"a","enabled":false,"hotkey":"Ctrl+Shift+F10"}
-    ]});
+    ]}));
     let defaults = ow_core::settings::default_hotkeys(ow_core::identity::TargetOs::current());
     for check in [profile_hotkey_conflict, transform_hotkey_conflict] {
         assert_eq!(check(&defaults["cancel"], &settings, ""), "cancel");
         assert_eq!(check(&defaults["record_toggle"], &settings, ""), "");
         assert_eq!(check("shift+ctrl+f10", &settings, "a"), "Action: Draft");
     }
-    settings["hotkeys"]["cancel"] = json!("f13");
+    let saved = settings.hotkeys.hotkeys.as_mut().unwrap();
+    saved.insert("cancel".to_owned(), "f13".to_owned());
     assert_eq!(
         profile_hotkey_conflict(&defaults["cancel"], &settings, ""),
         ""

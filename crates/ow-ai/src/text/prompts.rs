@@ -3,8 +3,8 @@
 //! Mirrors OpenWhisper's `services/cleanup_prompts.py` and `fv_text::cleanup_levels` /
 //! `cleanup_prompts`.
 
-use ow_core::CleanupLevel;
 use ow_core::domain::MAX_CLEANUP_RULES;
+use ow_core::{AppSettings, CleanupLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,6 +23,16 @@ pub enum EffectiveCleanupLevel {
     Medium,
     /// High / Thorough cleanup: + tighter wording, drop false starts & repeats.
     High,
+}
+
+impl From<CleanupLevel> for EffectiveCleanupLevel {
+    fn from(level: CleanupLevel) -> Self {
+        match level {
+            CleanupLevel::Light => Self::Light,
+            CleanupLevel::Medium => Self::Medium,
+            CleanupLevel::High => Self::High,
+        }
+    }
 }
 
 impl EffectiveCleanupLevel {
@@ -175,33 +185,19 @@ pub fn is_built_in_prompt(prompt: &str) -> bool {
 
 /// Resolve the active cleanup level from settings (`None` while `transcript_cleanup_enabled` is false).
 #[must_use]
-pub fn resolve_level(settings: &Value) -> EffectiveCleanupLevel {
-    let enabled = settings
-        .get("transcript_cleanup_enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+pub fn resolve_level(settings: &AppSettings) -> EffectiveCleanupLevel {
+    let enabled = settings.ai.transcript_cleanup_enabled;
     if !enabled {
         return EffectiveCleanupLevel::None;
     }
-    settings
-        .get("transcript_cleanup_level")
-        .and_then(Value::as_str)
-        .and_then(EffectiveCleanupLevel::parse)
-        .filter(|l| *l != EffectiveCleanupLevel::None)
-        .unwrap_or(EffectiveCleanupLevel::Medium)
+    settings.ai.transcript_cleanup_level.into()
 }
 
 /// Return the user's saved custom prompt, or `""` when none is saved (or when the saved string
 /// is just a copy of a built-in prompt).
 #[must_use]
-pub fn custom_prompt(settings: &Value) -> String {
-    let Some(raw) = settings
-        .get("transcript_cleanup_prompt")
-        .and_then(Value::as_str)
-    else {
-        return String::new();
-    };
-    let trimmed = raw.trim();
+pub fn custom_prompt(settings: &AppSettings) -> String {
+    let trimmed = settings.ai.transcript_cleanup_prompt.trim();
     if trimmed.is_empty() || is_built_in_prompt(trimmed) {
         String::new()
     } else {
@@ -212,18 +208,13 @@ pub fn custom_prompt(settings: &Value) -> String {
 /// Return the base cleanup prompt: the user's custom prompt if saved, otherwise `level`'s preset
 /// (falling back to the saved level's preset when `level == None`).
 #[must_use]
-pub fn base_prompt(settings: &Value, level: EffectiveCleanupLevel) -> String {
+pub fn base_prompt(settings: &AppSettings, level: EffectiveCleanupLevel) -> String {
     let custom = custom_prompt(settings);
     if !custom.is_empty() {
         return custom;
     }
     let effective = if level == EffectiveCleanupLevel::None {
-        settings
-            .get("transcript_cleanup_level")
-            .and_then(Value::as_str)
-            .and_then(EffectiveCleanupLevel::parse)
-            .filter(|l| *l != EffectiveCleanupLevel::None)
-            .unwrap_or(EffectiveCleanupLevel::Medium)
+        settings.ai.transcript_cleanup_level.into()
     } else {
         level
     };
@@ -234,7 +225,7 @@ pub fn base_prompt(settings: &Value, level: EffectiveCleanupLevel) -> String {
 /// cleanup (without a custom prompt).
 #[must_use]
 pub fn inline_lists_block(
-    settings: &Value,
+    settings: &AppSettings,
     snapshot: Option<&FocusSnapshot>,
     terminal_check: Option<&dyn Fn(&FocusIdentity) -> bool>,
 ) -> String {
@@ -263,7 +254,7 @@ pub fn inline_lists_block(
 
 /// Label shown on the Settings rail and Home (`"Off"`, `"Custom"`, `"Light"`, `"Medium"`, `"High"`).
 #[must_use]
-pub fn level_label(settings: &Value) -> String {
+pub fn level_label(settings: &AppSettings) -> String {
     let level = resolve_level(settings);
     if level == EffectiveCleanupLevel::None {
         return level.label().to_owned();
@@ -276,27 +267,16 @@ pub fn level_label(settings: &Value) -> String {
 
 /// Resolve the prompt standard cleanup starts from (custom prompt or saved level preset).
 #[must_use]
-pub fn resolve_transcript_cleanup_prompt(settings: &Value) -> String {
-    let stored = settings
-        .get("transcript_cleanup_level")
-        .and_then(Value::as_str)
-        .and_then(EffectiveCleanupLevel::parse)
-        .unwrap_or(EffectiveCleanupLevel::Medium);
-    base_prompt(settings, stored)
+pub fn resolve_transcript_cleanup_prompt(settings: &AppSettings) -> String {
+    base_prompt(settings, settings.ai.transcript_cleanup_level.into())
 }
 
 /// Resolve stored user-taught cleanup rules (strings trimmed, blanks dropped, capped at [`MAX_CLEANUP_RULES`]).
 /// Accepts either plain strings or `{instruction, enabled}` objects.
 #[must_use]
-pub fn resolve_cleanup_rules(settings: &Value) -> Vec<String> {
-    let Some(arr) = settings
-        .get("transcript_cleanup_rules")
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
+pub fn resolve_cleanup_rules(settings: &AppSettings) -> Vec<String> {
     let mut out = Vec::new();
-    for item in arr {
+    for item in &settings.personalize.transcript_cleanup_rules {
         if out.len() >= MAX_CLEANUP_RULES {
             break;
         }

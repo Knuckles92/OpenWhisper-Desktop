@@ -4,8 +4,8 @@
 //! Carries only the user's chosen language and personal dictionary phrases — never text read
 //! from other applications.
 
+use ow_core::AppSettings;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::text::dictionary::{collapse_whitespace, recognition_phrases};
 
@@ -31,17 +31,13 @@ pub struct RecognitionContext {
 }
 
 impl RecognitionContext {
-    /// Build recognition context from raw settings JSON and optional active language override.
+    /// Build recognition context from settings and optional active language override.
     #[must_use]
-    pub fn from_settings(settings: &Value, active_language: Option<&str>) -> Self {
+    pub fn from_settings(settings: &AppSettings, active_language: Option<&str>) -> Self {
         let lang = active_language
-            .or_else(|| {
-                settings
-                    .get("dictation_active_language")
-                    .and_then(Value::as_str)
-            })
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| settings.get("local_asr_language").and_then(Value::as_str));
+            .or(Some(&settings.speech.dictation_active_language))
+            .filter(|language| !language.trim().is_empty())
+            .or(Some(&settings.speech.local_asr_language));
         let normalized_lang = language_code(lang);
         Self {
             language: if normalized_lang.is_empty() {

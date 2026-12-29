@@ -253,15 +253,14 @@ impl HotkeyRuntime {
         // Standard shortcuts keep priority. For saved shortcuts, consider the
         // whole imported library before registering any of its members.
         let first_dynamic = bindings.len();
-        let settings = serde_json::to_value(&core).unwrap_or(serde_json::Value::Null);
-        for p in ow_ai::text::profiles::load_cleanup_profiles(&settings) {
+        for p in ow_ai::text::profiles::load_cleanup_profiles(&core) {
             bindings.push((
                 format!("cleanup_profile:{}", p.id),
                 p.hotkey,
                 TriggerMode::Toggle,
             ));
         }
-        for t in ow_ai::text::transforms::load_transforms(&settings) {
+        for t in ow_ai::text::transforms::load_transforms(&core) {
             bindings.push((
                 format!("text_transform:{}", t.id),
                 t.hotkey,

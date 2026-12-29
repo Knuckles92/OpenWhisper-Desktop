@@ -211,10 +211,6 @@ impl Tools<'_> {
         self.ctrl.core_settings_snapshot()
     }
 
-    fn settings_json(&self) -> Value {
-        serde_json::to_value(self.settings()).unwrap_or(Value::Null)
-    }
-
     fn refs(&self) -> RefRepository {
         RefRepository::new(self.ctrl.database().clone())
     }
@@ -670,8 +666,12 @@ impl Tools<'_> {
             .as_array()
             .filter(|items| (1..=50).contains(&items.len()))
             .ok_or_else(|| refused("Provide between 1 and 50 dictionary terms per call."))?;
-        let mut library = self.list_dictionary()?;
-        let mut doc = json!({"dictation_dictionary": library["terms"].take()});
+        let saved: Vec<Value> = self
+            .terms()?
+            .iter()
+            .map(|(_, rows)| Self::term_json(rows))
+            .collect();
+        let mut terms = ai_dict::parse_terms(&saved);
         for item in items {
             let Some(item) = item.as_object() else {
                 rejected.push(json!({"term":"", "reason":"Expected a dictionary entry."}));
@@ -686,26 +686,22 @@ impl Tools<'_> {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            // Apply each edit to the same preview that Python's dictionary helpers use.
-            // A rejected database write must not affect the next edit in this batch.
-            let mut next = doc.clone();
-            let mut entry = match ai_dict::add_term(&mut next, term, &heard, flag(item, "starred"))
+            // Apply each edit to a preview first. A rejected database write must not affect the
+            // next edit in this batch.
+            let mut next = terms.clone();
+            let mut entry = match ai_dict::add_entry(&mut next, term, &heard, flag(item, "starred"))
             {
                 Ok(entry) => entry,
                 Err(err) => {
-                    let reason = err.to_string();
-                    let bucket = if reason.contains("already in your dictionary") {
-                        &mut skipped
-                    } else {
-                        &mut rejected
+                    let bucket = match err {
+                        ow_ai::error::AiError::AlreadyInDictionary(_) => &mut skipped,
+                        _ => &mut rejected,
                     };
-                    bucket.push(json!({"term":term, "reason":reason}));
+                    bucket.push(json!({"term":term, "reason":err.to_string()}));
                     continue;
                 }
             };
-            let exists = doc["dictation_dictionary"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|r| r["id"] == entry.id));
+            let exists = terms.iter().any(|saved| saved.id == entry.id);
             if !dry_run {
                 let phrase = if entry.heard.is_empty() {
                     entry.term.to_lowercase()
@@ -733,7 +729,7 @@ impl Tools<'_> {
                 };
                 match result {
                     Ok(saved) if !exists => {
-                        next["dictation_dictionary"][0]["id"] = json!(saved.id);
+                        next[0].id.clone_from(&saved.id);
                         entry.id = saved.id;
                     }
                     Ok(_) => {}
@@ -743,18 +739,17 @@ impl Tools<'_> {
                     }
                 }
             }
-            doc = next;
+            terms = next;
             let bucket = if exists { &mut updated } else { &mut added };
             bucket.push(json!({"id":entry.id,"term":entry.term,"starred":entry.starred,"heard":entry.heard}));
         }
-        let after = doc["dictation_dictionary"].as_array().map_or(0, Vec::len);
         Ok(json!({
             "dry_run": dry_run,
             "added": added,
             "updated": updated,
             "skipped": skipped,
             "rejected": rejected,
-            "total_after": after,
+            "total_after": terms.len(),
         }))
     }
 
@@ -907,7 +902,7 @@ impl Tools<'_> {
     }
 
     fn app_styles(&self) -> Value {
-        let settings = self.settings_json();
+        let settings = self.settings();
         let tones: BTreeMap<String, &str> = app_styles::resolve_tones(&settings)
             .into_iter()
             .map(|(category, tone)| (category, app_styles::tone_str(tone)))
@@ -922,7 +917,7 @@ impl Tools<'_> {
             })
             .collect();
         json!({
-            "enabled": self.settings().personalize.app_styles_enabled,
+            "enabled": settings.personalize.app_styles_enabled,
             "tones": tones,
             "overrides": overrides,
         })
@@ -932,15 +927,15 @@ impl Tools<'_> {
         let category = app_styles::parse_category(text(self.args, "category"));
         let tone = app_styles::parse_tone(text(self.args, "tone"));
         let name = text(self.args, "match");
-        self.ctrl.commit_settings_json(|doc| {
+        self.ctrl.edit_settings(|settings| {
             match (tool, category, tone) {
                 ("set_app_style_tone", Some(category), Some(tone)) => {
-                    app_styles::set_tone(doc, category, tone)?;
+                    app_styles::set_tone(settings, category, tone)?;
                 }
                 ("set_app_style_override", Some(category), _) => {
-                    app_styles::set_override(doc, name, category)?;
+                    app_styles::set_override(settings, name, category)?;
                 }
-                _ => app_styles::remove_override(doc, name),
+                _ => app_styles::remove_override(settings, name),
             }
             Ok(())
         })?;

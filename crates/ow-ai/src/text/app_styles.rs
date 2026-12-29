@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use ow_core::{AppCategory, AppSurface, WritingTone};
+use ow_core::{AppCategory, AppSettings, AppSurface, WritingTone};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
 
 use crate::error::{AiError, AiResult};
 
@@ -432,8 +432,8 @@ pub fn is_copy_line_editor(identity: &FocusIdentity) -> bool {
 /// Resolve per-category writing tones from settings.
 /// Missing or invalid entries default to [`WritingTone::Formal`].
 #[must_use]
-pub fn resolve_tones(settings: &Value) -> BTreeMap<String, WritingTone> {
-    let stored = settings.get("app_style_tones").and_then(Value::as_object);
+pub fn resolve_tones(settings: &AppSettings) -> BTreeMap<String, WritingTone> {
+    let stored = settings.personalize.app_style_tones.as_ref();
     let mut tones = BTreeMap::new();
     for category in [
         AppCategory::Email,
@@ -443,9 +443,8 @@ pub fn resolve_tones(settings: &Value) -> BTreeMap<String, WritingTone> {
     ] {
         let key = category_str(category);
         let tone = stored
-            .and_then(|obj| obj.get(key))
-            .and_then(Value::as_str)
-            .and_then(parse_tone)
+            .and_then(|tones| tones.get(key))
+            .and_then(|tone| parse_tone(tone))
             .unwrap_or(WritingTone::Formal);
         tones.insert(key.to_owned(), tone);
     }
@@ -455,16 +454,10 @@ pub fn resolve_tones(settings: &Value) -> BTreeMap<String, WritingTone> {
 /// Parse user per-app category overrides from settings (`app_style_overrides`).
 /// First override per case-folded app match wins.
 #[must_use]
-pub fn resolve_overrides(settings: &Value) -> Vec<AppStyleOverride> {
-    let Some(arr) = settings
-        .get("app_style_overrides")
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
+pub fn resolve_overrides(settings: &AppSettings) -> Vec<AppStyleOverride> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for item in arr {
+    for item in &settings.personalize.app_style_overrides {
         if out.len() >= MAX_STYLE_OVERRIDES {
             break;
         }
@@ -500,7 +493,10 @@ pub fn resolve_overrides(settings: &Value) -> Vec<AppStyleOverride> {
 
 /// Resolve the category for `snapshot`, regardless of whether `app_styles_enabled` is on.
 #[must_use]
-pub fn category_for(snapshot: Option<&FocusSnapshot>, settings: &Value) -> Option<AppCategory> {
+pub fn category_for(
+    snapshot: Option<&FocusSnapshot>,
+    settings: &AppSettings,
+) -> Option<AppCategory> {
     let identity = snapshot?.identity.as_ref()?;
     if identity.is_self {
         return None;
@@ -512,11 +508,8 @@ pub fn category_for(snapshot: Option<&FocusSnapshot>, settings: &Value) -> Optio
 /// Resolve the active [`AppStyle`] for `snapshot`, or `None` if styles are disabled,
 /// there is no identity, it is our own window, or the app is unrecognized.
 #[must_use]
-pub fn style_for(snapshot: Option<&FocusSnapshot>, settings: &Value) -> Option<AppStyle> {
-    let enabled = settings
-        .get("app_styles_enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+pub fn style_for(snapshot: Option<&FocusSnapshot>, settings: &AppSettings) -> Option<AppStyle> {
+    let enabled = settings.personalize.app_styles_enabled;
     if !enabled {
         return None;
     }
@@ -590,32 +583,30 @@ pub fn prompt_block(style: Option<&AppStyle>) -> String {
 
 /// Store one category's writing tone in settings, persisting all four categories.
 /// Returns `true` if the tone changed or the key was newly written.
-pub fn set_tone(settings: &mut Value, category: AppCategory, tone: WritingTone) -> AiResult<bool> {
+pub fn set_tone(
+    settings: &mut AppSettings,
+    category: AppCategory,
+    tone: WritingTone,
+) -> AiResult<bool> {
     let mut tones = resolve_tones(settings);
     let key = category_str(category);
-    let had_key = settings
-        .as_object()
-        .is_some_and(|obj| obj.contains_key("app_style_tones"));
+    let had_key = settings.personalize.app_style_tones.is_some();
     let changed = tones.get(key).copied() != Some(tone) || !had_key;
     tones.insert(key.to_owned(), tone);
 
-    let mut map = Map::new();
-    for (k, v) in tones {
-        map.insert(k, Value::String(tone_str(v).to_owned()));
-    }
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("app_style_tones".to_owned(), Value::Object(map));
-    }
+    settings.personalize.app_style_tones = Some(
+        tones
+            .into_iter()
+            .map(|(category, tone)| (category, tone_str(tone).to_owned()))
+            .collect(),
+    );
     Ok(changed)
 }
 
 /// Store a per-app category override (newest first). If `category` equals the app's built-in
 /// category, the override is dropped instead of stored.
 pub fn set_override(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     match_pattern: &str,
     category: AppCategory,
 ) -> AiResult<()> {
@@ -644,51 +635,22 @@ pub fn set_override(
     }
     kept.truncate(MAX_STYLE_OVERRIDES);
 
-    let arr: Vec<Value> = kept
-        .into_iter()
-        .map(|ov| {
-            let mut row = Map::new();
-            row.insert("match".to_owned(), Value::String(ov.match_pattern));
-            row.insert(
-                "category".to_owned(),
-                Value::String(category_str(ov.category).to_owned()),
-            );
-            Value::Object(row)
-        })
-        .collect();
-
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("app_style_overrides".to_owned(), Value::Array(arr));
-    }
+    settings.personalize.app_style_overrides = kept.into_iter().map(override_to_json).collect();
     Ok(())
 }
 
 /// Remove any saved override matching `match_pattern` (case-insensitive).
-pub fn remove_override(settings: &mut Value, match_pattern: &str) {
+pub fn remove_override(settings: &mut AppSettings, match_pattern: &str) {
     let key = match_pattern.trim().to_lowercase();
-    let kept: Vec<Value> = resolve_overrides(settings)
+    settings.personalize.app_style_overrides = resolve_overrides(settings)
         .into_iter()
         .filter(|ov| ov.match_pattern.to_lowercase() != key)
-        .map(|ov| {
-            let mut row = Map::new();
-            row.insert("match".to_owned(), Value::String(ov.match_pattern));
-            row.insert(
-                "category".to_owned(),
-                Value::String(category_str(ov.category).to_owned()),
-            );
-            Value::Object(row)
-        })
+        .map(override_to_json)
         .collect();
+}
 
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("app_style_overrides".to_owned(), Value::Array(kept));
-    }
+fn override_to_json(style: AppStyleOverride) -> Value {
+    json!({ "match": style.match_pattern, "category": category_str(style.category) })
 }
 
 /// Build the surrounding caret-text context block for AI cleanup / rewrite prompts.

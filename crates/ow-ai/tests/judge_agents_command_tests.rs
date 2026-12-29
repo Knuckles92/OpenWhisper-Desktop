@@ -30,6 +30,11 @@ use ow_ai::text::app_styles::{FocusIdentity, FocusSnapshot};
 use ow_core::{BatchRelation, JobSource, ReasoningEffort};
 use serde_json::json;
 
+/// Load a fixture the way the app loads its settings file.
+fn settings_from(saved: serde_json::Value) -> ow_core::AppSettings {
+    ow_core::AppSettings::from_json_str(&saved.to_string()).expect("settings fixture")
+}
+
 #[tokio::test]
 async fn paired_questions_prefer_a_usable_local_agent_and_never_relay() {
     use ow_ai::agents::{default_question_agent, question_candidates};
@@ -208,12 +213,12 @@ async fn fast_judge_typesafe_text_model_and_local_meeting_privacy_enforcement() 
     assert!(v_ok.ok);
 
     // 2. Local Ollama TextModelJudge passes require_local_judge
-    let settings = json!({
+    let settings = settings_from(json!({
         "typesafe_provider": "text_model",
         "typesafe_text_model": "meeting",
         "meeting_llm_provider": "ollama",
         "meeting_llm_model": "qwen3:8b"
-    });
+    }));
     let local_route = route_from_settings(&settings);
     assert!(local_route.is_local());
 
@@ -466,7 +471,7 @@ async fn installed_agents_discovery_acp_and_explicit_cleanup_consent() {
     );
 
     // Explicit consent & scope (`a13-cleanup-agent-apply-and-consent`, `a04-agent-cleanup-scope`)
-    let mut settings = json!({});
+    let mut settings = settings_from(json!({}));
     assert!(matches!(
         apply_cleanup_runner(&mut settings, "claude_code", "haiku", None),
         Err(AiError::ConsentRequired(_))
@@ -599,7 +604,11 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
     })));
     let pipeline = CommandPipeline::new(Some(cleaner.clone()), uia_caret, clip.clone());
     let cmd_res = pipeline
-        .run_command_mode("make it shorter", &json!({}), &CancelToken::new())
+        .run_command_mode(
+            "make it shorter",
+            &settings_from(json!({})),
+            &CancelToken::new(),
+        )
         .await
         .expect("command mode rewrite");
     assert_eq!(cmd_res.text, "Shorter version.");
@@ -607,7 +616,7 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
 
     mock_llm.push_text_reply("Polished sentence.");
     let tr_res = pipeline
-        .run_transform_by_id("polish", &json!({}), &CancelToken::new())
+        .run_transform_by_id("polish", &settings_from(json!({})), &CancelToken::new())
         .await
         .expect("polish transform");
     assert_eq!(tr_res.text, "Polished sentence.");
@@ -630,7 +639,7 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
         canceled: false,
     });
 
-    let agent_settings = json!({
+    let agent_settings = settings_from(json!({
         "transcript_cleanup_enabled": true,
         "transcript_cleanup_level": "medium",
         "transcript_cleanup_provider": "claude_code",
@@ -650,7 +659,7 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
             "text": "OpenWhisper Labs",
             "formatted": false
         }]
-    });
+    }));
     let stage = CleanupStage::new(Some(cleaner.clone()), Some(fake_agent.clone()));
     let outcome = stage
         .run(
@@ -710,11 +719,11 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
     let batch_out = run_batch_cleanup(
         &batch_stage,
         &batch_req,
-        &json!({
+        &settings_from(json!({
             "transcript_cleanup_enabled": true,
             "transcript_cleanup_provider": "openrouter",
             "transcript_cleanup_model": "openrouter/free"
-        }),
+        })),
         None,
         &CancelToken::new(),
     )

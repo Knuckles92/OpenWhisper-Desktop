@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use ow_core::AppSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -50,7 +51,7 @@ pub enum RecordingProfile {
 
 impl RecordingProfile {
     #[must_use]
-    pub fn resolve(settings: &Value, id: &str) -> Option<Self> {
+    pub fn resolve(settings: &AppSettings, id: &str) -> Option<Self> {
         if id == "standard-cleanup" {
             Some(Self::Standard { explicit: true })
         } else {
@@ -231,12 +232,16 @@ fn text_field(obj: &Map<String, Value>, key: &str) -> String {
 /// Load cleanup profiles from settings (`transcript_cleanup_profiles`).
 /// Absent (`None` / `null`) returns [`starter_profiles`]; a non-array returns empty.
 #[must_use]
-pub fn load_cleanup_profiles(settings: &Value) -> Vec<CleanupProfile> {
-    let raw = settings.get("transcript_cleanup_profiles");
-    if raw.is_none() || raw.is_some_and(Value::is_null) {
+pub fn load_cleanup_profiles(settings: &AppSettings) -> Vec<CleanupProfile> {
+    let Some(saved) = settings
+        .ai
+        .transcript_cleanup_profiles
+        .as_ref()
+        .filter(|saved| !saved.is_null())
+    else {
         return starter_profiles();
-    }
-    let Some(arr) = raw.and_then(Value::as_array) else {
+    };
+    let Some(arr) = saved.as_array() else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -296,7 +301,7 @@ pub fn load_cleanup_profiles(settings: &Value) -> Vec<CleanupProfile> {
 
 /// Find a cleanup profile by ID.
 #[must_use]
-pub fn find_cleanup_profile(settings: &Value, profile_id: &str) -> Option<CleanupProfile> {
+pub fn find_cleanup_profile(settings: &AppSettings, profile_id: &str) -> Option<CleanupProfile> {
     let id = profile_id.trim();
     if id.is_empty() {
         return None;
@@ -308,10 +313,10 @@ pub fn find_cleanup_profile(settings: &Value, profile_id: &str) -> Option<Cleanu
 
 /// Select the Start button's format in one settings edit. A named profile
 /// leaves the default for unprofiled files unchanged, as in OpenWhisper.
-pub fn choose_start_profile(settings: &mut Value, id: &str) -> AiResult<()> {
+pub fn choose_start_profile(settings: &mut AppSettings, id: &str) -> AiResult<()> {
     let profile = match id {
         "" | "standard-cleanup" => {
-            settings["transcript_cleanup_enabled"] = Value::Bool(!id.is_empty());
+            settings.ai.transcript_cleanup_enabled = !id.is_empty();
             ""
         }
         _ if find_cleanup_profile(settings, id).is_some() => id,
@@ -321,7 +326,7 @@ pub fn choose_start_profile(settings: &mut Value, id: &str) -> AiResult<()> {
             ));
         }
     };
-    settings["quick_record_profile"] = Value::String(profile.to_owned());
+    settings.hotkeys.quick_record_profile = profile.to_owned();
     Ok(())
 }
 
@@ -332,33 +337,24 @@ pub fn choose_start_profile(settings: &mut Value, id: &str) -> AiResult<()> {
 /// - Command Mode has a shortcut, or
 /// - any text transform has a shortcut.
 #[must_use]
-pub fn cleanup_may_run(settings: &Value) -> bool {
-    if settings
-        .get("transcript_cleanup_enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+pub fn cleanup_may_run(settings: &AppSettings) -> bool {
+    if settings.ai.transcript_cleanup_enabled {
         return true;
     }
     let profiles = load_cleanup_profiles(settings);
-    if let Some(qr) = settings
-        .get("quick_record_profile")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && profiles.iter().any(|p| p.id == qr)
-    {
+    let start = settings.hotkeys.quick_record_profile.trim();
+    if !start.is_empty() && profiles.iter().any(|p| p.id == start) {
         return true;
     }
     if profiles.iter().any(|p| !p.hotkey.is_empty()) {
         return true;
     }
     if settings
-        .get("hotkeys")
-        .and_then(Value::as_object)
-        .and_then(|h| h.get("command_mode"))
-        .and_then(Value::as_str)
-        .is_some_and(|k| !k.trim().is_empty())
+        .hotkeys
+        .hotkeys
+        .as_ref()
+        .and_then(|keys| keys.get("command_mode"))
+        .is_some_and(|key| !key.trim().is_empty())
     {
         return true;
     }
@@ -373,7 +369,7 @@ pub fn cleanup_may_run(settings: &Value) -> bool {
 
 /// Both editors check the full set of bindings. IDs can match across kinds.
 #[must_use]
-pub fn profile_hotkey_conflict(hotkey: &str, settings: &Value, exclude_id: &str) -> String {
+pub fn profile_hotkey_conflict(hotkey: &str, settings: &AppSettings, exclude_id: &str) -> String {
     shortcut_conflict(hotkey, settings, ShortcutOwner::Profile(exclude_id))
 }
 
@@ -384,7 +380,7 @@ pub(super) enum ShortcutOwner<'a> {
 
 pub(super) fn shortcut_conflict(
     hotkey: &str,
-    settings: &Value,
+    settings: &AppSettings,
     owner: ShortcutOwner<'_>,
 ) -> String {
     let norm = normalize_hotkey(hotkey);
@@ -392,14 +388,8 @@ pub(super) fn shortcut_conflict(
         return String::new();
     }
     let mut bindings = ow_core::settings::default_hotkeys(ow_core::identity::TargetOs::current());
-    if let Some(saved) = settings.get("hotkeys").and_then(Value::as_object) {
-        // An empty saved value explicitly releases a platform default.
-        for (action, key) in saved {
-            if let Some(key) = key.as_str() {
-                bindings.insert(action.clone(), key.to_owned());
-            }
-        }
-    }
+    // An empty saved value explicitly releases a platform default.
+    bindings.extend(settings.hotkeys.hotkeys.clone().unwrap_or_default());
     for (action, key) in bindings {
         if normalize_hotkey(&key) == norm {
             return action;
@@ -420,7 +410,7 @@ pub(super) fn shortcut_conflict(
         }
     }
     // Disabled actions reserve their key too. Only read the public binding fields.
-    for action in settings["actions"].as_array().into_iter().flatten() {
+    for action in &settings.automation.actions {
         if let (Some(id), Some(name), Some(key)) = (
             action["id"].as_str(),
             action["name"].as_str(),
@@ -436,7 +426,7 @@ pub(super) fn shortcut_conflict(
 }
 
 /// Validate a cleanup profile before saving.
-pub fn validate_profile(profile: &CleanupProfile, settings: &Value) -> AiResult<()> {
+pub fn validate_profile(profile: &CleanupProfile, settings: &AppSettings) -> AiResult<()> {
     let name = profile.name.trim();
     if name.is_empty() {
         return Err(AiError::Validation("Give the profile a name.".to_owned()));
@@ -484,14 +474,14 @@ pub fn validate_profile(profile: &CleanupProfile, settings: &Value) -> AiResult<
 /// An existing editor supplies the original shortcut, including an empty one.
 /// A new profile has no previous shortcut and can be inserted.
 pub fn save_profile_edit(
-    doc: &mut Value,
+    settings: &mut AppSettings,
     profile: &CleanupProfile,
     use_for_start: Option<bool>,
     expected_hotkey: Option<&str>,
 ) -> AiResult<()> {
     let mut profile = profile.clone();
     if let Some(expected) = expected_hotkey {
-        let current = find_cleanup_profile(doc, &profile.id).ok_or_else(|| {
+        let current = find_cleanup_profile(settings, &profile.id).ok_or_else(|| {
             AiError::Validation("This profile was deleted in another window.".into())
         })?;
         if profile.hotkey == expected {
@@ -502,22 +492,21 @@ pub fn save_profile_edit(
             ));
         }
     }
-    save_cleanup_profile(doc, &profile)?;
+    save_cleanup_profile(settings, &profile)?;
+    let start = &mut settings.hotkeys.quick_record_profile;
     // A profile edit must not toggle general cleanup or clear another profile's choice.
     match use_for_start {
         Some(true) if !profile.id.trim().is_empty() => {
-            doc["quick_record_profile"] = Value::from(profile.id.trim());
+            *start = profile.id.trim().to_owned();
         }
-        Some(false) if doc["quick_record_profile"] == profile.id.trim() => {
-            doc["quick_record_profile"] = Value::from("");
-        }
+        Some(false) if start == profile.id.trim() => start.clear(),
         _ => {}
     }
     Ok(())
 }
 
 /// Add or replace (in place by ID) a cleanup profile in settings.
-pub fn save_cleanup_profile(settings: &mut Value, profile: &CleanupProfile) -> AiResult<()> {
+pub fn save_cleanup_profile(settings: &mut AppSettings, profile: &CleanupProfile) -> AiResult<()> {
     validate_profile(profile, settings)?;
     let mut existing = load_cleanup_profiles(settings);
     let cleaned = CleanupProfile {
@@ -539,41 +528,23 @@ pub fn save_cleanup_profile(settings: &mut Value, profile: &CleanupProfile) -> A
     } else {
         existing.push(cleaned);
     }
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "transcript_cleanup_profiles".to_owned(),
-            Value::Array(existing.iter().map(profile_to_json).collect()),
-        );
-    }
+    store_profiles(settings, &existing);
     Ok(())
 }
 
 /// Remove a cleanup profile by ID; clears `quick_record_profile` if it referenced the deleted ID.
-pub fn delete_cleanup_profile(settings: &mut Value, profile_id: &str) {
+pub fn delete_cleanup_profile(settings: &mut AppSettings, profile_id: &str) {
     let mut existing = load_cleanup_profiles(settings);
     existing.retain(|p| p.id != profile_id);
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
+    store_profiles(settings, &existing);
+    if settings.hotkeys.quick_record_profile == profile_id {
+        settings.hotkeys.quick_record_profile.clear();
     }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "transcript_cleanup_profiles".to_owned(),
-            Value::Array(existing.iter().map(profile_to_json).collect()),
-        );
-        if obj
-            .get("quick_record_profile")
-            .and_then(Value::as_str)
-            .is_some_and(|v| v == profile_id)
-        {
-            obj.insert(
-                "quick_record_profile".to_owned(),
-                Value::String(String::new()),
-            );
-        }
-    }
+}
+
+fn store_profiles(settings: &mut AppSettings, profiles: &[CleanupProfile]) {
+    let rows = profiles.iter().map(profile_to_json).collect();
+    settings.ai.transcript_cleanup_profiles = Some(Value::Array(rows));
 }
 
 /// Compose the full system prompt for a cleanup profile pass.

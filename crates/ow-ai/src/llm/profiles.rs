@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use ow_core::host_jobs::REMOTE_HOST;
-use ow_core::{AppIdentity, ReasoningEffort};
+use ow_core::{AppIdentity, AppSettings, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
@@ -684,13 +684,10 @@ pub fn parse_custom_profile(raw: &Value) -> Option<TextLlmProfile> {
 
 /// List valid custom profiles stored under `text_llm_profiles` (capped at [`MAX_CUSTOM_PROFILES`]).
 #[must_use]
-pub fn list_custom_profiles(settings: &Value) -> Vec<TextLlmProfile> {
-    let Some(arr) = settings.get("text_llm_profiles").and_then(Value::as_array) else {
-        return Vec::new();
-    };
+pub fn list_custom_profiles(settings: &AppSettings) -> Vec<TextLlmProfile> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for item in arr {
+    for item in &settings.ai.text_llm_profiles {
         if out.len() >= MAX_CUSTOM_PROFILES {
             break;
         }
@@ -703,7 +700,7 @@ pub fn list_custom_profiles(settings: &Value) -> Vec<TextLlmProfile> {
     out
 }
 
-fn apply_local_overrides(mut profile: TextLlmProfile, settings: &Value) -> TextLlmProfile {
+fn apply_local_overrides(mut profile: TextLlmProfile, settings: &AppSettings) -> TextLlmProfile {
     let Some(default_url) = local_server_default_url(&profile.id) else {
         return profile;
     };
@@ -711,12 +708,14 @@ fn apply_local_overrides(mut profile: TextLlmProfile, settings: &Value) -> TextL
     let env_key = format!("{}_api_key_env", profile.id);
 
     profile.api_key_env = settings
+        .extra
         .get(&env_key)
         .and_then(Value::as_str)
         .and_then(|s| validate_api_key_env(s).ok())
         .unwrap_or_default();
 
     let resolved_url = settings
+        .extra
         .get(&url_key)
         .and_then(Value::as_str)
         .and_then(|s| normalize_base_url(s).ok())
@@ -729,7 +728,7 @@ fn apply_local_overrides(mut profile: TextLlmProfile, settings: &Value) -> TextL
 
 /// List all built-in profiles (with local overrides applied) followed by custom profiles.
 #[must_use]
-pub fn list_profiles(settings: &Value) -> Vec<TextLlmProfile> {
+pub fn list_profiles(settings: &AppSettings) -> Vec<TextLlmProfile> {
     let mut all: Vec<TextLlmProfile> = builtin_profiles()
         .into_iter()
         .map(|p| apply_local_overrides(p, settings))
@@ -740,7 +739,7 @@ pub fn list_profiles(settings: &Value) -> Vec<TextLlmProfile> {
 
 /// Look up a built-in or custom profile by ID.
 #[must_use]
-pub fn get_profile(profile_id: Option<&str>, settings: &Value) -> Option<TextLlmProfile> {
+pub fn get_profile(profile_id: Option<&str>, settings: &AppSettings) -> Option<TextLlmProfile> {
     let id = profile_id?.trim();
     if id.is_empty() {
         return None;
@@ -755,7 +754,7 @@ pub fn get_profile(profile_id: Option<&str>, settings: &Value) -> Option<TextLlm
 
 /// Save a built-in local server's custom URL and optional API key env var into settings.
 pub fn save_local_server(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     profile_id: &str,
     url: &str,
     api_key_env: &str,
@@ -768,26 +767,19 @@ pub fn save_local_server(
     let normalized_url = normalize_local_server_url(url)?;
     let validated_env = validate_api_key_env(api_key_env)?;
 
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            format!("{profile_id}_base_url"),
-            Value::String(normalized_url),
-        );
-        obj.insert(
-            format!("{profile_id}_api_key_env"),
-            Value::String(validated_env),
-        );
+    // These keys are named after each server, so the settings schema has no field for them.
+    for (key, value) in [("base_url", normalized_url), ("api_key_env", validated_env)] {
+        settings
+            .extra
+            .insert(format!("{profile_id}_{key}"), Value::String(value));
     }
     Ok(())
 }
 
 /// Serialize custom profiles to settings array payload.
 #[must_use]
-pub fn custom_profiles_payload(profiles: &[TextLlmProfile]) -> Value {
-    let arr: Vec<Value> = profiles
+pub fn custom_profiles_payload(profiles: &[TextLlmProfile]) -> Vec<Value> {
+    profiles
         .iter()
         .filter(|p| !p.builtin && p.id.starts_with("custom_"))
         .take(MAX_CUSTOM_PROFILES)
@@ -809,13 +801,12 @@ pub fn custom_profiles_payload(profiles: &[TextLlmProfile]) -> Value {
             );
             Value::Object(obj)
         })
-        .collect();
-    Value::Array(arr)
+        .collect()
 }
 
 /// Create or update a custom OpenAI-compatible endpoint in settings.
 pub fn upsert_custom_profile(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     name: &str,
     base_url: &str,
     api_key_env: &str,
@@ -887,20 +878,12 @@ pub fn upsert_custom_profile(
         created
     };
 
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "text_llm_profiles".to_owned(),
-            custom_profiles_payload(&customs),
-        );
-    }
+    settings.ai.text_llm_profiles = custom_profiles_payload(&customs);
     Ok(saved)
 }
 
 /// Remove a custom profile from settings. Returns `true` if removed.
-pub fn remove_custom_profile(settings: &mut Value, profile_id: &str) -> AiResult<bool> {
+pub fn remove_custom_profile(settings: &mut AppSettings, profile_id: &str) -> AiResult<bool> {
     if is_builtin_kind(profile_id) {
         return Err(AiError::Validation(
             "Built-in endpoints cannot be deleted".to_owned(),
@@ -911,15 +894,7 @@ pub fn remove_custom_profile(settings: &mut Value, profile_id: &str) -> AiResult
     customs.retain(|p| p.id != profile_id);
     let removed = customs.len() != before;
     if removed {
-        if !settings.is_object() {
-            *settings = Value::Object(Map::new());
-        }
-        if let Some(obj) = settings.as_object_mut() {
-            obj.insert(
-                "text_llm_profiles".to_owned(),
-                custom_profiles_payload(&customs),
-            );
-        }
+        settings.ai.text_llm_profiles = custom_profiles_payload(&customs);
     }
     Ok(removed)
 }
@@ -1092,20 +1067,12 @@ pub fn parse_reasoning_effort(value: &str) -> Option<ReasoningEffort> {
 
 /// Resolve the active cleanup provider ID from settings (falling back to `"openrouter"`).
 #[must_use]
-pub fn resolve_transcript_cleanup_provider(settings: &Value) -> String {
-    let raw = settings
-        .get("transcript_cleanup_provider")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+pub fn resolve_transcript_cleanup_provider(settings: &AppSettings) -> String {
+    let raw = settings.ai.transcript_cleanup_provider.trim();
     if crate::agents::is_installed_cleanup_agent(raw) || raw == REMOTE_HOST {
         return raw.to_owned();
     }
-    let model = settings
-        .get("transcript_cleanup_model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+    let model = settings.ai.transcript_cleanup_model.trim();
     if !raw.is_empty() && get_profile(Some(raw), settings).is_some() && !model.is_empty() {
         return raw.to_owned();
     }
@@ -1115,13 +1082,9 @@ pub fn resolve_transcript_cleanup_provider(settings: &Value) -> String {
 /// Resolve the active cleanup model ID from settings.
 /// Maps OpenAI's retired `"gpt-4o-mini"` to `"gpt-6-luna"` without mutating settings.
 #[must_use]
-pub fn resolve_transcript_cleanup_model(settings: &Value) -> String {
+pub fn resolve_transcript_cleanup_model(settings: &AppSettings) -> String {
     let provider = resolve_transcript_cleanup_provider(settings);
-    let raw = settings
-        .get("transcript_cleanup_model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+    let raw = settings.ai.transcript_cleanup_model.trim();
     if crate::agents::is_installed_cleanup_agent(&provider) || provider == REMOTE_HOST {
         return raw.to_owned();
     }
@@ -1136,27 +1099,15 @@ pub fn resolve_transcript_cleanup_model(settings: &Value) -> String {
 
 /// Resolve the active cleanup reasoning effort from settings (`Off` on unknown/missing).
 #[must_use]
-pub fn resolve_transcript_cleanup_reasoning(settings: &Value) -> ReasoningEffort {
-    settings
-        .get("transcript_cleanup_reasoning")
-        .and_then(Value::as_str)
-        .and_then(parse_reasoning_effort)
-        .unwrap_or(ReasoningEffort::Off)
+pub fn resolve_transcript_cleanup_reasoning(settings: &AppSettings) -> ReasoningEffort {
+    settings.ai.transcript_cleanup_reasoning
 }
 
 /// Resolve the active meeting LLM provider ID from settings.
 #[must_use]
-pub fn resolve_meeting_llm_provider(settings: &Value) -> String {
-    let raw = settings
-        .get("meeting_llm_provider")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let model = settings
-        .get("meeting_llm_model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+pub fn resolve_meeting_llm_provider(settings: &AppSettings) -> String {
+    let raw = settings.meetings.meeting_llm_provider.trim();
+    let model = settings.meetings.meeting_llm_model.trim();
     if !raw.is_empty() && get_profile(Some(raw), settings).is_some() && !model.is_empty() {
         return raw.to_owned();
     }
@@ -1165,7 +1116,7 @@ pub fn resolve_meeting_llm_provider(settings: &Value) -> String {
 
 /// Resolve the active meeting LLM [`TextLlmProfile`] from settings.
 #[must_use]
-pub fn resolve_meeting_llm_profile(settings: &Value) -> TextLlmProfile {
+pub fn resolve_meeting_llm_profile(settings: &AppSettings) -> TextLlmProfile {
     let provider = resolve_meeting_llm_provider(settings);
     get_profile(Some(&provider), settings)
         .or_else(|| builtin_profile(DEFAULT_CLEANUP_PROVIDER))
@@ -1174,12 +1125,8 @@ pub fn resolve_meeting_llm_profile(settings: &Value) -> TextLlmProfile {
 
 /// Resolve the active meeting LLM model ID from settings.
 #[must_use]
-pub fn resolve_meeting_llm_model(settings: &Value) -> String {
-    let raw = settings
-        .get("meeting_llm_model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
+pub fn resolve_meeting_llm_model(settings: &AppSettings) -> String {
+    let raw = settings.meetings.meeting_llm_model.trim();
     if raw.is_empty() {
         DEFAULT_CLEANUP_OPENROUTER_MODEL.to_owned()
     } else {
@@ -1189,13 +1136,13 @@ pub fn resolve_meeting_llm_model(settings: &Value) -> String {
 
 /// Return all known profile IDs (built-ins followed by custom profiles in settings order).
 #[must_use]
-pub fn known_profile_ids(settings: &Value) -> Vec<String> {
+pub fn known_profile_ids(settings: &AppSettings) -> Vec<String> {
     list_profiles(settings).into_iter().map(|p| p.id).collect()
 }
 
 /// User-facing display name for a provider ID (endpoint profile or installed coding agent).
 #[must_use]
-pub fn profile_display_name(profile_id: Option<&str>, settings: &Value) -> String {
+pub fn profile_display_name(profile_id: Option<&str>, settings: &AppSettings) -> String {
     let Some(raw) = profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return String::new();
     };
@@ -1237,7 +1184,7 @@ pub fn snapshot_from_profile(profile: &TextLlmProfile) -> TextLlmSnapshot {
 
 /// Resolve a profile by ID or fall back to the user's configured meeting endpoint (never a fixed cloud one).
 #[must_use]
-fn profile_or_meeting_default(profile_id: Option<&str>, settings: &Value) -> TextLlmProfile {
+fn profile_or_meeting_default(profile_id: Option<&str>, settings: &AppSettings) -> TextLlmProfile {
     if let Some(p) = get_profile(profile_id, settings) {
         return p;
     }
@@ -1249,7 +1196,7 @@ fn profile_or_meeting_default(profile_id: Option<&str>, settings: &Value) -> Tex
 #[must_use]
 pub fn snapshot_from_meeting(
     meeting: Option<&Value>,
-    settings: &Value,
+    settings: &AppSettings,
     fallback_provider: &str,
 ) -> TextLlmSnapshot {
     if let Some(obj) = meeting.and_then(Value::as_object) {
@@ -1279,7 +1226,7 @@ pub fn snapshot_from_meeting(
 pub fn profile_from_agent_config(
     provider: &str,
     endpoint: Option<&Value>,
-    settings: &Value,
+    settings: &AppSettings,
 ) -> TextLlmProfile {
     if let Some(raw_ep) = endpoint
         && let Ok(Some(snap)) = TextLlmSnapshot::from_json(raw_ep)

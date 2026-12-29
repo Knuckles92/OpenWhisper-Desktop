@@ -77,8 +77,7 @@ fn text_state(app: &AppController, settings: &AppSettings) -> ServiceState {
         let name = find_agent_spec(&agent).map_or("", |s| s.name).to_owned();
         (!agent.is_empty(), agent, name)
     } else {
-        let all = serde_json::to_value(settings).unwrap_or(Value::Null);
-        let name = llm_profiles::get_profile(Some(&provider), &all).map(|p| p.name);
+        let name = llm_profiles::get_profile(Some(&provider), settings).map(|p| p.name);
         (
             app.cleanup_client_from(settings).is_some(),
             provider.clone(),
@@ -143,8 +142,7 @@ impl HostAiProvider for DesktopAi {
                 }
             }
             AiService::FastJudgments => {
-                let all = serde_json::to_value(&settings).unwrap_or(Value::Null);
-                let route = ow_ai::judge::route_from_settings(&all);
+                let route = ow_ai::judge::route_from_settings(&settings);
                 let mut on = settings;
                 on.meetings.typesafe_enabled = true;
                 ServiceState {

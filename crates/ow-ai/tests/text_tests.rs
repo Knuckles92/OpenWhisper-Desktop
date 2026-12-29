@@ -30,9 +30,14 @@ use ow_ai::text::transforms::{
 use ow_core::{AppCategory, DictionaryEntry, SnippetEntry, WritingTone};
 use serde_json::json;
 
+/// Load a fixture the way the app loads its settings file.
+fn settings_from(saved: serde_json::Value) -> ow_core::AppSettings {
+    ow_core::AppSettings::from_json_str(&saved.to_string()).expect("settings fixture")
+}
+
 #[test]
 fn dictionary_crud_replacements_and_starred_priority() {
-    let mut settings = json!({});
+    let mut settings = settings_from(json!({}));
     let ksenia = dictionary::add_term(
         &mut settings,
         "Ksenia",
@@ -98,7 +103,7 @@ fn dictionary_crud_replacements_and_starred_priority() {
 
     // Recognition phrases put starred first and honor dictionary_steer_recognition.
     assert_eq!(recognition_phrases(&settings)[0], "Ksenia");
-    settings["dictionary_steer_recognition"] = json!(false);
+    settings.personalize.dictionary_steer_recognition = false;
     assert!(recognition_phrases(&settings).is_empty());
 
     // Update, undo_learned, delete
@@ -130,16 +135,16 @@ fn dictionary_spelling_rules_and_learning_from_edits() {
     );
     assert!(spelling_rule("Always use bullet points for action items.").is_none());
 
-    let mut settings = json!({
+    let mut settings = settings_from(json!({
         "transcript_cleanup_rules": [
             "Spell \"jon\" as \"John\"",
             "Keep sentences short."
         ]
-    });
+    }));
     assert_eq!(move_spelling_rules(&mut settings), 1);
     assert_eq!(
-        settings["transcript_cleanup_rules"],
-        json!(["Keep sentences short."])
+        settings.personalize.transcript_cleanup_rules,
+        ["Keep sentences short."]
     );
     let john = dictionary::find_term(&settings, "john").expect("John migrated");
     assert_eq!(john.heard, vec!["jon"]);
@@ -208,7 +213,7 @@ fn snippets_planning_expansion_placeholder_guard_and_light_markdown() {
     );
     assert_eq!(normalize_trigger("acme.com"), "acme.com");
 
-    let mut settings = json!({});
+    let mut settings = settings_from(json!({}));
     let sig = SnippetEntry {
         id: "sig".to_owned(),
         trigger: "my sign-off".to_owned(),
@@ -281,11 +286,11 @@ fn snippets_planning_expansion_placeholder_guard_and_light_markdown() {
 
 #[test]
 fn app_styles_cleanup_prompts_profiles_transforms_and_recognition() {
-    let mut settings = json!({
+    let mut settings = settings_from(json!({
         "transcript_cleanup_enabled": true,
         "transcript_cleanup_level": "medium",
         "app_styles_enabled": true
-    });
+    }));
     app_styles::set_tone(&mut settings, AppCategory::Work, WritingTone::Casual)
         .expect("set casual");
     app_styles::set_override(&mut settings, "MyCustomApp", AppCategory::Personal)
@@ -370,7 +375,7 @@ fn app_styles_cleanup_prompts_profiles_transforms_and_recognition() {
         .contains("terminal")
     );
 
-    settings["transcript_cleanup_prompt"] = json!("Always format as haiku.");
+    settings.ai.transcript_cleanup_prompt = "Always format as haiku.".to_owned();
     assert_eq!(custom_prompt(&settings), "Always format as haiku.");
     assert_eq!(level_label(&settings), "Custom");
     assert_eq!(
@@ -379,13 +384,13 @@ fn app_styles_cleanup_prompts_profiles_transforms_and_recognition() {
     );
     assert!(inline_lists_block(&settings, None, None).is_empty());
 
-    settings["transcript_cleanup_rules"] = json!(["Always spell Rust capitalized."]);
+    settings.personalize.transcript_cleanup_rules = vec![json!("Always spell Rust capitalized.")];
     let rules = resolve_cleanup_rules(&settings);
     let composed = compose_cleanup_prompt_with_rules("Base.", &rules);
     assert!(composed.contains("1. Always spell Rust capitalized."));
 
     // Profiles & transforms & hotkey conflicts
-    let mut prof_settings = json!({});
+    let mut prof_settings = settings_from(json!({}));
     assert_eq!(load_cleanup_profiles(&prof_settings).len(), 2);
     assert!(!cleanup_may_run(&prof_settings));
     save_cleanup_profile(
@@ -445,10 +450,10 @@ fn app_styles_cleanup_prompts_profiles_transforms_and_recognition() {
     assert_eq!(keywords(&phrases), phrases);
     assert_eq!(vocabulary_prompt(&phrases, 600), "OpenWhisper, Parakeet.");
     let rc = RecognitionContext::from_settings(
-        &json!({
+        &settings_from(json!({
             "dictation_active_language": "en-US",
             "dictation_dictionary": [{ "id": "1", "term": "OpenWhisper", "starred": true }]
-        }),
+        })),
         None,
     );
     assert_eq!(rc.language.as_deref(), Some("en"));

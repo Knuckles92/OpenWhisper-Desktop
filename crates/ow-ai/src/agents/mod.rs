@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ow_core::{AppIdentity, JobSource};
+use ow_core::{AppIdentity, AppSettings, JobSource};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -3125,20 +3125,13 @@ pub fn is_installed_cleanup_agent(provider: &str) -> bool {
 }
 
 /// Returns `true` ONLY when settings record explicit consent naming this exact `provider`.
-/// Supports both `cleanup_agent_consent` and legacy `fv_cleanup_agent_consent`.
 #[must_use]
-pub fn cleanup_agent_authorized(settings: &Value, provider: &str) -> bool {
+pub fn cleanup_agent_authorized(settings: &AppSettings, provider: &str) -> bool {
     let trimmed = provider.trim();
     if !is_installed_cleanup_agent(trimmed) {
         return false;
     }
-    let consent = settings
-        .get("cleanup_agent_consent")
-        .or_else(|| settings.get("fv_cleanup_agent_consent"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    consent == trimmed
+    settings.ai.cleanup_agent_consent.trim() == trimmed
 }
 
 /// Apply runner selection with explicit named-agent consent (`a13-cleanup-agent-apply-and-consent`).
@@ -3146,15 +3139,12 @@ pub fn cleanup_agent_authorized(settings: &Value, provider: &str) -> bool {
 /// - Switching to an installed agent requires `confirmed_agent == Some(provider)` naming that exact agent.
 /// - Switching to a built-in API / local model clears `cleanup_agent_consent`.
 pub fn apply_cleanup_runner(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     provider: &str,
     model: &str,
     confirmed_agent: Option<&str>,
 ) -> AiResult<()> {
     let trimmed = provider.trim();
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
     if is_installed_cleanup_agent(trimmed) {
         if confirmed_agent.map(str::trim) != Some(trimmed) {
             let display = find_agent_spec(trimmed).map(|s| s.name).unwrap_or(trimmed);
@@ -3162,36 +3152,13 @@ pub fn apply_cleanup_runner(
                 "Confirm sending live dictations to {display} before saving it as your cleanup runner."
             )));
         }
-        if let Some(obj) = settings.as_object_mut() {
-            obj.insert(
-                "transcript_cleanup_provider".to_owned(),
-                Value::String(trimmed.to_owned()),
-            );
-            obj.insert(
-                "transcript_cleanup_model".to_owned(),
-                Value::String(model.trim().to_owned()),
-            );
-            obj.insert(
-                "cleanup_agent_consent".to_owned(),
-                Value::String(trimmed.to_owned()),
-            );
-        }
-    } else if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "transcript_cleanup_provider".to_owned(),
-            Value::String(trimmed.to_owned()),
-        );
-        obj.insert(
-            "transcript_cleanup_model".to_owned(),
-            Value::String(model.trim().to_owned()),
-        );
+        settings.ai.cleanup_agent_consent = trimmed.to_owned();
+    } else {
         // Switching back to built-in/API/local endpoint clears prior agent approval.
-        obj.insert(
-            "cleanup_agent_consent".to_owned(),
-            Value::String(String::new()),
-        );
-        obj.remove("fv_cleanup_agent_consent");
+        settings.ai.cleanup_agent_consent.clear();
     }
+    settings.ai.transcript_cleanup_provider = trimmed.to_owned();
+    settings.ai.transcript_cleanup_model = model.trim().to_owned();
     Ok(())
 }
 
@@ -3229,7 +3196,7 @@ pub enum AgentScopeDecision {
 /// - Requires explicit named-agent consent stored in `cleanup_agent_consent`.
 #[must_use]
 pub fn evaluate_agent_cleanup_scope(
-    settings: &Value,
+    settings: &AppSettings,
     provider: &str,
     origin: CleanupOrigin,
     changed_by_program: bool,

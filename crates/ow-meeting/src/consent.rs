@@ -202,10 +202,7 @@ fn model_destination(settings: &AppSettings, provider: &str, model: &str) -> Con
         "local" | "local-llm" => "ollama",
         other => other,
     };
-    let profile = ow_ai::llm::profiles::get_profile(
-        Some(provider),
-        &serde_json::to_value(settings).unwrap_or_default(),
-    );
+    let profile = ow_ai::llm::profiles::get_profile(Some(provider), settings);
     let is_remote = profile.is_none_or(|p| !p.is_local());
     ConsentDestination::builtin_llm(provider, format!("{provider} ({model})"), model, is_remote)
 }
