@@ -20,6 +20,7 @@ const fn default_true() -> bool {
 /// Review always reveals the PDF for the selected version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum WalkthroughDocumentAction {
     OpenPdf,
     OpenWord,
@@ -35,6 +36,7 @@ pub enum WalkthroughDocumentAction {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum LiveBoardEdit {
     Undo,
     Remove { shot_id: String },
@@ -45,6 +47,7 @@ pub enum LiveBoardEdit {
 /// Mirrors `WalkthroughShot` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiWalkthroughShot {
     pub id: String,
     pub step_number: u32,
@@ -67,6 +70,7 @@ pub struct UiWalkthroughShot {
 /// Mirrors `WalkthroughSummary` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiWalkthroughSummary {
     pub id: String,
     /// `R-001`, `M-001` or `W-001`.
@@ -86,6 +90,7 @@ pub struct UiWalkthroughSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(Default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiWalkthroughDetail {
     pub id: String,
     /// `R-001`, `M-001` or `W-001`.
@@ -123,6 +128,7 @@ pub struct UiWalkthroughDetail {
 /// Result of exporting a walkthrough to PDF, DOCX, or Markdown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct WalkthroughExportOutcome {
     pub walkthrough_id: String,
     pub format: String,
@@ -135,6 +141,7 @@ pub struct WalkthroughExportOutcome {
 /// Mirrors `WalkthroughWriteupVersion` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiWalkthroughWriteupVersion {
     pub version: u32,
     pub style: String,
@@ -146,6 +153,7 @@ pub struct UiWalkthroughWriteupVersion {
 /// may need their own thumbnail after the original frame was replaced.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct WriteupScreenshot {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]

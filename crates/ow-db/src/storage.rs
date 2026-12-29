@@ -49,6 +49,7 @@ pub struct FolderChange {
 /// How many items moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MoveReport {
     pub recordings: usize,
     pub meetings: usize,

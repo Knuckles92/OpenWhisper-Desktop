@@ -134,6 +134,7 @@ pub fn find_agent_spec(id: &str) -> Option<&'static AgentSpec> {
 
 /// A discovered installed agent on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct InstalledAgent {
     pub id: String,
     pub path: PathBuf,

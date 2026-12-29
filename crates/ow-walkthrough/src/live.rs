@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum Tool {
     Pen,
     Arrow,
@@ -24,6 +25,11 @@ pub enum Tool {
     tag = "kind",
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    feature = "bindings",
+    derive(specta::Type),
+    serde(rename = "WalkthroughAction")
 )]
 pub enum Action {
     Tool {
@@ -84,6 +90,11 @@ impl Action {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "bindings",
+    derive(specta::Type),
+    serde(rename = "WalkthroughMark")
+)]
 pub struct Mark {
     pub redact_style: SnapRedactStyle,
     pub tool: Tool,
@@ -179,6 +190,7 @@ struct Pending {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct View {
     pub redact_style: SnapRedactStyle,
     pub tool: Option<Tool>,
@@ -198,6 +210,7 @@ pub struct View {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Canvas {
     pub width: i32,
     pub height: i32,

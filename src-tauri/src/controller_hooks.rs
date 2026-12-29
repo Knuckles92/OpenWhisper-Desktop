@@ -34,6 +34,7 @@ const MAX_RECENT: usize = 5;
 /// A hook to save. New ones have an empty `id`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "item", rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum HookItem {
     Webhook(WebhookConfig),
     Program(ProgramHookConfig),
@@ -42,6 +43,7 @@ pub enum HookItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum HookKind {
     Webhook,
     Program,
@@ -50,6 +52,7 @@ pub enum HookKind {
 
 /// One delivery or run, newest first in [`HooksState::recent`].
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HookResult {
     pub at: String,
     pub ok: bool,
@@ -58,6 +61,7 @@ pub struct HookResult {
 
 /// Mirrors `HooksState` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HooksState {
     pub webhooks: Vec<WebhookConfig>,
     pub programs: Vec<ProgramHookConfig>,

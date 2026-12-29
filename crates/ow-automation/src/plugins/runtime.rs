@@ -56,6 +56,7 @@ const KEPT_ENV: &[&str] = &[
 
 /// One call of a plugin, for the list in its details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PluginRun {
     pub at: String,
     pub trigger: String,

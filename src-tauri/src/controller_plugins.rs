@@ -19,6 +19,7 @@ use crate::controller::{AppController, ControllerError, ControllerResult};
 
 /// Mirrors `InstalledPlugin` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct InstalledPlugin {
     #[serde(flatten)]
     pub plugin: Plugin,
@@ -28,6 +29,7 @@ pub struct InstalledPlugin {
 
 /// Mirrors `PluginsState` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PluginsState {
     pub plugins: Vec<InstalledPlugin>,
     /// Paused for this launch by `OPENWHISPER_DISABLE_PLUGINS`.
@@ -37,6 +39,7 @@ pub struct PluginsState {
 /// What to do to an installed plugin. Mirrors `PluginChange`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum PluginChange {
     TurnOn,
     TurnOff,

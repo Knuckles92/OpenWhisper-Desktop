@@ -19,6 +19,7 @@ pub(super) struct Flight {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub(super) struct Animation {
     shot_id: String,
     image: String,

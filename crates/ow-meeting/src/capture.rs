@@ -123,6 +123,7 @@ pub struct CaptureHealth {
 /// Public status for the live dashboard. Keep physical device identifiers,
 /// OS errors and instantaneous levels off the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct CaptureStatus {
     pub mic_active: bool,
     pub loopback_active: bool,

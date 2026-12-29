@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 /// Static metadata describing the running OpenWhisper build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AppInfo {
     pub name: String,
     pub version: String,
@@ -136,6 +137,7 @@ impl Default for AppIdentity {
 /// Recognized backup archive flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum BackupKind {
     /// Native OpenWhisper backup (`.owbackup`, format id `openwhisper-backup`).
     OpenWhisper,

@@ -25,6 +25,7 @@ use crate::controller::EventEmitter;
 /// Mirrors `ComponentInfo` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiComponentInfo {
     pub id: String,
     pub name: String,
@@ -39,6 +40,7 @@ pub struct UiComponentInfo {
 /// Mirrors `DownloadComponentResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct DownloadComponentResult {
     pub started: bool,
     pub status: String,
@@ -48,6 +50,7 @@ pub struct DownloadComponentResult {
 /// Mirrors `RemoveComponentResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoveComponentResult {
     pub removed: bool,
     pub restart_required: bool,
@@ -57,6 +60,7 @@ pub struct RemoveComponentResult {
 /// Mirrors `AdoptModelsResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AdoptModelsResult {
     pub adopted_runtimes: usize,
     pub adopted_models: usize,
@@ -66,6 +70,7 @@ pub struct AdoptModelsResult {
 /// Mirrors `DismissGpuCrashOfferResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct DismissGpuCrashOfferResult {
     pub switched: bool,
     pub runtime: String,

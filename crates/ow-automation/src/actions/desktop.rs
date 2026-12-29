@@ -15,6 +15,7 @@ use crate::error::{AutomationError, AutomationResult};
 /// Mirrors `AutomationActionItem` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct DesktopAction {
     pub id: String,
     pub name: String,
@@ -136,6 +137,7 @@ pub fn desktop_actions(
 
 /// Private to the local settings editor. Public API clients only get Action::public_view().
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ActionLibrary {
     pub actions: Vec<Action>,
     pub presets: Vec<ActionPreset>,
@@ -154,6 +156,7 @@ impl ActionLibrary {
 
 /// Only fields changed by the editor replace their saved values. The list switch owns enabled.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ActionEdit {
     pub baseline: Option<Action>,
     pub draft: Action,

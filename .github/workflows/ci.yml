@@ -134,5 +134,10 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace
 
+      - name: Check the generated UI command types
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p openwhisper-app --features bindings --lib bindings::
+
       - name: Run CLI self-test
         run: cargo run -p ow-cli -- --self-test

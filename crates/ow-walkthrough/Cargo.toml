@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Describe the types the desktop UI uses, for generating its TypeScript.
+bindings = ["dep:specta", "ow-core/bindings"]
+
 [dependencies]
+specta = { workspace = true, optional = true }
 chrono = { version = "0.4", features = ["serde"] }
 cosmic-text = "0.14"
 dunce = "1"

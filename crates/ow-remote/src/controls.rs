@@ -23,6 +23,7 @@ fn invalid(text: &str) -> RemoteError {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Selected {
     pub device: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -35,6 +36,7 @@ pub struct Selected {
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Runtime {
     pub family: String,
     pub model: String,
@@ -55,6 +57,7 @@ pub struct HostSnapshot {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Changes {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
@@ -212,6 +215,7 @@ fn wire_device(name: &str) -> &str {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct EngineControls {
     pub scope: String,
     pub host: String,
@@ -227,6 +231,7 @@ pub struct EngineControls {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ControlRequest {
     Inspect,
     Select {

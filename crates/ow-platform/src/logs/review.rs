@@ -12,6 +12,7 @@ const PREVIEW_LIMIT: usize = 400_000;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ReviewOptions {
     pub hidden: Vec<Kind>,
     pub words: Vec<String>,
@@ -29,6 +30,7 @@ impl Default for ReviewOptions {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Preview {
     pub id: u64,
     pub counts: BTreeMap<Kind, usize>,
@@ -43,6 +45,7 @@ pub struct Preview {
 
 /// JavaScript indexes strings in UTF-16 code units.
 #[derive(Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Mark {
     pub start: usize,
     pub end: usize,

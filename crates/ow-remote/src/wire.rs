@@ -137,6 +137,7 @@ pub struct RequestFrame {
 
 /// Summary of an engine model advertised by the host in `ready`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostModelInfo {
     pub family: String,
     pub model: String,

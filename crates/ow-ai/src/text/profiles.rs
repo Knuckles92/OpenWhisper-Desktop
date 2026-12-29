@@ -20,6 +20,7 @@ pub const PROFILE_NAME_MAX_CHARS: usize = 80;
 
 /// A named on-demand dictation formatting profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct CleanupProfile {
     pub id: String,
     pub name: String,

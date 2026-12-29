@@ -80,6 +80,7 @@ impl Session {
 }
 
 #[derive(Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Snapshot {
     revision: u64,
     close: bool,

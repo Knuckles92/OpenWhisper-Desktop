@@ -2785,8 +2785,11 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "specta",
+ "specta-typescript",
  "tauri",
  "tauri-build",
+ "tauri-specta",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2815,6 +2818,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2834,6 +2838,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -2860,6 +2865,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2898,6 +2904,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "specta",
  "thiserror 2.0.21",
 ]
 
@@ -2912,6 +2919,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -2930,6 +2938,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -2960,6 +2969,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2997,6 +3007,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "shlex 2.0.1",
+ "specta",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -3027,6 +3038,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "specta",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
@@ -3052,6 +3064,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
@@ -4255,6 +4268,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "specta"
+version = "2.0.0-rc.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a5773a351e1d62c132d5038dc941320d588febbb94c19047d606b2f8c228723"
+dependencies = [
+ "chrono",
+ "rustc_version",
+ "serde_json",
+ "specta-macros",
+ "uuid",
+]
+
+[[package]]
+name = "specta-macros"
+version = "2.0.0-rc.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f48f3dd94cd7753bbab47bb34d7e3b66899c1c43ec120f4a6a5479ec60c65fff"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "specta-serde"
+version = "0.0.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7243b1239aecc91cea5ca51b414bd10fe140bd32a2a6a60bcff350ce42683cff"
+dependencies = [
+ "specta",
+]
+
+[[package]]
+name = "specta-typescript"
+version = "0.0.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35714ece1d98b1d2adbda5ff3ed62c42a51e6ff187d27af6a4367c4c00d197cb"
+dependencies = [
+ "specta",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4510,6 +4565,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "serialize-to-javascript",
+ "specta",
  "swift-rs",
  "tauri-build",
  "tauri-macros",
@@ -4631,6 +4687,45 @@ dependencies = [
  "webview2-com",
  "windows 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "tauri-specta"
+version = "2.0.0-rc.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c485e39cdf112ea0efce9104d430641f8098db6c583e63010da64b8df38eafe5"
+dependencies = [
+ "heck",
+ "serde",
+ "serde_json",
+ "specta",
+ "specta-serde",
+ "specta-typescript",
+ "tauri",
+ "tauri-specta-macros",
+ "tauri-specta-pin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-specta-macros"
+version = "2.0.0-rc.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9601e00da1fded5b7d07e3ff6010ca7065dc06f7ebbf108afeb8a1e5e7f20de0"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "tauri-specta-pin"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f635c5a32ce1c74182fe9edabdb8a89b43212bdab7d2a0dc1a9541aba320ae4c"
+dependencies = [
+ "tauri",
 ]
 
 [[package]]

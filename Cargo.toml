@@ -36,6 +36,8 @@ ow-platform = { path = "crates/ow-platform" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# Only the `bindings` feature uses these, to generate ui/src/lib/bindings.ts. The app never ships them.
+specta = { version = "=2.0.0-rc.29", features = ["derive", "serde_json1", "chrono04", "uuid1"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -38,6 +38,7 @@ const ALLOWED_URL_SCHEMES: &[&str] = &["http", "https", "obsidian", "notion", "l
 /// The displayed version. Both source texts remain intact when this changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum TranscriptVersion {
     Original,
     Ai,
@@ -234,6 +235,7 @@ pub struct HistorySearchHit {
 
 /// External reference link attached to a [`RecordAnnotation`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ExternalRef {
     pub system: String,
     pub id: String,
@@ -246,6 +248,7 @@ pub struct ExternalRef {
 /// Structured user or agent metadata attached to a transcription, meeting, or walkthrough.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RecordAnnotation {
     pub record_kind: String,
     pub record_id: String,

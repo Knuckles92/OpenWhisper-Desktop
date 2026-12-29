@@ -206,6 +206,7 @@ pub fn export_markdown(state: &MeetingState, segments: &[StoredSegment]) -> Stri
 /// Formats supported by Save in the desktop reader.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ReaderFormat {
     Md,
     Txt,
@@ -228,6 +229,7 @@ impl ReaderFormat {
 /// Notes and saved reports for the desktop reader. The transcript already
 /// travels in the detail payload and the brief also belongs on its own page.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ReaderReport {
     pub brief: String,
     pub markdown: String,

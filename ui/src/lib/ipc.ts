@@ -3,9 +3,48 @@ import { formatDurationSec, meetingNotesText, shortcutLabel } from "./format";
 import { usesTranscribeCpp } from "./speechEngines";
 import { splitWriteup } from "./writeupRows";
 import { previewReaderEdit } from "./readerDraft";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as invokeCommand } from "@tauri-apps/api/core";
+import type { Commands, Value } from "./bindings";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+/** An argument Rust takes as free-form JSON cannot be checked further. */
+type Sent<Args> = { [Name in keyof Args]: Value extends Args[Name] ? unknown : Args[Name] };
+
+/** Commands that take no arguments can leave them out. */
+type CommandArgs<K extends keyof Commands> = Record<string, never> extends Commands[K]["args"]
+  ? [args?: Sent<Commands[K]["args"]>]
+  : [args: Sent<Commands[K]["args"]>];
+
+/**
+ * What Rust may send where the UI expects `T`. Rust describes a fixed set of words as text, and a
+ * decimal that is not a number arrives as null. Everything else must match, including each
+ * field's name and whether it can be missing.
+ */
+type Received<T> = T extends string ? string
+  : T extends number ? number | null
+  : T extends boolean | null | undefined ? T
+  : T extends readonly (infer Item)[] ? Received<Item>[]
+  : T extends object ? { [Key in keyof T]: Received<T[Key]> }
+  : T;
+
+/** Commands that answer with free-form JSON cannot be checked further. */
+type IsJson<T> = Value extends T ? true : string extends keyof T ? true : false;
+
+type Fits<K extends keyof Commands, T> = IsJson<Commands[K]["result"]> extends true ? unknown
+  : [Commands[K]["result"]] extends [Received<T>] ? unknown
+  : { "Rust sends": Commands[K]["result"]; "the UI expects": T };
+
+/**
+ * Call a Rust command. Its name, arguments and result are checked against the Rust code.
+ * `T` comes from where the result goes.
+ */
+function invoke<K extends keyof Commands, T = Commands[K]["result"]>(
+  command: K & Fits<K, T>,
+  ...[args]: CommandArgs<K>
+): Promise<T> {
+  return args === undefined ? invokeCommand<T>(command) : invokeCommand<T>(command, args);
+}
 
 // ---------------------------------------------------------------------------
 // Core domain types mirroring `ow-core` & Tauri IPC contracts
@@ -1195,7 +1234,7 @@ let mockUploadJobs: UploadJob[] = [
 export async function notifyMainInterfaceReady(initialized: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   const report = (phase: "mounted" | "painted" | "failed") =>
-    invoke<void>("main_interface_ready", { phase });
+    invoke("main_interface_ready", { phase });
   if (!initialized) return report("failed");
   const mounted = report("mounted");
   const frame = new Promise<void>((resolve) => {
@@ -1218,7 +1257,7 @@ interface DesktopState {
 }
 
 export async function getDesktopState(): Promise<DesktopState> {
-  if (isTauriRuntime()) return invoke<DesktopState>("get_desktop_state");
+  if (isTauriRuntime()) return invoke("get_desktop_state");
   const [info, state, settings, runtime] = await Promise.all([
     getAppInfo(), getDictationState(), getSettings(), getRuntimeStatus(),
   ]);
@@ -1229,14 +1268,14 @@ export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return { name: "OpenWhisper", version: "0.1.0-dev", platform: "browser" };
   }
-  return invoke<AppInfo>("get_app_info");
+  return invoke("get_app_info");
 }
 
 export async function getDictationState(): Promise<DictationState> {
   if (!isTauriRuntime()) {
     return mockDictationState;
   }
-  return invoke<DictationState>("get_dictation_state");
+  return invoke("get_dictation_state");
 }
 
 function previewProfile(id: string): RecordingProfile {
@@ -1256,25 +1295,25 @@ function beginMockDictation(profileId: string): DictationState {
 
 export async function getRecordingProfile(): Promise<RecordingProfile | null> {
   if (!isTauriRuntime()) return mockRecordingProfile;
-  return invoke<RecordingProfile | null>("recording_profile");
+  return invoke("recording_profile");
 }
 
 export async function startProfileDictation(profileId: string): Promise<DictationState> {
   if (!isTauriRuntime()) return beginMockDictation(profileId);
-  return invoke<DictationState>("start_profile_dictation", { profileId });
+  return invoke("start_profile_dictation", { profileId });
 }
 
 export async function startDictation(): Promise<DictationState> {
   if (!isTauriRuntime()) return beginMockDictation(
     mockProfiles.selectedId || (mockSettings.cleanupEnabled ? STANDARD_CLEANUP.id : "")
   );
-  return invoke<DictationState>("start_dictation");
+  return invoke("start_dictation");
 }
 
 /** Try the editor's current draft without saving a profile or recording. */
 export async function tryCleanupProfile(words: string, profile: CleanupProfile): Promise<string> {
   if (!isTauriRuntime()) return profile.name + "\n\n" + words;
-  return invoke<string>("try_cleanup_profile", { words, profile });
+  return invoke("try_cleanup_profile", { words, profile });
 }
 
 export async function restyleDictation(entryId: string, profileId: string): Promise<string> {
@@ -1286,7 +1325,7 @@ export async function restyleDictation(entryId: string, profileId: string): Prom
     if (profile.id === STANDARD_CLEANUP.id) return words.charAt(0).toUpperCase() + words.slice(1);
     return profile.name + "\n\n" + words;
   }
-  return invoke<string>("restyle_dictation", { entryId, profileId });
+  return invoke("restyle_dictation", { entryId, profileId });
 }
 
 export async function stopDictation(): Promise<{
@@ -1330,7 +1369,7 @@ export async function stopDictation(): Promise<{
     emitMockEvent("history:changed", { action: "created", entryId: entry.id });
     return { state: "idle", entry };
   }
-  return invoke<{ state: DictationState; entry?: HistoryEntry }>("stop_dictation");
+  return invoke("stop_dictation");
 }
 
 export async function cancelDictation(): Promise<DictationState> {
@@ -1341,7 +1380,7 @@ export async function cancelDictation(): Promise<DictationState> {
     emitMockEvent("overlay:state", { state: "MomentCanceled" });
     return mockDictationState;
   }
-  return invoke<DictationState>("cancel_dictation");
+  return invoke("cancel_dictation");
 }
 
 export async function copyLastRawDictation(): Promise<string | null> {
@@ -1352,7 +1391,7 @@ export async function copyLastRawDictation(): Promise<string | null> {
     }
     return raw;
   }
-  return invoke<string | null>("copy_last_raw_dictation");
+  return invoke("copy_last_raw_dictation");
 }
 
 export type SecondaryWindowKind =
@@ -1363,15 +1402,15 @@ export type SecondaryWindowKind =
   | "walkthrough-column";
 
 export async function getOverlayState(): Promise<OverlayStateEvent | null> {
-  return isTauriRuntime() ? invoke<OverlayStateEvent | null>("get_overlay_state") : null;
+  return isTauriRuntime() ? invoke("get_overlay_state") : null;
 }
 
 export async function overlayPainted(generation: number): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("overlay_painted", { generation });
+  if (isTauriRuntime()) await invoke("overlay_painted", { generation });
 }
 
 export async function resizeOverlay(height: number): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("resize_overlay", { height });
+  if (isTauriRuntime()) await invoke("resize_overlay", { height });
 }
 
 export async function dragFloatingWindow(): Promise<void> {
@@ -1385,21 +1424,21 @@ export async function showWindow(kind: SecondaryWindowKind): Promise<boolean> {
     emitMockEvent("toast", { message: `Opened ${kind} window (browser preview)` });
     return true;
   }
-  return invoke<boolean>("show_window", { kind });
+  return invoke("show_window", { kind });
 }
 
 export async function hideWindow(kind: SecondaryWindowKind): Promise<boolean> {
   if (!isTauriRuntime()) {
     return true;
   }
-  return invoke<boolean>("hide_window", { kind });
+  return invoke("hide_window", { kind });
 }
 
 export async function getSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     return { ...mockSettings };
   }
-  return invoke<AppSettings>("get_settings");
+  return invoke("get_settings");
 }
 
 // Browser-only sample data. Desktop gets the selected model's presets from ow-core.
@@ -1471,7 +1510,7 @@ export async function updateSettings(patch: AppSettingsPatch): Promise<AppSettin
     }
     return snapshot;
   }
-  return invoke<AppSettings>("update_settings", { patch });
+  return invoke("update_settings", { patch });
 }
 
 /** Settings that pages edit by schema key. Mirrors `UI_SETTING_KEYS` in `ow-core`. */
@@ -1676,7 +1715,7 @@ export async function getCoreSettings(): Promise<CoreSettings> {
     const remoteWriter = mockRemoteJobs.jobs.some(j => j.id === "walkthrough_writeup" && j.onHost);
     return remoteWriter ? { ...mockCoreSettings, walkthrough_write_up_agent: "remote_host" } : { ...mockCoreSettings };
   }
-  return invoke<CoreSettings>("get_core_settings");
+  return invoke("get_core_settings");
 }
 
 export async function patchCoreSettings(patch: Partial<CoreSettings>): Promise<CoreSettings> {
@@ -1684,7 +1723,7 @@ export async function patchCoreSettings(patch: Partial<CoreSettings>): Promise<C
     mockCoreSettings = { ...mockCoreSettings, ...patch };
     return getCoreSettings();
   }
-  return invoke<CoreSettings>("patch_core_settings", { patch });
+  return invoke("patch_core_settings", { patch });
 }
 
 /** A saved rewrite of the selected text. Mirrors `TextTransform` in `ow-ai`. */
@@ -1701,7 +1740,7 @@ let mockTransforms: TextTransform[] = [
 
 export async function listTransforms(): Promise<TextTransform[]> {
   if (!isTauriRuntime()) return mockTransforms;
-  return invoke<TextTransform[]>("list_transforms");
+  return invoke("list_transforms");
 }
 
 export async function saveTransform(transform: TextTransform): Promise<TextTransform[]> {
@@ -1709,7 +1748,7 @@ export async function saveTransform(transform: TextTransform): Promise<TextTrans
     mockTransforms = [...mockTransforms.filter((t) => t.id !== transform.id), transform];
     return mockTransforms;
   }
-  return invoke<TextTransform[]>("save_transform", { transform });
+  return invoke("save_transform", { transform });
 }
 
 export async function deleteTransform(id: string): Promise<TextTransform[]> {
@@ -1717,7 +1756,7 @@ export async function deleteTransform(id: string): Promise<TextTransform[]> {
     mockTransforms = mockTransforms.filter((t) => t.id !== id);
     return mockTransforms;
   }
-  return invoke<TextTransform[]>("delete_transform", { id });
+  return invoke("delete_transform", { id });
 }
 
 /** A named output format. Mirrors `CleanupProfile` in `ow-ai`. */
@@ -1762,7 +1801,7 @@ let mockProfiles: CleanupProfileLibrary = {
 
 export async function listCleanupProfiles(): Promise<CleanupProfileLibrary> {
   if (!isTauriRuntime()) return mockProfiles;
-  return invoke<CleanupProfileLibrary>("list_cleanup_profiles");
+  return invoke("list_cleanup_profiles");
 }
 
 export async function saveCleanupProfile(profile: CleanupProfile, useForStart?: boolean, expectedHotkey?: string): Promise<CleanupProfileLibrary> {
@@ -1793,7 +1832,7 @@ export async function saveCleanupProfile(profile: CleanupProfile, useForStart?: 
     emitMockEvent("openwhisper://settings-updated", { ...mockSettings });
     return mockProfiles;
   }
-  return invoke<CleanupProfileLibrary>("save_cleanup_profile", {
+  return invoke("save_cleanup_profile", {
     profile,
     ...(useForStart === undefined ? {} : { useForStart }),
     ...(expectedHotkey === undefined ? {} : { expectedHotkey }),
@@ -1809,7 +1848,7 @@ export async function deleteCleanupProfile(id: string): Promise<CleanupProfileLi
     emitMockEvent("openwhisper://settings-updated", { ...mockSettings });
     return mockProfiles;
   }
-  return invoke<CleanupProfileLibrary>("delete_cleanup_profile", { id });
+  return invoke("delete_cleanup_profile", { id });
 }
 
 export async function selectCleanupProfile(id: string): Promise<CleanupProfileLibrary> {
@@ -1823,7 +1862,7 @@ export async function selectCleanupProfile(id: string): Promise<CleanupProfileLi
     emitMockEvent("openwhisper://settings-updated", { ...mockSettings });
     return mockProfiles;
   }
-  return invoke<CleanupProfileLibrary>("select_cleanup_profile", { id });
+  return invoke("select_cleanup_profile", { id });
 }
 
 /** What the call window shows. Mirrors `CallCard` in `call_watch.rs`. */
@@ -1850,12 +1889,12 @@ export interface CallAppRule {
 
 export async function getCallCard(): Promise<CallCard | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<CallCard | null>("get_call_card");
+  return invoke("get_call_card");
 }
 
 export async function answerCallCard(action: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>("answer_call_card", { action });
+  await invoke("answer_call_card", { action });
 }
 
 let mockCallApps: CallAppRule[] = [
@@ -1865,7 +1904,7 @@ let mockCallApps: CallAppRule[] = [
 
 export async function listCallApps(): Promise<CallAppRule[]> {
   if (!isTauriRuntime()) return mockCallApps;
-  return invoke<CallAppRule[]>("list_call_apps");
+  return invoke("list_call_apps");
 }
 
 export async function setCallAppRule(key: string, policy: string): Promise<CallAppRule[]> {
@@ -1875,7 +1914,7 @@ export async function setCallAppRule(key: string, policy: string): Promise<CallA
     );
     return mockCallApps;
   }
-  return invoke<CallAppRule[]>("set_call_app_rule", { key, policy });
+  return invoke("set_call_app_rule", { key, policy });
 }
 
 /** Mirrors `SaveFolderInfo` in `controller_storage.rs`. */
@@ -1903,7 +1942,7 @@ export async function getSaveFolders(): Promise<SaveFoldersState> {
     const moved = { recordings: 0, meetings: 0, captures: 0 };
     return { main: "", dataRoot: "C:\\OpenWhisper", folders: [], moved };
   }
-  return invoke<SaveFoldersState>("get_save_folders");
+  return invoke("get_save_folders");
 }
 
 /** An empty `path` goes back to the default folder. */
@@ -1913,12 +1952,12 @@ export async function setSaveFolder(
   moveExisting: boolean
 ): Promise<SaveFoldersState> {
   if (!isTauriRuntime()) return getSaveFolders();
-  return invoke<SaveFoldersState>("set_save_folder", { kind, path, moveExisting });
+  return invoke("set_save_folder", { kind, path, moveExisting });
 }
 
 export async function pickFolder(): Promise<string | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<string | null>("pick_folder");
+  return invoke("pick_folder");
 }
 
 /** Log viewer and reviewed copies. Only a snapshot revision crosses back on save. */
@@ -1981,7 +2020,7 @@ export interface LogPreview {
 export async function readLogs(filter: LogFilter): Promise<LogPage> {
   if (!isTauriRuntime()) return { records: [], matched: 0, bytes: 0, days: [],
     truncated: false, crashBytes: 0, crashCount: 0, crashText: null };
-  return invoke<LogPage>("read_logs", { filter });
+  return invoke("read_logs", { filter });
 }
 
 export function beginLogReview(filter: LogFilter, includeCrash: boolean): Promise<LogPreview> {
@@ -2009,12 +2048,12 @@ export async function playMeetingAudio(id: string): Promise<boolean> {
 
 export async function openMeetingFolder(id: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>("open_meeting_folder", { id });
+  await invoke("open_meeting_folder", { id });
 }
 
 export async function openLogsFolder(): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>("open_logs_folder");
+  await invoke("open_logs_folder");
 }
 
 export async function resetSettings(): Promise<AppSettings> {
@@ -2027,7 +2066,7 @@ export async function resetSettings(): Promise<AppSettings> {
     emitMockEvent("openwhisper://settings-updated", { ...mockSettings });
     return { ...mockSettings };
   }
-  return invoke<AppSettings>("reset_settings");
+  return invoke("reset_settings");
 }
 
 const removedPreviewCopies = new Set<string>();
@@ -2102,14 +2141,14 @@ export async function queryHistory(query: HistoryQuery = {}): Promise<HistoryEnt
     const offset = query.offset ?? 0;
     return entries.slice(offset, query.limit == null ? undefined : offset + query.limit);
   }
-  return invoke<HistoryEntry[]>("query_history", { query });
+  return invoke("query_history", { query });
 }
 
 export async function getHistoryEntry(id: string): Promise<HistoryEntry | null> {
   if (!isTauriRuntime()) {
     return mockHistory.find((item) => item.id === id) ?? null;
   }
-  return invoke<HistoryEntry | null>("get_history_entry", { id });
+  return invoke("get_history_entry", { id });
 }
 
 export async function updateHistoryEntry(
@@ -2138,7 +2177,7 @@ export async function updateHistoryEntry(
     }
     return updated;
   }
-  return invoke<HistoryEntry | null>("update_history_entry", { id, patch });
+  return invoke("update_history_entry", { id, patch });
 }
 
 export async function retitleHistoryEntry(
@@ -2148,7 +2187,7 @@ export async function retitleHistoryEntry(
   if (!isTauriRuntime()) {
     return updateHistoryEntry(id, { title });
   }
-  return invoke<HistoryEntry | null>("retitle_history_entry", { id, title });
+  return invoke("retitle_history_entry", { id, title });
 }
 
 export interface ExternalRef {
@@ -2197,7 +2236,7 @@ export async function annotateHistoryEntry(
       updatedAt: new Date().toISOString(),
     };
   }
-  return invoke<RecordAnnotation | null>("annotate_history_entry", {
+  return invoke("annotate_history_entry", {
     id,
     summary: input.summary ?? null,
     notes: input.notes ?? null,
@@ -2215,7 +2254,7 @@ export async function deleteHistoryEntry(id: string): Promise<boolean> {
     }
     return removed;
   }
-  return invoke<boolean>("delete_history_entry", { id });
+  return invoke("delete_history_entry", { id });
 }
 
 export async function getStatsSummary(): Promise<StatsSummary> {
@@ -2234,21 +2273,21 @@ export async function getStatsSummary(): Promise<StatsSummary> {
       storageUsedMb: 184,
     };
   }
-  return invoke<StatsSummary>("get_stats_summary");
+  return invoke("get_stats_summary");
 }
 
 export async function recordingMeetingId(): Promise<string | null> {
   if (!isTauriRuntime()) {
     return mockMeetings.find(m => !m.originDeviceId && (m.status === "live" || m.status === "paused"))?.id ?? null;
   }
-  return invoke<string | null>("recording_meeting_id");
+  return invoke("recording_meeting_id");
 }
 
 export async function listMeetings(options?: { localOnly?: boolean; limit?: number }): Promise<MeetingSummary[]> {
   if (!isTauriRuntime()) {
     return mockMeetings.filter((m) => !options?.localOnly || !m.originDeviceId).slice(0, options?.limit ?? 100).map(({ summaryMarkdown: _s, notesMarkdown: _n, agentAnnotation: _agent, capturedNotesMarkdown: _c, segments: _seg, insights: _ins, ...summary }) => summary);
   }
-  return options ? invoke<MeetingSummary[]>("list_meetings", options) : invoke<MeetingSummary[]>("list_meetings");
+  return options ? invoke("list_meetings", options) : invoke("list_meetings");
 }
 
 export type MeetingAnnotationEdit =
@@ -2256,7 +2295,7 @@ export type MeetingAnnotationEdit =
   | { action: "clear" };
 
 export async function annotateMeeting(id: string, edit: MeetingAnnotationEdit): Promise<RecordAnnotation | null> {
-  if (isTauriRuntime()) return invoke<RecordAnnotation | null>("annotate_meeting", { id, edit });
+  if (isTauriRuntime()) return invoke("annotate_meeting", { id, edit });
   const meeting = mockMeetings.find(m => m.id === id && !m.storedOn && !m.originDeviceId && !m.originDeviceName);
   if (!meeting) throw new Error("Local meeting no longer available.");
   const previous = meeting.agentAnnotation;
@@ -2274,7 +2313,7 @@ export async function getMeetingDetail(id: string): Promise<MeetingDetail | null
   if (!isTauriRuntime()) {
     return mockMeetings.find((m) => m.id === id) ?? null;
   }
-  return invoke<MeetingDetail | null>("get_meeting_detail", { id });
+  return invoke("get_meeting_detail", { id });
 }
 
 export interface MeetingSetupModels {
@@ -2301,20 +2340,20 @@ export interface MeetingCheckProgress {
 
 let previewSetup: string | null = null;
 export async function openMeetingSetup(): Promise<string> {
-  if (isTauriRuntime()) return invoke<string>("open_meeting_setup");
+  if (isTauriRuntime()) return invoke("open_meeting_setup");
   previewSetup = crypto.randomUUID();
   return previewSetup;
 }
 
 export async function inspectMeetingSetup(id: string): Promise<MeetingSetupModels> {
-  if (isTauriRuntime()) return invoke<MeetingSetupModels>("inspect_meeting_setup", { id });
+  if (isTauriRuntime()) return invoke("inspect_meeting_setup", { id });
   const speakers = mockCoreSettings.meeting_speaker_id_backend === "off" ? null : await getSpeakerSetup();
   return { speech: "Parakeet Unified EN 0.6B", remote: false, speechError: null,
     missing: [], speakers, remoteSpeakers: null, ready: !speakers || speakers.modelReady };
 }
 
 export async function checkMeetingAudio(id: string, system: boolean): Promise<MeetingCheckResult> {
-  if (isTauriRuntime()) return invoke<MeetingCheckResult>("check_meeting_audio", { id, system });
+  if (isTauriRuntime()) return invoke("check_meeting_audio", { id, system });
   for (const output of system ? [false, true] : [false]) {
     for (let i = 0; i < 6; i++) {
       if (previewSetup !== id) throw new Error("Audio check canceled.");
@@ -2328,7 +2367,7 @@ export async function checkMeetingAudio(id: string, system: boolean): Promise<Me
 }
 
 export async function closeMeetingSetup(id: string, complete: boolean): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("close_meeting_setup", { id, complete });
+  if (isTauriRuntime()) return invoke("close_meeting_setup", { id, complete });
   if (previewSetup !== id) return;
   previewSetup = null;
   if (complete) await updateSettings({ meetingSetupComplete: true });
@@ -2382,7 +2421,7 @@ export async function startMeeting(
     emitMockEvent("meeting:updated", { meetingId: meeting.id, status: "live" });
     return meeting;
   }
-  return invoke<MeetingDetail>("start_meeting", {
+  return invoke("start_meeting", {
     title,
     withInsights,
     captureSystemAudio,
@@ -2432,25 +2471,25 @@ export async function stopMeeting(id: string): Promise<MeetingDetail | null> {
     const result = publish("completed", false);
     return result;
   }
-  return invoke<MeetingDetail | null>("stop_meeting", { id });
+  return invoke("stop_meeting", { id });
 }
 
 export async function listWalkthroughs(): Promise<WalkthroughSummary[]> {
   if (!isTauriRuntime()) {
     return mockWalkthroughs.map(({ writeupMarkdown: _w, shots: _shots, ...summary }) => summary);
   }
-  return invoke<WalkthroughSummary[]>("list_walkthroughs");
+  return invoke("list_walkthroughs");
 }
 
 export async function getWalkthroughDetail(id: string): Promise<WalkthroughDetail | null> {
   if (!isTauriRuntime()) {
     return mockWalkthroughs.find((w) => w.id === id) ?? null;
   }
-  return invoke<WalkthroughDetail | null>("get_walkthrough_detail", { id });
+  return invoke("get_walkthrough_detail", { id });
 }
 
 export async function getWalkthroughPreview(id: string, shotId?: string, thumbnail = false): Promise<WalkthroughShot | null> {
-  if (isTauriRuntime()) return invoke<WalkthroughShot | null>("get_walkthrough_preview", { id, shotId, thumbnail });
+  if (isTauriRuntime()) return invoke("get_walkthrough_preview", { id, shotId, thumbnail });
   const shots = (await getWalkthroughDetail(id))?.shots ?? [];
   return shotId
     ? shots.find((shot) => shot.id === shotId) ?? null
@@ -2458,7 +2497,7 @@ export async function getWalkthroughPreview(id: string, shotId?: string, thumbna
 }
 
 export async function getWalkthroughWriteupScreenshots(id: string, version: number): Promise<WriteupScreenshot[]> {
-  if (isTauriRuntime()) return invoke<WriteupScreenshot[]>("get_walkthrough_writeup_screenshots", { id, version });
+  if (isTauriRuntime()) return invoke("get_walkthrough_writeup_screenshots", { id, version });
   const detail = await getWalkthroughDetail(id);
   const text = detail?.writeupVersions?.find((v) => v.version === version)?.markdown;
   const targets = new Set(splitWriteup(text ?? "").map(row => row.target));
@@ -2466,7 +2505,7 @@ export async function getWalkthroughWriteupScreenshots(id: string, version: numb
 }
 
 export async function getWalkthroughScreenshot(id: string, version: number, shotId: string): Promise<string> {
-  if (isTauriRuntime()) return invoke<string>("get_walkthrough_screenshot", { id, version, shotId });
+  if (isTauriRuntime()) return invoke("get_walkthrough_screenshot", { id, version, shotId });
   const shot = await getWalkthroughPreview(id, shotId);
   if (!shot) throw new Error("Screenshot unavailable.");
   return shot.imageDataUrl ?? "";
@@ -2474,7 +2513,7 @@ export async function getWalkthroughScreenshot(id: string, version: number, shot
 
 export async function copyWalkthroughScreenshot(id: string, version: number, shotId: string): Promise<void> {
   if (!isTauriRuntime()) throw new Error("Open the desktop app to copy screenshots.");
-  return invoke<void>("copy_walkthrough_screenshot", { id, version, shotId });
+  return invoke("copy_walkthrough_screenshot", { id, version, shotId });
 }
 
 export async function startWalkthrough(title: string, autoMode = false, writeupStyle?: string): Promise<WalkthroughDetail> {
@@ -2507,7 +2546,7 @@ export async function startWalkthrough(title: string, autoMode = false, writeupS
     emitMockEvent("walkthrough:updated", { walkthroughId: wt.id, shotCount: 1, status: "capturing" });
     return wt;
   }
-  return invoke<WalkthroughDetail>("start_walkthrough", { title, autoMode, writeupStyle });
+  return invoke("start_walkthrough", { title, autoMode, writeupStyle });
 }
 
 const resumedDrafts = new Map<string, WalkthroughDetail>();
@@ -2516,7 +2555,7 @@ export async function walkthroughDraft(
   id: string, action: WalkthroughDraftAction, autoMode = false, writeupStyle?: string,
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughDetail | null>("walkthrough_draft", { id, action, autoMode, writeupStyle });
+    return invoke("walkthrough_draft", { id, action, autoMode, writeupStyle });
   }
   const draft = mockWalkthroughs.find((w) => w.id === id && w.status === "interrupted");
   if (!draft) return null;
@@ -2550,12 +2589,12 @@ export async function stopWalkthrough(id: string): Promise<WalkthroughDetail | n
     }
     return result;
   }
-  return invoke<WalkthroughDetail | null>("stop_walkthrough", { id });
+  return invoke("stop_walkthrough", { id });
 }
 
 export async function listDictionary(): Promise<DictionaryEntry[]> {
   if (!isTauriRuntime()) return [...mockDictionary];
-  return invoke<DictionaryEntry[]>("list_dictionary");
+  return invoke("list_dictionary");
 }
 
 export async function upsertDictionaryEntry(
@@ -2572,7 +2611,7 @@ export async function upsertDictionaryEntry(
     mockDictionary = [created, ...mockDictionary];
     return created;
   }
-  return invoke<DictionaryEntry>("upsert_dictionary_entry", { entry });
+  return invoke("upsert_dictionary_entry", { entry });
 }
 
 export async function setDictionaryStarred(id: string, starred: boolean): Promise<DictionaryEntry> {
@@ -2583,7 +2622,7 @@ export async function setDictionaryStarred(id: string, starred: boolean): Promis
     mockDictionary.sort((a, b) => Number(b.starred) - Number(a.starred));
     return { ...item };
   }
-  return invoke<DictionaryEntry>("set_dictionary_starred", { id, starred });
+  return invoke("set_dictionary_starred", { id, starred });
 }
 
 export async function deleteDictionaryEntry(id: string): Promise<boolean> {
@@ -2591,12 +2630,12 @@ export async function deleteDictionaryEntry(id: string): Promise<boolean> {
     mockDictionary = mockDictionary.filter((d) => d.id !== id);
     return true;
   }
-  return invoke<boolean>("delete_dictionary_entry", { id });
+  return invoke("delete_dictionary_entry", { id });
 }
 
 export async function listSnippets(): Promise<SnippetEntry[]> {
   if (!isTauriRuntime()) return [...mockSnippets];
-  return invoke<SnippetEntry[]>("list_snippets");
+  return invoke("list_snippets");
 }
 
 export async function upsertSnippetEntry(
@@ -2612,7 +2651,7 @@ export async function upsertSnippetEntry(
     mockSnippets = [created, ...mockSnippets];
     return created;
   }
-  return invoke<SnippetEntry>("upsert_snippet_entry", { entry });
+  return invoke("upsert_snippet_entry", { entry });
 }
 
 export async function deleteSnippetEntry(id: string): Promise<boolean> {
@@ -2620,12 +2659,12 @@ export async function deleteSnippetEntry(id: string): Promise<boolean> {
     mockSnippets = mockSnippets.filter((s) => s.id !== id);
     return true;
   }
-  return invoke<boolean>("delete_snippet_entry", { id });
+  return invoke("delete_snippet_entry", { id });
 }
 
 export async function listAppStyles(): Promise<AppStyleRule[]> {
   if (!isTauriRuntime()) return [...mockAppStyles];
-  return invoke<AppStyleRule[]>("list_app_styles");
+  return invoke("list_app_styles");
 }
 
 export async function upsertAppStyle(
@@ -2641,7 +2680,7 @@ export async function upsertAppStyle(
     mockAppStyles = [created, ...mockAppStyles];
     return created;
   }
-  return invoke<AppStyleRule>("upsert_app_style", { rule });
+  return invoke("upsert_app_style", { rule });
 }
 
 export async function deleteAppStyle(id: string): Promise<boolean> {
@@ -2649,12 +2688,12 @@ export async function deleteAppStyle(id: string): Promise<boolean> {
     mockAppStyles = mockAppStyles.filter((r) => r.id !== id);
     return true;
   }
-  return invoke<boolean>("delete_app_style", { id });
+  return invoke("delete_app_style", { id });
 }
 
 export async function listCleanupRules(): Promise<CleanupRule[]> {
   if (!isTauriRuntime()) return [...mockCleanupRules];
-  return invoke<CleanupRule[]>("list_cleanup_rules");
+  return invoke("list_cleanup_rules");
 }
 
 export async function upsertCleanupRule(
@@ -2670,7 +2709,7 @@ export async function upsertCleanupRule(
     mockCleanupRules = [created, ...mockCleanupRules];
     return created;
   }
-  return invoke<CleanupRule>("upsert_cleanup_rule", { rule });
+  return invoke("upsert_cleanup_rule", { rule });
 }
 
 export async function deleteCleanupRule(id: string): Promise<boolean> {
@@ -2678,14 +2717,14 @@ export async function deleteCleanupRule(id: string): Promise<boolean> {
     mockCleanupRules = mockCleanupRules.filter((r) => r.id !== id);
     return true;
   }
-  return invoke<boolean>("delete_cleanup_rule", { id });
+  return invoke("delete_cleanup_rule", { id });
 }
 
 export async function listAudioDevices(): Promise<AudioDevice[]> {
   if (!isTauriRuntime()) {
     return [...mockAudioDevices];
   }
-  return invoke<AudioDevice[]>("list_audio_devices");
+  return invoke("list_audio_devices");
 }
 
 export async function listSpeechModels(): Promise<SpeechModelInfo[]> {
@@ -2695,15 +2734,15 @@ export async function listSpeechModels(): Promise<SpeechModelInfo[]> {
       active: m.id === mockSettings.selectedModelId,
     }));
   }
-  return invoke<SpeechModelInfo[]>("list_speech_models");
+  return invoke("list_speech_models");
 }
 
 export async function retryRecording(id: string): Promise<HistoryEntry> {
-  return invoke<HistoryEntry>("retry_recording", { id });
+  return invoke("retry_recording", { id });
 }
 
 export async function reloadRuntime(): Promise<RuntimeStatus> {
-  if (isTauriRuntime()) return invoke<RuntimeStatus>("reload_runtime");
+  if (isTauriRuntime()) return invoke("reload_runtime");
   if (mockSettings.selectedBackend === "remote" && mockSettings.remotePairedHost) {
     mockRemoteStatus = { ...mockRemoteStatus, connected: true };
     await updateSettings({ remoteConnected: true });
@@ -2737,14 +2776,14 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
       message: offline ? "Waiting for the paired computer." : "Ready to transcribe.",
     };
   }
-  return invoke<RuntimeStatus>("get_runtime_status");
+  return invoke("get_runtime_status");
 }
 
 export async function listUploadJobs(): Promise<UploadJob[]> {
   if (!isTauriRuntime()) {
     return [...mockUploadJobs];
   }
-  return invoke<UploadJob[]>("list_upload_jobs");
+  return invoke("list_upload_jobs");
 }
 
 export interface UploadFileInput {
@@ -2762,12 +2801,12 @@ export interface UploadMediaInfo {
 }
 
 export async function probeUploadFile(filePath: string): Promise<UploadMediaInfo> {
-  return invoke<UploadMediaInfo>("probe_upload_file", { filePath });
+  return invoke("probe_upload_file", { filePath });
 }
 
 export async function pickUploadFiles(): Promise<UploadFileInput[]> {
   if (isTauriRuntime()) {
-    return invoke<UploadFileInput[]>("pick_upload_files");
+    return invoke("pick_upload_files");
   }
   return [];
 }
@@ -2796,7 +2835,7 @@ export async function enqueueUploadFiles(
   options?: UploadOptions
 ): Promise<UploadJob[]> {
   if (isTauriRuntime()) {
-    return invoke<UploadJob[]>("enqueue_upload_files", { files, modelId, ...(options && { options }) });
+    return invoke("enqueue_upload_files", { files, modelId, ...(options && { options }) });
   }
   // Browser preview uses the same progress and completion contract as the desktop worker.
   const combined = files.length > 1 && (options?.relation === "sequential" ||
@@ -2852,7 +2891,7 @@ export async function removeUploadJob(id: string): Promise<boolean> {
     mockUploadJobs = mockUploadJobs.filter((j) => j.id !== id);
     return true;
   }
-  return invoke<boolean>("remove_upload_job", { id });
+  return invoke("remove_upload_job", { id });
 }
 
 // ---------------------------------------------------------------------------
@@ -3640,7 +3679,7 @@ export async function exportHistory(
 ): Promise<{ content: string; mime: string; extension: string }> {
   if (entries.some(e => e.storedOn || e.originDeviceId)) return serializeHistoryEntries(entries, format);
   if (isTauriRuntime()) {
-    const content = await invoke<string>("export_history", {
+    const content = await invoke("export_history", {
       format,
       entryIds: entries.map((e) => e.id),
     });
@@ -3652,7 +3691,7 @@ export async function exportHistory(
 
 export async function getAppBreakdownStats(): Promise<AppUsageBreakdown[]> {
   if (isTauriRuntime()) {
-    return invoke<AppUsageBreakdown[]>("get_app_breakdown_stats");
+    return invoke("get_app_breakdown_stats");
   }
   // Browser preview fallback: compute strictly from in-memory mock history (zero fake baseline rows)
   const counts = new Map<string, { words: number; dictations: number }>();
@@ -3679,7 +3718,7 @@ export async function saveScratchpadToHistory(text: string, title?: string): Pro
   const trimmed = text.trim();
   const resolvedTitle = title?.trim() || trimmed.slice(0, 44) || "Scratchpad Note";
   if (isTauriRuntime()) {
-    return invoke<HistoryEntry>("save_scratchpad_entry", { title: resolvedTitle, text: trimmed });
+    return invoke("save_scratchpad_entry", { title: resolvedTitle, text: trimmed });
   }
   const words = trimmed ? trimmed.split(/\s+/).length : 0;
   const entry: HistoryEntry = {
@@ -3712,7 +3751,7 @@ export async function updateWalkthrough(
   > & { expectedMarkdown?: string }
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughDetail | null>("update_walkthrough", { id, patch });
+    return invoke("update_walkthrough", { id, patch });
   }
   let result: WalkthroughDetail | null = null;
   mockWalkthroughs = mockWalkthroughs.map((w) => {
@@ -3766,12 +3805,12 @@ export interface WalkthroughWriting {
 let previewWriteup: { job: WalkthroughWriting; cancel: () => void } | undefined;
 
 export async function getWalkthroughWriting(): Promise<WalkthroughWriting | null> {
-  if (isTauriRuntime()) return invoke<WalkthroughWriting | null>("get_walkthrough_writing");
+  if (isTauriRuntime()) return invoke("get_walkthrough_writing");
   return previewWriteup?.job ?? null;
 }
 
 export async function cancelWalkthroughWriteup(id: string, operation: string): Promise<boolean> {
-  if (isTauriRuntime()) return invoke<boolean>("cancel_walkthrough_writeup", { id, operation });
+  if (isTauriRuntime()) return invoke("cancel_walkthrough_writeup", { id, operation });
   if (!previewWriteup || previewWriteup.job.id !== id || previewWriteup.job.operation !== operation) return false;
   previewWriteup.cancel();
   return true;
@@ -3804,7 +3843,7 @@ export async function generateWalkthroughWriteup(
   operation?: string,
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughDetail | null>("generate_walkthrough_writeup", {
+    return invoke("generate_walkthrough_writeup", {
       id,
       style,
       customPrompt: customPrompt ?? null,
@@ -3874,14 +3913,14 @@ export interface WalkthroughPromptState {
 let mockRetention = 0;
 
 export async function walkthroughRetention(): Promise<WalkthroughRetention> {
-  if (isTauriRuntime()) return invoke<WalkthroughRetention>("walkthrough_retention");
+  if (isTauriRuntime()) return invoke("walkthrough_retention");
   return { root: "captures", days: mockRetention };
 }
 
 export async function setWalkthroughRetention(
   expected: WalkthroughRetention, days: number,
 ): Promise<WalkthroughPruneReport> {
-  if (isTauriRuntime()) return invoke<WalkthroughPruneReport>("set_walkthrough_retention", { expected, days });
+  if (isTauriRuntime()) return invoke("set_walkthrough_retention", { expected, days });
   if (expected.days !== mockRetention || !Number.isInteger(days) || days < 0 || days > 3650) {
     throw new Error("Refresh the walkthrough library and try again.");
   }
@@ -3904,12 +3943,12 @@ let mockWalkthroughStyles = [
   ].map(([name, instructions]) => ({ id: name, name, instructions }));
 
 export async function walkthroughStyles(): Promise<WalkthroughStyle[]> {
-  if (isTauriRuntime()) return invoke<WalkthroughStyle[]>("walkthrough_styles");
+  if (isTauriRuntime()) return invoke("walkthrough_styles");
   return [...mockWalkthroughStyles];
 }
 
 export async function editWalkthroughPrompt(edit: WalkthroughPromptEdit): Promise<WalkthroughPromptState> {
-  if (isTauriRuntime()) return invoke<WalkthroughPromptState>("edit_walkthrough_prompt", { edit });
+  if (isTauriRuntime()) return invoke("edit_walkthrough_prompt", { edit });
   if (edit.action === "delete") {
     if (edit.id === mockWalkthroughStyles[0].id) throw new Error("Select a saved style to delete.");
     mockWalkthroughStyles = mockWalkthroughStyles.filter((s) => s.id !== edit.id);
@@ -3953,7 +3992,7 @@ export type WalkthroughDestination =
 const previewProject = { id: "desktop", title: "Desktop app", folder: "C:\\Projects\\Desktop app" };
 
 export async function walkthroughSendOptions(): Promise<WalkthroughSendOptions> {
-  if (isTauriRuntime()) return invoke<WalkthroughSendOptions>("walkthrough_send_options");
+  if (isTauriRuntime()) return invoke("walkthrough_send_options");
   return {
     agents: ["claude_code", "codex", "opencode_cli"], t3: true,
     projects: [previewProject], recentFolders: ["C:\\Projects\\Documentation"],
@@ -3961,7 +4000,7 @@ export async function walkthroughSendOptions(): Promise<WalkthroughSendOptions> 
 }
 
 export async function walkthroughSendThreads(): Promise<WalkthroughThread[]> {
-  if (isTauriRuntime()) return invoke<WalkthroughThread[]>("walkthrough_send_threads");
+  if (isTauriRuntime()) return invoke("walkthrough_send_threads");
   return [
     { id: "t1", title: "Print settings", project: previewProject, state: "working", status: "running", updatedAt: "" },
     { id: "t2", title: "Review shortcuts", project: previewProject, state: "needs you", status: "waiting", updatedAt: "" },
@@ -3972,7 +4011,7 @@ export async function sendWalkthroughToAgent(
   id: string, version: number, destination: WalkthroughDestination,
 ): Promise<string> {
   if (!isTauriRuntime()) throw new Error("Open the desktop app to send this walkthrough.");
-  return invoke<string>("send_walkthrough_to_agent", { id, version, destination });
+  return invoke("send_walkthrough_to_agent", { id, version, destination });
 }
 
 export interface WalkthroughReady {
@@ -3991,7 +4030,7 @@ export interface WalkthroughReady {
 }
 
 export async function getWalkthroughReady(): Promise<WalkthroughReady | null> {
-  if (isTauriRuntime()) return invoke<WalkthroughReady | null>("get_walkthrough_ready");
+  if (isTauriRuntime()) return invoke("get_walkthrough_ready");
   const example = mockWalkthroughs[0];
   if (!example || new URLSearchParams(location.search).get("window") !== "walkthrough-ready") return null;
   const params = new URLSearchParams(location.search);
@@ -4005,36 +4044,36 @@ export async function getWalkthroughReady(): Promise<WalkthroughReady | null> {
 }
 
 export async function resizeWalkthroughReady(height: number): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("resize_walkthrough_ready", { height });
+  if (isTauriRuntime()) await invoke("resize_walkthrough_ready", { height });
 }
 
 export async function dismissWalkthroughReady(id: string, version: number, review = false): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("dismiss_walkthrough_ready", { id, version, review });
+  if (isTauriRuntime()) return invoke("dismiss_walkthrough_ready", { id, version, review });
   emitMockEvent("walkthrough:ready", null);
 }
 
 export async function copyWalkthroughReference(id: string, version: number): Promise<void> {
   if (!isTauriRuntime()) throw new Error("Open the desktop app to copy references.");
-  return invoke<void>("copy_walkthrough_reference", { id, version });
+  return invoke("copy_walkthrough_reference", { id, version });
 }
 
 export async function dragWalkthroughDocument(
   id: string, version: number, action: WalkthroughDocumentAction,
 ): Promise<void> {
   if (!isTauriRuntime()) throw new Error("Open the desktop app to drag files.");
-  return invoke<void>("drag_walkthrough_document", { id, version, action });
+  return invoke("drag_walkthrough_document", { id, version, action });
 }
 
 export async function openWalkthroughDocument(
   id: string, version: number, action: WalkthroughDocumentAction,
 ): Promise<void> {
   if (!isTauriRuntime()) throw new Error("Open saved walkthroughs in the desktop app.");
-  return invoke<void>("open_walkthrough_document", { id, version, action });
+  return invoke("open_walkthrough_document", { id, version, action });
 }
 
 export async function copyWalkthrough(id: string, format: WalkthroughCopyFormat, version?: number): Promise<void> {
   const wire = format === "markdown" ? "agent" : format === "docx" ? "word" : format;
-  if (isTauriRuntime()) return invoke<void>("copy_walkthrough", { id, format: wire, version });
+  if (isTauriRuntime()) return invoke("copy_walkthrough", { id, format: wire, version });
   if (format !== "markdown") throw new Error("Open the desktop app to copy documents.");
   const detail = await getWalkthroughDetail(id);
   const text = detail?.writeupVersions?.find((v) => v.version === version)?.markdown ?? detail?.writeupMarkdown;
@@ -4049,7 +4088,7 @@ export async function exportWalkthrough(
   version?: number
 ): Promise<WalkthroughExportOutcome> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughExportOutcome>("export_walkthrough", {
+    return invoke("export_walkthrough", {
       id,
       format,
       ...(version === undefined ? {} : { version }),
@@ -4087,7 +4126,7 @@ let mockBackup: BackupStatus = {
 };
 
 export async function getBackupStatus(): Promise<BackupStatus> {
-  if (isTauriRuntime()) return invoke<BackupStatus>("get_backup_status");
+  if (isTauriRuntime()) return invoke("get_backup_status");
   if (typeof localStorage !== "undefined") {
     const saved = localStorage.getItem(backupKey);
     if (saved) mockBackup = JSON.parse(saved);
@@ -4105,7 +4144,7 @@ function rememberMockBackup(next: BackupStatus) {
 export async function setBackupSchedule(
   frequency: BackupSchedule, retentionCount: number, destination: string,
 ): Promise<BackupStatus> {
-  if (isTauriRuntime()) return invoke<BackupStatus>("set_backup_schedule", {
+  if (isTauriRuntime()) return invoke("set_backup_schedule", {
     frequency, retentionCount, destination,
   });
   if (!Number.isInteger(retentionCount) || retentionCount < 1 || retentionCount > 100) {
@@ -4120,7 +4159,7 @@ export async function setBackupSchedule(
 
 /** The desktop picker confirms the exact file to replace. Cancel leaves no archive. */
 export async function saveBackupArchive(includeRecordings: boolean): Promise<BackupArchiveInfo | null> {
-  if (isTauriRuntime()) return invoke<BackupArchiveInfo | null>("save_backup_archive", { includeRecordings });
+  if (isTauriRuntime()) return invoke("save_backup_archive", { includeRecordings });
   const { destination } = await getBackupStatus();
   return createBackupArchive(includeRecordings, (destination || "/backups") + "/OpenWhisper-backup.owbackup");
 }
@@ -4130,7 +4169,7 @@ export async function createBackupArchive(
   destination?: string
 ): Promise<BackupArchiveInfo> {
   if (isTauriRuntime()) {
-    return invoke<BackupArchiveInfo>("create_backup", {
+    return invoke("create_backup", {
       destination: destination ?? null,
       includeAudio,
       includeRecordings: includeAudio,
@@ -4162,7 +4201,7 @@ export async function createBackupArchive(
 
 export async function inspectBackupArchive(fileNameOrPath: string): Promise<BackupArchiveInfo> {
   if (isTauriRuntime()) {
-    return invoke<BackupArchiveInfo>("inspect_backup", { path: fileNameOrPath });
+    return invoke("inspect_backup", { path: fileNameOrPath });
   }
   const trimmed = fileNameOrPath.trim() || "OpenWhisper-backup.owbackup";
   const lower = trimmed.toLowerCase();
@@ -4198,7 +4237,7 @@ export interface RestoreStageOutcome {
 
 export async function stageRestore(path: string): Promise<RestoreStageOutcome> {
   if (isTauriRuntime()) {
-    return invoke<RestoreStageOutcome>("stage_restore", { path });
+    return invoke("stage_restore", { path });
   }
   const inspection = await inspectBackupArchive(path);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -4214,7 +4253,7 @@ export async function stageBackupRestore(
   fileNameOrPath: string
 ): Promise<{ staged: boolean; message: string }> {
   if (isTauriRuntime()) {
-    return invoke<{ staged: boolean; message: string }>("stage_backup_restore", {
+    return invoke("stage_backup_restore", {
       path: fileNameOrPath,
     });
   }
@@ -4239,20 +4278,20 @@ export interface StagedImport {
 }
 
 export async function inspectOpenWhisperImport(sourcePath: string): Promise<ImportPreview> {
-  if (isTauriRuntime()) return invoke<ImportPreview>("inspect_openwhisper_import", { sourcePath });
+  if (isTauriRuntime()) return invoke("inspect_openwhisper_import", { sourcePath });
   return { historyEntries: 42, suggestedFolders: { meetings: "D:\\Meetings" } };
 }
 
 export async function importOpenWhisperData(sourcePath: string, folders?: ImportFolders): Promise<StagedImport> {
   if (isTauriRuntime()) {
-    return invoke<StagedImport>("import_openwhisper_data", folders ? { sourcePath, folders } : { sourcePath });
+    return invoke("import_openwhisper_data", folders ? { sourcePath, folders } : { sourcePath });
   }
   return { importedEntries: 42, importedMeetings: 3, importedDictionary: 14, warnings: [] };
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (isTauriRuntime()) {
-    return invoke<UpdateCheckResult>("check_for_updates");
+    return invoke("check_for_updates");
   }
   return {
     currentVersion: "0.1.0",
@@ -4275,18 +4314,18 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
 }
 
 export async function openTailscaleDownload(): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("open_tailscale_download");
+  if (isTauriRuntime()) return invoke("open_tailscale_download");
   window.open("https://tailscale.com/download", "_blank", "noopener,noreferrer");
 }
 
 export async function getRemoteTailnetStatus(): Promise<RemoteTailnetStatus> {
-  if (isTauriRuntime()) return invoke<RemoteTailnetStatus>("get_remote_tailnet_status");
+  if (isTauriRuntime()) return invoke("get_remote_tailnet_status");
   return { state: "running", address: "100.64.0.7", name: "studio-tower", owner: "alex@example.test" };
 }
 
 export async function getRemoteStatus(): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("get_remote_status");
+    return invoke("get_remote_status");
   }
   const engine = mockRemoteStatus.connected && mockRemoteStatus.pairedHostName
     ? (await getHostModels()).engine : undefined;
@@ -4307,7 +4346,7 @@ export async function getRemoteStatus(): Promise<RemoteStatusInfo> {
 
 export async function scanRemoteHosts(sweep = false): Promise<RemoteDiscoveredHost[]> {
   if (isTauriRuntime()) {
-    return invoke<RemoteDiscoveredHost[]>("scan_remote_hosts", { sweep });
+    return invoke("scan_remote_hosts", { sweep });
   }
   return [...mockDiscoveredHosts];
 }
@@ -4319,7 +4358,7 @@ export async function requestRemotePair(
   viaTailscale?: boolean
 ): Promise<RemotePairChallenge> {
   if (isTauriRuntime()) {
-    return invoke<RemotePairChallenge>("request_remote_pair", {
+    return invoke("request_remote_pair", {
       address,
       hostName: hostName ?? null,
       pairCode: pairCode ?? null,
@@ -4383,7 +4422,7 @@ export async function confirmRemotePair(
   approve: boolean
 ): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("confirm_remote_pair", { requestId, approve });
+    return invoke("confirm_remote_pair", { requestId, approve });
   }
   const pending = mockPendingPairRequests.get(requestId);
   mockPendingPairRequests.delete(requestId);
@@ -4407,7 +4446,7 @@ export async function confirmRemotePair(
 }
 
 export async function resolvePairingSave(id: string, retry: boolean): Promise<RemoteStatusInfo> {
-  if (isTauriRuntime()) return invoke<RemoteStatusInfo>("resolve_pairing_save", { id, retry });
+  if (isTauriRuntime()) return invoke("resolve_pairing_save", { id, retry });
   const pending = mockRemoteStatus.pendingPairingSave;
   if (!pending || pending.id !== id) throw new Error("This pairing is no longer waiting to be saved.");
   if (retry) {
@@ -4422,7 +4461,7 @@ export async function resolvePairingSave(id: string, retry: boolean): Promise<Re
 
 export async function forgetRemoteHost(): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("forget_remote_host");
+    return invoke("forget_remote_host");
   }
   mockRemoteStatus = {
     ...mockRemoteStatus,
@@ -4447,7 +4486,7 @@ export async function forgetRemoteHost(): Promise<RemoteStatusInfo> {
 
 export async function setRemoteHostMode(enabled: boolean): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("set_remote_host_mode", { enabled });
+    return invoke("set_remote_host_mode", { enabled });
   }
   mockRemoteStatus = {
     ...mockRemoteStatus,
@@ -4479,7 +4518,7 @@ export async function grantRemoteSession(
   peerId?: string
 ): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("grant_remote_session", {
+    return invoke("grant_remote_session", {
       kind,
       peerId: peerId ?? null,
       durationMinutes,
@@ -4511,7 +4550,7 @@ export async function grantRemoteSession(
 
 export async function revokeRemoteSession(kind: "history" | "mcp"): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("revoke_remote_session", { kind });
+    return invoke("revoke_remote_session", { kind });
   }
   if (kind === "history") {
     mockRemoteStatus = {
@@ -4530,7 +4569,7 @@ export async function revokeRemoteSession(kind: "history" | "mcp"): Promise<Remo
 
 export async function listAutomationActions(): Promise<AutomationActionItem[]> {
   if (isTauriRuntime()) {
-    return invoke<AutomationActionItem[]>("list_automation_actions");
+    return invoke("list_automation_actions");
   }
   return [...mockAutomationActions];
 }
@@ -4539,7 +4578,7 @@ export async function upsertAutomationAction(
   item: AutomationActionInput
 ): Promise<AutomationActionItem> {
   if (isTauriRuntime()) {
-    return invoke<AutomationActionItem>("upsert_automation_action", { item });
+    return invoke("upsert_automation_action", { item });
   }
   if (item.id) {
     const updated: AutomationActionItem = { ...item, id: item.id };
@@ -4553,7 +4592,7 @@ export async function upsertAutomationAction(
 
 export async function deleteAutomationAction(id: string): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke<boolean>("delete_automation_action", { id });
+    return invoke("delete_automation_action", { id });
   }
   const prev = mockAutomationActions.length;
   mockAutomationActions = mockAutomationActions.filter((a) => a.id !== id);
@@ -4599,12 +4638,12 @@ const mockHostFolders: HostFolderState = {
 };
 
 export async function getHostFolders(): Promise<HostFolderState> {
-  if (isTauriRuntime()) return invoke<HostFolderState>("get_host_folders");
+  if (isTauriRuntime()) return invoke("get_host_folders");
   return structuredClone(mockHostFolders);
 }
 
 export async function recoverHostRecords(ownerId: string, deviceId: string): Promise<HostFolderState> {
-  if (isTauriRuntime()) return invoke<HostFolderState>("recover_host_records", { ownerId, deviceId });
+  if (isTauriRuntime()) return invoke("recover_host_records", { ownerId, deviceId });
   const from = mockHostFolders.computers.find(c => c.deviceId === ownerId && !c.paired && !c.assignedTo && c.records);
   if (!from) throw new Error("These records are no longer available for recovery.");
   if (!mockHostFolders.computers.some(c => c.deviceId === deviceId && c.paired)) {
@@ -4615,7 +4654,7 @@ export async function recoverHostRecords(ownerId: string, deviceId: string): Pro
 }
 
 export async function setHostFolder(change: HostFolderChange): Promise<HostFolderState> {
-  if (isTauriRuntime()) return invoke<HostFolderState>("set_host_folder", { change });
+  if (isTauriRuntime()) return invoke("set_host_folder", { change });
   const { deviceId, path, moveExisting } = change;
   if (deviceId == null) mockHostFolders.main = path;
   let moved = 0;
@@ -4630,12 +4669,12 @@ export async function setHostFolder(change: HostFolderChange): Promise<HostFolde
 }
 
 export async function getHostStorage(): Promise<HostStorage[]> {
-  if (isTauriRuntime()) return invoke<HostStorage[]>("get_host_storage");
+  if (isTauriRuntime()) return invoke("get_host_storage");
   return structuredClone(mockHostFolders.computers.filter(c => c.records));
 }
 
 export async function deleteHostStorage(deviceId: string): Promise<HostStorage[]> {
-  if (isTauriRuntime()) return invoke<HostStorage[]>("delete_host_storage", { deviceId });
+  if (isTauriRuntime()) return invoke("delete_host_storage", { deviceId });
   const computer = mockHostFolders.computers.find(c => c.deviceId === deviceId);
   if (computer) {
     computer.records = computer.bytes = 0;
@@ -4645,7 +4684,7 @@ export async function deleteHostStorage(deviceId: string): Promise<HostStorage[]
 }
 
 export async function getHooks(): Promise<HooksState> {
-  if (isTauriRuntime()) return invoke<HooksState>("get_hooks");
+  if (isTauriRuntime()) return invoke("get_hooks");
   return structuredClone(mockHooks);
 }
 
@@ -4655,7 +4694,7 @@ function mockHookList(kind: HookKind): Array<{ id: string }> {
 }
 
 export async function saveHook(item: HookItem): Promise<HooksState> {
-  if (isTauriRuntime()) return invoke<HooksState>("save_hook", { item });
+  if (isTauriRuntime()) return invoke("save_hook", { item });
   const list = mockHookList(item.kind);
   const saved = { ...item.item, id: item.item.id || `hook-${Date.now()}` };
   const at = list.findIndex((h) => h.id === saved.id);
@@ -4665,7 +4704,7 @@ export async function saveHook(item: HookItem): Promise<HooksState> {
 }
 
 export async function deleteHook(kind: HookKind, id: string): Promise<HooksState> {
-  if (isTauriRuntime()) return invoke<HooksState>("delete_hook", { kind, id });
+  if (isTauriRuntime()) return invoke("delete_hook", { kind, id });
   const list = mockHookList(kind);
   const at = list.findIndex((h) => h.id === id);
   if (at >= 0) list.splice(at, 1);
@@ -4674,20 +4713,20 @@ export async function deleteHook(kind: HookKind, id: string): Promise<HooksState
 
 /** Send a test event to a webhook, or run a program with one. */
 export async function testHook(kind: HookKind, id: string): Promise<HooksState> {
-  if (isTauriRuntime()) return invoke<HooksState>("test_hook", { kind, id });
+  if (isTauriRuntime()) return invoke("test_hook", { kind, id });
   mockHooks.recent[id] = [{ at: new Date().toISOString(), ok: true, message: "200 · 12 ms" }];
   return getHooks();
 }
 
 /** The secret a receiver checks signatures with. */
 export async function webhookSecret(id: string, makeNew: boolean): Promise<string> {
-  if (isTauriRuntime()) return invoke<string>("webhook_secret", { id, makeNew });
+  if (isTauriRuntime()) return invoke("webhook_secret", { id, makeNew });
   return "whsec_preview";
 }
 
 export async function getDiagnosticsSummary(): Promise<DiagnosticsSummary> {
   if (isTauriRuntime()) {
-    return invoke<DiagnosticsSummary>("get_diagnostics");
+    return invoke("get_diagnostics");
   }
   return {
     version: "0.1.0",
@@ -4952,7 +4991,7 @@ function resolveMockAudioDurationMs(path: string): number {
 
 export async function listApiKeyStatus(): Promise<ApiKeyStatus[]> {
   if (isTauriRuntime()) {
-    return invoke<ApiKeyStatus[]>("list_api_key_status");
+    return invoke("list_api_key_status");
   }
   const seen = new Set<string>(API_KEY_PROVIDERS);
   for (const key of mockApiKeys.keys()) {
@@ -4973,7 +5012,7 @@ export async function setApiKey(
   apiKey: string
 ): Promise<ApiKeyMutationResult> {
   if (isTauriRuntime()) {
-    return invoke<ApiKeyMutationResult>("set_api_key", { provider, apiKey });
+    return invoke("set_api_key", { provider, apiKey });
   }
   const normalized = provider.trim().toLowerCase();
   const trimmed = apiKey.trim();
@@ -4986,7 +5025,7 @@ export async function setApiKey(
 
 export async function deleteApiKey(provider: string): Promise<ApiKeyMutationResult> {
   if (isTauriRuntime()) {
-    return invoke<ApiKeyMutationResult>("delete_api_key", { provider });
+    return invoke("delete_api_key", { provider });
   }
   const normalized = provider.trim().toLowerCase();
   mockApiKeys.delete(normalized);
@@ -4998,7 +5037,7 @@ export async function verifyApiKey(
   baseUrl?: string | null
 ): Promise<ApiKeyVerifyResult> {
   if (isTauriRuntime()) {
-    return invoke<ApiKeyVerifyResult>("verify_api_key", {
+    return invoke("verify_api_key", {
       provider,
       baseUrl: baseUrl ?? null,
     });
@@ -5036,7 +5075,7 @@ export function getSpeakerSetup(): Promise<SpeakerSetup> {
 }
 
 async function readSpeakerSetup(): Promise<SpeakerSetup> {
-  if (isTauriRuntime()) return invoke<SpeakerSetup>("get_speaker_setup");
+  if (isTauriRuntime()) return invoke("get_speaker_setup");
   return {
     modelReady: mockSpeakersInstalled, runtimeReady: mockSpeakersInstalled,
     downloadBytes: mockSpeakersInstalled ? 0 : 106175829,
@@ -5054,7 +5093,7 @@ export function installSpeakerModel(hfConsentAccepted: boolean): Promise<Speaker
 }
 
 async function runSpeakerInstall(hfConsentAccepted: boolean): Promise<SpeakerSetup> {
-  if (isTauriRuntime()) return invoke<SpeakerSetup>("install_speaker_model", { hfConsentAccepted });
+  if (isTauriRuntime()) return invoke("install_speaker_model", { hfConsentAccepted });
   const plan = await readSpeakerSetup();
   if (plan.blocked || (plan.requiresConsent && !hfConsentAccepted)) {
     throw new Error(plan.blocked ?? "Confirm the speaker model download first.");
@@ -5068,7 +5107,7 @@ async function runSpeakerInstall(hfConsentAccepted: boolean): Promise<SpeakerSet
 
 export async function listComponents(): Promise<ComponentInfo[]> {
   if (isTauriRuntime()) {
-    return invoke<ComponentInfo[]>("list_components");
+    return invoke("list_components");
   }
   return mockComponents.map((c) => ({ ...c }));
 }
@@ -5078,7 +5117,7 @@ export async function downloadComponent(
   hfConsentAccepted: boolean
 ): Promise<DownloadComponentResult> {
   if (isTauriRuntime()) {
-    return invoke<DownloadComponentResult>("download_component", {
+    return invoke("download_component", {
       componentId,
       hfConsentAccepted,
     });
@@ -5138,7 +5177,7 @@ export async function downloadComponent(
 
 export async function removeComponent(componentId: string): Promise<RemoveComponentResult> {
   if (isTauriRuntime()) {
-    return invoke<RemoveComponentResult>("remove_component", { componentId });
+    return invoke("remove_component", { componentId });
   }
   const target = mockComponents.find((c) => c.id === componentId);
   if (!target) {
@@ -5169,7 +5208,7 @@ export async function removeComponent(componentId: string): Promise<RemoveCompon
 
 export async function adoptExistingModels(sourceDir = ""): Promise<AdoptModelsResult> {
   if (isTauriRuntime()) {
-    return invoke<AdoptModelsResult>("adopt_existing_models", { sourceDir });
+    return invoke("adopt_existing_models", { sourceDir });
   }
   let adoptedModels = 0;
   mockComponents = mockComponents.map((c) => {
@@ -5192,7 +5231,7 @@ export async function dismissGpuCrashOffer(
   switchToCpu: boolean
 ): Promise<DismissGpuCrashOfferResult> {
   if (isTauriRuntime()) {
-    return invoke<DismissGpuCrashOfferResult>("dismiss_gpu_crash_offer", {
+    return invoke("dismiss_gpu_crash_offer", {
       switchToCpu,
     });
   }
@@ -5211,7 +5250,7 @@ export async function audioPlaybackPlay(
   startMs = 0
 ): Promise<AudioPlaybackPlayResult> {
   if (isTauriRuntime()) {
-    return invoke<AudioPlaybackPlayResult>("audio_playback_play", {
+    return invoke("audio_playback_play", {
       path,
       startMs,
     });
@@ -5235,7 +5274,7 @@ export async function audioPlaybackPlay(
 
 export async function audioPlaybackPause(): Promise<AudioPlaybackPauseResult> {
   if (isTauriRuntime()) {
-    return invoke<AudioPlaybackPauseResult>("audio_playback_pause");
+    return invoke("audio_playback_pause");
   }
   mockPlaybackState = {
     ...mockPlaybackState,
@@ -5252,7 +5291,7 @@ export async function audioPlaybackSeek(
   positionMs: number
 ): Promise<AudioPlaybackSeekResult> {
   if (isTauriRuntime()) {
-    return invoke<AudioPlaybackSeekResult>("audio_playback_seek", {
+    return invoke("audio_playback_seek", {
       positionMs,
     });
   }
@@ -5270,7 +5309,7 @@ export async function audioPlaybackSeek(
 
 export async function audioPlaybackStop(): Promise<AudioPlaybackStopResult> {
   if (isTauriRuntime()) {
-    return invoke<AudioPlaybackStopResult>("audio_playback_stop");
+    return invoke("audio_playback_stop");
   }
   mockPlaybackState = {
     playing: false,
@@ -5284,7 +5323,7 @@ export async function audioPlaybackStop(): Promise<AudioPlaybackStopResult> {
 
 export async function audioPlaybackState(): Promise<AudioPlaybackState> {
   if (isTauriRuntime()) {
-    return invoke<AudioPlaybackState>("audio_playback_state");
+    return invoke("audio_playback_state");
   }
   return { ...mockPlaybackState };
 }
@@ -5296,7 +5335,7 @@ export async function respondConsent(
   approved: boolean
 ): Promise<RespondConsentResult> {
   if (isTauriRuntime()) {
-    return invoke<RespondConsentResult>("respond_consent", {
+    return invoke("respond_consent", {
       requestId,
       approved,
     });
@@ -5323,12 +5362,12 @@ function mockMcpSetup(kind: McpSetupKind, url: string, token: string): string {
 }
 
 export async function previewMcpSetup(kind: McpSetupKind): Promise<string> {
-  if (isTauriRuntime()) return invoke<string>("preview_mcp_setup", { kind });
+  if (isTauriRuntime()) return invoke("preview_mcp_setup", { kind });
   return mockMcpSetup(kind, (await getMeetingAgentAccess()).url, "••••••••••••");
 }
 
 export async function copyMcpSetup(kind: McpSetupKind, expectedUrl: string): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("copy_mcp_setup", { kind, expectedUrl });
+  if (isTauriRuntime()) return invoke("copy_mcp_setup", { kind, expectedUrl });
   const access = await getMeetingAgentAccess();
   if (!access.running || access.url !== expectedUrl) throw Error("Check the local MCP session.");
   await navigator.clipboard.writeText(mockMcpSetup(kind, access.url, "preview-access-token"));
@@ -5346,7 +5385,7 @@ export type MeetingAgentAction =
   | { kind: "enable_and_copy"; confirmedUrl: string; includeConnection: boolean };
 
 export async function getMeetingAgentAccess(): Promise<MeetingAgentAccess> {
-  if (isTauriRuntime()) return invoke<MeetingAgentAccess>("get_meeting_agent_access");
+  if (isTauriRuntime()) return invoke("get_meeting_agent_access");
   const server = mockServerStatuses.mcpServer;
   return {
     running: server.running,
@@ -5357,7 +5396,7 @@ export async function getMeetingAgentAccess(): Promise<MeetingAgentAccess> {
 
 // The desktop copies directly to the clipboard. No connection token crosses IPC.
 export async function configureMeetingAgent(action: MeetingAgentAction): Promise<MeetingAgentAccess> {
-  if (isTauriRuntime()) return invoke<MeetingAgentAccess>("configure_meeting_agent", { action });
+  if (isTauriRuntime()) return invoke("configure_meeting_agent", { action });
   const access = await getMeetingAgentAccess();
   if (action.kind === "enable_and_copy") {
     if (access.url !== action.confirmedUrl) throw Error("Review the new MCP address.");
@@ -5385,7 +5424,7 @@ export async function configureMeetingAgent(action: MeetingAgentAction): Promise
 
 export async function getServerStatuses(): Promise<ServerStatuses> {
   if (isTauriRuntime()) {
-    return invoke<ServerStatuses>("get_server_statuses");
+    return invoke("get_server_statuses");
   }
   return {
     historyApi: { ...mockServerStatuses.historyApi },
@@ -5415,7 +5454,7 @@ export async function setServerEnabled(
   const key = server.trim().toLowerCase();
   const dashboard = key === "meeting_dashboard" || key === "meetingdashboard";
   if (isTauriRuntime()) {
-    const result = await invoke<SetServerEnabledResult>("set_server_enabled", { server, enabled });
+    const result = await invoke("set_server_enabled", { server, enabled });
     if (dashboard) notifyDashboardAccess(result.running);
     return result;
   }
@@ -5479,7 +5518,7 @@ export async function openMeetingDashboard(
   launchBrowser = true
 ): Promise<MeetingDashboardLinks> {
   if (isTauriRuntime()) {
-    const links = await invoke<MeetingDashboardLinks>("open_meeting_dashboard", {
+    const links = await invoke("open_meeting_dashboard", {
       meetingId,
       launchBrowser,
     });
@@ -5699,7 +5738,7 @@ const mockInstalledAgents: InstalledAgentInfo[] = [
 
 export async function startMicTest(deviceId?: string | null): Promise<MicTestStartResult> {
   if (isTauriRuntime()) {
-    return invoke<MicTestStartResult>("start_mic_test", {
+    return invoke("start_mic_test", {
       deviceId: deviceId ?? null,
     });
   }
@@ -5712,7 +5751,7 @@ export async function startMicTest(deviceId?: string | null): Promise<MicTestSta
 
 export async function stopMicTest(): Promise<MicTestStopResult> {
   if (isTauriRuntime()) {
-    return invoke<MicTestStopResult>("stop_mic_test");
+    return invoke("stop_mic_test");
   }
   return { stopped: true };
 }
@@ -5730,22 +5769,22 @@ const BROWSER_RESERVED_HOTKEYS = new Set([
 export type RecordingShortcut = "record_toggle" | "cancel";
 export async function checkRecordShortcut(): Promise<RecordingShortcut | null> {
   if (!isTauriRuntime()) throw new Error("Check global shortcuts in the desktop app.");
-  return invoke<RecordingShortcut | null>("check_record_shortcut");
+  return invoke("check_record_shortcut");
 }
 
 export async function cancelRecordCheck(): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("cancel_record_check");
+  if (isTauriRuntime()) await invoke("cancel_record_check");
 }
 
 export async function setHotkeyCapture(capturing: boolean): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("set_hotkey_capture", { capturing });
+  if (isTauriRuntime()) await invoke("set_hotkey_capture", { capturing });
 }
 
 export type ShortcutKind = "profile" | "transform" | "action";
 
 /** Only the shortcut crosses IPC. The item's current contents stay with their owner. */
 export async function setBindingHotkey(kind: ShortcutKind, id: string, hotkey: string): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("set_binding_hotkey", { kind, id, hotkey });
+  if (isTauriRuntime()) return invoke("set_binding_hotkey", { kind, id, hotkey });
   if (hotkey) {
     const check = await detectHotkeyConflicts(hotkey, kind + ":" + id);
     const error = check.conflicts.find(c => c.severity === "error");
@@ -5774,7 +5813,7 @@ export async function detectHotkeyConflicts(
   bindingId?: string
 ): Promise<HotkeyConflictResult> {
   if (isTauriRuntime()) {
-    return invoke<HotkeyConflictResult>("detect_hotkey_conflicts", {
+    return invoke("detect_hotkey_conflicts", {
       hotkey,
       bindingId: bindingId ?? null,
     });
@@ -5851,7 +5890,7 @@ export async function testAutomationAction(
   sampleText: string
 ): Promise<TestAutomationActionResult> {
   if (isTauriRuntime()) {
-    return invoke<TestAutomationActionResult>("test_automation_action", {
+    return invoke("test_automation_action", {
       id,
       sampleText,
     });
@@ -5873,7 +5912,7 @@ export async function testAutomationAction(
 
 export async function generateRemotePairCode(): Promise<RemotePairCodeResult> {
   if (isTauriRuntime()) {
-    return invoke<RemotePairCodeResult>("generate_remote_pair_code");
+    return invoke("generate_remote_pair_code");
   }
   const digits = String(100000 + Math.floor(Math.random() * 900000));
   const code = `${digits.slice(0, 3)} ${digits.slice(3)}`;
@@ -5892,7 +5931,7 @@ export async function respondRemotePairApproval(
   approve: boolean
 ): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("respond_remote_pair_approval", {
+    return invoke("respond_remote_pair_approval", {
       requestId,
       approve,
     });
@@ -5922,7 +5961,7 @@ export async function respondRemotePairApproval(
 
 export async function revokeRemoteClient(clientId: string): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("revoke_remote_client", { clientId });
+    return invoke("revoke_remote_client", { clientId });
   }
   mockRemoteStatus = {
     ...mockRemoteStatus,
@@ -5934,7 +5973,7 @@ export async function revokeRemoteClient(clientId: string): Promise<RemoteStatus
 
 export async function listPeerHistory(limit?: number): Promise<HistoryEntry[]> {
   if (isTauriRuntime()) {
-    return invoke<HistoryEntry[]>("list_peer_history", { limit: limit ?? null });
+    return invoke("list_peer_history", { limit: limit ?? null });
   }
   if (!mockRemoteStatus.historyGrant.active) {
     return [];
@@ -5949,7 +5988,7 @@ export async function transferRemoteRecords(
   includeAudio: boolean
 ): Promise<TransferRemoteRecordsResult> {
   if (isTauriRuntime()) {
-    return invoke<TransferRemoteRecordsResult>("transfer_remote_records", {
+    return invoke("transfer_remote_records", {
       recordIds,
       kind,
       includeAudio,
@@ -5964,7 +6003,7 @@ export async function transferRemoteRecords(
 
 export async function bringBackRemoteDictations(): Promise<BringBackRemoteDictationsResult> {
   if (isTauriRuntime()) {
-    return invoke<BringBackRemoteDictationsResult>("bring_back_remote_dictations");
+    return invoke("bring_back_remote_dictations");
   }
   return {
     returned: 2,
@@ -6025,7 +6064,7 @@ export interface ShotFlight {
 }
 
 export function walkthroughFlightTarget(shotId: string, target: CaptureRegion): Promise<void> {
-  return invoke<void>("walkthrough_flight_target", { shotId, target,
+  return invoke("walkthrough_flight_target", { shotId, target,
     viewport: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight } });
 }
 
@@ -6061,15 +6100,15 @@ export type DrawingAction =
   | { kind: "undo" | "redo" | "clear" | "drop" | "clear_region" | "capture" | "begin" | "abort" };
 
 export function liveRedactionBackdrop(): Promise<string> {
-  return invoke<string>("live_redaction_backdrop");
+  return invoke("live_redaction_backdrop");
 }
 
 export function getLiveDrawing(): Promise<LiveDrawing> {
-  return invoke<LiveDrawing>("get_live_drawing");
+  return invoke("get_live_drawing");
 }
 
 export function liveDrawingAction(action: DrawingAction): Promise<void> {
-  return invoke<void>("live_drawing_action", { action });
+  return invoke("live_drawing_action", { action });
 }
 
 export interface SnapFrame {
@@ -6090,7 +6129,7 @@ export interface MeetingScreenshot {
 const previewMeetingShots = new Map<string, MeetingScreenshot[]>();
 
 export async function requestMeetingSnap(meetingId: string): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("request_meeting_snap", { meetingId });
+  if (isTauriRuntime()) return invoke("request_meeting_snap", { meetingId });
   const meeting = mockMeetings.find(m => m.id === meetingId);
   if (meeting?.status !== "live") throw new Error("The meeting is no longer recording.");
   const shots = previewMeetingShots.get(meetingId) ?? [];
@@ -6103,13 +6142,13 @@ export async function requestMeetingSnap(meetingId: string): Promise<void> {
 }
 
 export async function listMeetingScreenshots(meetingId: string): Promise<MeetingScreenshot[]> {
-  if (isTauriRuntime()) return invoke<MeetingScreenshot[]>("list_meeting_screenshots", { meetingId });
+  if (isTauriRuntime()) return invoke("list_meeting_screenshots", { meetingId });
   return previewMeetingShots.get(meetingId) ?? [];
 }
 
 export async function readMeetingScreenshot(meetingId: string, id: string): Promise<Blob> {
   if (isTauriRuntime()) {
-    const bytes = await invoke<ArrayBuffer>("read_meeting_screenshot", { meetingId, id });
+    const bytes = await invoke<"read_meeting_screenshot", ArrayBuffer>("read_meeting_screenshot", { meetingId, id });
     return new Blob([bytes], { type: "image/png" });
   }
   const shot = previewMeetingShots.get(meetingId)?.find(s => s.id === id);
@@ -6135,7 +6174,7 @@ export async function readMeetingScreenshot(meetingId: string, id: string): Prom
 }
 
 export async function saveMeetingScreenshotAs(meetingId: string, id: string): Promise<boolean> {
-  if (isTauriRuntime()) return invoke<boolean>("save_meeting_screenshot_as", { meetingId, id });
+  if (isTauriRuntime()) return invoke("save_meeting_screenshot_as", { meetingId, id });
   const blob = await readMeetingScreenshot(meetingId, id);
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
@@ -6146,29 +6185,29 @@ export async function saveMeetingScreenshotAs(meetingId: string, id: string): Pr
 }
 
 export async function requestWalkthroughSnap(id: string, mode?: WalkthroughSnapMode): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("request_walkthrough_snap", { id, mode: mode ?? null });
+  if (isTauriRuntime()) return invoke("request_walkthrough_snap", { id, mode: mode ?? null });
   if (mode) await patchCoreSettings({ walkthrough_snap_mode: mode });
   await captureWalkthroughShot(id);
 }
 
 export async function cancelSnapCountdown(id: string): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("cancel_snap_countdown", { id });
+  if (isTauriRuntime()) await invoke("cancel_snap_countdown", { id });
 }
 
 export async function getSnapFrame(): Promise<SnapFrame> {
-  return invoke<SnapFrame>("get_snap_frame");
+  return invoke("get_snap_frame");
 }
 
 export async function snapReady(): Promise<void> {
-  return invoke<void>("snap_ready");
+  return invoke("snap_ready");
 }
 
 export async function chooseSnapScreen(): Promise<void> {
-  return invoke<void>("choose_snap_screen");
+  return invoke("choose_snap_screen");
 }
 
 export async function closeSnap(image?: string, selection?: CaptureRegion | null): Promise<void> {
-  return invoke<void>("close_snap", { image: image ?? null, selection: selection ?? null });
+  return invoke("close_snap", { image: image ?? null, selection: selection ?? null });
 }
 
 export type LiveBoardEdit =
@@ -6176,7 +6215,7 @@ export type LiveBoardEdit =
   | { action: "up" | "down" | "remove"; shotId: string };
 
 export async function editWalkthroughBoard(id: string, edit: LiveBoardEdit): Promise<WalkthroughDetail> {
-  if (isTauriRuntime()) return invoke<WalkthroughDetail>("edit_walkthrough_board", { id, edit });
+  if (isTauriRuntime()) return invoke("edit_walkthrough_board", { id, edit });
   const active = await getActiveWalkthrough();
   if (!active || active.id !== id) throw new Error("This walkthrough is no longer recording.");
   const shots = [...active.shots];
@@ -6207,7 +6246,7 @@ export async function captureWalkthroughShot(
   region?: CaptureRegion
 ): Promise<WalkthroughDetail> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughDetail>("capture_walkthrough_shot", {
+    return invoke("capture_walkthrough_shot", {
       id,
       region: region ?? null,
     });
@@ -6253,7 +6292,7 @@ export async function saveWalkthroughShotMarkup(
   annotationSummary: string
 ): Promise<WalkthroughDetail> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughDetail>("save_walkthrough_shot_markup", {
+    return invoke("save_walkthrough_shot_markup", {
       id,
       shotId,
       imageDataUrl,
@@ -6278,7 +6317,7 @@ export async function saveWalkthroughShotMarkup(
 }
 
 export async function holdWalkthroughNote(id: string, held: boolean): Promise<void> {
-  if (isTauriRuntime()) await invoke<void>("hold_walkthrough_note", { id, held });
+  if (isTauriRuntime()) await invoke("hold_walkthrough_note", { id, held });
   else emitMockEvent("walkthrough:note", { walkthroughId: id, held, atSec: (await getActiveWalkthrough())?.durationSec ?? 0 });
 }
 
@@ -6287,7 +6326,7 @@ export async function pauseWalkthrough(
   paused: boolean
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<WalkthroughDetail | null>("pause_walkthrough", { id, paused });
+    return invoke("pause_walkthrough", { id, paused });
   }
   let result: WalkthroughDetail | null = null;
   mockWalkthroughs = mockWalkthroughs.map((w) => {
@@ -6306,7 +6345,7 @@ export async function pauseWalkthrough(
 
 export async function cancelWalkthrough(id: string): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke<boolean>("cancel_walkthrough", { id });
+    return invoke("cancel_walkthrough", { id });
   }
   const previous = resumedDrafts.get(id);
   if (previous) {
@@ -6322,7 +6361,7 @@ export async function cancelWalkthrough(id: string): Promise<boolean> {
 
 export async function deleteWalkthrough(id: string): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke<boolean>("delete_walkthrough", { id });
+    return invoke("delete_walkthrough", { id });
   }
   const prev = mockWalkthroughs.length;
   mockWalkthroughs = mockWalkthroughs.filter((w) => w.id !== id);
@@ -6334,7 +6373,7 @@ export async function deleteWalkthrough(id: string): Promise<boolean> {
 
 export async function pauseMeeting(id: string): Promise<MeetingDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<MeetingDetail | null>("pause_meeting", { id });
+    return invoke("pause_meeting", { id });
   }
   let result: MeetingDetail | null = null;
   mockMeetings = mockMeetings.map((m) => {
@@ -6350,7 +6389,7 @@ export async function pauseMeeting(id: string): Promise<MeetingDetail | null> {
 
 export async function resumeMeeting(id: string): Promise<MeetingDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<MeetingDetail | null>("resume_meeting", { id });
+    return invoke("resume_meeting", { id });
   }
   let result: MeetingDetail | null = null;
   mockMeetings = mockMeetings.map((m) => {
@@ -6369,7 +6408,7 @@ export async function setMeetingInsightsEnabled(
   enabled: boolean
 ): Promise<SetMeetingInsightsResult> {
   if (isTauriRuntime()) {
-    return invoke<SetMeetingInsightsResult>("set_meeting_insights_enabled", {
+    return invoke("set_meeting_insights_enabled", {
       id,
       enabled,
     });
@@ -6389,7 +6428,7 @@ export async function updateMeeting(
   patch: MeetingUpdatePatch
 ): Promise<MeetingDetail | null> {
   if (isTauriRuntime()) {
-    return invoke<MeetingDetail | null>("update_meeting", { id, patch });
+    return invoke("update_meeting", { id, patch });
   }
   let result: MeetingDetail | null = null;
   mockMeetings = mockMeetings.map((m) => {
@@ -6437,7 +6476,7 @@ export async function updateMeeting(
 
 export async function deleteMeeting(id: string): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke<boolean>("delete_meeting", { id });
+    return invoke("delete_meeting", { id });
   }
   const prev = mockMeetings.length;
   previewMeetingShots.delete(id);
@@ -6458,7 +6497,7 @@ export async function exportMeeting(
   outputPath?: string
 ): Promise<MeetingExportOutcome> {
   if (isTauriRuntime()) {
-    return invoke<MeetingExportOutcome>("export_meeting", {
+    return invoke("export_meeting", {
       id,
       format,
       outputPath: outputPath ?? null,
@@ -6494,7 +6533,7 @@ export async function generateMeetingReport(
   prompt: string
 ): Promise<MeetingCustomReport> {
   if (isTauriRuntime()) {
-    return invoke<MeetingCustomReport>("generate_meeting_report", { id, prompt });
+    return invoke("generate_meeting_report", { id, prompt });
   }
   const detail = mockMeetings.find((m) => m.id === id);
   const title = detail ? `${detail.title} — Custom Report` : "Custom Meeting Report";
@@ -6511,7 +6550,7 @@ export async function rerunMeetingStep(
   step: MeetingRerunStep
 ): Promise<RerunMeetingStepResult> {
   if (isTauriRuntime()) {
-    return invoke<RerunMeetingStepResult>("rerun_meeting_step", { id, step });
+    return invoke("rerun_meeting_step", { id, step });
   }
   const detail = mockMeetings.find((m) => m.id === id) ?? null;
   if (!detail) {
@@ -6531,7 +6570,7 @@ export async function askMeetingQuestion(
   question: string
 ): Promise<MeetingQuestionAnswer> {
   if (isTauriRuntime()) {
-    return invoke<MeetingQuestionAnswer>("ask_meeting_question", { id, question });
+    return invoke("ask_meeting_question", { id, question });
   }
   const detail = mockMeetings.find((m) => m.id === id);
   const firstSeg = detail?.segments[0];
@@ -6545,7 +6584,7 @@ export async function askMeetingQuestion(
 
 export async function listRecoverableMeetings(): Promise<RecoverableMeeting[]> {
   if (isTauriRuntime()) {
-    return invoke<RecoverableMeeting[]>("list_recoverable_meetings");
+    return invoke("list_recoverable_meetings");
   }
   return [...mockRecoverableMeetings];
 }
@@ -6555,7 +6594,7 @@ export async function resolveRecoverableMeeting(
   action: "recover" | "discard"
 ): Promise<ResolveRecoverableMeetingResult> {
   if (isTauriRuntime()) {
-    return invoke<ResolveRecoverableMeetingResult>("resolve_recoverable_meeting", {
+    return invoke("resolve_recoverable_meeting", {
       id,
       action,
     });
@@ -6600,7 +6639,7 @@ export async function meetingAgentLevels(agentId: string, model: string): Promis
 
 export async function listInstalledAgents(): Promise<InstalledAgentInfo[]> {
   if (isTauriRuntime()) {
-    return invoke<InstalledAgentInfo[]>("list_installed_agents");
+    return invoke("list_installed_agents");
   }
   return mockInstalledAgents.map((a) => ({ ...a, models: [...a.models] }));
 }
@@ -6612,7 +6651,7 @@ export async function applyCleanupRunner(
   consentApproved: boolean
 ): Promise<ApplyCleanupRunnerResult> {
   if (isTauriRuntime()) {
-    return invoke<ApplyCleanupRunnerResult>("apply_cleanup_runner", {
+    return invoke("apply_cleanup_runner", {
       provider,
       model,
       agentId,
@@ -6651,7 +6690,7 @@ export async function downloadAndApplyUpdate(
   targetVersion: string
 ): Promise<DownloadAndApplyUpdateResult> {
   if (isTauriRuntime()) {
-    return invoke<DownloadAndApplyUpdateResult>("download_and_apply_update", {
+    return invoke("download_and_apply_update", {
       downloadUrl,
       expectedSha256,
       targetVersion,
@@ -6679,13 +6718,13 @@ let mockWindowMaximized = false;
 
 export async function windowMinimize(): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>("window_minimize");
+    await invoke("window_minimize");
   }
 }
 
 export async function windowToggleMaximize(): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke<boolean>("window_toggle_maximize");
+    return invoke("window_toggle_maximize");
   }
   mockWindowMaximized = !mockWindowMaximized;
   emitMockEvent("openwhisper://window-maximized", { maximized: mockWindowMaximized });
@@ -6694,7 +6733,7 @@ export async function windowToggleMaximize(): Promise<boolean> {
 
 export async function windowIsMaximized(): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke<boolean>("window_is_maximized");
+    return invoke("window_is_maximized");
   }
   return mockWindowMaximized;
 }
@@ -6702,19 +6741,19 @@ export async function windowIsMaximized(): Promise<boolean> {
 /** Explicit Quit skips close-to-tray. Rust still prompts before interrupting active work. */
 export async function windowClose(quit = false): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>("window_close", { force: quit });
+    await invoke("window_close", { force: quit });
   }
 }
 
 export async function windowHideToTray(): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>("window_hide_to_tray");
+    await invoke("window_hide_to_tray");
   }
 }
 
 export async function windowStartDragging(): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>("window_start_dragging");
+    await invoke("window_start_dragging");
   }
 }
 
@@ -6724,7 +6763,7 @@ export async function windowSetLayoutMode(
   fontScale: FontScalePercent = 100
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>("window_set_layout_mode", { mode, sidebarOpen, fontScale });
+    await invoke("window_set_layout_mode", { mode, sidebarOpen, fontScale });
     return;
   }
   if ((mode === "compact" || mode === "host") && mockWindowMaximized) {
@@ -6806,7 +6845,7 @@ export interface RouteChange {
 
 let mockOwnBackend: SpeechBackendId = "parakeet_unified";
 export async function moveRemoteRoutes(change: RouteChange): Promise<RemoteJobs> {
-  if (isTauriRuntime()) return invoke<RemoteJobs>("move_remote_routes", { change });
+  if (isTauriRuntime()) return invoke("move_remote_routes", { change });
   if (change.fingerprint !== (await getRemoteStatus()).pairedFingerprint) {
     throw new Error("The paired computer changed.");
   }
@@ -6826,7 +6865,7 @@ export async function moveRemoteRoutes(change: RouteChange): Promise<RemoteJobs>
 }
 
 export async function renameRemoteComputer(clientId: string | null, name: string): Promise<RemoteStatusInfo> {
-  if (isTauriRuntime()) return invoke<RemoteStatusInfo>("rename_remote_computer", { clientId, name });
+  if (isTauriRuntime()) return invoke("rename_remote_computer", { clientId, name });
   if (clientId) {
     mockRemoteStatus.connectedClients = mockRemoteStatus.connectedClients.map(c => c.id === clientId ? {...c,name} : c);
   } else {
@@ -6837,7 +6876,7 @@ export async function renameRemoteComputer(clientId: string | null, name: string
 }
 
 export async function cancelRemotePairCode(): Promise<RemoteStatusInfo> {
-  if (isTauriRuntime()) return invoke<RemoteStatusInfo>("cancel_remote_pair_code");
+  if (isTauriRuntime()) return invoke("cancel_remote_pair_code");
   mockInvite = null;
   mockRemoteStatus.activePairingCode = null;
   mockRemoteStatus.activePairingCodeExpiresAt = null;
@@ -6845,7 +6884,7 @@ export async function cancelRemotePairCode(): Promise<RemoteStatusInfo> {
 }
 
 export async function getRemoteJobs(): Promise<RemoteJobs> {
-  if (isTauriRuntime()) return invoke<RemoteJobs>("get_remote_jobs");
+  if (isTauriRuntime()) return invoke("get_remote_jobs");
   const result = structuredClone(mockRemoteJobs);
   result.meetingOnHost = mockCoreSettings.meeting_speech_separate && mockCoreSettings.meeting_asr_source === "remote";
   // The second preview host shares only speaker ID and has two services still loading.
@@ -6862,7 +6901,7 @@ export async function getRemoteJobs(): Promise<RemoteJobs> {
 }
 
 export async function moveRemoteJob(job: RemoteJobId, toHost: boolean, fingerprint: string): Promise<RemoteJobs> {
-  if (isTauriRuntime()) return invoke<RemoteJobs>("move_remote_job", { job, toHost, fingerprint });
+  if (isTauriRuntime()) return invoke("move_remote_job", { job, toHost, fingerprint });
   if (fingerprint !== mockRemoteJobs.fingerprint) throw new Error("The paired computer changed.");
   for (const item of mockRemoteJobs.jobs) if (item.id === job) item.onHost = toHost;
   return { ...await getRemoteJobs(), offersChecked: toHost };
@@ -6889,7 +6928,7 @@ export interface RemoteInvitePreview {
 let mockInvite: RemoteInvite | null = null;
 
 export async function openRemoteInvite(): Promise<RemoteInvite> {
-  if (isTauriRuntime()) return invoke<RemoteInvite>("open_remote_invite");
+  if (isTauriRuntime()) return invoke("open_remote_invite");
   mockInvite = {
     page: "http://192.168.1.20:47822/join/preview",
     link: "openwhisper://pair?host=192.168.1.20&port=47821&code=123456",
@@ -6903,17 +6942,17 @@ export async function openRemoteInvite(): Promise<RemoteInvite> {
 }
 
 export async function getRemoteInvite(): Promise<RemoteInvite | null> {
-  if (isTauriRuntime()) return invoke<RemoteInvite | null>("get_remote_invite");
+  if (isTauriRuntime()) return invoke("get_remote_invite");
   return mockInvite;
 }
 
 export async function closeRemoteInvite(): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("close_remote_invite");
+  if (isTauriRuntime()) return invoke("close_remote_invite");
   await cancelRemotePairCode();
 }
 
 export async function readRemoteInvite(text: string): Promise<RemoteInvitePreview> {
-  if (isTauriRuntime()) return invoke<RemoteInvitePreview>("read_remote_invite", { text });
+  if (isTauriRuntime()) return invoke("read_remote_invite", { text });
   if (!text.trim().startsWith("openwhisper://pair")) {
     throw new Error("That is not an OpenWhisper invite. It starts with openwhisper://pair.");
   }
@@ -6927,14 +6966,14 @@ export async function readRemoteInvite(text: string): Promise<RemoteInvitePrevie
 
 export async function acceptRemoteInvite(text: string, replace: boolean): Promise<RemoteStatusInfo> {
   if (isTauriRuntime()) {
-    return invoke<RemoteStatusInfo>("accept_remote_invite", { text, replace });
+    return invoke("accept_remote_invite", { text, replace });
   }
   return getRemoteStatus();
 }
 
 /** Get the next validated link. Events only signal that a link is waiting. */
 export async function takeStartupInvite(): Promise<string | null> {
-  if (isTauriRuntime()) return invoke<string | null>("take_startup_invite");
+  if (isTauriRuntime()) return invoke("take_startup_invite");
   return null;
 }
 
@@ -7151,12 +7190,12 @@ function mockUsage(): UsageSummary {
 }
 
 export async function getUsage(): Promise<UsageSummary> {
-  if (isTauriRuntime()) return invoke<UsageSummary>("get_usage");
+  if (isTauriRuntime()) return invoke("get_usage");
   return mockUsage();
 }
 
 export async function resetUsage(): Promise<UsageSummary> {
-  if (isTauriRuntime()) return invoke<UsageSummary>("reset_usage");
+  if (isTauriRuntime()) return invoke("reset_usage");
   return mockUsage();
 }
 
@@ -7220,18 +7259,18 @@ function mockHostStats(): HostStats {
 }
 
 export async function getHostStats(): Promise<HostStats> {
-  if (isTauriRuntime()) return invoke<HostStats>("get_host_stats");
+  if (isTauriRuntime()) return invoke("get_host_stats");
   return mockHostStats();
 }
 
 export async function resetHostStats(): Promise<HostStats> {
-  if (isTauriRuntime()) return invoke<HostStats>("reset_host_stats");
+  if (isTauriRuntime()) return invoke("reset_host_stats");
   return mockHostStats();
 }
 
 /** The paired host's statistics, as it chooses to show them. */
 export async function getPairedHostStats(): Promise<HostStatsSummary> {
-  if (isTauriRuntime()) return invoke<HostStatsSummary>("get_paired_host_stats");
+  if (isTauriRuntime()) return invoke("get_paired_host_stats");
   return mockHostStats().summary;
 }
 
@@ -7302,18 +7341,18 @@ let mockPlugins: PluginsState = {
 };
 
 export async function getPlugins(): Promise<PluginsState> {
-  if (isTauriRuntime()) return invoke<PluginsState>("get_plugins");
+  if (isTauriRuntime()) return invoke("get_plugins");
   return structuredClone(mockPlugins);
 }
 
 /** Add a plugin from a file's contents. It stays off until the user turns it on. */
 export async function addPlugin(source: string): Promise<PluginsState> {
-  if (isTauriRuntime()) return invoke<PluginsState>("add_plugin", { source });
+  if (isTauriRuntime()) return invoke("add_plugin", { source });
   throw new Error("Plugins can be added in the desktop app.");
 }
 
 export async function addPluginFromGithub(url: string): Promise<PluginsState> {
-  if (isTauriRuntime()) return invoke<PluginsState>("add_plugin_from_github", { url });
+  if (isTauriRuntime()) return invoke("add_plugin_from_github", { url });
   throw new Error("Plugins can be added in the desktop app.");
 }
 
@@ -7323,7 +7362,7 @@ export async function changePlugin(
   change: PluginChange
 ): Promise<PluginsState> {
   if (isTauriRuntime()) {
-    return invoke<PluginsState>("change_plugin", {
+    return invoke("change_plugin", {
       id: plugin.id,
       digest: plugin.digest,
       change,
@@ -7341,7 +7380,7 @@ export async function changePlugin(
 }
 
 export async function disablePlugins(): Promise<PluginsState> {
-  if (isTauriRuntime()) return invoke<PluginsState>("disable_plugins");
+  if (isTauriRuntime()) return invoke("disable_plugins");
   mockPlugins = {
     ...mockPlugins,
     plugins: mockPlugins.plugins.map((p) => ({ ...p, enabled: false })),
@@ -7352,7 +7391,7 @@ export async function disablePlugins(): Promise<PluginsState> {
 // Private settings editor. Actions use the Python wire names in the settings document.
 export type SavedActionKind = "clipboard" | "open_link" | "program" | "agent" | "webhook" | "channel" | "scripts";
 export type ActionOutput = "none" | "paste" | "clipboard" | "notice" | "scratchpad";
-export interface ActionParams {
+export type ActionParams = {
   template?: string;
   url?: string;
   program?: string;
@@ -7366,7 +7405,7 @@ export interface ActionParams {
   include_selection?: boolean;
   folder?: string;
   model?: string;
-}
+};
 
 export interface SavedAction {
   id: string;
@@ -7391,7 +7430,7 @@ export interface VoiceRoutingStatus {
 }
 
 export async function voiceRoutingStatus(): Promise<VoiceRoutingStatus> {
-  if (isTauriRuntime()) return invoke<VoiceRoutingStatus>("voice_routing_status");
+  if (isTauriRuntime()) return invoke("voice_routing_status");
   const enabled = mockCoreSettings.voice_routing_enabled;
   const unavailable = (message: string, fix: VoiceRoutingStatus["fix"]): VoiceRoutingStatus =>
     ({ enabled, ready: false, message, fix });
@@ -7404,7 +7443,7 @@ export async function voiceRoutingStatus(): Promise<VoiceRoutingStatus> {
 
 const mockDrafts = new Map<string, SavedAction>();
 export async function actionLibrary(): Promise<ActionLibrary> {
-  if (isTauriRuntime()) return invoke<ActionLibrary>("action_library");
+  if (isTauriRuntime()) return invoke("action_library");
   const presets = (await import("./actionPresets.json")).default as ActionPreset[];
   const actions = mockAutomationActions.map((a): SavedAction => {
     const custom = mockDrafts.get(a.id);
@@ -7421,7 +7460,7 @@ export async function actionLibrary(): Promise<ActionLibrary> {
 }
 
 export async function saveActionEdit(edit: ActionEdit): Promise<SavedAction> {
-  if (isTauriRuntime()) return invoke<SavedAction>("save_action_edit", { edit });
+  if (isTauriRuntime()) return invoke("save_action_edit", { edit });
   const action = { ...edit.draft, id: edit.draft.id || crypto.randomUUID() };
   if (!action.name.trim()) throw new Error("Give the action a name.");
   if (mockAutomationActions.some((a) => a.id !== action.id && a.name.toLowerCase() === action.name.trim().toLowerCase())) {
@@ -7439,16 +7478,16 @@ export async function saveActionEdit(edit: ActionEdit): Promise<SavedAction> {
 }
 
 export async function setActionEnabled(id: string, enabled: boolean): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("set_action_enabled", { id, enabled });
+  if (isTauriRuntime()) return invoke("set_action_enabled", { id, enabled });
   mockAutomationActions = mockAutomationActions.map((a) => a.id === id ? { ...a, enabled } : a);
 }
 
 export async function tryActionEdit(edit: ActionEdit, sampleText: string, signal?: AbortSignal): Promise<TestAutomationActionResult> {
   if (!isTauriRuntime()) return { ok: true, canceled: false, message: "Sample preview", output: sampleText };
-  if (!signal) return invoke<TestAutomationActionResult>("try_action_edit", { edit, sampleText });
+  if (!signal) return invoke("try_action_edit", { edit, sampleText });
   // Reserve before sending the draft. Leaving during either IPC call must stop
   // just this test, even if another editor has already started a new one.
-  const trialId = await invoke<string>("reserve_action_trial", { name: edit.draft.name.trim() || "Untitled action" });
+  const trialId = await invoke("reserve_action_trial", { name: edit.draft.name.trim() || "Untitled action" });
   const cancel = () => { void invoke("cancel_action_trial", { trialId }).catch(console.error); };
   const stopped = { ok: false, canceled: true, message: "Action canceled." };
   if (signal.aborted) {
@@ -7457,7 +7496,7 @@ export async function tryActionEdit(edit: ActionEdit, sampleText: string, signal
   }
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    const result = await invoke<TestAutomationActionResult>("try_action_edit", { edit, sampleText, trialId });
+    const result = await invoke("try_action_edit", { edit, sampleText, trialId });
     return signal.aborted ? stopped : result;
   } catch (error) {
     if (signal.aborted) return stopped;
@@ -7470,12 +7509,12 @@ export async function tryActionEdit(edit: ActionEdit, sampleText: string, signal
 
 export async function copyActionSecret(id: string, rotate: boolean): Promise<void> {
   if (!isTauriRuntime()) throw new Error("Signing secrets are available in the desktop app.");
-  const secret = await invoke<string>("action_signing_secret", { id, rotate });
+  const secret = await invoke("action_signing_secret", { id, rotate });
   await navigator.clipboard.writeText(secret);
 }
 
 export async function pickActionProgram(): Promise<string | null> {
-  if (isTauriRuntime()) return invoke<string | null>("pick_action_program");
+  if (isTauriRuntime()) return invoke("pick_action_program");
   return null;
 }
 
@@ -7508,8 +7547,15 @@ export type HostModelChange = { scope: string; family: string; model: string } &
 );
 let previewHostModels: HostModelCatalog | undefined;
 
+/** Reading the host's models or engine always returns them. Changing them returns nothing. */
+async function answered<T>(reply: Promise<T | null>): Promise<T> {
+  const value = await reply;
+  if (value === null) throw new Error("The paired computer sent an empty reply. Try again.");
+  return value;
+}
+
 export async function getHostModels(scope?: string): Promise<HostModelCatalog> {
-  if (isTauriRuntime()) return invoke<HostModelCatalog>("remote_model_request", { request: { op: "model_catalog", scope } });
+  if (isTauriRuntime()) return answered(invoke("remote_model_request", { request: { op: "model_catalog", scope } }));
   const host = mockRemoteStatus.pairedHostName;
   if (!host) throw new Error("Pair with a host before managing its models.");
   if (scope && scope !== previewHostModels?.scope) throw new Error("The paired host changed.");
@@ -7535,7 +7581,7 @@ export async function getHostModels(scope?: string): Promise<HostModelCatalog> {
 }
 
 export async function changeHostModel(request: HostModelChange): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("remote_model_request", { request });
+  if (isTauriRuntime()) { await invoke("remote_model_request", { request }); return; }
   const catalog = previewHostModels;
   const item = catalog?.models.find(m => m.family === request.family && m.model === request.model);
   if (!catalog || !item || catalog.scope !== request.scope) throw new Error("The paired host changed.");
@@ -7599,7 +7645,7 @@ async function refreshPreviewEngine() {
 }
 
 export async function getPairedEngine(): Promise<PairedEngine> {
-  if (isTauriRuntime()) return invoke<PairedEngine>("remote_engine_request", {request:{op:"inspect"}});
+  if (isTauriRuntime()) return answered(invoke("remote_engine_request", {request:{op:"inspect"}}));
   const c = await getHostModels();
   const {family,model,label,available,device} = c.engine;
   const item = c.models.find(row => row.model === model);
@@ -7617,7 +7663,7 @@ export async function getPairedEngine(): Promise<PairedEngine> {
 }
 
 export async function changePairedEngine(request: RemoteEngineChange): Promise<void> {
-  if (isTauriRuntime()) return invoke<void>("remote_engine_request",{request});
+  if (isTauriRuntime()) { await invoke("remote_engine_request",{request}); return; }
   const c = previewHostModels;
   if (!c || c.scope !== request.scope || c.engine.model !== request.model) throw new Error("The host changed engines.");
   if (request.op === "select") {

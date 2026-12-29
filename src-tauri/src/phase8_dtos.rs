@@ -14,6 +14,7 @@ use crate::controller::{UiAppSettings, UiMeetingDetail};
 /// Staged runtime component entry embedded in [`UpdateCheckOutcome`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct StagedComponentInfo {
     pub id: String,
     pub name: String,
@@ -24,6 +25,7 @@ pub struct StagedComponentInfo {
 /// Mirrors `UpdateCheckResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UpdateCheckOutcome {
     pub current_version: String,
     pub latest_version: String,
@@ -40,6 +42,7 @@ pub struct UpdateCheckOutcome {
 /// Mirrors `RemotePendingApproval` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemotePendingApproval {
     pub request_id: String,
     pub client_name: String,
@@ -51,6 +54,7 @@ pub struct RemotePendingApproval {
 /// Mirrors `RemoteConnectedClient` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteConnectedClient {
     pub id: String,
     pub name: String,
@@ -62,6 +66,7 @@ pub struct RemoteConnectedClient {
 /// Mirrors `RemoteSessionGrant` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteSessionGrant {
     pub active: bool,
     pub expires_at: Option<String>,
@@ -72,6 +77,7 @@ pub struct RemoteSessionGrant {
 /// Mirrors `RemoteMcpGrant` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteMcpGrant {
     pub active: bool,
     pub expires_at: Option<String>,
@@ -84,6 +90,7 @@ pub struct RemoteMcpGrant {
 /// Local Settings only. Keep peer lists and CLI diagnostics out of IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteTailnetStatus {
     pub state: String,
     pub name: String,
@@ -94,6 +101,7 @@ pub struct RemoteTailnetStatus {
 /// Approved host awaiting a local credential-store retry. Never carries the key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemotePairingSave {
     pub id: uuid::Uuid,
     pub host_name: String,
@@ -104,6 +112,7 @@ pub struct RemotePairingSave {
 /// Mirrors `RemoteStatusInfo` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteStatusSummary {
     #[serde(default)]
     pub pending_pairing_save: Option<RemotePairingSave>,
@@ -151,6 +160,7 @@ pub struct RemoteStatusSummary {
 /// Mirrors `RemotePairChallenge` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemotePairChallenge {
     pub request_id: String,
     pub host_id: String,
@@ -165,6 +175,7 @@ pub struct RemotePairChallenge {
 /// Mirrors `DiagnosticsSummary` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct DiagnosticsSummary {
     pub version: String,
     pub platform: String,
@@ -189,6 +200,7 @@ pub struct DiagnosticsSummary {
 /// Mirrors `AppUsageBreakdown` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiAppUsageBreakdown {
     pub app_name: String,
     pub words: i64,
@@ -199,6 +211,7 @@ pub struct UiAppUsageBreakdown {
 /// Mirrors `MicTestStartResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MicTestStartResult {
     pub active: bool,
     pub device_name: String,
@@ -207,6 +220,7 @@ pub struct MicTestStartResult {
 /// Mirrors `MicTestStopResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MicTestStopResult {
     pub stopped: bool,
 }
@@ -214,6 +228,7 @@ pub struct MicTestStopResult {
 /// Mirrors `HotkeyConflictItem` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HotkeyConflictItem {
     pub severity: String,
     pub message: String,
@@ -224,6 +239,7 @@ pub struct HotkeyConflictItem {
 /// Mirrors `HotkeyConflictResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HotkeyConflictResult {
     pub normalized: String,
     pub valid: bool,
@@ -239,6 +255,7 @@ pub use ow_automation::actions::desktop::DesktopAction as AutomationActionItem;
 /// Mirrors `AutomationActionInput` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AutomationActionInput {
     #[serde(default)]
     pub id: Option<String>,
@@ -258,6 +275,7 @@ pub struct AutomationActionInput {
 /// Mirrors `TestAutomationActionResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct TestAutomationActionResult {
     pub ok: bool,
     pub message: String,
@@ -273,6 +291,7 @@ pub struct TestAutomationActionResult {
 /// Mirrors `RemotePairCodeResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemotePairCodeResult {
     pub code: String,
     pub expires_at: String,
@@ -281,6 +300,7 @@ pub struct RemotePairCodeResult {
 /// Mirrors `TransferRemoteRecordsResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct TransferRemoteRecordsResult {
     pub transferred: usize,
     pub busy: bool,
@@ -290,6 +310,7 @@ pub struct TransferRemoteRecordsResult {
 /// Mirrors `BringBackRemoteDictationsResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct BringBackRemoteDictationsResult {
     pub returned: usize,
     pub message: String,
@@ -302,6 +323,7 @@ pub struct BringBackRemoteDictationsResult {
 /// Mirrors `CaptureRegion` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct CaptureRegionInput {
     pub x: i32,
     pub y: i32,
@@ -318,6 +340,7 @@ pub use ow_walkthrough::desktop::UiWalkthroughWriteupVersion;
 /// Mirrors `SetMeetingInsightsResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SetMeetingInsightsResult {
     pub enabled: bool,
     pub message: String,
@@ -326,6 +349,7 @@ pub struct SetMeetingInsightsResult {
 /// Mirrors `MeetingUpdatePatch.renameSpeaker` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingSpeakerRename {
     pub from: String,
     pub to: String,
@@ -334,6 +358,7 @@ pub struct MeetingSpeakerRename {
 /// Mirrors `MeetingUpdatePatch` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingUpdatePatch {
     pub reader_edit: Option<ow_meeting::state::reader::ReaderEdit>,
     pub title: Option<String>,
@@ -348,6 +373,7 @@ pub struct MeetingUpdatePatch {
 /// A change to one line of a finished meeting's transcript.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingLineEdit {
     pub id: String,
     pub text: Option<String>,
@@ -358,6 +384,7 @@ pub struct MeetingLineEdit {
 /// Mirrors `MeetingExportOutcome` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingExportOutcome {
     pub meeting_id: String,
     pub format: String,
@@ -370,6 +397,7 @@ pub struct MeetingExportOutcome {
 /// Mirrors `MeetingCustomReport` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingCustomReport {
     pub report_id: String,
     pub status: String,
@@ -380,6 +408,7 @@ pub struct MeetingCustomReport {
 /// Mirrors `RerunMeetingStepResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RerunMeetingStepResult {
     pub ok: bool,
     pub message: String,
@@ -390,6 +419,7 @@ pub struct RerunMeetingStepResult {
 /// Mirrors `MeetingQuestionAnswer` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingQuestionAnswer {
     pub answer: String,
     pub citations: Vec<String>,
@@ -398,6 +428,7 @@ pub struct MeetingQuestionAnswer {
 /// Mirrors `RecoverableMeeting` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RecoverableMeeting {
     pub id: String,
     pub title: String,
@@ -409,6 +440,7 @@ pub struct RecoverableMeeting {
 /// Mirrors `ResolveRecoverableMeetingResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ResolveRecoverableMeetingResult {
     pub ok: bool,
     pub message: String,
@@ -423,6 +455,7 @@ pub struct ResolveRecoverableMeetingResult {
 /// Mirrors `InstalledAgentInfo` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct InstalledAgentInfo {
     pub id: String,
     pub name: String,
@@ -435,6 +468,7 @@ pub struct InstalledAgentInfo {
 /// Mirrors `ApplyCleanupRunnerResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ApplyCleanupRunnerResult {
     pub applied: bool,
     pub requires_consent: bool,
@@ -445,6 +479,7 @@ pub struct ApplyCleanupRunnerResult {
 /// Mirrors `DownloadAndApplyUpdateResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct DownloadAndApplyUpdateResult {
     pub started: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -21,6 +21,7 @@ const TIMEOUT_MESSAGE: &str =
 const LISTERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Project {
     pub id: String,
     pub title: String,
@@ -29,6 +30,7 @@ pub struct Project {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Thread {
     pub id: String,
     pub title: String,

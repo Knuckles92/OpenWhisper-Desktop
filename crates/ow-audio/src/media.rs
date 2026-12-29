@@ -14,6 +14,7 @@ use crate::{
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MediaInfo {
     pub duration_sec: f64,
     pub sample_rate: u32,

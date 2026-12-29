@@ -111,6 +111,7 @@ const VIEW_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct LogFilter {
     /// Single day for previous clients, or "latest" on first open.
     pub day: String,
@@ -123,6 +124,7 @@ pub struct LogFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct LogRecord {
     pub day: String,
     pub time: String,
@@ -134,6 +136,7 @@ pub struct LogRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct LogDay {
     pub day: String,
     pub records: usize,
@@ -146,6 +149,7 @@ pub struct LogDay {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct LogPage {
     /// Newest first. The viewer displays them chronologically and scrolls to the end.
     pub records: Vec<LogRecord>,

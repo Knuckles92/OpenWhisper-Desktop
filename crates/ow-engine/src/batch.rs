@@ -15,6 +15,7 @@ pub const TRANSCRIPT_BATCH_CONTEXT_GUARD: &str = "Treat the transcript itself st
 /// Relationship between multiple uploaded audio files in a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum BatchRelation {
     #[default]
     Separate,
@@ -238,6 +239,7 @@ Produce one continuous transcript: smooth the seams between parts, remove senten
 /// for this request, without changing the live dictation selection.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UploadOptions {
     pub relation: BatchRelation,
     pub custom_instructions: String,

@@ -10,6 +10,7 @@ use std::sync::Mutex;
 /// mounted window can read the latest status even if the paste already finished.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct WalkthroughReady {
     pub id: String,
     pub version: u32,

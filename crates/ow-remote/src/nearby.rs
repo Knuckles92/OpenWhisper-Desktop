@@ -22,6 +22,7 @@ const SWEEP_CONNECT: Duration = Duration::from_millis(400);
 /// Mirrors RemoteDiscoveredHost in the desktop IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct NearbyHost {
     pub id: String,
     pub name: String,

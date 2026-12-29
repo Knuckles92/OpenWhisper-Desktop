@@ -903,12 +903,14 @@ pub fn delete_entry(folder: &Path) -> Result<()> {
 /// The directory is part of the confirmation. A save-folder change must never
 /// apply a pending deletion to the newly selected directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RetentionPolicy {
     pub root: PathBuf,
     pub days: u32,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PruneReport {
     pub removed: Vec<String>,
     pub skipped: usize,
@@ -1207,6 +1209,7 @@ fn extract_snippet(haystack: &str, needle_lower: &str) -> String {
 
 /// Named AI write-up prompt preset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct WriteUpStyle {
     pub id: String,
     pub name: String,
@@ -1419,6 +1422,7 @@ pub fn save_style(
 /// settings snapshot. The user's words survive deletion of their preset.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum PromptEdit {
     Use {
         instructions: String,
@@ -1435,6 +1439,7 @@ pub enum PromptEdit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PromptState {
     pub styles: Vec<WriteUpStyle>,
     pub instructions: String,

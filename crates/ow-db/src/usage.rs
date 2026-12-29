@@ -29,6 +29,7 @@ pub struct Activity {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct FeatureStats {
     /// `meetings`, `files`, `walkthroughs` or `commands`.
     pub key: String,
@@ -41,6 +42,7 @@ pub struct FeatureStats {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PeriodStats {
     pub key: String,
     pub days: Option<u64>,
@@ -61,6 +63,7 @@ pub struct PeriodStats {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UsageSummary {
     pub words_all_time: u64,
     pub entries: u64,

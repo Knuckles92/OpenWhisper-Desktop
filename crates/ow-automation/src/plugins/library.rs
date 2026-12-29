@@ -30,6 +30,7 @@ const FIELDS: [&str; 8] = [
 /// A setting a plugin offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum PluginOption {
     Switch(bool),
     Number(i64),
@@ -52,6 +53,7 @@ impl PluginOption {
 
 /// An installed copy of a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Plugin {
     pub id: String,
     pub name: String,

@@ -610,6 +610,7 @@ pub(crate) fn ensure_owned(path: &Path, owner: &str, name: &str) -> Result<(), R
 /// former computers with records. Device credentials never leave the host.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostFolderState {
     pub main: String,
     pub computers: Vec<ComputerFolder>,
@@ -618,6 +619,7 @@ pub struct HostFolderState {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ComputerFolder {
     pub device_id: String,
     pub name: String,
@@ -633,6 +635,7 @@ pub struct ComputerFolder {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostFolderChange {
     pub device_id: Option<String>,
     pub path: String,

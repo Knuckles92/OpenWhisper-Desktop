@@ -26,6 +26,7 @@ pub(crate) struct SetupSession {
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SetupModels {
     pub speech: String,
     pub remote: bool,

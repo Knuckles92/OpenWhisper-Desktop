@@ -16,6 +16,7 @@ pub use jobs::{JobKind, ModelJobs, Transfer};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Dependency {
     pub device: String,
     pub label: String,
@@ -32,6 +33,7 @@ pub struct Dependency {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Model {
     pub family: String,
     pub model: String,
@@ -45,6 +47,7 @@ pub struct Model {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Job {
     pub state: String,
     pub family: String,
@@ -57,6 +60,7 @@ pub struct Job {
 }
 
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Engine {
     pub family: String,
     pub model: String,
@@ -99,6 +103,7 @@ impl Engine {
 /// Only display fields cross IPC. Component paths, URLs and pairing details
 /// must stay on the host, including when talking to an older Python service.
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ModelCatalog {
     pub scope: String,
     pub host: String,
@@ -114,6 +119,7 @@ pub struct ModelCatalog {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ModelRequest {
     ModelCatalog {
         scope: Option<String>,

@@ -22,6 +22,7 @@ use crate::phase8_dtos::RemoteStatusSummary;
 /// An open invite. Mirrors `RemoteInvite` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteInviteInfo {
     /// The web page that sets another computer up.
     pub page: String,
@@ -36,6 +37,7 @@ pub struct RemoteInviteInfo {
 /// What an invite would do, for the user to agree to. Mirrors `RemoteInvitePreview`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteInvitePreview {
     pub host_name: String,
     pub address: String,
@@ -47,6 +49,7 @@ pub struct RemoteInvitePreview {
 /// Host statistics as the Stats window and Host mode show them. Mirrors `HostStats`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostStatsInfo {
     pub summary: HostStatsSummary,
     /// The latest work, newest first.

@@ -486,6 +486,7 @@ pub fn standard_action_label(action: &str) -> String {
 /// Category of a hotkey binding participating in conflict detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ConflictKind {
     Standard,
     Profile,
