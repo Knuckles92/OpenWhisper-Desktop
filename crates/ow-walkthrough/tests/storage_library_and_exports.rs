@@ -985,3 +985,43 @@ fn library_review_search_retention_delete_styles_and_versioned_write_ups() {
     assert!(!res1.folder.join(MANIFEST_NAME).exists());
     assert!(!res2.folder.exists());
 }
+
+#[test]
+fn restored_spoken_edits_cannot_overwrite_changes_to_omitted_or_reordered_rows() {
+    use ow_walkthrough::desktop::{UiWalkthroughDetail, UiWalkthroughShot};
+    use serde_json::json;
+    let shot = |id: &str, included: bool| -> UiWalkthroughShot {
+        serde_json::from_value(json!({
+            "id":id,"title":id,"narration":id,"stepNumber":1,"timestampSec":0.0,
+            "included":included, "windowTitle":"","annotationSummary":"","aspectColor":""
+        }))
+        .unwrap()
+    };
+    let guide = UiWalkthroughDetail {
+        status: "ready".into(),
+        trailing_narration: "End".into(),
+        shots: vec![shot("first", true), shot("omitted", false)],
+        ..Default::default()
+    };
+    let patch = json!({
+       "expectedSpoken":{"shots":guide.shots,"trailingNarration":"End"},
+       "shots":guide.shots, "trailingNarration":"Revised ending"
+    });
+    for change in 0..4 {
+        let mut live = guide.clone();
+        match change {
+            0 => live.shots[1].narration = "My later edit".into(),
+            1 => live.shots.reverse(),
+            2 => live.shots[1].included = true,
+            _ => live.trailing_narration = "My later ending".into(),
+        }
+        let before = live.clone();
+        assert!(live.review(&patch).is_err());
+        assert_eq!(live, before);
+    }
+    let mut live = guide;
+    live.shots[1].annotation_summary = "New markup".into();
+    assert!(live.review(&patch).unwrap());
+    assert_eq!(live.trailing_narration, "Revised ending");
+    assert_eq!(live.shots[1].annotation_summary, "New markup");
+}

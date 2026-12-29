@@ -103,10 +103,11 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyCha
     const stop = subscribeEvent("walkthrough:removed", ({ ids }) => {
       if (!active) return;
       setItems((prev) => prev.filter((w) => !ids.includes(w.id)));
-      setSelectedId((prev) => prev && ids.includes(prev) ? null : prev);
+      // Keep an open edit on screen so its words can still be copied.
+      if (!review.dirty && !review.busy) setSelectedId((prev) => prev && ids.includes(prev) ? null : prev);
     });
     return () => { active = false; void stop.then((unlisten) => unlisten()); };
-  }, []);
+  }, [review.dirty, review.busy]);
 
   const apply = async (request: Request) => {
     setPending(undefined);

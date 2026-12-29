@@ -22,6 +22,7 @@ import { useWalkthroughPreviews } from "./useWalkthroughPreviews";
 import { ScreenshotCopy, ScreenshotViewer, type ScreenshotSelection } from "./WalkthroughShots";
 import { WriteupStoryboard } from "./WriteupStoryboard";
 import type { WriteupDraft } from "../lib/writeupRows";
+import { spokenSnapshot } from "../lib/walkthroughReview";
 
 export const COPY_LABELS: Record<WalkthroughCopyFormat, string> = {
   pdf: "PDF", agent_task: "Agent", both: "PDF + Markdown", markdown: "Markdown", docx: "Word",
@@ -163,7 +164,7 @@ export function WalkthroughReview({
     try {
       const shots = draftShots.map(({ imageDataUrl: _preview, ...shot }) => shot);
       const updated = await updateWalkthrough(openDetail.id, draftWriteup === undefined
-        ? { shots, trailingNarration: draftTail }
+        ? { shots, trailingNarration: draftTail, expectedSpoken: spokenSnapshot(openDetail) }
         : { activeWriteupVersion: activeVersionNum, writeupMarkdown: draftWriteup.markdown, expectedMarkdown: currentVersion.markdown });
       if (!updated) throw new Error("Walkthrough not found.");
       setOpenDetail(updated);

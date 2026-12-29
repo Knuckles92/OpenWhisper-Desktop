@@ -2,6 +2,7 @@ import { desktopZoom, IS_MAC } from "./platform";
 import { formatDurationSec, meetingNotesText, meetingTranscriptText, shortcutLabel } from "./format";
 import { usesTranscribeCpp } from "./speechEngines";
 import { splitWriteup } from "./writeupRows";
+import { spokenSnapshot } from "./walkthroughReview";
 import { previewReaderEdit } from "./readerDraft";
 import type { ReaderPage } from "./meetingReader";
 import { Channel, invoke as invokeCommand } from "@tauri-apps/api/core";
@@ -4641,7 +4642,7 @@ export async function updateWalkthrough(
       WalkthroughDetail,
       "title" | "shots" | "trailingNarration" | "writeupMarkdown" | "exportFormat" | "activeWriteupVersion" | "writeupVersions"
     >
-  > & { expectedMarkdown?: string }
+  > & { expectedMarkdown?: string; expectedSpoken?: ReturnType<typeof spokenSnapshot> }
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
     return invoke("update_walkthrough", { id, patch });
@@ -4649,6 +4650,10 @@ export async function updateWalkthrough(
   let result: WalkthroughDetail | null = null;
   mockWalkthroughs = mockWalkthroughs.map((w) => {
     if (w.id !== id) return w;
+    if (patch.expectedSpoken && JSON.stringify(patch.expectedSpoken) !== JSON.stringify(spokenSnapshot(w))) {
+      throw new Error("The spoken version changed. Reopen Review.");
+    }
+    const { expectedSpoken: _spoken, expectedMarkdown: _markdown, ...changes } = patch;
     const nextShots = patch.shots ?? w.shots;
     let versions = patch.writeupVersions ?? w.writeupVersions;
     const selected = versions?.find((v) => v.version === patch.activeWriteupVersion);
@@ -4668,7 +4673,7 @@ export async function updateWalkthrough(
     const includedCount = nextShots.filter((s) => s.included !== false).length;
     result = {
       ...w,
-      ...patch,
+      ...changes,
       shots: nextShots,
       trailingNarration,
       writeupVersions: versions,

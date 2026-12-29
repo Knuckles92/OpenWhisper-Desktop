@@ -4308,7 +4308,7 @@ mod tests {
         take_startup_invite get_hooks generate_remote_pair_code respond_remote_pair_approval
         revoke_remote_client grant_remote_session revoke_remote_session
         hold_walkthrough_note pause_walkthrough walkthrough_retention walkthrough_styles
-        get_walkthrough_writing cancel_walkthrough_writeup meeting_agent_levels
+        get_walkthrough_writing cancel_walkthrough_writeup
         apply_cleanup_runner download_and_apply_update cancel_hub_speech_download
         dismiss_speech_models stop_cleanup_rule get_mode_recordings skip_meeting_finalization
         set_walkthrough_review_dirty sync_tray mac_access_trusted updated_app_needs_restart

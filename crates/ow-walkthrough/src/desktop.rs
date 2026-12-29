@@ -667,6 +667,21 @@ impl UiWalkthroughDetail {
     pub fn review(&mut self, patch: &Value) -> Result<bool> {
         self.require_editable()?;
         let stale = || WalkthroughError::invalid_input("The document changed; reopen Review");
+        // A storyboard can stay open while another editor saves. Compare
+        // narration, order and visibility, including omitted screenshots.
+        if let Some(original) = patch.get("expectedSpoken") {
+            let shots = original["shots"].as_array().ok_or_else(stale)?;
+            if original["trailingNarration"].as_str() != Some(self.trailing_narration.as_str())
+                || shots.len() != self.shots.len()
+                || shots.iter().zip(&self.shots).any(|(saved, current)| {
+                    saved["id"].as_str() != Some(current.id.as_str())
+                        || saved["narration"].as_str() != Some(current.narration.as_str())
+                        || saved["included"].as_bool() != Some(current.included)
+                })
+            {
+                return Err(stale());
+            }
+        }
         let mut changed = false;
         if let Some(title) = patch["title"]
             .as_str()
