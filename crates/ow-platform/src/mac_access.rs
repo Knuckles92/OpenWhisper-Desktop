@@ -30,6 +30,7 @@ pub enum AccessAction {
 
 /// A subprocess would report its own trust. Probe the running app directly.
 #[must_use]
+#[allow(unsafe_code)]
 pub fn trusted() -> bool {
     #[cfg(target_os = "macos")]
     {
