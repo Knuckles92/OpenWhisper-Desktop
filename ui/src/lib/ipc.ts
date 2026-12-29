@@ -651,14 +651,22 @@ export interface UploadJob {
 // Runtime detection
 // ---------------------------------------------------------------------------
 
+let displayZoom = 1;
+
 /** Run once before mounting. Reapplying on resize would use a ratio that
  * already includes our correction and can cause a zoom feedback loop. */
 export async function alignDesktopViewport(): Promise<void> {
   if (!isTauriRuntime() || !/^win/i.test(navigator.platform)) return;
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const current = getCurrentWebviewWindow();
-  const zoom = desktopZoom(await current.scaleFactor(), window.devicePixelRatio);
-  if (zoom !== 1) await current.setZoom(zoom);
+  displayZoom = desktopZoom(await current.scaleFactor(), window.devicePixelRatio);
+  if (displayZoom !== 1) await current.setZoom(displayZoom);
+}
+
+/** Zoom this window's page to the chosen text size, on top of the display correction. */
+export async function setTextZoom(percent: number): Promise<void> {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  await getCurrentWebviewWindow().setZoom(displayZoom * percent / 100);
 }
 
 export function isTauriRuntime(): boolean {

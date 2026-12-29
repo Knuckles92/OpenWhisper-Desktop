@@ -39,7 +39,7 @@ export const LogEntries = memo(function LogEntries({ page, dated }: { page: LogP
     }}
     onKeyDown={e => {
       if (e.key === "Escape" && popup) {
-        e.stopPropagation(); setPopup(undefined); return;
+        e.preventDefault(); e.stopPropagation(); setPopup(undefined); return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();

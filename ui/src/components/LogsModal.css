@@ -12,7 +12,6 @@
   font-size: calc(13px * var(--ow-font-scale));
   line-height: 1.32;
   box-shadow: var(--ow-shadow-lg);
-  outline: none;
   container-type: inline-size;
 }
 .log-window :is(button, input) { font-size: inherit; }

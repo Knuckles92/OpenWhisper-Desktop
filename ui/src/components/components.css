@@ -565,6 +565,19 @@
   padding: 1.5rem;
 }
 
+/* The dialog element is the full-window backdrop; the panel is inside it. */
+dialog:is(.ow-modal-backdrop, .ow-sd-backdrop) {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+  outline: none;
+}
+dialog:is(.ow-modal-backdrop, .ow-sd-backdrop)::backdrop { background: none; }
+
 .ow-modal {
   width: min(560px, 100%);
   max-height: min(85vh, 720px);
@@ -580,9 +593,6 @@
 .ow-modal--wide {
   width: min(720px, 100%);
 }
-
-.ow-modal-backdrop:has(.ow-quit-review) { z-index: 12010; }
-body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 
 /* The compact recorder is only 250 logical pixels tall. */
 @media (max-height: 360px) {

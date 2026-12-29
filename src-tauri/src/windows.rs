@@ -89,6 +89,14 @@ impl MainWindowLayoutMode {
     }
 }
 
+/// How much larger than 100% the user's text size is. Windows that zoom their page
+/// open this much larger.
+pub(crate) fn text_scale<R: tauri::Runtime>(app: &AppHandle<R>) -> f64 {
+    app.try_state::<Arc<AppController>>().map_or(1.0, |ctrl| {
+        f64::from(ctrl.core_settings_snapshot().appearance.ui_font_scale) / 100.0
+    })
+}
+
 fn scaled_size(size: f64, percent: u16, from: u16) -> f64 {
     (size * f64::from(percent) / f64::from(from)).round()
 }
@@ -670,7 +678,9 @@ fn show_secondary_window_with_focus(
     match kind {
         SecondaryWindowKind::Overlay => unreachable!("handled above"),
         SecondaryWindowKind::Scratchpad => {
+            let scale = text_scale(app);
             builder = builder
+                .inner_size(width * scale, height * scale)
                 .resizable(true)
                 .skip_taskbar(false)
                 .visible(false)

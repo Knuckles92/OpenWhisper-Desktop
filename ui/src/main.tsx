@@ -360,7 +360,7 @@ export function StandaloneOverlayWindow() {
   );
 }
 
-function StandaloneTheme({ children }: { children: React.ReactNode }) {
+function StandaloneTheme({ zoomWindow, children }: { zoomWindow?: boolean; children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   useEffect(() => {
     void getSettings().then(setSettings);
@@ -381,6 +381,7 @@ function StandaloneTheme({ children }: { children: React.ReactNode }) {
   }, []);
   return (
     <ThemeProvider
+      zoomWindow={zoomWindow}
       initialThemeMode={settings.themeMode}
       initialAccent={settings.accentColor}
       initialAccentPinned={settings.accentPinned}
@@ -392,7 +393,7 @@ function StandaloneTheme({ children }: { children: React.ReactNode }) {
 }
 
 export function StandaloneScratchpadWindow() {
-  return <StandaloneTheme><ScratchpadView standalone /></StandaloneTheme>;
+  return <StandaloneTheme zoomWindow><ScratchpadView standalone /></StandaloneTheme>;
 }
 
 export function StandaloneSnapWindow() {
@@ -492,9 +493,9 @@ async function mount() {
       ) : windowMode === "snap" ? (
         <StandaloneSnapWindow />
       ) : windowMode === "reader" ? (
-        <StandaloneTheme><ReaderWindow /></StandaloneTheme>
+        <StandaloneTheme zoomWindow><ReaderWindow /></StandaloneTheme>
       ) : windowMode === "stats" ? (
-        <StandaloneTheme><StatsWindow /></StandaloneTheme>
+        <StandaloneTheme zoomWindow><StatsWindow /></StandaloneTheme>
       ) : windowMode === "call-card" ? (
         <StandaloneTheme>
           <CallCardWindow />

@@ -35,10 +35,11 @@ async fn open<R: Runtime>(window: WebviewWindow<R>, host: bool) -> Result<(), St
     } else {
         "index.html?window=stats"
     };
+    let scale = crate::windows::text_scale(app);
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(route.into()))
         .title("Stats")
-        .inner_size(780., 760.)
-        .min_inner_size(360., 360.)
+        .inner_size(780. * scale, 760. * scale)
+        .min_inner_size(360. * scale, 360. * scale)
         .decorations(true)
         .resizable(true)
         .center()
