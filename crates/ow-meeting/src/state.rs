@@ -14,6 +14,7 @@ mod apply;
 mod op;
 pub mod reader;
 pub(crate) mod redecode;
+mod undo;
 use ow_db::{
     Meeting, MeetingsRepository, NewMeeting, NewMeetingSegment, UpsertMeetingCard, UpsertSpeaker,
 };
@@ -1032,7 +1033,7 @@ pub fn vocabulary_hint(rules: &[TermCorrectionRule]) -> String {
 struct StoreInner {
     state: MeetingState,
     segments: Vec<StoredSegment>,
-    undo_stack: BTreeMap<u64, (MeetingState, Vec<StoredSegment>)>,
+    undo_stack: undo::UndoStack,
     audit: Vec<AuditEvent>,
     card_item_json_cache: std::collections::HashMap<String, (u64, String)>,
     cards_json_cache: Option<(u64, String)>,
@@ -1277,7 +1278,7 @@ impl MeetingStateStore {
             inner: Mutex::new(StoreInner {
                 state,
                 segments: Vec::new(),
-                undo_stack: BTreeMap::new(),
+                undo_stack: undo::UndoStack::default(),
                 audit: Vec::new(),
                 card_item_json_cache: std::collections::HashMap::new(),
                 cards_json_cache: None,
@@ -1311,7 +1312,7 @@ impl MeetingStateStore {
             inner: Mutex::new(StoreInner {
                 state,
                 segments,
-                undo_stack: BTreeMap::new(),
+                undo_stack: undo::UndoStack::default(),
                 audit: Vec::new(),
                 card_item_json_cache: std::collections::HashMap::new(),
                 cards_json_cache: None,
@@ -1713,14 +1714,9 @@ impl MeetingStateStore {
                         return results;
                     }
                 }
-                // Keep only the lines touched by this batch. Undo must not
-                // remove speech that arrived after the edit.
                 guard
                     .undo_stack
-                    .insert(seq, (before_state, before_segments.into_values().collect()));
-                while guard.undo_stack.len() > 100 {
-                    guard.undo_stack.pop_first();
-                }
+                    .push(seq, before_state, before_segments.into_values().collect());
                 let applied_count = results.iter().filter(|r| r.ok).count();
                 let now = Utc::now().to_rfc3339();
                 guard.audit.push(AuditEvent {
@@ -1759,11 +1755,10 @@ impl MeetingStateStore {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some((prev_state, originals)) = guard.undo_stack.get(&seq) else {
+            let Some((mut restored, originals)) = guard.undo_stack.before(seq) else {
                 return OpResult::rejected("undo", "unknown_seq");
             };
             let next_seq = guard.state.seq + 1;
-            let mut restored = prev_state.clone();
             restored.seq = next_seq;
             // Undo document changes without rewinding capture, consent or completion.
             restored.status.clone_from(&guard.state.status);
@@ -1781,15 +1776,15 @@ impl MeetingStateStore {
                 else {
                     return OpResult::rejected("undo", "segment_not_found");
                 };
-                if let Some(edit) = segment_edit(current, original) {
+                if let Some(edit) = segment_edit(current, &original) {
                     edits.push(edit);
-                    updates.push((index, original.clone()));
+                    updates.push((index, original));
                 }
             }
             if !self.write_through(&restored, &edits) {
                 return OpResult::rejected("undo", "persistence_failed");
             }
-            guard.undo_stack.remove(&seq);
+            guard.undo_stack.remove(seq);
             guard.state = restored;
             for (index, original) in updates {
                 guard.segments[index] = original;

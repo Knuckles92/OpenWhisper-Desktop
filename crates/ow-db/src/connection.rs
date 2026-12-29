@@ -89,6 +89,18 @@ impl Default for DatabaseConfig {
 struct DatabaseInner {
     path: Option<PathBuf>,
     conn: Mutex<Option<Connection>>,
+    reader: Mutex<Reader>,
+    busy_timeout: Duration,
+}
+
+/// The second connection, for reads that take a while. It opens on first use.
+enum Reader {
+    Unopened,
+    Open(Connection),
+    /// Reads share the main connection. An in-memory database exists only there, and without WAL
+    /// a reader would lock writers out.
+    Shared,
+    Closed,
 }
 
 /// Cloneable, thread-safe handle to an OpenWhisper SQLite database.
@@ -155,6 +167,12 @@ impl Database {
             inner: Arc::new(DatabaseInner {
                 path: Some(path_buf),
                 conn: Mutex::new(Some(conn)),
+                reader: Mutex::new(if config.wal_mode {
+                    Reader::Unopened
+                } else {
+                    Reader::Shared
+                }),
+                busy_timeout: config.busy_timeout,
             }),
         })
     }
@@ -168,6 +186,8 @@ impl Database {
             inner: Arc::new(DatabaseInner {
                 path: None,
                 conn: Mutex::new(Some(conn)),
+                reader: Mutex::new(Reader::Shared),
+                busy_timeout: DEFAULT_BUSY_TIMEOUT,
             }),
         })
     }
@@ -196,6 +216,41 @@ impl Database {
         let guard = self.inner.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         let conn = guard.as_ref().ok_or(DbError::Closed)?;
         f(conn)
+    }
+
+    /// Run searches and long lists on a read-only connection, so saving never waits for them.
+    ///
+    /// The closure sees everything committed before it starts, and one consistent state
+    /// throughout. Use [`Self::with_conn`] for a read that decides a following write.
+    pub fn with_read<T, F>(&self, f: F) -> DbResult<T>
+    where
+        F: FnOnce(&Connection) -> DbResult<T>,
+    {
+        let mut reader = self
+            .inner
+            .reader
+            .lock()
+            .map_err(|_| DbError::LockPoisoned)?;
+        if matches!(*reader, Reader::Unopened) {
+            let path = self.inner.path.as_deref().ok_or(DbError::Closed)?;
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            conn.busy_timeout(self.inner.busy_timeout)?;
+            *reader = Reader::Open(conn);
+        }
+        match &*reader {
+            Reader::Open(conn) => {
+                let snapshot = conn.unchecked_transaction()?;
+                f(&snapshot)
+            }
+            Reader::Closed => Err(DbError::Closed),
+            Reader::Shared | Reader::Unopened => {
+                drop(reader);
+                self.with_conn(f)
+            }
+        }
     }
 
     /// Execute a closure with mutable access to the underlying `rusqlite::Connection`.
@@ -282,7 +337,9 @@ impl Database {
     /// Create a consistent snapshot of this database into another open `rusqlite::Connection`
     /// using SQLite's Online Backup API.
     pub fn backup_to_connection(&self, dst: &mut Connection) -> DbResult<BackupStats> {
-        self.with_conn(|src| {
+        self.with_read(|src| {
+            // Fix the snapshot first. SQLite restarts a copy whenever another connection saves.
+            src.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
             let backup = Backup::new(src, dst)?;
             backup.run_to_completion(BACKUP_PAGES_PER_STEP, BACKUP_RETRY_PAUSE, None)?;
             Ok(BackupStats::from(backup.progress()))
@@ -293,6 +350,12 @@ impl Database {
     ///
     /// Calling `close()` on an already-closed database is a no-op.
     pub fn close(&self) -> DbResult<()> {
+        // An open reader would keep the checkpoint below from emptying the WAL.
+        *self
+            .inner
+            .reader
+            .lock()
+            .map_err(|_| DbError::LockPoisoned)? = Reader::Closed;
         let mut guard = self.inner.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         let Some(conn) = guard.take() else {
             return Ok(());

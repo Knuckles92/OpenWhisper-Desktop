@@ -155,7 +155,7 @@ pub fn summary_on<Tz: TimeZone>(
 }
 
 fn rows<Tz: TimeZone>(db: &Database, zone: &Tz) -> DbResult<Vec<Row>> {
-    db.with_conn(|conn| {
+    db.with_read(|conn| {
         let mut query = conn.prepare(
             "SELECT recorded_at, entry_kind, word_count, final_word_count, words_edited,
                     duration_ms, COALESCE(app_name, ''), COALESCE(language, ''), shots
@@ -190,7 +190,7 @@ fn rows<Tz: TimeZone>(db: &Database, zone: &Tz) -> DbResult<Vec<Row>> {
 
 /// Meetings that ended, with their length and words.
 fn meetings(db: &Database) -> DbResult<Vec<Activity>> {
-    db.with_conn(|conn| {
+    db.with_read(|conn| {
         let mut query = conn.prepare(
             "SELECT m.started_at, m.ended_at, COALESCE(GROUP_CONCAT(s.text, ' '), '')
              FROM meetings m LEFT JOIN meeting_segments s ON s.meeting_id = m.id

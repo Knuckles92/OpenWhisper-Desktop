@@ -346,7 +346,7 @@ impl StatsRepository {
 
     /// List raw stat records matching `filter` in chronological order.
     pub fn list(&self, filter: &StatsFilter) -> DbResult<Vec<StatRecord>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let (where_clause, params) = build_stats_filter(filter);
             let sql = format!(
                 "SELECT id, entry_id, recorded_at, recorded_date, entry_kind, \
@@ -384,7 +384,7 @@ impl StatsRepository {
     /// Rows with `NULL` or blank `app_name` are excluded, and no synthetic or placeholder baseline
     /// records are ever injected. Pass `limit = 0` to return all applications.
     pub fn app_breakdown(&self, filter: &StatsFilter, limit: usize) -> DbResult<Vec<AppBreakdown>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let (mut where_clause, params) = build_stats_filter(filter);
             if where_clause.is_empty() {
                 where_clause = "WHERE app_name IS NOT NULL AND TRIM(app_name) != ''".to_owned();
