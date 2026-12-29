@@ -372,6 +372,9 @@ pub fn prepare_overlay(app: &AppHandle) -> Result<WebviewWindow, String> {
             .content_protected(true)
             .decorations(false)
             .transparent(true)
+            // Windows 11 gives a borderless window with a shadow its own thin
+            // border and rounding, which don't match the card's corners.
+            .shadow(false)
             .resizable(false)
             .skip_taskbar(true)
             .visible(false)
