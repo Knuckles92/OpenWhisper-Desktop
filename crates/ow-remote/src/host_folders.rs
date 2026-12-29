@@ -613,7 +613,44 @@ pub(crate) fn ensure_owned(path: &Path, owner: &str, name: &str) -> Result<(), R
 pub struct HostFolderState {
     pub main: String,
     pub computers: Vec<ComputerFolder>,
+    pub locations: Vec<HostLocation>,
     pub moved: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HostLocation {
+    pub kind: &'static str,
+    pub path: String,
+    pub count: usize,
+    pub bytes: u64,
+}
+
+impl HostFolderState {
+    /// Only a current host location can be opened. A newly configured folder
+    /// can be absent until the next transfer, so reveal its nearest parent.
+    pub fn folder_to_open(&self, requested: &str) -> Result<PathBuf, RemoteError> {
+        let location = self.locations.iter().find(|row| row.path == requested);
+        let path = Path::new(requested);
+        if !path.is_absolute()
+            || (location.is_none()
+                && self.main != requested
+                && !self.computers.iter().any(|row| row.folder == requested))
+        {
+            return Err(invalid("This host folder is no longer configured."));
+        }
+        let folder = if location.is_some_and(|row| row.kind == "database") {
+            path.parent()
+                .ok_or_else(|| invalid("No database folder."))?
+        } else {
+            path
+        };
+        checked_directory(folder)?;
+        folder
+            .ancestors()
+            .find(|dir| dir.is_dir())
+            .map(Path::to_owned)
+            .ok_or_else(|| invalid("The host folder is unavailable."))
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -743,6 +780,39 @@ impl HostRecordStore {
     pub fn folder_state(&self, paths: &AppPaths, settings: &AppSettings) -> HostFolderState {
         let folders = HostFolders::from_settings(paths, settings);
         let mut usage = self.usage_by_kind();
+        let mut locations: Vec<_> = KINDS
+            .into_iter()
+            .map(|kind| {
+                let path = folders
+                    .main
+                    .clone()
+                    .unwrap_or_else(|| kind.local(&folders.local).join("devices"));
+                let rows = usage.values().filter_map(|kinds| kinds.get(kind.name()));
+                HostLocation {
+                    kind: kind.name(),
+                    path: display(Some(&path)),
+                    count: rows.clone().map(|row| row.count).sum(),
+                    bytes: rows.map(|row| row.bytes).sum(),
+                }
+            })
+            .collect();
+        let temporary = self.temporary_usage().unwrap_or_default();
+        locations.push(HostLocation {
+            kind: "temporary",
+            path: display(Some(&paths.data_dir.join("remote_records"))),
+            count: temporary.count,
+            bytes: temporary.bytes,
+        });
+        let database = paths.database_file();
+        locations.push(HostLocation {
+            kind: "database",
+            path: display(Some(&database)),
+            count: usize::from(regular_file(&database)),
+            bytes: database
+                .symlink_metadata()
+                .map(|info| info.len())
+                .unwrap_or_default(),
+        });
         let mut names = BTreeMap::new();
         let mut assigned = BTreeMap::new();
         for device in &settings.remote.remote_host_devices {
@@ -793,6 +863,7 @@ impl HostRecordStore {
         HostFolderState {
             main: display(folders.main.as_deref()),
             computers,
+            locations,
             moved: 0,
         }
     }

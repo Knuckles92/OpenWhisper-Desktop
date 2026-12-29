@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { Check, Copy, Magnet, Monitor, Pencil, X } from "lucide-react";
 import { chooseSnapScreen, closeSnap, snapReady, getCoreSettings, getSnapFrame, patchCoreSettings,
   subscribeEvent, type CaptureRegion as Rect, type SnapFrame } from "../lib/ipc";
 import { imageRect, inBounds, selection, snapPoint, type Point } from "../lib/snapSelection";
 import { screenshotTime } from "../lib/format";
-import { SnapCanvas } from "./SnapCanvas";
+import { drawAnnotation, SnapCanvas } from "./SnapCanvas";
+import { historyAt, type MarkupHistory } from "../lib/snapMarkup";
 import "./SnapPicker.css";
 
 const grips = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -22,6 +23,8 @@ export function SnapPicker() {
   const busy = useRef(false);
   const drag = useRef<Drag | null>(null);
   const image = useRef<HTMLImageElement>(null);
+  const overlay = useRef<HTMLCanvasElement>(null);
+  const history = useRef<MarkupHistory | null>(null);
   const initial = useRef<Promise<SnapFrame> | null>(null);
   const save = useRef<HTMLButtonElement>(null);
 
@@ -34,6 +37,8 @@ export function SnapPicker() {
     window.addEventListener("resize", measure);
     const off = subscribeEvent("snap:clear", () => {
       drag.current = null;
+      history.current = null;
+      if (overlay.current) overlay.current.width = 0;
       setDragging(false);
       setEditing("");
       setSelectionBox(undefined);
@@ -97,7 +102,31 @@ export function SnapPicker() {
 
   const selected = selectionBox ?? bounds;
   const pixels = loaded && image.current ? imageRect(selected, bounds, image.current.naturalWidth, image.current.naturalHeight) : null;
-  function crop() {
+  const dpr = window.devicePixelRatio || 1;
+  const origin = { x: (pixels?.x ?? 0) / dpr, y: (pixels?.y ?? 0) / dpr };
+  const sx = frame ? (image.current?.naturalWidth ?? 0) / frame.width / dpr : 1;
+  const sy = frame ? (image.current?.naturalHeight ?? 0) / frame.height / dpr : 1;
+  const targets = frame?.targets.map(r => ({
+    x: r.x * sx - origin.x, y: r.y * sy - origin.y, width: r.width * sx, height: r.height * sy,
+  }));
+
+  // Keep the frozen source intact, including for redaction. Back to selection
+  // shows a separate composite so a new crop can still undo earlier strokes.
+  useLayoutEffect(() => {
+    const canvas = overlay.current;
+    if (!canvas || !image.current || editing) return;
+    canvas.width = 0;
+    if (!history.current?.items.length) return;
+    canvas.width = image.current.naturalWidth;
+    canvas.height = image.current.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(image.current, 0, 0);
+    ctx.scale(dpr, dpr);
+    for (const mark of historyAt(history.current, { x: 0, y: 0 }).items) drawAnnotation(ctx, mark, dpr);
+  }, [editing, dpr]);
+
+  function crop(withMarks = false) {
     if (!image.current || !pixels?.width || !pixels.height) throw Error("Select a larger area.");
     const canvas = document.createElement("canvas");
     canvas.width = pixels.width;
@@ -105,6 +134,10 @@ export function SnapPicker() {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw Error("Could not prepare this image.");
     ctx.drawImage(image.current, pixels.x, pixels.y, pixels.width, pixels.height, 0, 0, pixels.width, pixels.height);
+    if (withMarks && history.current) {
+      ctx.scale(dpr, dpr);
+      for (const mark of historyAt(history.current, origin).items) drawAnnotation(ctx, mark, dpr);
+    }
     return canvas.toDataURL("image/png");
   }
 
@@ -113,7 +146,7 @@ export function SnapPicker() {
     if (editing && !url) { save.current?.click(); return; }
     busy.current = true;
     try {
-      const data = url ?? crop();
+      const data = url ?? crop(true);
       if (frame.walkthrough || frame.meetingSeconds != null) await closeSnap(data, pixels);
       else {
         const bytes = Uint8Array.from(atob(data.split(",")[1]), (c) => c.charCodeAt(0));
@@ -144,11 +177,11 @@ export function SnapPicker() {
 
   useEffect(() => {
     const keyboard = (e: KeyboardEvent) => {
-      if (e.repeat || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === "Escape") {
+      if (e.repeat || e.altKey || e.shiftKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === "Escape" && !e.ctrlKey && !e.metaKey) {
         if (editing) setEditing("");
         else void closeSnap();
-      } else if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
+      } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !(e.target instanceof HTMLButtonElement)) {
         void doKeep.current();
       } else if (!editing && e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey) {
         toggle();
@@ -172,6 +205,8 @@ export function SnapPicker() {
       onContextMenu={(e) => { e.preventDefault(); void closeSnap(); }}>
       {frame && <img src={frame.imageUrl} draggable={false} alt="Frozen screen" ref={image}
         onLoad={() => setLoaded(true)} onError={() => setError("Could not open the screenshot.")}/>}
+      {!editing && <canvas ref={overlay} aria-hidden="true"
+        style={{position:"absolute", inset:0, width:"100%", height:"100%", pointerEvents:"none"}}/>}
       {selectionBox && <div className="ow-picker-box" data-grip="move" style={{ left: selected.x, top: selected.y, width: selected.width, height: selected.height }}>
         {pixels && <span>{pixels.width} × {pixels.height}</span>}
         {grips.map((handle) => <i key={handle} data-grip={handle} style={{
@@ -186,6 +221,7 @@ export function SnapPicker() {
         <strong>{pixels?.width} × {pixels?.height}</strong>{cancel}
       </div>
       <SnapCanvas key={editing} standalone title="Annotate screenshot" initialImageUrl={editing}
+        historyRef={history} origin={origin} targets={targets} onSnappingChange={setSnapping}
         saveRef={save} onSave={({ dataUrl }) => keep(dataUrl)} saveLabel={label}/>
     </div> : !dragging && <div className={`ow-picker-strip ${selectionBox && selected.y < 90 && selected.height < bounds.height - 110 ? "at-bottom" : ""}`}>
       {frame?.meetingSeconds != null

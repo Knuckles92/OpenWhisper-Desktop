@@ -701,8 +701,9 @@ impl HotkeyRuntime {
                             if !ctrl.setup_open() {
                                 ctrl.emit_ui_event("meeting:setup-request", serde_json::json!({}));
                             }
-                        } else if let Err(err) =
-                            ctrl.start_meeting("Live Meeting".to_owned(), false).await
+                        } else if let Err(err) = ctrl
+                            .start_desktop_meeting("Live Meeting".to_owned(), false)
+                            .await
                         {
                             warn!("Meeting toggle hotkey start failed: {err}");
                         }

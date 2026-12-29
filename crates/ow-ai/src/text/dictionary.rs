@@ -118,7 +118,7 @@ pub fn parse_terms(raw: &Value) -> Vec<DictionaryEntry> {
             .unwrap_or(false);
 
         let mut heard = Vec::new();
-        if let Some(arr) = obj.get("heard").and_then(Value::as_array) {
+        if !learned && let Some(arr) = obj.get("heard").and_then(Value::as_array) {
             let mut seen_heard = HashSet::new();
             for h in arr {
                 if heard.len() >= MAX_DICTIONARY_HEARD_VARIANTS {
@@ -717,59 +717,65 @@ pub fn find_term(settings: &Value, text: &str) -> Option<DictionaryEntry> {
 /// - `Spell it "Ksenia", not "Sonia"`
 #[must_use]
 pub fn spelling_rule(rule: &str) -> Option<(String, Vec<String>)> {
-    let trimmed = rule.trim().trim_end_matches('.');
-    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.contains(';') {
+    use std::sync::LazyLock;
+    if rule.chars().count() > 120 || rule.trim().contains(['\n', '\r']) {
         return None;
     }
-
-    // Pattern 1: Spell "heard" as "term"
-    let re_as =
-        Regex::new(r#"(?i)^(?:always\s+)?spell\s+["“']([^"”']+)["”']\s+as\s+["“']([^"”']+)["”']$"#)
-            .ok()?;
-    if let Some(cap) = re_as.captures(trimmed) {
-        let heard = collapse_whitespace(&cap[1]);
-        let term = collapse_whitespace(&cap[2]);
-        if !term.is_empty() && term.chars().count() <= MAX_DICTIONARY_TERM_CHARS {
-            let variants = if heard.is_empty() || heard.eq_ignore_ascii_case(&term) {
-                Vec::new()
-            } else {
-                vec![heard]
-            };
-            return Some((term, variants));
+    // Only affirmative, unconditional instructions can safely leave cleanup.
+    const QUOTE: &str = r#"["“]([^"“”]{1,64})["”]"#;
+    const TARGET: &str = r"(?:(?:it|(?:my|the(?:\s+(?:user|speaker)['’]s)?)\s+(?:(?:first|last|full|company|product|brand)\s+)?(?:name|word|term))(?:\s+as)?\s+)?";
+    static PATTERNS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        [
+            format!(r"(?:the\s+(?:word|name|term)\s+)?{QUOTE}\s+as\s+{QUOTE}"),
+            format!(r"{TARGET}{QUOTE}(?:\s*,\s*|\s+)not\s+{QUOTE}"),
+            format!(r"{TARGET}{QUOTE}(?:\s+(?:exactly(?:\s+as\s+written)?|as\s+written))?"),
+        ]
+        .map(|body| Regex::new(&format!(r"(?i)^(?:always\s+)?spell\s+{body}\s*\.?$")).unwrap())
+    });
+    for (index, pattern) in PATTERNS.iter().enumerate() {
+        let Some(matches) = pattern.captures(rule.trim()) else {
+            continue;
+        };
+        let term = collapse_whitespace(&matches[if index == 0 { 2 } else { 1 }]);
+        if term.is_empty() {
+            return None;
         }
-    }
-
-    // Pattern 2: Spell [it|my name|...] "term", not "heard"
-    let re_not = Regex::new(
-        r#"(?i)^(?:always\s+)?spell\s+(?:it\s+|my\s+name\s+|the\s+user'?s\s+name\s+)?["“']([^"”']+)["”']\s*,?\s*not\s+["“']([^"”']+)["”']$"#,
-    )
-    .ok()?;
-    if let Some(cap) = re_not.captures(trimmed) {
-        let term = collapse_whitespace(&cap[1]);
-        let heard = collapse_whitespace(&cap[2]);
-        if !term.is_empty() && term.chars().count() <= MAX_DICTIONARY_TERM_CHARS {
-            let variants = if heard.is_empty() || heard.eq_ignore_ascii_case(&term) {
-                Vec::new()
-            } else {
-                vec![heard]
-            };
-            return Some((term, variants));
-        }
-    }
-
-    // Pattern 3: Always spell [my name|the user's name|it] "term"
-    let re_single = Regex::new(
-        r#"(?i)^(?:always\s+)?spell\s+(?:my\s+name\s+|the\s+user'?s\s+name\s+|it\s+)?["“']([^"”']+)["”']$"#,
-    )
-    .ok()?;
-    if let Some(cap) = re_single.captures(trimmed) {
-        let term = collapse_whitespace(&cap[1]);
-        if !term.is_empty() && term.chars().count() <= MAX_DICTIONARY_TERM_CHARS {
+        if index == 2 {
             return Some((term, Vec::new()));
         }
+        let heard = collapse_whitespace(&matches[if index == 0 { 1 } else { 2 }]);
+        if heard.is_empty()
+            || (heard != term
+                && super::vocabulary::fold_str(&heard) == super::vocabulary::fold_str(&term))
+        {
+            return None;
+        }
+        let variants = if heard == term {
+            Vec::new()
+        } else {
+            vec![heard]
+        };
+        return Some((term, variants));
     }
-
     None
+}
+
+/// Return the saved word only when every part of the rule is represented.
+pub fn apply_spelling_rule(settings: &mut Value, rule: &str) -> Option<DictionaryEntry> {
+    let (term, heard) = spelling_rule(rule)?;
+    if let Ok(saved) = add_term(settings, &term, &heard, false) {
+        return Some(saved);
+    }
+    let existing = find_term(settings, &term)?;
+    (existing.term == term
+        && !existing.learned
+        && heard.iter().all(|alias| {
+            existing
+                .heard
+                .iter()
+                .any(|s| super::vocabulary::fold_str(s) == super::vocabulary::fold_str(alias))
+        }))
+    .then_some(existing)
 }
 
 /// Return all stored learned cleanup rules that are plain spellings.
@@ -809,16 +815,8 @@ pub fn move_spelling_rules(settings: &mut Value) -> usize {
     let mut moved = 0;
 
     for rule in existing_rules {
-        if let Some((term, heard)) = spelling_rule(&rule) {
-            if find_term(settings, &term).is_some() {
-                // Already in dictionary; merge heard variants if any, then drop rule.
-                let _ = add_term(settings, &term, &heard, false);
-                moved += 1;
-            } else if add_term(settings, &term, &heard, false).is_ok() {
-                moved += 1;
-            } else {
-                kept_rules.push(rule);
-            }
+        if apply_spelling_rule(settings, &rule).is_some() {
+            moved += 1;
         } else {
             kept_rules.push(rule);
         }

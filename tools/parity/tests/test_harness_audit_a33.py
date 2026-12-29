@@ -155,8 +155,10 @@ class Classification(unittest.TestCase):
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(run.returncode, 0, run.stderr)
             for name in ("classification.json", "classification.md"):
+                # Git's Windows checkout can materialize the committed LF
+                # files as CRLF. Keep all other bytes significant.
                 self.assertEqual((Path(temp) / name).read_bytes(),
-                                 (TOOLS / name).read_bytes(), name)
+                                 (TOOLS / name).read_bytes().replace(b"\r\n", b"\n"), name)
 
 
 if __name__ == "__main__":

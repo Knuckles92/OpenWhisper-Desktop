@@ -231,14 +231,22 @@ fn plan(db: &Database, change: &FolderChange) -> DbResult<Vec<PathBuf>> {
             "Cannot move recordings through a link or junction.".into(),
         ));
     }
-    if !change.old.is_dir() {
-        return Ok(out);
-    }
     let owners = if change.kind == FolderKind::Meetings {
         Some(meeting_folders::Owners::read(db, &[&change.old])?)
     } else {
         None
     };
+    if !change.old.is_dir() {
+        if owners
+            .as_ref()
+            .is_some_and(|o| o.assignments(&change.old).next().is_some())
+        {
+            return Err(DbError::Validation(
+                "Reconnect the meeting recordings drive before moving files, or leave them in place.".into(),
+            ));
+        }
+        return Ok(out);
+    }
     for entry in fs::read_dir(&change.old)? {
         let entry = entry?;
         let (path, kind) = (entry.path(), entry.file_type()?);

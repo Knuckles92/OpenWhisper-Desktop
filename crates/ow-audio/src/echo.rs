@@ -38,29 +38,50 @@ impl ReferenceCapture {
             .spawn(move || {
                 let (tx, rx) = mpsc::sync_channel(128);
                 let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let overflow = failed.clone();
-                let error = failed.clone();
                 use std::sync::atomic::Ordering;
-                let config = StreamConfig {
-                    kind: DeviceKind::Loopback,
-                    device_id: None,
-                    preferred_sample_rate: None,
-                    preferred_channels: None,
-                };
-                let mut stream = match backend.open_capture(
-                    &config,
-                    Box::new(move |frames| {
-                        if tx.try_send((started.elapsed(), frames.to_vec())).is_err() {
-                            overflow.store(true, Ordering::Relaxed);
+                // A macOS tap can fail to start while ScreenCaptureKit or a
+                // configured virtual input is available for the same mix.
+                let mut candidates = vec![None];
+                if cfg!(target_os = "macos")
+                    && let Ok(devices) = backend.list_loopback_devices()
+                    && devices
+                        .first()
+                        .is_some_and(|d| crate::backend::macos_native_mix(&d.id))
+                {
+                    candidates = crate::backend::ranked_candidates(&[], &devices, &[])
+                        .into_iter()
+                        .map(|d| Some(d.id))
+                        .collect();
+                }
+                let stream = candidates.into_iter().find_map(|device_id| {
+                    let overflow = failed.clone();
+                    let error = failed.clone();
+                    let tx = tx.clone();
+                    let config = StreamConfig {
+                        kind: DeviceKind::Loopback,
+                        device_id,
+                        preferred_sample_rate: None,
+                        preferred_channels: None,
+                    };
+                    match backend.open_capture(
+                        &config,
+                        Box::new(move |frames| {
+                            if tx.try_send((started.elapsed(), frames.to_vec())).is_err() {
+                                overflow.store(true, Ordering::Relaxed);
+                            }
+                        }),
+                        Box::new(move |_| error.store(true, Ordering::Relaxed)),
+                    ) {
+                        Ok(stream) => Some(stream),
+                        Err(err) => {
+                            tracing::warn!("Echo reference unavailable: {err}");
+                            None
                         }
-                    }),
-                    Box::new(move |_| error.store(true, Ordering::Relaxed)),
-                ) {
-                    Ok(stream) => stream,
-                    Err(err) => {
-                        tracing::warn!("Echo reference unavailable: {err}");
-                        return;
                     }
+                });
+                drop(tx);
+                let Some(mut stream) = stream else {
+                    return;
                 };
                 let format = stream.format().clone();
                 let Ok(mut converter) = SincResampler::new(format.sample_rate, RATE as u32) else {

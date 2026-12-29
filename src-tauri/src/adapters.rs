@@ -6,7 +6,6 @@ pub(crate) mod action_programs;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +15,7 @@ use ow_ai::command::{CaretContextPort, ClipboardSelectionPort};
 use ow_ai::error::CancelToken as AiCancelToken;
 use ow_ai::judge::FastJudge;
 use ow_ai::text::app_styles::{FocusIdentity, FocusSnapshot as AiFocusSnapshot};
-use ow_audio::meeting::MeetingCapture;
+use ow_audio::meeting::{CaptureStartError, MeetingCapture, SystemAudioPolicy};
 use ow_audio::{AudioBackend, DeviceKind, TARGET_SAMPLE_RATE_HZ};
 use ow_automation::actions::catalog::{Action, ActionOutput};
 use ow_automation::actions::routing::{JudgeAnswers, RoutePlan, RoutingFailure, VoiceRouteJudge};
@@ -139,6 +138,12 @@ impl ClipboardSink for PlatformClipboardSink {
     fn copy_text(&self, text: &str) -> Result<(), String> {
         self.clipboard
             .write_text(text)
+            .map_err(|err| err.to_string())
+    }
+
+    fn copy_rich(&self, text: &str, html: Option<&str>) -> Result<(), String> {
+        self.clipboard
+            .write_rich_text(text, html, None)
             .map_err(|err| err.to_string())
     }
 }
@@ -431,7 +436,7 @@ fn find_executable_on_path(name: &str) -> Option<PathBuf> {
 pub struct CpalMeetingAudioPort {
     backend: Arc<dyn AudioBackend>,
     tx: broadcast::Sender<AudioFrame>,
-    capture_system_audio: AtomicBool,
+    system_audio: Mutex<SystemAudioPolicy>,
     input_priority: Mutex<Vec<ow_audio::DeviceKey>>,
     capture: Mutex<Option<MeetingCapture>>,
 }
@@ -443,7 +448,7 @@ impl CpalMeetingAudioPort {
         Self {
             backend,
             tx,
-            capture_system_audio: AtomicBool::new(true),
+            system_audio: Mutex::new(SystemAudioPolicy::Optional),
             input_priority: Mutex::new(Vec::new()),
             capture: Mutex::new(None),
         }
@@ -457,12 +462,26 @@ impl CpalMeetingAudioPort {
     }
 
     pub fn set_capture_system_audio(&self, enabled: bool) {
-        self.capture_system_audio.store(enabled, Ordering::Release);
+        self.set_system_audio_policy(SystemAudioPolicy::optional(enabled));
+    }
+
+    pub(crate) fn set_system_audio_policy(&self, policy: SystemAudioPolicy) {
+        *self
+            .system_audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = policy;
+    }
+
+    fn system_audio_policy(&self) -> SystemAudioPolicy {
+        *self
+            .system_audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[must_use]
     pub fn capture_system_audio(&self) -> bool {
-        self.capture_system_audio.load(Ordering::Acquire)
+        self.system_audio_policy() != SystemAudioPolicy::Disabled
     }
 
     fn session(&self) -> std::sync::MutexGuard<'_, Option<MeetingCapture>> {
@@ -473,6 +492,10 @@ impl CpalMeetingAudioPort {
 }
 
 impl MeetingAudioPort for CpalMeetingAudioPort {
+    fn system_audio_required(&self) -> bool {
+        self.system_audio_policy() == SystemAudioPolicy::Required
+    }
+
     fn start(&self) -> MeetingResult<()> {
         let mut session = self.session();
         session.take();
@@ -482,10 +505,10 @@ impl MeetingAudioPort for CpalMeetingAudioPort {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let tx = self.tx.clone();
-        let capture = MeetingCapture::start(
+        let capture = MeetingCapture::start_with_policy(
             self.backend.clone(),
             priority,
-            self.capture_system_audio(),
+            self.system_audio_policy(),
             mix_loopback_to_mono,
             move |kind, samples_16k, elapsed| {
                 let channel = match kind {
@@ -502,7 +525,10 @@ impl MeetingAudioPort for CpalMeetingAudioPort {
                 });
             },
         )
-        .map_err(MeetingError::Capture)?;
+        .map_err(|e| match e {
+            CaptureStartError::SystemAudioUnavailable => MeetingError::SystemAudioUnavailable,
+            CaptureStartError::Capture(message) => MeetingError::Capture(message),
+        })?;
         *session = Some(capture);
         Ok(())
     }
@@ -730,30 +756,30 @@ pub trait FilePickerPort: Send + Sync {
 
 /// Run a dialog command that prints the chosen path, and prints nothing when canceled.
 pub fn pick_action_program() -> Result<Option<String>, String> {
-    Ok(pick_single_file(false)?.map(|p| p.to_string_lossy().into_owned()))
+    Ok(
+        pick_single_file("Programs (*.exe)|*.exe|All files (*.*)|*.*")?
+            .map(|p| p.to_string_lossy().into_owned()),
+    )
 }
 
 pub fn pick_walkthrough_wav() -> Result<Option<PathBuf>, String> {
-    pick_single_file(true)
+    pick_single_file("WAV recordings (*.wav)|*.wav")
 }
 
-fn pick_single_file(wav: bool) -> Result<Option<PathBuf>, String> {
+pub fn pick_speech_model_file() -> Result<Option<PathBuf>, String> {
+    pick_single_file("Speech models (*.gguf)|*.gguf")
+}
+
+fn pick_single_file(filter: &'static str) -> Result<Option<PathBuf>, String> {
     if cfg!(target_os = "windows") {
         let script = concat!(
             "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ",
             "Add-Type -AssemblyName System.Windows.Forms; ",
             "$d = New-Object System.Windows.Forms.OpenFileDialog; ",
-            "$d.Filter = 'Programs (*.exe)|*.exe|All files (*.*)|*.*'; ",
+            "$d.Filter = '{filter}'; ",
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileName }"
         );
-        let script = if wav {
-            script.replace(
-                "Programs (*.exe)|*.exe|All files (*.*)|*.*",
-                "WAV recordings (*.wav)|*.wav",
-            )
-        } else {
-            script.to_owned()
-        };
+        let script = script.replace("{filter}", filter);
         run_folder_dialog("powershell", &["-NoProfile", "-STA", "-Command", &script])
     } else if cfg!(target_os = "macos") {
         run_folder_dialog("osascript", &["-e", "POSIX path of (choose file)"])
@@ -790,6 +816,11 @@ fn choose_destination(suggested: &str, extension: Option<&str>) -> Result<Option
         Some("md") => ("Save Markdown", "Markdown (*.md)|*.md"),
         Some("html") => ("Save HTML", "HTML (*.html)|*.html"),
         Some("txt") => ("Save text", "Text (*.txt)|*.txt"),
+        Some("json") => ("Save JSON", "JSON (*.json)|*.json"),
+        Some("csv") => ("Save CSV", "CSV (*.csv)|*.csv"),
+        Some("srt") => ("Save subtitles", "SubRip (*.srt)|*.srt"),
+        Some("vtt") => ("Save subtitles", "WebVTT (*.vtt)|*.vtt"),
+        Some("zip") => ("Save archive", "ZIP (*.zip)|*.zip"),
         Some("owbackup") => (
             "Create OpenWhisper backup",
             "OpenWhisper backups (*.owbackup)|*.owbackup|All files (*.*)|*.*",
@@ -1110,7 +1141,8 @@ fn export_extensions_cannot_bypass_overwrite_confirmation() {
 // ---------------------------------------------------------------------------
 
 pub fn probe_upload_file(path: &std::path::Path) -> Result<ow_audio::media::MediaInfo, String> {
-    ow_audio::media::probe_media(path, find_executable_on_path("ffprobe").as_deref())
+    let tools = ow_platform::launch::media_tools();
+    ow_audio::media::probe_for_upload(path, tools.ffprobe.as_deref(), tools.ffmpeg.is_some())
 }
 
 /// A paired device supplies bytes only. The wire crate owns the temporary file.
@@ -1139,7 +1171,7 @@ impl ow_remote::file_decode::MediaDecoder for HostMediaDecoder {
 }
 
 pub fn media_decoder() -> Option<PathBuf> {
-    find_executable_on_path("ffmpeg")
+    ow_platform::launch::media_tools().ffmpeg
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,6 +1215,7 @@ pub fn discover_installed_agents_with(
                 id: spec.id.to_owned(),
                 name: spec.name.to_owned(),
                 available,
+                signed_in: agent.and_then(|a| a.signed_in),
                 version,
                 models,
             }

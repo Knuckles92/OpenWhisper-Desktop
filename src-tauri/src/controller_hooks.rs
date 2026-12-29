@@ -52,6 +52,8 @@ pub enum HookKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct HookResult {
     pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
     pub ok: bool,
     pub message: String,
 }
@@ -62,6 +64,7 @@ pub struct HooksState {
     pub webhooks: Vec<WebhookConfig>,
     pub programs: Vec<ProgramHookConfig>,
     pub filters: Vec<TextFilterConfig>,
+    pub leases: Vec<ow_automation::hooks::FilterLease>,
     /// `(type, what happened)`.
     pub event_types: Vec<(String, String)>,
     pub recent: BTreeMap<String, Vec<HookResult>>,
@@ -87,24 +90,40 @@ impl HookEngines {
         secrets: Arc<dyn SecretStore>,
         bus: EventBus,
         settings: Arc<RwLock<AppSettings>>,
+        profile: &std::path::Path,
+        listening: impl Fn() -> bool + Clone + Send + Sync + 'static,
     ) -> Self {
         let webhooks = Arc::new(WebhookDispatcher::new(
             Arc::clone(&transport),
             Arc::clone(&secrets),
         ));
         let programs = Arc::new(ProgramHookRunner::new(Arc::clone(&launcher)));
-        let mcp_events = Arc::new(McpEventsManager::new(
-            Arc::clone(&transport),
-            Arc::clone(&secrets),
-            Arc::new(SystemHostResolver),
-        ));
         let leases = FilterLeaseRegistry::default();
         let live = move || {
-            settings
+            let mut snapshot = settings
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
+                .clone();
+            snapshot.automation.mcp_enabled = listening();
+            snapshot
         };
+        let delivery = live.clone();
+        let mcp_events = Arc::new(
+            McpEventsManager::new(
+                Arc::clone(&transport),
+                Arc::clone(&secrets),
+                Arc::new(SystemHostResolver),
+            )
+            .with_profile(profile.join("mcp_event_subscriptions.json"))
+            .with_delivery_gate(Arc::new(move |origin| {
+                let auth = delivery().automation;
+                auth.mcp_enabled
+                    && auth.api_live_events
+                    && auth.mcp_events_enabled
+                    && (origin == ow_automation::mcp::events::ORIGIN_LOCAL
+                        || auth.mcp_tailscale_enabled)
+            })),
+        );
         let plugins = Arc::new(PluginEngine::new(
             Arc::clone(&launcher),
             Arc::new(live.clone()),
@@ -189,6 +208,8 @@ impl AppController {
             secrets,
             self.event_bus().clone(),
             Arc::clone(&self.settings),
+            &self.paths().data_dir,
+            self.servers().mcp_running_probe(),
         );
         *self
             .hooks
@@ -258,6 +279,7 @@ impl AppController {
                     .take(MAX_RECENT)
                     .map(|r| HookResult {
                         at: r.at,
+                        event_type: Some(r.event_type),
                         ok: r.ok,
                         message: match (r.error.is_empty(), r.status) {
                             (true, Some(status)) => format!("{status} · {} ms", r.elapsed_ms),
@@ -275,6 +297,7 @@ impl AppController {
                     .take(MAX_RECENT)
                     .map(|r| HookResult {
                         at: r.at,
+                        event_type: None,
                         ok: r.ok,
                         message: match (r.error.is_empty(), r.exit_code) {
                             (true, Some(code)) => format!("Exit {code} · {} ms", r.elapsed_ms),
@@ -288,6 +311,7 @@ impl AppController {
             webhooks,
             programs,
             filters: load_text_filters(&settings),
+            leases: engines.leases.list_leases(),
             event_types: PUBLIC_EVENT_CATALOG
                 .iter()
                 .map(|(name, about)| ((*name).to_owned(), (*about).to_owned()))

@@ -64,7 +64,13 @@ jobs:
           PY
 
   qualify-windows:
-    name: Qualify Windows candidate
+    name: Qualify Windows ${{ matrix.edition }}
+    strategy:
+      matrix:
+        edition: [full, client]
+    env:
+      EDITION: ${{ matrix.edition }}
+      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
     needs: provenance
     runs-on: windows-latest
     timeout-minutes: 20
@@ -90,6 +96,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $params = @{
+            Edition                    = $env:EDITION
             VerifyOnly                 = $true
             OutputDir                  = 'candidate'
             RequireSourceQualification = $true
@@ -110,11 +117,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $meta = Get-Content -LiteralPath 'candidate\BUILD-METADATA.json' -Raw -Encoding UTF8 | ConvertFrom-Json
-          $zipPath = Join-Path 'candidate' "OpenWhisper-$($meta.version)-win64.zip"
-          $extractDir = Join-Path $env:RUNNER_TEMP 'openwhisper-win64-qualify'
-          if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+          $zipPath = Join-Path 'candidate' "$env:PREFIX-$($meta.version)-win64.zip"
+          $setup = Join-Path 'candidate' "$env:PREFIX-Setup-$($meta.version).exe"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Missing $setup" }
+          $extractDir = Join-Path $env:RUNNER_TEMP ("openwhisper-win64-" + [guid]::NewGuid().ToString('N'))
           Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir
-          .\packaging\windows\qualify-release.ps1 -VerifyOnly -OutputDir candidate -StageDir $extractDir -Version $meta.version
+          .\packaging\windows\qualify-release.ps1 -VerifyOnly -Edition $env:EDITION -OutputDir candidate -StageDir $extractDir -Version $meta.version
           $updater = Join-Path $extractDir 'openwhisper-updater.exe'
           & $updater --verify-archive $zipPath --version $meta.version
           if ($LASTEXITCODE -ne 0) { throw "Updater rejected the Windows candidate" }
@@ -125,6 +133,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "openwhisper-cli --self-test --installed failed ($LASTEXITCODE)" }
 
   qualify-linux:
+    strategy:
+      matrix:
+        edition: [full, client]
+    env:
+      EDITION: ${{ matrix.edition }}
+      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
     name: Qualify Linux candidate
     needs: provenance
     runs-on: ubuntu-24.04
@@ -148,8 +162,9 @@ jobs:
             echo "Expected version '$EXPECTED_VERSION', got '$version'" >&2
             exit 1
           fi
-          deb="candidate/OpenWhisper-${version}-linux-amd64.deb"
-          tarball="candidate/OpenWhisper-${version}-linux-amd64.tar.gz"
+          deb="candidate/$PREFIX-${version}-linux-amd64.deb"
+          tarball="candidate/$PREFIX-${version}-linux-amd64.tar.gz"
+          arch="candidate/$PREFIX-${version}-linux-x86_64.pkg.tar.zst"
           dpkg-deb --info "$deb"
           contents="$(dpkg-deb --contents "$deb")"
           grep -q '\./usr/bin/openwhisper -> \.\./lib/openwhisper/openwhisper$' <<<"$contents"
@@ -159,14 +174,31 @@ jobs:
           grep -q '\./usr/share/mime/packages/openwhisper-invite\.xml$' <<<"$contents"
           stage="$(mktemp -d)"
           trap 'rm -rf -- "$stage"' EXIT
-          tar -xzf "$tarball" -C "$stage"
-          cli="$(find "$stage" -type f -name 'openwhisper-cli' | head -n 1)"
-          [[ -x "$cli" ]] || { echo "openwhisper-cli missing from Linux tarball" >&2; exit 1; }
-          "$cli" --version
-          "$cli" --self-test --installed
+          dpkg-deb -x "$deb" "$stage/deb"
+          mkdir -p "$stage/tarball" "$stage/arch"
+          tar -xzf "$tarball" --strip-components=1 -C "$stage/tarball"
+          tar --zstd -xf "$arch" -C "$stage/arch"
+          pkgname=openwhisper
+          if [[ "$EDITION" == client ]]; then pkgname=openwhisper-client; fi
+          [[ "$(dpkg-deb --field "$deb" Package)" == "$pkgname" ]]
+          grep -Fxq "pkgname = $pkgname" "$stage/arch/.PKGINFO"
+          for root in "$stage/deb/usr" "$stage/tarball" "$stage/arch/usr"; do
+            desktop="$root/share/applications/openwhisper.desktop"
+            grep -Fxq 'Exec=openwhisper %u' "$desktop"
+            grep -Eq '^MimeType=.*x-scheme-handler/openwhisper;' "$desktop"
+            python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"edition": sys.argv[2], "schema_version": 1}' "$root/lib/openwhisper/edition.json" "$EDITION"
+            "$root/bin/openwhisper-cli" --version
+            "$root/bin/openwhisper-cli" --self-test --installed
+          done
 
   qualify-macos:
-    name: Qualify macOS arm64 candidate
+    name: Qualify macOS arm64 ${{ matrix.edition }}
+    strategy:
+      matrix:
+        edition: [full, client]
+    env:
+      EDITION: ${{ matrix.edition }}
+      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
     needs: provenance
     runs-on: macos-15
     timeout-minutes: 20
@@ -189,13 +221,14 @@ jobs:
             echo "Expected version '$EXPECTED_VERSION', got '$version'" >&2
             exit 1
           fi
-          dmg="candidate/OpenWhisper-${version}-macos-arm64.dmg"
+          dmg="candidate/$PREFIX-${version}-macos-arm64.dmg"
           mount_point="$(mktemp -d)"
           trap 'hdiutil detach "$mount_point" -force >/dev/null 2>&1 || true; rm -rf -- "$mount_point"' EXIT
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" >/dev/null
           app="$mount_point/OpenWhisper.app"
           [[ -d "$app" ]] || { echo "OpenWhisper.app missing from DMG" >&2; exit 1; }
           plist="$app/Contents/Info.plist"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"edition": sys.argv[2], "schema_version": 1}' "$app/Contents/Resources/edition.json" "$EDITION"
           plutil -lint "$plist"
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" == "app.openwhisper.desktop" ]]
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$plist")" == "openwhisper" ]]

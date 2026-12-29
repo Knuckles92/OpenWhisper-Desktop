@@ -25,6 +25,8 @@ pub struct PairedRecordList {
 pub struct PairedMeeting {
     pub detail: UiMeetingDetail,
     pub has_audio: bool,
+    pub has_screenshots: bool,
+    pub editable_id: Option<String>,
 }
 
 impl AppController {
@@ -98,11 +100,60 @@ impl AppController {
         id: &str,
     ) -> ControllerResult<PairedMeeting> {
         let browser = self.paired_records(scope).await?;
-        let (doc, has_audio) = browser.meeting(id).await?;
+        let (doc, has_audio, has_screenshots) = browser.meeting(id).await?;
         let (meeting, repo) = host_index::preview_meeting(&doc)?;
         let detail = self.meeting_detail_from(meeting, &repo, true)?;
         self.check_record_pairing(scope)?;
-        Ok(PairedMeeting { detail, has_audio })
+        Ok(PairedMeeting {
+            detail,
+            has_audio,
+            has_screenshots,
+            editable_id: host_index::existing_checkout(self.database(), scope, id)?,
+        })
+    }
+
+    pub async fn checkout_paired_meeting(
+        &self,
+        scope: &str,
+        id: &str,
+        include_audio: bool,
+        include_screenshots: bool,
+    ) -> ControllerResult<UiMeetingDetail> {
+        self.check_record_pairing(scope)?;
+        let missing =
+            || ControllerError::NotFound("The editable meeting is no longer available.".into());
+        if let Some(local) = host_index::existing_checkout(self.database(), scope, id)? {
+            return self.get_meeting_detail(&local)?.ok_or_else(missing);
+        }
+        let guard = self
+            .backup_gate
+            .try_acquire_activity(ow_db::backup::GateActivity::RemoteHostTransfer)?;
+        let browser = self.paired_records(scope).await?;
+        let (doc, staged) = browser
+            .checkout_meeting(
+                id,
+                include_audio,
+                include_screenshots,
+                &self.save_folders().meetings,
+                ow_meeting::playback::render_mono,
+            )
+            .await?;
+        self.check_record_pairing(scope)?;
+        let db = self.database().clone();
+        let (scope, id) = (scope.to_owned(), id.to_owned());
+        let local = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            host_index::checkout_meeting(&db, &scope, &id, &doc, staged)
+        })
+        .await
+        .map_err(|err| ControllerError::Busy(err.to_string()))??;
+        self.event_emitter.emit(
+            "meeting:updated",
+            serde_json::json!({
+                "meetingId": local, "status": "completed"
+            }),
+        );
+        self.get_meeting_detail(&local)?.ok_or_else(missing)
     }
 
     pub async fn paired_audio(

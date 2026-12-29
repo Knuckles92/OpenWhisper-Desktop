@@ -645,6 +645,44 @@ impl HostRecordStore {
             .collect()
     }
 
+    /// Inspect transfer scratch space without expiring anything.
+    pub fn temporary_usage(&self) -> Result<RecordKindSummary, RemoteError> {
+        self.temporary_records(false)
+    }
+
+    /// An explicit reset discards resumable transfers as well as stale ones.
+    /// Drain active requests first and reject new ones until the reset finishes.
+    pub fn clean_temporary(&self) -> Result<RecordKindSummary, RemoteError> {
+        let _pause = self.gate.pause(Duration::from_secs(5)).map_err(|_| {
+            RemoteError::RecordsBusy(
+                "A transfer or backup is running. Try cleaning again when it finishes.".into(),
+            )
+        })?;
+        self.temporary_records(true)
+    }
+
+    fn temporary_records(&self, remove: bool) -> Result<RecordKindSummary, RemoteError> {
+        let _lock = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::host_folders::checked_directory(&self.root)?;
+        let mut result = RecordKindSummary::default();
+        for (area, marker) in [("staging", "upload.json"), ("exports", "index.json")] {
+            walk_transfer_dirs(&self.root.join(area), |_, record| {
+                if !regular_file(&record.join(marker)) {
+                    return;
+                }
+                let size = folder_bytes(record);
+                if !remove || fs::remove_dir_all(record).is_ok() {
+                    result.count += 1;
+                    result.bytes = result.bytes.saturating_add(size);
+                }
+            });
+        }
+        Ok(result)
+    }
+
     /// Only a local host action can associate an old owner with a live pairing.
     /// Recheck after draining transfers, since the user may have left the dialog open.
     pub fn recover_device_records(
@@ -766,14 +804,14 @@ impl HostRecordStore {
         Ok(())
     }
 
-    fn check_space(
-        &self,
-        directory: &Path,
-        needed: u64,
-        client_folder: bool,
-    ) -> Result<(), RemoteError> {
-        // The user may have chosen a new save folder. Probe its existing
-        // ancestor without creating a record or claiming ownership.
+    /// Available for records on the host volume after the same reserve used by uploads.
+    #[must_use]
+    pub fn usable_free_bytes(&self) -> Option<u64> {
+        self.free_bytes(&self.root)
+            .map(|free| free.saturating_sub(FREE_SPACE_MARGIN))
+    }
+
+    fn free_bytes(&self, directory: &Path) -> Option<u64> {
         let existing = directory
             .ancestors()
             .map(|p| {
@@ -783,8 +821,19 @@ impl HostRecordStore {
                     p
                 }
             })
-            .find(|p| p.is_dir());
-        let Some(free) = existing.and_then(|dir| (self.available_space)(dir).ok()) else {
+            .find(|p| p.is_dir())?;
+        (self.available_space)(existing).ok()
+    }
+
+    fn check_space(
+        &self,
+        directory: &Path,
+        needed: u64,
+        client_folder: bool,
+    ) -> Result<(), RemoteError> {
+        // The user may have chosen a new save folder. Probe its existing
+        // ancestor without creating a record or claiming ownership.
+        let Some(free) = self.free_bytes(directory) else {
             // Like the Python host, require a staging-space reading but allow
             // a save folder on a volume that does not report free space.
             if client_folder {
@@ -1347,6 +1396,27 @@ fn visit_transfers(
     ttl: Duration,
     mut visit: impl FnMut(&str, &Path),
 ) {
+    walk_transfer_dirs(area, |owner, record| {
+        if record == keep
+            || (cfg!(windows) && record.as_os_str().eq_ignore_ascii_case(keep.as_os_str()))
+        {
+            return;
+        }
+        let path = record.join(marker);
+        let expired = regular_file(&path)
+            && path
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age > ttl);
+        if !expired || fs::remove_dir_all(record).is_err() {
+            visit(owner, record);
+        }
+    });
+}
+
+fn walk_transfer_dirs(area: &Path, mut visit: impl FnMut(&str, &Path)) {
     fn folders(root: &Path) -> impl Iterator<Item = (String, PathBuf)> {
         fs::read_dir(root)
             .into_iter()
@@ -1372,24 +1442,9 @@ fn visit_transfers(
                 continue;
             }
             for (id, record) in folders(&directory) {
-                if !valid_record_id(&id)
-                    || record == keep
-                    || (cfg!(windows) && record.as_os_str().eq_ignore_ascii_case(keep.as_os_str()))
-                {
-                    continue;
+                if valid_record_id(&id) {
+                    visit(&owner, &record);
                 }
-                let path = record.join(marker);
-                let expired = regular_file(&path)
-                    && path
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|time| time.elapsed().ok())
-                        .is_some_and(|age| age > ttl);
-                if expired && fs::remove_dir_all(&record).is_ok() {
-                    continue;
-                }
-                visit(&owner, &record);
             }
         }
     }

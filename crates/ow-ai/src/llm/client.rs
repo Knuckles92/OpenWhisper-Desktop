@@ -80,29 +80,41 @@ pub trait LlmTransport: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ReqwestLlmTransport {
     client: reqwest::Client,
+    loopback: reqwest::Client,
 }
 
 impl ReqwestLlmTransport {
     /// Create a new `reqwest`-backed transport with sensible connect/idle defaults.
     pub fn new() -> AiResult<Self> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|e| AiError::Stream {
-                message: format!("Failed to initialize HTTP client: {e}"),
-                status: None,
-                transient: false,
-                retry_after_s: None,
-                output_seen: false,
-                provider_message: String::new(),
-            })?;
-        Ok(Self { client })
+        let build = |builder: reqwest::ClientBuilder| {
+            builder
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|e| AiError::Stream {
+                    message: format!("Failed to initialize HTTP client: {e}"),
+                    status: None,
+                    transient: false,
+                    retry_after_s: None,
+                    output_seen: false,
+                    provider_message: String::new(),
+                })
+        };
+        Ok(Self {
+            client: build(reqwest::Client::builder())?,
+            loopback: build(reqwest::Client::builder().no_proxy())?,
+        })
     }
 
     fn build_request(&self, req: &HttpRequest) -> AiResult<reqwest::RequestBuilder> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| AiError::Validation(format!("Invalid HTTP method: {}", req.method)))?;
-        let mut builder = self.client.request(method, &req.url);
+        let client = if super::profiles::is_loopback_url(Some(&req.url)) {
+            &self.loopback
+        } else {
+            &self.client
+        };
+        let mut builder = client.request(method, &req.url);
         for (k, v) in &req.headers {
             builder = builder.header(k.as_str(), v.as_str());
         }
@@ -594,8 +606,11 @@ impl<T: LlmTransport> TextLlmClient for HttpLlmClient<T> {
 
         if profile.kind == "openai" {
             ids = filter_openai_chat_models(&ids);
-        } else if profile.kind == "groq" {
-            ids.retain(|id| spec_by_name(id).is_some());
+        } else if matches!(
+            profile.kind.as_str(),
+            "groq" | "opencode_go" | "opencode_zen"
+        ) {
+            ids.retain(|id| model_spec(profile, id).is_ok());
             ids.sort();
             ids.dedup();
         } else if !(profile.kind == "openrouter"
@@ -959,49 +974,61 @@ impl<T: LlmTransport> HttpLlmClient<T> {
         if let Some(k) = api_key.filter(|k| !k.is_empty()) {
             headers.push(("Authorization".to_owned(), format!("Bearer {k}")));
         }
-        let probes: [(&str, String); 5] = [
-            ("localai", format!("{root}/.well-known/localai")),
-            ("ollama", format!("{root}/api/version")),
-            ("llama_cpp", format!("{root}/props")),
-            ("vllm", format!("{root}/version")),
-            ("lm_studio", format!("{root}/api/v1/models")),
-        ];
-
-        for (idx, (kind, url)) in probes.iter().enumerate() {
+        let get = async |path: &str| {
             if cancel.is_cancelled() {
                 return None;
             }
-            let res = self
+            let response = self
                 .transport
                 .send(
                     HttpRequest {
                         method: "GET".to_owned(),
-                        url: url.clone(),
+                        url: format!("{root}{path}"),
                         headers: headers.clone(),
                         body: None,
                         timeout_s: Some(0.6),
                     },
                     cancel,
                 )
-                .await;
+                .await
+                .ok()?;
+            let body = serde_json::from_str::<Value>(&response.body)
+                .unwrap_or(Value::String(response.body));
+            Some((response.status, body))
+        };
 
-            match res {
-                Err(_) => {
-                    if idx == 0 {
-                        return None;
-                    }
-                }
-                Ok(resp) => {
-                    if (200..300).contains(&resp.status) {
-                        return Some((*kind).to_owned());
-                    }
-                    if *kind == "llama_cpp"
-                        && resp.status == 401
-                        && resp.body.to_lowercase().contains("llama")
-                    {
-                        return Some("llama_cpp".to_owned());
-                    }
-                }
+        // A refused connection ends the probe. A generic HTTP success (often an
+        // unrelated HTML page) is insufficient to identify any of these servers.
+        let (status, body) = get("/.well-known/localai.json").await?;
+        if status == 200 && body.get("endpoints").is_some() {
+            return Some("localai".into());
+        }
+        if let Some((_, Value::String(body))) = get("/").await
+            && body.contains("Ollama is running")
+        {
+            return Some("ollama".into());
+        }
+        if let Some((status, body)) = get("/props").await
+            && (body.get("build_info").is_some()
+                || (status == 401 && body["error"]["message"] == "Invalid API Key"))
+        {
+            return Some("llama_cpp".into());
+        }
+        if let Some((200, body)) = get("/version").await
+            && body.get("version").is_some()
+            && let Some((status, models)) = get("/v1/models").await
+            && (status == 401
+                || models["data"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["owned_by"] == "vllm")))
+        {
+            return Some("vllm".into());
+        }
+        for path in ["/api/v1/models", "/api/v0/models"] {
+            if let Some((200, body)) = get(path).await
+                && (body.get("models").is_some() || body.get("data").is_some())
+            {
+                return Some("lm_studio".into());
             }
         }
         None
@@ -1534,12 +1561,14 @@ impl TranscriptCleanupClient {
         api_key: impl Into<String>,
         reasoning: ow_core::ReasoningEffort,
     ) -> Self {
+        let model = model.into();
+        let offered = super::catalog::endpoint_levels(Some(&profile), &model);
         Self {
             llm,
             profile,
-            model: model.into(),
+            model,
             api_key: api_key.into(),
-            reasoning,
+            reasoning: super::catalog::effective_level(reasoning, &offered),
             retry_delay: Duration::from_millis(500),
         }
     }

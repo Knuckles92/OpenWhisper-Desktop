@@ -31,6 +31,7 @@ ow-ai.workspace = true
 ow-meeting.workspace = true
 ow-walkthrough.workspace = true
 ow-automation.workspace = true
+ow-cli.workspace = true
 ow-remote.workspace = true
 ow-platform = { workspace = true, features = ["gtk-clipboard"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
@@ -47,6 +48,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 gtk = "0.19"
 
 [dev-dependencies]
+tauri = { workspace = true, features = ["test"] }
 tempfile = "3"
 
 [lints]

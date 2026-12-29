@@ -3,8 +3,9 @@
 //! (`services/agent_mcp/events_ext.py`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,17 +13,19 @@ use chrono::{SecondsFormat, TimeZone, Utc};
 use ow_core::AppSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use url::Url;
 use uuid::Uuid;
 
 use crate::hooks::event_bus::{BusEvent, PUBLIC_EVENT_CATALOG, is_public_event_type};
 use crate::hooks::models::{
     host_is_private, ip_is_private_or_local, is_loopback_host, is_tailscale_peer_ip,
-    is_tailscale_service_ip, url_is_private, validate_url,
+    is_tailscale_service_ip, validate_url,
 };
 use crate::hooks::signing::{signed_headers_with_rotation, validate_secret_range};
 use crate::hooks::webhooks::{
     CONTENT_TYPE_JSON, HttpRequest, HttpTransport, HttpTransportError, SecretStore,
+    parse_retry_after,
 };
 
 /// Principal identifier for OpenWhisper's single-tenant MCP bearer token.
@@ -102,7 +105,15 @@ pub struct McpEventSubscription {
     pub origin: String,
     pub refresh_before_unix: i64,
     #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(skip)]
+    pub last_delivery_at: Option<String>,
+    #[serde(skip)]
+    pub failed_since: Option<String>,
+    #[serde(skip)]
+    generation: Uuid,
     #[serde(skip)]
     pub previous_secret: Option<String>,
     #[serde(skip)]
@@ -110,6 +121,58 @@ pub struct McpEventSubscription {
 }
 
 impl McpEventSubscription {
+    fn from_record(record: &Value, principal: &str, legacy: bool) -> Option<Self> {
+        let name = record.get("name")?.as_str()?;
+        let arguments = normalize_event_arguments(name, record.get("arguments")).ok()?;
+        let url = validate_callback_url(record.get("url")?.as_str()?).ok()?;
+        let id = subscription_id(principal, &url, name, &arguments);
+        if record.get("id")?.as_str()? != id {
+            return None;
+        }
+        let refresh_before_unix = if legacy {
+            record.get("refresh_before_unix")?.as_i64()?
+        } else {
+            parse_mcp_iso(record.get("refresh_before")?.as_str()?)?
+        };
+        let origin = match record.get("origin").and_then(Value::as_str) {
+            Some(ORIGIN_LOCAL) => ORIGIN_LOCAL,
+            // Missing or unknown scopes can never grant local permissions.
+            _ => ORIGIN_TAILSCALE,
+        };
+        let created_at = record
+            .get("created_at")
+            .and_then(Value::as_str)
+            .filter(|value| parse_mcp_iso(value).is_some())
+            .unwrap_or_default();
+        Some(Self {
+            id,
+            name: name.into(),
+            arguments,
+            url,
+            origin: origin.into(),
+            created_at: created_at.into(),
+            refresh_before_unix,
+            last_error: None,
+            last_delivery_at: None,
+            failed_since: None,
+            generation: Uuid::new_v4(),
+            previous_secret: None,
+            previous_secret_until: None,
+        })
+    }
+
+    fn to_record(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "arguments": self.arguments,
+            "url": self.url,
+            "origin": self.origin,
+            "created_at": self.created_at,
+            "refresh_before": iso_timestamp(self.refresh_before_unix),
+        })
+    }
+
     /// Whether this subscription matches an event's wire payload `data`.
     #[must_use]
     pub fn matches_event(&self, event: &BusEvent) -> bool {
@@ -172,6 +235,13 @@ pub fn mcp_event_secret_name(sub_id: &str) -> String {
     format!("{MCP_EVENT_SECRET_PREFIX}{sub_id}")
 }
 
+/// On the wire two installations can have identical subscription IDs. The
+/// system keyring is shared, so never rotate or delete another profile's key.
+pub fn profile_event_secret_name(store: &Path, sub_id: &str) -> String {
+    let scope = ow_core::identity::sha256_hex(store.as_os_str().as_encoded_bytes());
+    format!("{MCP_EVENT_SECRET_PREFIX}{}_{sub_id}", &scope[..32])
+}
+
 /// Host resolver abstraction for peer SSRF checks (injectable in tests to avoid real DNS).
 pub trait HostResolver: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, String>;
@@ -231,7 +301,7 @@ impl HostResolver for SystemHostResolver {
     }
 
     fn is_this_computer(&self, ip: IpAddr) -> bool {
-        is_tailscale_service_ip(ip)
+        is_tailscale_service_ip(ip) || std::net::UdpSocket::bind((ip, 0)).is_ok()
     }
 }
 
@@ -251,7 +321,9 @@ pub fn check_peer_ssrf(url: &str, resolver: &dyn HostResolver) -> Result<IpAddr,
         .trim_end_matches(']')
         .to_ascii_lowercase();
 
-    if host_is_private(&clean_host) {
+    if host_is_private(clean_host.trim_end_matches('.'))
+        && !clean_host.parse().is_ok_and(is_tailscale_peer_ip)
+    {
         return Err(McpEventsError::new(
             ERR_FORBIDDEN,
             "Callback URL cannot target this computer or its local network.",
@@ -271,7 +343,8 @@ pub fn check_peer_ssrf(url: &str, resolver: &dyn HostResolver) -> Result<IpAddr,
         return Err(McpEventsError::callback_failed("challenge_failed"));
     }
 
-    for &ip in &ips {
+    for &address in &ips {
+        let ip = address.to_canonical();
         if resolver.is_this_computer(ip) || is_tailscale_service_ip(ip) {
             return Err(McpEventsError::new(
                 ERR_FORBIDDEN,
@@ -281,14 +354,9 @@ pub fn check_peer_ssrf(url: &str, resolver: &dyn HostResolver) -> Result<IpAddr,
         }
         // Tailscale peer IPs (100.64.0.0/10 minus 100.100.100.100 and 100.64.0.x) are allowed;
         // other non-public IPs (loopback, RFC1918, link-local, ULA, multicast, broadcast) are blocked.
-        let is_shared_cgnat = match ip {
-            IpAddr::V4(v4) => {
-                let [a, b, c, _] = v4.octets();
-                a == 100 && (64..=127).contains(&b) && (b == 64 && c == 0)
-            }
-            IpAddr::V6(_) => false,
-        };
-        if is_shared_cgnat || (!is_tailscale_peer_ip(ip) && ip_is_private_or_local(ip)) {
+        let non_global_v4 =
+            matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 0 || v4.is_documentation());
+        if non_global_v4 || (!is_tailscale_peer_ip(ip) && ip_is_private_or_local(ip)) {
             return Err(McpEventsError::new(
                 ERR_FORBIDDEN,
                 "Callback URL cannot target this computer or its local network.",
@@ -300,6 +368,78 @@ pub fn check_peer_ssrf(url: &str, resolver: &dyn HostResolver) -> Result<IpAddr,
     Ok(ips[0])
 }
 
+type Subscriptions = HashMap<String, McpEventSubscription>;
+type DeliveryGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+fn remove_expired(subs: &mut Subscriptions, now: i64) -> Vec<String> {
+    let mut expired = Vec::new();
+    subs.retain(|id, sub| {
+        if sub.refresh_before_unix <= now {
+            expired.push(id.clone());
+            return false;
+        }
+        true
+    });
+    expired
+}
+
+fn credential_error() -> McpEventsError {
+    McpEventsError::new(
+        -32603,
+        "OpenWhisper could not save the subscription's secret. Unlock the system credential store, then retry.",
+        None,
+    )
+}
+
+fn storage_error() -> McpEventsError {
+    McpEventsError::new(-32603, "OpenWhisper could not save the subscription.", None)
+}
+
+fn iso_timestamp(timestamp: i64) -> String {
+    Utc.timestamp_opt(timestamp, 0)
+        .single()
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn write_subscriptions(path: &Path, subscriptions: &Subscriptions) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let now = Utc::now().timestamp();
+    let mut records: Vec<_> = subscriptions
+        .values()
+        .filter(|s| s.refresh_before_unix > now)
+        .collect();
+    records.sort_unstable_by_key(|s| &s.id);
+    let records: Vec<_> = records
+        .into_iter()
+        .map(McpEventSubscription::to_record)
+        .collect();
+    let mut file = tempfile::Builder::new()
+        .prefix(".mcp-event-subscriptions.")
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
+    serde_json::to_writer_pretty(&mut file, &json!({"version": 1, "subscriptions": records}))?;
+    file.write_all(b"\n")?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    let mut attempts = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(err) if attempts > 1 && err.error.kind() == io::ErrorKind::PermissionDenied => {
+                file = err.file;
+                attempts -= 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => return Err(err.error),
+        }
+    }
+}
+
 /// Manager for MCP Events (`events/list`, `events/subscribe`, `events/unsubscribe`) and delivery.
 pub struct McpEventsManager {
     transport: Arc<dyn HttpTransport>,
@@ -308,7 +448,13 @@ pub struct McpEventsManager {
     principal: String,
     max_subscriptions: usize,
     retry_delays: Vec<Duration>,
-    subscriptions: Mutex<HashMap<String, McpEventSubscription>>,
+    subscriptions: Mutex<Subscriptions>,
+    profile: Option<PathBuf>,
+    // Serialize credential and file mutations. Readers of the active
+    // subscription list never wait for either slow store.
+    writes: Mutex<()>,
+    cleared: watch::Sender<()>,
+    delivery_gate: Option<DeliveryGate>,
     verified_urls: Mutex<HashMap<String, Instant>>,
 }
 
@@ -331,8 +477,37 @@ impl McpEventsManager {
                 Duration::from_secs(60),
             ],
             subscriptions: Mutex::new(HashMap::new()),
+            profile: None,
+            writes: Mutex::new(()),
+            cleared: watch::channel(()).0,
+            delivery_gate: None,
             verified_urls: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Attach the profile's optional subscription store before serving requests.
+    #[must_use]
+    pub fn with_profile(mut self, path: PathBuf) -> Self {
+        self.profile = Some(path.clone());
+        if let Err(err) = self.load_from_file(&path) {
+            tracing::warn!(kind = ?err.kind(), "Could not load MCP event subscriptions");
+        }
+        self
+    }
+
+    fn secret_name(&self, id: &str) -> String {
+        match &self.profile {
+            Some(path) => profile_event_secret_name(path, id),
+            None => mcp_event_secret_name(id),
+        }
+    }
+
+    /// Recheck the current listener and permissions for this origin at
+    /// delivery time, including after each retry delay.
+    #[must_use]
+    pub fn with_delivery_gate(mut self, gate: DeliveryGate) -> Self {
+        self.delivery_gate = Some(gate);
+        self
     }
 
     #[must_use]
@@ -418,115 +593,154 @@ impl McpEventsManager {
 
         // 4. Peer SSRF guard (checked after secret, before lifetime)
         let is_peer = origin != ORIGIN_LOCAL;
-        if is_peer {
-            check_peer_ssrf(&url, self.resolver.as_ref())?;
-        }
+        let checked_ip = is_peer
+            .then(|| check_peer_ssrf(&url, self.resolver.as_ref()))
+            .transpose()?;
 
         // 5. Lifetime (`ttlMs`)
         let ttl_ms = parse_ttl_ms(obj.get("ttlMs"))?;
 
         let sub_id = subscription_id(&self.principal, &url, name, &arguments);
 
-        // 6. Cap check (only for new subscriptions; refreshes always allowed)
-        let (is_refresh, old_secret) = {
-            let mut guard = self.subscriptions.lock().expect("mcp events subs lock");
-            let now_unix = Utc::now().timestamp();
-            guard.retain(|_, s| s.refresh_before_unix > now_unix);
-            let exists = guard.contains_key(&sub_id);
-            if !exists && guard.len() >= self.max_subscriptions {
-                return Err(McpEventsError::new(
-                    ERR_RESOURCE_EXHAUSTED,
-                    format!(
-                        "At most {} event subscriptions are allowed.",
-                        self.max_subscriptions
-                    ),
-                    None,
-                ));
-            }
-            let prev = if exists {
-                self.secrets
-                    .get_secret(&mcp_event_secret_name(&sub_id))
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            (exists, prev)
-        };
-
-        // 7. Signed callback challenge verification (cached for 1 hour per URL)
+        // Check before the challenge, then again under the writer lock:
+        // concurrent challenges may compete for the final slot.
+        let cleared = self.cleared.subscribe();
+        self.check_capacity(&sub_id)?;
         let already_verified = {
             let mut cache = self.verified_urls.lock().expect("verified cache lock");
             let now = Instant::now();
             cache.retain(|_, exp| *exp > now);
             cache.contains_key(&url)
         };
-
         if !already_verified {
-            self.verify_callback(&url, &secret, is_peer).await?;
+            self.verify_callback(&sub_id, &url, &secret, checked_ip)
+                .await?;
+        }
+
+        let active = settings.automation.mcp_enabled
+            && (!is_peer || settings.automation.mcp_tailscale_enabled)
+            && self.delivery_gate.as_ref().is_none_or(|gate| gate(origin));
+        let _write = self.writes.lock().expect("mcp events write lock");
+        if cleared.has_changed().unwrap_or(true) {
+            return Err(McpEventsError::new(
+                ERR_FORBIDDEN,
+                "Subscriptions were cleared.",
+                None,
+            ));
+        }
+        self.check_capacity(&sub_id)?;
+        let now = Utc::now().timestamp();
+        let refresh_before_unix = now + ttl_ms / 1000;
+        let mut next = self
+            .subscriptions
+            .lock()
+            .expect("mcp events subs lock")
+            .clone();
+        let expired = remove_expired(&mut next, now);
+        let existing = next.remove(&sub_id);
+        let refresh = existing.is_some();
+        let mut sub = existing.unwrap_or_else(|| McpEventSubscription {
+            id: sub_id.clone(),
+            name: name.to_owned(),
+            url: url.clone(),
+            arguments,
+            origin: origin.to_owned(),
+            refresh_before_unix,
+            created_at: iso_timestamp(now),
+            last_error: None,
+            last_delivery_at: None,
+            failed_since: None,
+            generation: Uuid::new_v4(),
+            previous_secret: None,
+            previous_secret_until: None,
+        });
+        if sub.origin != origin {
+            // A change in scope cannot inherit jobs queued under the prior scope.
+            sub.generation = Uuid::new_v4();
+        }
+        sub.origin = origin.to_owned();
+        sub.refresh_before_unix = refresh_before_unix;
+        let key = self.secret_name(&sub_id);
+        let current = self
+            .secrets
+            .get_secret(&key)
+            .map_err(|_| credential_error())?;
+        let changed = current.as_deref() != Some(&secret);
+        if changed {
+            self.secrets
+                .set_secret(&key, &secret)
+                .map_err(|_| credential_error())?;
+            if refresh && current.is_some() {
+                sub.previous_secret.clone_from(&current);
+                sub.previous_secret_until =
+                    Some(Instant::now() + Duration::from_secs_f64(ROTATION_WINDOW_SECS));
+            }
+        }
+        let mut status = json!({"active": active});
+        for (field, value) in [
+            ("lastDeliveryAt", &sub.last_delivery_at),
+            ("lastError", &sub.last_error),
+            ("failedSince", &sub.failed_since),
+        ] {
+            if let Some(value) = value {
+                status[field] = json!(value);
+            }
+        }
+        next.insert(sub_id.clone(), sub);
+        if self.save_profile(&next).is_err() {
+            if changed {
+                match current {
+                    Some(previous) => self.secrets.set_secret(&key, &previous),
+                    None => self.secrets.delete_secret(&key),
+                }
+                .map_err(|_| credential_error())?;
+            }
+            return Err(storage_error());
+        }
+        *self.subscriptions.lock().expect("mcp events subs lock") = next;
+        for id in expired {
+            if id != sub_id {
+                self.delete_secret(&id);
+            }
+        }
+        if !already_verified {
             self.verified_urls
                 .lock()
                 .expect("verified cache lock")
                 .insert(
-                    url.clone(),
+                    url,
                     Instant::now() + Duration::from_secs_f64(VERIFY_CACHE_SECS),
                 );
         }
-
-        // Persist secret and subscription
-        self.secrets
-            .set_secret(&mcp_event_secret_name(&sub_id), &secret)
-            .map_err(|e| McpEventsError::new(-32603, e.to_string(), None))?;
-
-        let now_unix = Utc::now().timestamp();
-        let refresh_before_unix = now_unix + (ttl_ms / 1000).max(1);
-        let refresh_before_iso = Utc
-            .timestamp_opt(refresh_before_unix, 0)
-            .single()
-            .unwrap_or_else(Utc::now)
-            .to_rfc3339_opts(SecondsFormat::Secs, true);
-
-        let (prev_secret, prev_until) =
-            if is_refresh && old_secret.as_deref() != Some(secret.as_str()) {
-                (
-                    old_secret,
-                    Some(Instant::now() + Duration::from_secs_f64(ROTATION_WINDOW_SECS)),
-                )
-            } else {
-                (None, None)
-            };
-
-        let sub = McpEventSubscription {
-            id: sub_id.clone(),
-            name: name.to_owned(),
-            url,
-            arguments,
-            origin: origin.to_owned(),
-            refresh_before_unix,
-            last_error: None,
-            previous_secret: prev_secret,
-            previous_secret_until: prev_until,
-        };
-        self.subscriptions
-            .lock()
-            .expect("mcp events subs lock")
-            .insert(sub_id.clone(), sub);
-
-        let active = settings.automation.mcp_enabled
-            && settings.automation.mcp_events_enabled
-            && settings.automation.api_live_events
-            && (!is_peer || settings.automation.mcp_tailscale_enabled);
-
         Ok(json!({
             "id": sub_id,
-            "refreshBefore": refresh_before_iso,
+            "refreshBefore": iso_timestamp(refresh_before_unix),
             "cursor": Value::Null,
             "truncated": false,
-            "deliveryStatus": {
-                "active": active,
-                "lastError": Value::Null,
-            },
+            "deliveryStatus": status,
         }))
+    }
+
+    fn check_capacity(&self, id: &str) -> Result<(), McpEventsError> {
+        let now = Utc::now().timestamp();
+        let subs = self.subscriptions.lock().expect("mcp events subs lock");
+        if subs.get(id).is_none_or(|s| s.refresh_before_unix <= now)
+            && subs
+                .values()
+                .filter(|s| s.refresh_before_unix > now)
+                .count()
+                >= self.max_subscriptions
+        {
+            return Err(McpEventsError::new(
+                ERR_RESOURCE_EXHAUSTED,
+                format!(
+                    "At most {} event subscriptions are allowed.",
+                    self.max_subscriptions
+                ),
+                Some(json!({"limit": "subscriptions", "max": self.max_subscriptions})),
+            ));
+        }
+        Ok(())
     }
 
     /// Handle `events/unsubscribe` (idempotent `{}` whether or not the subscription existed).
@@ -554,14 +768,16 @@ impl McpEventsManager {
         let (url, _) = parse_delivery(obj.get("delivery"), false)?;
         let sub_id = subscription_id(&self.principal, &url, name, &arguments);
 
-        let removed = self
+        let _write = self.writes.lock().expect("mcp events write lock");
+        let mut next = self
             .subscriptions
             .lock()
             .expect("mcp events subs lock")
-            .remove(&sub_id)
-            .is_some();
-        if removed {
-            let _ = self.secrets.delete_secret(&mcp_event_secret_name(&sub_id));
+            .clone();
+        if next.remove(&sub_id).is_some() {
+            self.save_profile(&next).map_err(|_| storage_error())?;
+            *self.subscriptions.lock().expect("mcp events subs lock") = next;
+            self.delete_secret(&sub_id);
         }
 
         Ok(json!({}))
@@ -574,43 +790,71 @@ impl McpEventsManager {
             return (0, 0);
         }
 
-        let now_unix = Utc::now().timestamp();
-        let matching: Vec<McpEventSubscription> = {
-            let mut guard = self.subscriptions.lock().expect("mcp events subs lock");
-            guard.retain(|_, s| s.refresh_before_unix > now_unix);
-            guard
-                .values()
-                .filter(|s| {
-                    s.matches_event(event)
-                        && (s.origin == ORIGIN_LOCAL || settings.automation.mcp_tailscale_enabled)
-                })
-                .cloned()
-                .collect()
-        };
-
-        let mut delivered = 0usize;
-        let mut failed = 0usize;
+        let cleared = self.cleared.subscribe();
+        self.prune_expired();
+        let now = Utc::now().timestamp();
+        let matching: Vec<_> = self
+            .subscriptions
+            .lock()
+            .expect("mcp events subs lock")
+            .values()
+            .filter(|s| {
+                s.refresh_before_unix > now
+                    && s.matches_event(event)
+                    && (s.origin == ORIGIN_LOCAL || settings.automation.mcp_tailscale_enabled)
+            })
+            .cloned()
+            .collect();
+        let mut delivered = 0;
+        let mut failed = 0;
         for sub in matching {
-            if self.deliver_one(&sub, event).await {
-                delivered += 1;
-            } else {
-                failed += 1;
+            if cleared.has_changed().unwrap_or(true) {
+                break;
+            }
+            match self.deliver_one(&sub, event, cleared.clone()).await {
+                Some(true) => delivered += 1,
+                Some(false) => failed += 1,
+                None => {}
             }
         }
         (delivered, failed)
     }
 
-    async fn deliver_one(&self, sub: &McpEventSubscription, event: &BusEvent) -> bool {
-        if sub.origin != ORIGIN_LOCAL && check_peer_ssrf(&sub.url, self.resolver.as_ref()).is_err()
-        {
-            self.set_last_error(&sub.id, Some("delivery_failed".to_owned()));
-            return false;
-        }
-        let Ok(Some(secret)) = self.secrets.get_secret(&mcp_event_secret_name(&sub.id)) else {
-            self.set_last_error(&sub.id, Some("missing_secret".to_owned()));
-            return false;
+    fn signing_keys(&self, sub: &McpEventSubscription) -> Option<(String, Option<String>)> {
+        // Never observe an uncommitted key change or a key belonging to a
+        // later subscription that happened to reuse this deterministic ID.
+        let _write = self.writes.lock().expect("mcp events write lock");
+        let previous = {
+            let mut subscriptions = self.subscriptions.lock().expect("mcp events subs lock");
+            let current = subscriptions.get_mut(&sub.id)?;
+            if current.generation != sub.generation
+                || current.refresh_before_unix <= Utc::now().timestamp()
+            {
+                return None;
+            }
+            if current
+                .previous_secret_until
+                .is_some_and(|deadline| deadline <= Instant::now())
+            {
+                current.previous_secret = None;
+                current.previous_secret_until = None;
+            }
+            current.previous_secret.clone()
         };
+        let secret = self
+            .secrets
+            .get_secret(&self.secret_name(&sub.id))
+            .ok()
+            .flatten()?;
+        Some((secret, previous))
+    }
 
+    async fn deliver_one(
+        &self,
+        sub: &McpEventSubscription,
+        event: &BusEvent,
+        mut cleared: watch::Receiver<()>,
+    ) -> Option<bool> {
         let envelope = json!({
             "eventId": event.id,
             "name": event.event_type,
@@ -618,26 +862,39 @@ impl McpEventsManager {
             "data": event.data,
             "cursor": Value::Null,
         });
-        let Ok(body) = serde_json::to_vec(&envelope) else {
-            return false;
-        };
+        let body = serde_json::to_vec(&envelope).ok()?;
         if body.len() > MAX_PAYLOAD_BYTES {
-            self.set_last_error(&sub.id, Some("payload_too_large".to_owned()));
-            return false;
+            self.record_delivery(sub, Some("payload_too_large".to_owned()));
+            return Some(false);
         }
-
-        let prev_secret = sub.previous_secret.as_deref().filter(|_| {
-            sub.previous_secret_until
-                .is_some_and(|until| Instant::now() < until)
-        });
-
-        let max_attempts = self.retry_delays.len() + 1;
-        for idx in 0..max_attempts {
+        let peer = sub.origin != ORIGIN_LOCAL;
+        for idx in 0..=self.retry_delays.len() {
+            if cleared.has_changed().unwrap_or(true)
+                || self
+                    .delivery_gate
+                    .as_ref()
+                    .is_some_and(|gate| !gate(&sub.origin))
+            {
+                return None;
+            }
+            let Some((secret, previous)) = self.signing_keys(sub) else {
+                self.record_delivery(sub, Some("secret_missing".to_owned()));
+                return Some(false);
+            };
+            let checked_ip = if peer {
+                let Ok(ip) = check_peer_ssrf(&sub.url, self.resolver.as_ref()) else {
+                    self.record_delivery(sub, Some("delivery_failed".to_owned()));
+                    return Some(false);
+                };
+                Some(ip)
+            } else {
+                None
+            };
             let Ok(mut headers) =
-                signed_headers_with_rotation(&secret, prev_secret, &event.id, &body, None)
+                signed_headers_with_rotation(&secret, previous.as_deref(), &event.id, &body, None)
             else {
-                self.set_last_error(&sub.id, Some("signing_failed".to_owned()));
-                return false;
+                self.record_delivery(sub, Some("signing_failed".to_owned()));
+                return Some(false);
             };
             headers.insert("Content-Type".to_owned(), CONTENT_TYPE_JSON.to_owned());
             headers.insert("X-MCP-Subscription-Id".to_owned(), sub.id.clone());
@@ -649,48 +906,66 @@ impl McpEventsManager {
                 body: body.clone(),
                 timeout: Duration::from_secs_f64(REQUEST_TIMEOUT_SECS),
                 follow_redirects: false,
-                bypass_proxy: url_is_private(&sub.url),
+                bypass_proxy: true,
                 max_response_bytes: 0,
             };
-
-            match self.transport.send(req).await {
+            let response = tokio::select! {
+                biased;
+                _ = cleared.changed() => return None,
+                result = async {
+                    match checked_ip {
+                        Some(ip) => self.transport.send_to_checked_ip(req, ip).await,
+                        None => self.transport.send(req).await,
+                    }
+                } => result,
+            };
+            let (error, retryable, retry_after) = match response {
                 Ok(resp) if (200..300).contains(&resp.status) => {
-                    self.set_last_error(&sub.id, None);
-                    return true;
+                    self.record_delivery(sub, None);
+                    return Some(true);
                 }
                 Ok(resp) => {
                     let retryable = matches!(resp.status, 408 | 425 | 429) || resp.status >= 500;
-                    if !retryable || idx >= self.retry_delays.len() {
-                        let err_str = if sub.origin != ORIGIN_LOCAL {
-                            "delivery_failed".to_owned()
-                        } else {
-                            format!("http_{}", resp.status)
-                        };
-                        self.set_last_error(&sub.id, Some(err_str));
-                        return false;
-                    }
+                    let delay = resp
+                        .headers
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
+                        .and_then(|(_, value)| parse_retry_after(value))
+                        .unwrap_or_default()
+                        .min(300.0);
+                    let error = match resp.status {
+                        413 => "payload_too_large",
+                        0..400 => "redirect",
+                        400..500 => "http_4xx",
+                        _ => "http_5xx",
+                    };
+                    (error, retryable, Duration::from_secs_f64(delay))
                 }
-                Err(_) => {
-                    if idx >= self.retry_delays.len() {
-                        self.set_last_error(&sub.id, Some("delivery_failed".to_owned()));
-                        return false;
-                    }
-                }
-            }
-            let delay = self.retry_delays[idx];
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+                Err(err) => ("delivery_failed", err.is_retryable(), Duration::ZERO),
+            };
+            self.record_delivery(
+                sub,
+                Some(if peer { "delivery_failed" } else { error }.into()),
+            );
+            let Some(delay) = self.retry_delays.get(idx).filter(|_| retryable) else {
+                return Some(false);
+            };
+            tokio::select! {
+                _ = cleared.changed() => return None,
+                _ = tokio::time::sleep((*delay).max(retry_after)) => {}
             }
         }
-        false
+        Some(false)
     }
 
     async fn verify_callback(
         &self,
+        sub_id: &str,
         url: &str,
         secret: &str,
-        is_peer: bool,
+        checked_ip: Option<IpAddr>,
     ) -> Result<(), McpEventsError> {
+        let is_peer = checked_ip.is_some();
         let challenge = Uuid::new_v4().simple().to_string();
         let msg_id = format!("ver_{}", &Uuid::new_v4().simple().to_string()[..20]);
         let body = serde_json::to_vec(&json!({
@@ -703,6 +978,7 @@ impl McpEventsManager {
                 McpEventsError::new(ERR_INVALID_PARAMS, "Invalid signing secret.", None)
             })?;
         headers.insert("Content-Type".to_owned(), CONTENT_TYPE_JSON.to_owned());
+        headers.insert("X-MCP-Subscription-Id".to_owned(), sub_id.to_owned());
 
         let req = HttpRequest {
             method: "POST".to_owned(),
@@ -711,11 +987,15 @@ impl McpEventsManager {
             body,
             timeout: Duration::from_secs_f64(REQUEST_TIMEOUT_SECS),
             follow_redirects: false,
-            bypass_proxy: url_is_private(url),
+            bypass_proxy: true,
             max_response_bytes: MAX_VERIFY_REPLY_BYTES,
         };
 
-        let resp = match self.transport.send(req).await {
+        let response = match checked_ip {
+            Some(ip) => self.transport.send_to_checked_ip(req, ip),
+            None => self.transport.send(req),
+        };
+        let resp = match response.await {
             Ok(r) => r,
             Err(err) => {
                 let reason = if is_peer {
@@ -758,76 +1038,181 @@ impl McpEventsManager {
         Ok(())
     }
 
-    fn set_last_error(&self, sub_id: &str, err: Option<String>) {
-        if let Some(sub) = self
+    fn record_delivery(&self, sub: &McpEventSubscription, err: Option<String>) {
+        let _write = self.writes.lock().expect("mcp events write lock");
+        let mut subs = self.subscriptions.lock().expect("mcp events subs lock");
+        let Some(current) = subs
+            .get_mut(&sub.id)
+            .filter(|s| s.generation == sub.generation)
+        else {
+            return;
+        };
+        let now = iso_timestamp(Utc::now().timestamp());
+        if err.is_some() {
+            current.failed_since.get_or_insert(now);
+        } else {
+            current.last_delivery_at = Some(now);
+            current.failed_since = None;
+        }
+        current.last_error = err;
+    }
+
+    fn prune_expired(&self) {
+        let now = Utc::now().timestamp();
+        if !self
             .subscriptions
             .lock()
             .expect("mcp events subs lock")
-            .get_mut(sub_id)
+            .values()
+            .any(|s| s.refresh_before_unix <= now)
         {
-            sub.last_error = err;
+            return;
+        }
+        let _write = self.writes.lock().expect("mcp events write lock");
+        let mut next = self
+            .subscriptions
+            .lock()
+            .expect("mcp events subs lock")
+            .clone();
+        let expired = remove_expired(&mut next, now);
+        if self.save_profile(&next).is_ok() {
+            *self.subscriptions.lock().expect("mcp events subs lock") = next;
+            for id in expired {
+                self.delete_secret(&id);
+            }
         }
     }
 
     /// Number of currently active (unexpired) subscriptions.
     #[must_use]
     pub fn subscription_count(&self) -> usize {
-        let mut guard = self.subscriptions.lock().expect("mcp events subs lock");
         let now = Utc::now().timestamp();
-        guard.retain(|_, s| s.refresh_before_unix > now);
-        guard.len()
+        self.subscriptions
+            .lock()
+            .expect("mcp events subs lock")
+            .values()
+            .filter(|s| s.refresh_before_unix > now)
+            .count()
     }
 
-    /// Clear all subscriptions and delete their secrets.
-    pub fn clear_subscriptions(&self) -> usize {
-        let removed: Vec<String> = {
-            let mut guard = self.subscriptions.lock().expect("mcp events subs lock");
-            let ids: Vec<String> = guard.keys().cloned().collect();
-            guard.clear();
-            ids
-        };
-        for id in &removed {
-            let _ = self.secrets.delete_secret(&mcp_event_secret_name(id));
+    fn save_profile(&self, next: &Subscriptions) -> io::Result<()> {
+        if let Some(path) = &self.profile {
+            write_subscriptions(path, next)?;
         }
+        Ok(())
+    }
+
+    fn delete_secret(&self, id: &str) {
+        if self.secrets.delete_secret(&self.secret_name(id)).is_err() {
+            tracing::warn!("Could not delete a retired MCP event secret");
+        }
+    }
+
+    /// The file replacement commits before revocation so a failed write
+    /// cannot silently resurrect deleted subscriptions at the next launch.
+    pub fn try_clear_subscriptions(&self) -> io::Result<usize> {
+        let _write = self.writes.lock().expect("mcp events write lock");
+        self.save_profile(&Subscriptions::new())?;
+        let removed =
+            std::mem::take(&mut *self.subscriptions.lock().expect("mcp events subs lock"));
+        self.cleared.send_replace(());
         self.verified_urls
             .lock()
             .expect("verified cache lock")
             .clear();
-        removed.len()
+        let now = Utc::now().timestamp();
+        for id in removed.keys() {
+            self.delete_secret(id);
+        }
+        Ok(removed
+            .values()
+            .filter(|s| s.refresh_before_unix > now)
+            .count())
     }
 
-    /// Persist active subscriptions (without secrets) to a JSON file.
-    pub fn save_to_file(&self, path: &Path) -> std::io::Result<()> {
-        let subs: Vec<McpEventSubscription> = self
+    pub fn clear_subscriptions(&self) -> usize {
+        self.try_clear_subscriptions().unwrap_or_else(|err| {
+            tracing::warn!(kind = ?err.kind(), "Could not clear MCP event subscriptions");
+            0
+        })
+    }
+
+    /// Export active metadata in the Python profile's version 1 format.
+    pub fn save_to_file(&self, path: &Path) -> io::Result<()> {
+        let _write = self.writes.lock().expect("mcp events write lock");
+        let current = self
             .subscriptions
             .lock()
             .expect("mcp events subs lock")
-            .values()
-            .cloned()
-            .collect();
-        let json_str = serde_json::to_string_pretty(&subs).unwrap_or_else(|_| "[]".to_owned());
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, json_str)
+            .clone();
+        write_subscriptions(path, &current)
     }
 
-    /// Restore subscriptions from a JSON file (dropping expired entries).
-    pub fn load_from_file(&self, path: &Path) -> std::io::Result<usize> {
-        if !path.exists() {
-            return Ok(0);
+    /// Import validated Python records and earlier Rust array exports.
+    pub fn load_from_file(&self, path: &Path) -> io::Result<usize> {
+        let _write = self.writes.lock().expect("mcp events write lock");
+        let file = match std::fs::File::open(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            result => result?,
+        };
+        // One version-1 profile contains at most 50 small callback records.
+        const MAX_PROFILE_BYTES: u64 = 8 * 1024 * 1024;
+        let mut raw = Vec::new();
+        file.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut raw)?;
+        if raw.len() as u64 > MAX_PROFILE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Oversized subscription profile",
+            ));
         }
-        let raw = std::fs::read_to_string(path)?;
-        let subs: Vec<McpEventSubscription> = serde_json::from_str(&raw).unwrap_or_default();
+        let payload: Value = serde_json::from_slice(&raw)?;
+        let legacy = payload.is_array();
+        let records = if legacy {
+            payload.as_array()
+        } else if payload.get("version").and_then(Value::as_u64) == Some(1) {
+            payload.get("subscriptions").and_then(Value::as_array)
+        } else {
+            None
+        }
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Invalid subscription profile")
+        })?;
         let now = Utc::now().timestamp();
-        let mut guard = self.subscriptions.lock().expect("mcp events subs lock");
-        let mut loaded = 0usize;
-        for sub in subs {
-            if sub.refresh_before_unix > now {
-                guard.insert(sub.id.clone(), sub);
+        let mut next = self
+            .subscriptions
+            .lock()
+            .expect("mcp events subs lock")
+            .clone();
+        let mut loaded = 0;
+        let mut expired = Vec::new();
+        for record in records {
+            let Some(sub) = McpEventSubscription::from_record(record, &self.principal, legacy)
+            else {
+                continue;
+            };
+            if sub.refresh_before_unix <= now {
+                expired.push(sub.id);
+            } else if sub.refresh_before_unix <= now + MAX_TTL_MS / 1000
+                && next.len() < self.max_subscriptions
+                && !next.contains_key(&sub.id)
+            {
+                next.insert(sub.id.clone(), sub);
                 loaded += 1;
             }
         }
+        // Manual imports cannot revoke credentials. For a real profile
+        // only discard the key after committing its expiry to disk.
+        if self.profile.as_deref() == Some(path)
+            && !expired.is_empty()
+            && self.save_profile(&next).is_ok()
+        {
+            for id in expired {
+                if !next.contains_key(&id) {
+                    self.delete_secret(&id);
+                }
+            }
+        }
+        *self.subscriptions.lock().expect("mcp events subs lock") = next;
         Ok(loaded)
     }
 }

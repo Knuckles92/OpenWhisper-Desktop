@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import {
-  listMeetings,
   type MeetingDetail,
   type RecordLocation,
-  queryHistory,
   subscribeEvent,
   type HistoryEntry,
   type MeetingSummary,
 } from "../lib/ipc";
+import { calendarDay as toDayKey, calendarHighlights, historyPages, meetingPages, localNotesId, type OpenTranscript } from "../lib/historyControls";
+import { RefChip } from "./RefChip";
+import { CalendarMonthPicker, monthKey } from "./CalendarMonthPicker";
 import { locationLabel, mergeCopies, openMeeting, recordKey, usePairedRecords } from "../lib/pairedRecords";
-import { formatDurationMs, formatDurationSec } from "../lib/format";
+import { formatDurationMs, formatDurationSec, meetingTranscriptText } from "../lib/format";
 
 export interface HistoryCalendarModalProps {
   open: boolean;
   onClose: () => void;
   onOpenMeetingReader: (detail: MeetingDetail) => void;
-  onOpenTranscriptViewer: (title: string, text: string, rawText?: string | null) => void;
+  onOpenTranscriptViewer: OpenTranscript;
 }
 
 type CalendarKind = "dictation" | "file" | "meeting";
@@ -25,6 +26,8 @@ interface CalendarItem extends RecordLocation {
   originDeviceId?: string;
   originDeviceName?: string;
   meetingId?: string;
+  transcriptionId?: string;
+  reference?: string;
   id: string;
   kind: CalendarKind;
   title: string;
@@ -52,10 +55,6 @@ const MONTH_NAMES = [
 ];
 const MONTH_INITIALS = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
 
-function toDayKey(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 export function HistoryCalendarModal({
   open,
   onClose,
@@ -81,10 +80,8 @@ export function HistoryCalendarModal({
   const notes = usePairedRecords(open ? "dictation" : null, 500);
   const calls = usePairedRecords(open ? "meeting" : null, 500);
   const notice = message || notes.notice || calls.notice;
-  const host = notes.list?.host || calls.list?.host;
-  const fromHost = Boolean(host && place === "host");
-  const history = useMemo(() => mergeCopies(fromHost ? [] : localHistory, notes.list?.dictations ?? [], notes.list), [localHistory, notes.list, fromHost]);
-  const meetings = useMemo(() => mergeCopies(fromHost ? [] : localMeetings, calls.list?.meetings ?? [], calls.list), [localMeetings, calls.list, fromHost]);
+  const history = useMemo(() => mergeCopies(localHistory, notes.list?.dictations ?? [], notes.list), [localHistory, notes.list]);
+  const meetings = useMemo(() => mergeCopies(localMeetings, calls.list?.meetings ?? [], calls.list), [localMeetings, calls.list]);
 
   // The reader stays above the calendar when a title is changed.
   useEffect(() => {
@@ -92,7 +89,7 @@ export function HistoryCalendarModal({
     let active = true;
     const off = subscribeEvent("meeting:updated", event => {
       if (!active || (event.status !== "completed" && !event.deleted)) return;
-      void listMeetings({ limit: 500 }).then(rows => { if (active) setMeetings(rows); }).catch(() => {});
+      void meetingPages().then(rows => { if (active) setMeetings(rows); }).catch(() => {});
     });
     return () => { active = false; void off.then(dispose => dispose()); };
   }, [open]);
@@ -102,8 +99,8 @@ export function HistoryCalendarModal({
     if (!open) return;
     let active = true;
     void Promise.all([
-      queryHistory({ limit: 500 }).catch(() => []),
-      listMeetings({ limit: 500 }).catch(() => []),
+      historyPages().catch(() => []),
+      meetingPages().catch(() => []),
     ]).then(([hist, mtgs]) => {
       if (!active) return;
       setHistory(hist);
@@ -123,6 +120,8 @@ export function HistoryCalendarModal({
         h.source === "upload" ? "file" : h.source === "meeting" ? "meeting" : "dictation";
       items.push({
         id: recordKey(h),
+        reference: h.ref,
+        transcriptionId: localNotesId(h),
         storedOn: h.storedOn,
         alsoOn: h.alsoOn,
         originDeviceId: h.originDeviceId,
@@ -141,6 +140,7 @@ export function HistoryCalendarModal({
       if (Number.isNaN(dt.getTime())) continue;
       items.push({
         id: `mtg-${recordKey(m)}`,
+        reference: m.ref,
         storedOn: m.storedOn,
         alsoOn: m.alsoOn,
         kind: "meeting",
@@ -154,7 +154,7 @@ export function HistoryCalendarModal({
         dayKey: toDayKey(dt),
       });
     }
-    items.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    items.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
     return items;
   }, [history, meetings]);
 
@@ -165,9 +165,11 @@ export function HistoryCalendarModal({
     }
     return [...devices].sort((a, b) => a[1].localeCompare(b[1]));
   }, [localHistory, localMeetings]);
-  const activePlace = fromHost || place === "local" || origins.some(([id]) => id === place.slice(5)) ? place : "all";
+  const host = allItems.find(item => item.storedOn)?.storedOn?.host;
+  const activePlace = (host && place === "host") || place === "local" || origins.some(([id]) => id === place.slice(5)) ? place : "all";
   const placeItems = useMemo(() => {
-    if (activePlace === "all" || activePlace === "host") return allItems;
+    if (activePlace === "all") return allItems;
+    if (activePlace === "host") return allItems.filter(item => item.storedOn);
     return allItems.filter((item) =>
       activePlace === "local" ? !item.originDeviceId && !item.storedOn : item.originDeviceId === activePlace.slice(5)
     );
@@ -236,15 +238,8 @@ export function HistoryCalendarModal({
     [monthItems]
   );
 
-  const streakDays = useMemo(() => {
-    let streak = 0;
-    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    while (byDay.has(toDayKey(cursor))) {
-      streak += 1;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return streak;
-  }, [byDay, today]);
+  const highlights = useMemo(() => calendarHighlights(allItems, today), [allItems, today]);
+  const streakDays = today.getFullYear() === viewYear && today.getMonth() === viewMonth ? highlights.streak : 0;
 
   // 12-month trailing strip ending at viewYear/viewMonth
   const yearStrip = useMemo(() => {
@@ -281,11 +276,26 @@ export function HistoryCalendarModal({
     return cells;
   }, [viewYear, viewMonth]);
 
-  const stepMonth = useCallback((delta: number) => {
-    const next = new Date(viewYear, viewMonth + delta, 1);
+  const monthCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const item of filteredItems) {
+      const key = monthKey(item.createdAt);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [filteredItems]);
+
+  const chooseMonth = useCallback((year: number, month: number) => {
+    const next = new Date(year, month, 1);
+    setMonthPickerOpen(false);
     setViewYear(next.getFullYear());
     setViewMonth(next.getMonth());
-  }, [viewYear, viewMonth]);
+    setSelectedDayKey(monthKey(next) === monthKey(today) ? todayKey : toDayKey(next));
+  }, [today, todayKey]);
+
+  const stepMonth = useCallback((delta: number) => {
+    chooseMonth(viewYear, viewMonth + delta);
+  }, [viewYear, viewMonth, chooseMonth]);
 
   const jumpToToday = useCallback(() => {
     setViewYear(today.getFullYear());
@@ -294,9 +304,27 @@ export function HistoryCalendarModal({
   }, [today, todayKey]);
 
   const selectedItems = byDay.get(selectedDayKey) ?? [];
+  async function copyItem(item: CalendarItem) {
+    try {
+      let text = item.text;
+      if (item.meetingId) {
+        if (item.storedOn) setMessage(`Getting meeting from ${item.storedOn.host}…`);
+        const meeting = await openMeeting({ ...item, id: item.meetingId });
+        text = meeting ? meetingTranscriptText(meeting) : "";
+      }
+      if (!text.trim()) {
+        setMessage("No transcript to copy.");
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      setMessage("Transcript copied.");
+    } catch (err) {
+      setMessage(String(err));
+    }
+  }
   const openItem = useCallback(async (item: CalendarItem) => {
     if (!item.meetingId) {
-      onOpenTranscriptViewer(item.title, item.text, item.rawText);
+      onOpenTranscriptViewer(item.title, item.text, item.rawText, item.transcriptionId);
       return;
     }
     if (item.storedOn) setMessage("Getting meeting from " + item.storedOn.host + "…");
@@ -313,12 +341,18 @@ export function HistoryCalendarModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof Element && e.target.closest(".ow-viewer-dialog")) return;
+      if (e.target instanceof Element && e.target.closest(".ow-viewer-dialog, .ow-cal-month-popover")) return;
+      if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setMonthPickerOpen(true);
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
         return;
       }
+      if (e.target instanceof Element && e.target.closest("select, .ow-cal-agenda button, [role=button]")) return;
       if (e.key === "PageUp") {
         e.preventDefault();
         stepMonth(-1);
@@ -329,11 +363,12 @@ export function HistoryCalendarModal({
         stepMonth(1);
         return;
       }
-      if (e.key.toLowerCase() === "t") {
+      if (e.key.toLowerCase() === "t" || e.key === "Home") {
         e.preventDefault();
         jumpToToday();
         return;
       }
+      if (e.key === "Enter" && e.target instanceof Element && e.target.closest(".ow-cal-dialog__head")) return;
       if (e.key === "Enter" && selectedItems.length > 0) {
         e.preventDefault();
         const first = selectedItems[0];
@@ -388,44 +423,19 @@ export function HistoryCalendarModal({
               <button
                 type="button"
                 className="ow-cal-month-trigger"
+                title="Choose a month or year (M)" aria-haspopup="dialog" aria-expanded={monthPickerOpen}
                 onClick={() => setMonthPickerOpen((v) => !v)}
               >
                 <span>{MONTH_NAMES[viewMonth]} {viewYear}</span>
                 <ChevronDown size={15} />
               </button>
 
-              {monthPickerOpen && (
-                <div className="ow-cal-month-popover">
-                  <div className="ow-cal-month-popover__year">
-                    <button type="button" className="ow-cal-circle-btn" onClick={() => setViewYear((y) => y - 1)}>
-                      <ChevronLeft size={13} />
-                    </button>
-                    <strong>{viewYear}</strong>
-                    <button type="button" className="ow-cal-circle-btn" onClick={() => setViewYear((y) => y + 1)}>
-                      <ChevronRight size={13} />
-                    </button>
-                  </div>
-                  <div className="ow-cal-month-popover__grid">
-                    {MONTH_NAMES.map((name, idx) => (
-                      <button
-                        key={name}
-                        type="button"
-                        className={`ow-cal-month-popover__btn ${idx === viewMonth ? "is-active" : ""}`}
-                        onClick={() => {
-                          setViewMonth(idx);
-                          setMonthPickerOpen(false);
-                        }}
-                      >
-                        {name.slice(0, 3)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {monthPickerOpen && <CalendarMonthPicker year={viewYear} month={viewMonth} counts={monthCounts}
+                onChoose={chooseMonth} onClose={() => setMonthPickerOpen(false)} />}
             </div>
 
-            {streakDays > 0 && (
-              <span className="ow-cal-streak-pill">{streakDays}-day streak</span>
+            {streakDays >= 2 && (
+              <span className="ow-cal-streak-pill">{streakDays}-day streak{streakDays >= 7 && " · keep it going"}</span>
             )}
           </div>
 
@@ -545,6 +555,7 @@ export function HistoryCalendarModal({
                 const isSelected = cell.key === selectedDayKey;
                 const isToday = cell.key === todayKey;
                 const hasItems = items.length > 0;
+                const milestone = highlights.days.get(cell.key);
                 const heatLevel = Math.min(3, items.length);
                 return (
                   <button
@@ -565,6 +576,7 @@ export function HistoryCalendarModal({
                       <span className={`ow-cal-cell__day ${isToday ? "ow-cal-cell__day--today" : ""}`}>
                         {cell.date.getDate()}
                       </span>
+                      {milestone && <span title={milestone} aria-label={milestone} style={{color:"var(--ow-warning)"}}>★</span>}
                       {hasItems && <span className="ow-cal-cell__count">{items.length}</span>}
                     </div>
                     <div className="ow-cal-cell__items">
@@ -615,12 +627,9 @@ export function HistoryCalendarModal({
                 <div className="ow-sidebar__empty">No recordings on this day</div>
               ) : (
                 selectedItems.map((it) => (
-                  <button
-                    key={it.id}
-                    type="button"
-                    className={`ow-agenda-card ow-agenda-card--${it.kind}`}
-                    onClick={() => void openItem(it)}
-                  >
+                  <div key={it.id} className={`ow-agenda-card ow-agenda-card--${it.kind}`}>
+                    <button type="button" style={{display:"grid", gap:4, textAlign:"left", padding:0, background:"none", border:0, color:"inherit"}}
+                      onClick={() => void openItem(it)}>
                     <div className="ow-agenda-card__top">
                       <div className="ow-row" style={{ gap: "6px" }}>
                         <span className="ow-agenda-card__time">
@@ -635,9 +644,17 @@ export function HistoryCalendarModal({
                       </span>
                     </div>
                     {locationLabel(it) && activePlace !== "local" && <span className="ow-record-origin">{locationLabel(it)}</span>}
+                    {highlights.marks.has(it.id) && <span className="ow-record-origin">★ {highlights.marks.get(it.id)}</span>}
                     <div className="ow-agenda-card__title">{it.title}</div>
                     <p className="ow-agenda-card__excerpt">{it.text || "Nothing was transcribed"}</p>
-                  </button>
+                    </button>
+                    <div className="ow-row" style={{gap:8}}>
+                      <RefChip value={it.reference} />
+                      <button type="button" className="ow-link-btn" onClick={() => void copyItem(it)}>
+                        {it.meetingId ? "Copy transcript" : "Copy text"}
+                      </button>
+                    </div>
+                  </div>
                 ))
               )}
             </div>

@@ -17,6 +17,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
 VERSION=""
+EDITION=full
 TARGET_DIR="$REPO_ROOT/target/release"
 OUTPUT_DIR="$REPO_ROOT/out/macos"
 NOTICES_PATH=""
@@ -28,6 +29,7 @@ usage() {
     cat <<'EOF'
 Usage: ./packaging/macos/build-dmg.sh [options]
 
+  --edition <full|client>  Build the full or paired-client edition (default: full)
   --version <X.Y.Z>    Product version (default: [workspace.package] in Cargo.toml)
   --target-dir <dir>   Cargo release target dir holding openwhisper & openwhisper-cli
                        (default: target/release)
@@ -62,6 +64,8 @@ trap cleanup EXIT
 
 while (($#)); do
     case "$1" in
+        --edition) shift; (($#)) || fail "Missing value for --edition"; EDITION="$1" ;;
+        --edition=*) EDITION="${1#*=}" ;;
         --version)
             shift
             (($#)) || fail "Missing value for --version"
@@ -107,6 +111,9 @@ while (($#)); do
     esac
     shift
 done
+
+source "$SCRIPT_DIR/../unix-edition.sh"
+set_edition "$EDITION"
 
 read_workspace_version() {
     awk '
@@ -168,7 +175,7 @@ WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/openwhisper-macos.XXXXXX")"
 mkdir -p "$OUTPUT_DIR"
 
 APP_BUNDLE="$OUTPUT_DIR/${APP_NAME}.app"
-DMG_ARTIFACT="$OUTPUT_DIR/${APP_NAME}-${VERSION}-macos-arm64.dmg"
+DMG_ARTIFACT="$OUTPUT_DIR/${OUTPUT_PREFIX}-${VERSION}-macos-arm64.dmg"
 ENTITLEMENTS="$SCRIPT_DIR/OpenWhisper.entitlements"
 
 step "Assembling ${APP_NAME}.app ($VERSION, arm64)"
@@ -178,6 +185,7 @@ mkdir -p \
     "$APP_BUNDLE/Contents/Resources"
 
 install -m 0755 "$APP_BIN_SRC" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+write_edition "$APP_BUNDLE/Contents/Resources"
 install -m 0755 "$CLI_BIN_SRC" "$APP_BUNDLE/Contents/MacOS/openwhisper-cli"
 if [[ -f "$TARGET_DIR/openwhisper-updater" ]]; then
     install -m 0755 "$TARGET_DIR/openwhisper-updater" "$APP_BUNDLE/Contents/MacOS/openwhisper-updater"
@@ -201,6 +209,8 @@ plist_get() {
 }
 
 [[ "$(plist_get CFBundleIdentifier)" == "$BUNDLE_ID" ]] || fail "Unexpected CFBundleIdentifier"
+[[ "$(plist_get CFBundleURLTypes:0:CFBundleURLName)" == "$BUNDLE_ID" ]] || fail "Wrong URL identity"
+[[ "$(plist_get CFBundleURLTypes:0:CFBundleURLSchemes:0)" == openwhisper ]] || fail "Missing openwhisper URL scheme"
 [[ "$(plist_get CFBundleShortVersionString)" == "$VERSION" ]] || fail "Unexpected CFBundleShortVersionString"
 [[ -n "$(plist_get NSMicrophoneUsageDescription)" ]] || fail "Missing NSMicrophoneUsageDescription"
 [[ -n "$(plist_get NSAudioCaptureUsageDescription)" ]] || fail "Missing NSAudioCaptureUsageDescription"
@@ -228,6 +238,7 @@ if [[ -n "$NOTICES_PATH" ]]; then
     [[ -f "$NOTICES_PATH" ]] || fail "Notices file not found: $NOTICES_PATH"
     cp "$NOTICES_PATH" "$APP_BUNDLE/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 fi
+verify_edition "$APP_BUNDLE" "$APP_BUNDLE/Contents/Resources/edition.json"
 
 step "Code signing ${APP_NAME}.app"
 if [[ -n "$SIGN_IDENTITY" ]]; then
@@ -320,6 +331,7 @@ hdiutil attach "$DMG_ARTIFACT" -readonly -nobrowse -mountpoint "$MOUNT_POINT" >/
 [[ -d "$MOUNT_POINT/${APP_NAME}.app" ]] || fail "Mounted DMG missing ${APP_NAME}.app"
 [[ -L "$MOUNT_POINT/Applications" ]] || fail "Mounted DMG missing Applications symlink"
 codesign --verify --deep --strict "$MOUNT_POINT/${APP_NAME}.app"
+verify_edition "$MOUNT_POINT/${APP_NAME}.app" "$MOUNT_POINT/${APP_NAME}.app/Contents/Resources/edition.json"
 hdiutil detach "$MOUNT_POINT" >/dev/null
 rm -rf -- "$MOUNT_POINT"
 MOUNT_POINT=""

@@ -737,9 +737,10 @@ impl CleanupStage {
             let Some(runner) = &self.agent_runner else {
                 return finish_without_ai(Some("cleanup unavailable".to_owned()));
             };
-            let effort = crate::llm::profiles::reasoning_effort_str(
+            let effort = crate::llm::profiles::reasoning_effort_str(crate::llm::effective_level(
                 resolve_transcript_cleanup_reasoning(&input.settings),
-            );
+                &runner.thinking_levels(&provider, &model),
+            ));
             let outcome = runner
                 .run_pass(PassRequest {
                     agent_id: provider.clone(),

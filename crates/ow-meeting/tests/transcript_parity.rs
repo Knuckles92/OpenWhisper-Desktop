@@ -894,7 +894,18 @@ async fn browser_follows_late_audio_and_equal_length_replacement() {
     };
     let tmp = tempdir().unwrap();
     use ow_meeting::capture::MeetingAudioPort;
-    let (dashboard, port, _speech) = dashboard_with_capture(tmp.path());
+    let (mut dashboard, port, _speech) = dashboard_with_capture(tmp.path());
+    let config = Arc::get_mut(&mut dashboard).unwrap();
+    config.consent_gate = Arc::new(ScriptedConsentGate::always_approve_insights());
+    config.insights_destination = Some(ConsentDestination::builtin_llm(
+        "fixture",
+        "Report fixture",
+        "fixture",
+        true,
+    ));
+    config.report_runner = Some(Arc::new(ow_meeting::intel::CustomReportRunner::external(
+        |_| {},
+    )));
     let hub = dashboard.hub.clone();
     let repo = dashboard.repo.clone();
     let engine = dashboard.engine.clone();
@@ -912,10 +923,14 @@ async fn browser_follows_late_audio_and_equal_length_replacement() {
         .start(MeetingStartOptions {
             title: "Studio review".into(),
             spool_root: tmp.path().into(),
+            external_notes: true,
+            voice_commands_enabled: true,
+            voice_wake_names: Some(vec!["cleo".into()]),
             ..Default::default()
         })
         .await
         .unwrap();
+    engine.external_notes().unwrap().seen("Browser fixture");
     let store = engine.active_store().unwrap();
     let server = DashboardServer::start(DashboardServerConfig::default(), dashboard)
         .await
@@ -936,12 +951,27 @@ async fn browser_follows_late_audio_and_equal_length_replacement() {
         .append_segments((1..=550).map(line).collect())
         .unwrap();
     let ops = [
+        json!({"op":"set_topic","text":"Mix review","evidence":["sg_1"]}),
         json!({"op":"add_item","card":"decisions","text":"Approve the revised mix","evidence":["sg_1"]}),
         json!({"op":"add_item","card":"risks","text":"Unverified draft only","evidence":["sg_2"]}),
+        json!({"op":"add_item","card":"action_items","text":"Deliver the master","data":{"owner":"Morgan","deadline":"Friday"},"evidence":["sg_3"]}),
+        json!({"op":"add_item","card":"timeline","text":"Mix decisions","data":{"start_s":1},"evidence":["sg_5"]}),
         json!({"op":"set_rolling_summary","text":"The team reviewed the final mix and agreed on the release.","evidence":["sg_1"]}),
     ];
     let results = store.apply(ActorType::Agent, None, &ops);
     assert!(results.iter().all(|r| r.ok), "{results:?}");
+    let task = store.snapshot().cards["action_items"][0].clone();
+    let review = store.apply(
+        ActorType::System,
+        None,
+        &[json!({
+            "op":"update_review","status":"ready","items":[{
+                "id":"rv_due","item_id":task.id,"revision":task.revision,"field":"deadline",
+                "prompt":"Check the deadline","score":0.3,"status":"open","evidence":task.evidence
+            }]
+        })],
+    );
+    assert!(review[0].ok);
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tools/parity/meeting_dashboard.cjs");
     let mut child = Command::new("node")
@@ -1023,6 +1053,23 @@ async fn browser_follows_late_audio_and_equal_length_replacement() {
                 health.mic_signal_windows += 1;
                 port.set_health(health);
             }
+            "report" => {
+                let saved =
+                    MeetingStateStore::open_from_db(repo.clone(), &store.snapshot().meeting_id)
+                        .unwrap();
+                let pending = saved.snapshot().custom_reports.pop().unwrap();
+                assert_eq!(pending.status, "running");
+                assert_eq!(pending.request, "Write a handoff");
+                ow_meeting::intel::reports::submit_external(
+                    &saved,
+                    &pending.id,
+                    "",
+                    "",
+                    "# Handoff ready\n\nThe corrected date is Monday.",
+                    None,
+                )
+                .unwrap();
+            }
             _ => panic!("Unexpected browser message {message}"),
         }
         steps.push(message);
@@ -1031,7 +1078,7 @@ async fn browser_follows_late_audio_and_equal_length_replacement() {
     assert_eq!(
         steps,
         [
-            "loaded", "appended", "edited", "replaced", "commit", "signal", "changed"
+            "loaded", "appended", "edited", "replaced", "commit", "signal", "changed", "report"
         ]
     );
     assert!(!engine.is_active());

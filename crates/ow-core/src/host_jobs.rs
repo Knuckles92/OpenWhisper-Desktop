@@ -10,6 +10,42 @@ use serde_json::{Map, Value, json};
 use crate::settings::{MeetingAsrSource, MeetingSpeakerIdBackend, TypeSafeProvider};
 use crate::{AppSettings, catalog};
 
+/// Bind a recording to the selected speech service, without retaining keys
+/// or permission to use a different pairing after a reconnect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NarrationTarget {
+    Local,
+    Paired(String),
+    Server {
+        endpoint: String,
+        url: Option<String>,
+        model: String,
+    },
+}
+
+impl NarrationTarget {
+    pub fn selected(s: &AppSettings, today: &str) -> Result<Self, String> {
+        match s.speech.selected_model.as_str() {
+            "remote" => s
+                .paired_fingerprint()
+                .map(|fp| Self::Paired(fp.to_lowercase()))
+                .ok_or_else(|| "Pair a computer before recording a walkthrough.".into()),
+            "api" | "openai_api" => {
+                let (ep, model) = crate::speech_endpoints::current(&s.speech, today);
+                if ep.id != s.speech.api_transcription_endpoint {
+                    return Err("The configured speech service is unavailable.".into());
+                }
+                Ok(Self::Server {
+                    endpoint: ep.id,
+                    url: ep.base_url,
+                    model,
+                })
+            }
+            _ => Ok(Self::Local),
+        }
+    }
+}
+
 /// The client chooses a concrete set of jobs. Newly advertised services never
 /// join a pending "Send all" request and storage is not a routable job.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -52,6 +88,67 @@ impl MeetingServices {
 }
 
 impl AppSettings {
+    /// Apply installation capabilities after loading or resetting a profile.
+    /// Never grant a meeting route to whichever computer happens to be paired.
+    pub fn use_client_edition(&mut self) {
+        self.general.host_mode = false;
+        self.remote.remote_host_enabled = false;
+        self.speech.selected_model = match self.speech.selected_model.as_str() {
+            "api" | "openai_api" => "api",
+            _ => "remote",
+        }
+        .into();
+        if self.effective_meeting_speaker_id_backend() == MeetingSpeakerIdBackend::Local {
+            self.meetings.meeting_speaker_id_backend = MeetingSpeakerIdBackend::Off;
+        }
+        // Unpairing also restores choices saved by an earlier full install.
+        // No local recognizer exists here, so use the normal Off fallback.
+        if let Some(saved) = self
+            .remote
+            .remote_route_previous
+            .get_mut("meeting_ai")
+            .and_then(Value::as_object_mut)
+        {
+            saved.remove("meeting_speaker_id_backend");
+        }
+        if !self.meeting_on_host() {
+            self.meetings.meeting_remote_fingerprint.clear();
+        }
+    }
+
+    /// Validate direct settings edits as well as updates from a desktop form.
+    /// A client may have no meeting route yet. Only selection of a new route
+    /// needs a current fingerprint, so unpairing is always possible.
+    pub fn validate_client_change(&self, next: &Self) -> Result<(), String> {
+        if next.general.host_mode || next.remote.remote_host_enabled {
+            return Err("Host Mode and sharing require the full edition of OpenWhisper.".into());
+        }
+        if !matches!(next.speech.selected_model.as_str(), "remote" | "api") {
+            return Err("Choose a paired host or Speech API in OpenWhisper Client.".into());
+        }
+        let old = &self.meetings;
+        let new = &next.meetings;
+        if next.effective_meeting_speaker_id_backend() == MeetingSpeakerIdBackend::Local {
+            return Err(
+                "On-device speaker identification requires the full edition of OpenWhisper.".into(),
+            );
+        }
+        if new.meeting_speaker_id_backend == MeetingSpeakerIdBackend::RemoteHost
+            && old.meeting_speaker_id_backend != MeetingSpeakerIdBackend::RemoteHost
+            && next.paired_fingerprint().is_none()
+        {
+            return Err("Pair a computer before choosing host speaker identification.".into());
+        }
+        if (old.meeting_asr_source != new.meeting_asr_source
+            || old.meeting_speech_separate != new.meeting_speech_separate
+            || old.meeting_asr_model != new.meeting_asr_model)
+            && !next.meeting_on_host()
+        {
+            return Err("Choose a paired computer for meetings in Remote engine.".into());
+        }
+        Ok(())
+    }
+
     pub fn paired_fingerprint(&self) -> Option<&str> {
         self.remote
             .remote_engine_client
@@ -401,6 +498,62 @@ impl JobPreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_unpair_does_not_restore_a_local_recognizer_from_the_full_install() {
+        for local in [
+            MeetingSpeakerIdBackend::Local,
+            MeetingSpeakerIdBackend::OpenAi,
+        ] {
+            let mut settings = AppSettings::default();
+            settings.meetings.meeting_speaker_id_backend = local;
+            settings.meetings.meeting_agent_core = "none".into();
+            let mut moved = HostJob::MeetingAi
+                .sent_to_host(
+                    &settings,
+                    &json!({"meeting_ai":true,"speaker_diarization":true}),
+                )
+                .unwrap();
+            moved.use_client_edition();
+            assert_eq!(
+                moved.effective_meeting_speaker_id_backend(),
+                MeetingSpeakerIdBackend::RemoteHost
+            );
+            moved.replace_paired_client(None);
+            assert_eq!(
+                moved.effective_meeting_speaker_id_backend(),
+                MeetingSpeakerIdBackend::Off
+            );
+            assert_eq!(moved.meetings.meeting_agent_core, "none");
+            settings.use_client_edition();
+            assert_eq!(
+                settings.effective_meeting_speaker_id_backend(),
+                MeetingSpeakerIdBackend::Off
+            );
+            let mut invalid = settings.clone();
+            invalid.meetings.meeting_speaker_id_backend = local;
+            assert!(settings.validate_client_change(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn walkthrough_destination_requires_the_same_pairing_and_endpoint() {
+        let mut s = AppSettings::default();
+        let route = |s: &AppSettings| NarrationTarget::selected(s, "2026-12-29");
+        s.select_dictation_backend("remote");
+        assert!(route(&s).is_err());
+        s.replace_paired_client(Some(
+            serde_json::from_value(json!({"fingerprint":"first"})).unwrap(),
+        ));
+        let bound = route(&s).unwrap();
+        s.replace_paired_client(Some(
+            serde_json::from_value(json!({"fingerprint":"second"})).unwrap(),
+        ));
+        assert_ne!(route(&s).unwrap(), bound);
+        s.select_dictation_backend("api");
+        s.speech.api_transcription_endpoint = "unknown-destination".into();
+        assert!(route(&s).is_err());
+    }
 
     #[test]
     fn dictation_remembers_each_backend_without_moving_meeting_speech() {

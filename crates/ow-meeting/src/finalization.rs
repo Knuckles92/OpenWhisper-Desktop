@@ -163,6 +163,8 @@ impl EndRun {
                 status: "running".to_owned(),
                 headline: "Finalizing meeting…".to_owned(),
                 detail: String::new(),
+                can_skip: false,
+                summary_stats: None,
                 steps,
                 updated_at: Utc::now().to_rfc3339(),
             },
@@ -189,6 +191,7 @@ impl EndRun {
         detail: impl Into<String>,
         store: Option<&MeetingStateStore>,
     ) {
+        self.doc.can_skip = false;
         self.doc.detail.clear();
         if let Some(step) = self.doc.steps.iter_mut().find(|s| s.key == key.as_str()) {
             step.status = status.to_owned();
@@ -201,6 +204,37 @@ impl EndRun {
         if let Some(s) = store {
             self.sync(s);
         }
+    }
+
+    pub(crate) async fn await_external(
+        &mut self,
+        store: &MeetingStateStore,
+        notes: &crate::agent::external::ExternalNotes,
+        cancel: &ow_engine::CancellationToken,
+        ready: impl FnOnce(),
+    ) {
+        let key = FinalizationStepKey::CleanupReport;
+        if store.segments().is_empty() {
+            self.set_step(key, "skipped", "No speech was transcribed.", Some(store));
+            return;
+        }
+        let outcome = notes
+            .finalize(cancel, crate::agent::external::FINALIZATION_TIMEOUT, || {
+                self.set_step(
+                    key,
+                    "running",
+                    "Waiting for your external MCP agent to finalize insights…",
+                    None,
+                );
+                self.doc.can_skip = true;
+                self.sync(store);
+                ready();
+            })
+            .await;
+        if outcome.run_repair {
+            store.repair();
+        }
+        self.set_step(key, outcome.step_status, outcome.message, Some(store));
     }
 
     /// Retrying a single pass must not clear failures in unrelated steps.
@@ -223,8 +257,60 @@ impl EndRun {
         run.finish(Some(store));
     }
 
+    /// Saved meetings have no live waiter. Refresh the summary and the report
+    /// step in place, preserving evidence from any earlier speech passes.
+    pub fn complete_saved(
+        store: &MeetingStateStore,
+        failed: bool,
+        message: &str,
+        run_repair: bool,
+    ) -> FinalizationDocument {
+        if run_repair && !store.segments().is_empty() {
+            store.repair();
+        }
+        let stats = store.summary_stats();
+        let detail = format!("Saved {} segments ({} words)", stats.segments, stats.words);
+        let mut run = Self {
+            doc: store.snapshot().finalization,
+            listener: None,
+        };
+        for (key, status, description) in [
+            (
+                FinalizationStepKey::CleanupReport,
+                if failed { "failed" } else { "done" },
+                message,
+            ),
+            (FinalizationStepKey::StateFinalize, "done", detail.as_str()),
+        ] {
+            if !run.doc.steps.iter().any(|step| step.key == key.as_str()) {
+                run.doc.steps.push(FinalizationStepState {
+                    key: key.as_str().to_owned(),
+                    label: key.label().to_owned(),
+                    detail: String::new(),
+                    status: "pending".to_owned(),
+                });
+            }
+            run.set_step(key, status, description, None);
+        }
+        run.doc.status = if failed { "failed" } else { "completed" }.to_owned();
+        run.doc.headline = if failed {
+            "Finalization failed"
+        } else {
+            "Meeting ready"
+        }
+        .to_owned();
+        run.doc.detail = message.to_owned();
+        run.doc.summary_stats = Some(stats);
+        run.sync(store);
+        run.doc
+    }
+
     /// Finish the run and compute terminal status (`complete` vs `incomplete` vs `failed`).
     pub fn finish(&mut self, store: Option<&MeetingStateStore>) -> FinalizationDocument {
+        self.doc.can_skip = false;
+        if let Some(store) = store {
+            self.doc.summary_stats = Some(store.summary_stats());
+        }
         let any_failed = self.doc.steps.iter().any(|s| s.status == "failed");
         let state_failed = self
             .doc
@@ -360,6 +446,7 @@ pub async fn polish_transcript_with_activity(
         let payload = CheckpointPayload {
             request_id: request_id.clone(),
             state_snapshot: store.snapshot(),
+            recent_segments: Vec::new(),
             new_segments: block,
             is_polish: true,
             is_consolidation: false,
@@ -367,11 +454,10 @@ pub async fn polish_transcript_with_activity(
             note_adjustment: None,
             report_views: Vec::new(),
         };
-        let host: Arc<dyn MeetingToolHost> = Arc::new(StoreToolHost::new(
-            Arc::clone(store),
-            "final_polish",
-            Arc::clone(sources),
-        ));
+        let host: Arc<dyn MeetingToolHost> = Arc::new(
+            StoreToolHost::new(Arc::clone(store), "final_polish", Arc::clone(sources))
+                .for_pass("polish"),
+        );
         let Some(res) =
             run_agent_call_bounded_with_activity(core, payload, host, timeout, on_activity.clone())
                 .await
@@ -393,7 +479,8 @@ pub async fn polish_transcript_with_activity(
 }
 
 /// Compact post-meeting summary counters (`A24-33`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MeetingSummaryStats {
     pub segments: usize,
     pub words: usize,
@@ -402,11 +489,18 @@ pub struct MeetingSummaryStats {
     pub action_items: usize,
     pub risks: usize,
     pub open_questions: usize,
+    pub questions: usize,
+    pub duration_s: f64,
 }
 
 /// Compute summary counters from final `MeetingState` and transcript segments.
 #[must_use]
 pub fn summary_stats(state: &MeetingState, segments: &[StoredSegment]) -> MeetingSummaryStats {
+    let live = |key: &str| {
+        state.cards.get(key).map_or(0, |items| {
+            items.iter().filter(|item| item.status != "removed").count()
+        })
+    };
     let words = segments
         .iter()
         .map(|s| s.text.split_whitespace().count())
@@ -414,10 +508,16 @@ pub fn summary_stats(state: &MeetingState, segments: &[StoredSegment]) -> Meetin
     MeetingSummaryStats {
         segments: segments.len(),
         words,
-        key_points: state.cards.get("key_points").map_or(0, Vec::len),
-        decisions: state.cards.get("decisions").map_or(0, Vec::len),
-        action_items: state.cards.get("action_items").map_or(0, Vec::len),
-        risks: state.cards.get("risks").map_or(0, Vec::len),
+        key_points: live("key_points"),
+        decisions: live("decisions"),
+        action_items: live("action_items"),
+        risks: live("risks"),
+        questions: state
+            .questions
+            .iter()
+            .filter(|q| q.status != "dismissed")
+            .count(),
+        duration_s: 0.0,
         open_questions: state
             .questions
             .iter()

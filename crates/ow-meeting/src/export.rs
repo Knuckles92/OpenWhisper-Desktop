@@ -6,12 +6,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 use crate::error::{MeetingError, MeetingResult};
 use crate::state::{MeetingState, StoredSegment};
+
+pub mod collection;
 
 /// Placeholder shown when a meeting timestamp cannot be parsed.
 pub const UNKNOWN_DATE: &str = "Unknown date";
@@ -142,64 +144,136 @@ impl ExportFormat {
     }
 }
 
-fn speaker_display(seg: &StoredSegment) -> &str {
-    if let Some(label) = seg.speaker_label.as_deref()
-        && !label.trim().is_empty()
-    {
-        return label.trim();
+mod sections;
+
+pub const FORMAT_VERSION: u8 = 1;
+
+fn local_time(raw: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::{DateTime, Local, NaiveDateTime};
+    if let Ok(time) = DateTime::parse_from_rfc3339(raw.trim()) {
+        return Some(time.with_timezone(&Local));
     }
-    if seg.channel == "mic" { "Me" } else { "Others" }
+    // Older sessions store local wall time without a timezone.
+    raw.trim()
+        .parse::<NaiveDateTime>()
+        .ok()?
+        .and_local_timezone(Local)
+        .earliest()
+}
+
+fn date_line(state: &MeetingState) -> String {
+    local_time(&state.started_at)
+        .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| state.started_at.trim().to_owned())
+}
+
+#[must_use]
+pub fn resolve_title(state: &MeetingState) -> String {
+    if !state.title.trim().is_empty() {
+        return state.title.trim().to_owned();
+    }
+    local_time(&state.started_at)
+        .map(|time| format!("Meeting {}", time.format("%Y-%m-%d")))
+        .unwrap_or_else(|| "Meeting".into())
+}
+
+fn participant_names(state: &MeetingState) -> String {
+    let mut participants: Vec<_> = state.participants.iter().collect();
+    participants.sort_by_key(|p| p.kind != "me");
+    participants
+        .iter()
+        .map(|p| p.display_name.trim())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn speaker_display<'a>(state: &'a MeetingState, seg: &'a StoredSegment) -> &'a str {
+    seg.speaker_participant_id
+        .as_deref()
+        .and_then(|id| state.participants.iter().find(|p| p.id == id))
+        .map(|p| p.display_name.trim())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            seg.speaker_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(if seg.channel == "mic" { "Me" } else { "Others" })
 }
 
 /// Export a meeting document and its transcript to Markdown.
 #[must_use]
 pub fn export_markdown(state: &MeetingState, segments: &[StoredSegment]) -> String {
-    let mut out = String::new();
-    let title = if state.title.trim().is_empty() {
-        "Untitled meeting"
-    } else {
-        state.title.trim()
-    };
-    out.push_str(&format!("# {title}\n\n"));
-    let date_str = if state.started_at.trim().is_empty() {
-        UNKNOWN_DATE
-    } else {
-        state.started_at.as_str()
-    };
-    out.push_str(&format!("- **Meeting ID:** `{}`\n", state.meeting_id));
-    out.push_str(&format!("- **Started:** {date_str}\n"));
-    if let Some(ended) = &state.ended_at {
-        out.push_str(&format!("- **Ended:** {ended}\n"));
-    }
-    if !state.topic.trim().is_empty() {
-        out.push_str(&format!("- **Topic:** {}\n", state.topic.trim()));
-    }
-    out.push('\n');
+    export_markdown_with_options(state, segments, true, true)
+}
 
-    if !state.meeting_brief.trim().is_empty() {
+#[must_use]
+pub fn export_markdown_with_options(
+    state: &MeetingState,
+    segments: &[StoredSegment],
+    include_transcript: bool,
+    include_intelligence: bool,
+) -> String {
+    let mut out = format!("# {}\n\n", resolve_title(state));
+    out.push_str(&format!("- **Meeting ID:** `{}`\n", state.meeting_id));
+    let date = date_line(state);
+    out.push_str(&format!(
+        "- **Started:** {}\n",
+        if date.is_empty() { UNKNOWN_DATE } else { &date }
+    ));
+    if let Some(ended) = &state.ended_at {
+        let date = local_time(ended)
+            .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| ended.to_owned());
+        out.push_str(&format!("- **Ended:** {date}\n"));
+    }
+    let duration = segments
+        .iter()
+        .map(|s| s.end_s)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .max_by(f64::total_cmp)
+        .map(|s| s as i64)
+        .or_else(|| {
+            let end = local_time(state.ended_at.as_deref()?)?;
+            let start = local_time(&state.started_at)?;
+            Some((end - start).num_seconds().max(0))
+        });
+    if let Some(secs) = duration {
         out.push_str(&format!(
-            "## Meeting Brief\n\n{}\n\n",
-            state.meeting_brief.trim()
+            "- Duration {:02}:{:02}:{:02}\n",
+            secs / 3600,
+            secs % 3600 / 60,
+            secs % 60
         ));
     }
-    append_report(&mut out, state);
-
-    let non_empty_segs: Vec<_> = segments
-        .iter()
-        .filter(|s| !s.text.trim().is_empty())
-        .collect();
-    if !non_empty_segs.is_empty() {
+    let names = participant_names(state);
+    if !names.is_empty() {
+        out.push_str(&format!("- Participants: {names}\n"));
+    }
+    out.push('\n');
+    if !state.meeting_brief.trim().is_empty() {
+        out.push_str("## Meeting Brief\n\n");
+        for line in state.meeting_brief.trim().lines() {
+            out.push_str(&format!("> {line}\n"));
+        }
+        out.push('\n');
+    }
+    if include_intelligence {
+        sections::append_report(&mut out, state, segments);
+    }
+    if include_transcript && segments.iter().any(|s| !s.text.trim().is_empty()) {
         out.push_str("## Transcript\n\n");
-        for seg in non_empty_segs {
+        for seg in segments.iter().filter(|s| !s.text.trim().is_empty()) {
             out.push_str(&format!(
-                "[{}] **{}:** {}\n",
+                "[{}] **{}:** {}  \n",
                 format_elapsed(seg.start_s),
-                speaker_display(seg),
+                speaker_display(state, seg),
                 seg.text.trim()
             ));
         }
     }
-
     out
 }
 
@@ -235,169 +309,69 @@ pub struct ReaderReport {
 
 #[must_use]
 pub fn reader_report(meeting: &ow_db::Meeting) -> Option<ReaderReport> {
-    let mut state = serde_json::from_str::<MeetingState>(meeting.state_json.as_deref()?).ok()?;
+    let mut state = crate::state::parse_saved_state(meeting.state_json.as_deref()?).ok()?;
     state.edited_notes = crate::state::editable_notes(meeting, &state.topic);
     if state.rolling_summary.is_empty() {
         state.rolling_summary.clone_from(&meeting.summary);
     }
-    // Include the metadata stored alongside each card in the reader's snapshot.
-    for (key, cards) in &mut state.cards {
-        for card in cards {
-            let field = |name: &str| {
-                card.data[name]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            };
-            match key.as_str() {
-                "action_items" => {
-                    if let Some(due) = field("deadline").or_else(|| field("due_date")) {
-                        card.text.push_str(&format!(" — Due {due}"));
-                    }
-                    if let Some(owner) = field("owner_participant_id")
-                        .and_then(|id| state.participants.iter().find(|p| p.id == id))
-                    {
-                        card.text.push_str(&format!(" — {}", owner.display_name));
-                    }
-                }
-                "risks" => {
-                    if let Some(severity) = field("severity") {
-                        card.text = format!("**[{severity}]** {}", card.text);
-                    }
-                }
-                "live_notes" => {
-                    let time = card.data["start_s"]
-                        .as_f64()
-                        .filter(|s| *s >= 0.0)
-                        .map(format_elapsed);
-                    let prefix = [time.as_deref(), field("heading")]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    if !prefix.is_empty() {
-                        card.text = format!("**{prefix}** — {}", card.text);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
     let mut markdown = String::new();
-    if !state.topic.trim().is_empty() {
-        markdown.push_str(&format!("## Topic\n\n{}\n\n", state.topic.trim()));
-    }
-    append_report(&mut markdown, &state);
-    if !state.highlights.is_empty() {
-        markdown.push_str("## Meeting Pulses\n\n");
-        for pulse in &state.highlights {
-            markdown.push_str(&format!(
-                "- [{}] {}\n",
-                format_elapsed(pulse.start_s),
-                pulse.text
-            ));
-        }
-    }
+    sections::append_report(&mut markdown, &state, &[]);
     Some(ReaderReport {
         brief: state.meeting_brief,
         markdown,
     })
 }
 
-fn append_report(out: &mut String, state: &MeetingState) {
-    if !state.edited_notes.trim().is_empty() {
-        out.push_str(&format!("## Notes\n\n{}\n\n", state.edited_notes.trim()));
-    }
-    if !state.rolling_summary.trim().is_empty() {
-        out.push_str("## Summary\n\n");
-        out.push_str(state.rolling_summary.trim());
-        out.push_str("\n\n");
-    }
-
-    let sections: &[(&str, &str)] = &[
-        ("key_points", "Key Points"),
-        ("decisions", "Decisions"),
-        ("action_items", "Action Items"),
-        ("risks", "Risks"),
-        ("live_notes", "Meeting Notes"),
-        ("user_notes", "Your Notes"),
-        ("timeline", "Timeline"),
-    ];
-    for (key, heading) in sections {
-        if let Some(items) = state.cards.get(*key) {
-            let visible: Vec<_> = items
-                .iter()
-                .filter(|item| item.status != "removed" && !item.text.trim().is_empty())
-                .collect();
-            if !visible.is_empty() {
-                out.push_str(&format!("## {heading}\n\n"));
-                for item in visible {
-                    let prefix = if matches!(*key, "timeline" | "user_notes") {
-                        item.data
-                            .get("start_s")
-                            .and_then(|v| match v {
-                                Value::Number(n) => n.as_f64(),
-                                Value::String(s) => s.trim().parse::<f64>().ok(),
-                                _ => None,
-                            })
-                            .filter(|s| s.is_finite() && *s >= 0.0)
-                            .map(|s| format!("[{}] ", format_elapsed(s)))
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    out.push_str(&format!("- {prefix}{}\n", item.text.trim()));
-                }
-                out.push('\n');
-            }
-        }
-    }
-
-    let visible_questions: Vec<_> = state
-        .questions
-        .iter()
-        .filter(|q| q.status != "dismissed" && !q.text.trim().is_empty())
-        .collect();
-    if !visible_questions.is_empty() {
-        out.push_str("## Questions\n\n");
-        for q in visible_questions {
-            out.push_str(&format!("- **{}** ({})", q.text.trim(), q.status));
-            if let Some(ans) = q
-                .answer_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                out.push_str(&format!(" — {ans}"));
-            }
-            out.push('\n');
-        }
-        out.push('\n');
-    }
-
-    let ready_reports: Vec<_> = state
-        .custom_reports
-        .iter()
-        .filter(|r| r.status == "ready" && !r.markdown.trim().is_empty())
-        .collect();
-    if !ready_reports.is_empty() {
-        out.push_str("## Custom Reports\n\n");
-        for rep in ready_reports {
-            let rep_title = if rep.title.trim().is_empty() {
-                "Custom Report"
-            } else {
-                rep.title.trim()
-            };
-            out.push_str(&format!("### {rep_title}\n\n"));
-            out.push_str(&demote_headings(rep.markdown.trim(), 3));
-            out.push_str("\n\n");
-        }
-    }
-}
-
 /// Export a meeting document and its transcript to pretty-printed JSON.
 pub fn export_json(state: &MeetingState, segments: &[StoredSegment]) -> MeetingResult<String> {
+    json_document(state, segments, None, None)
+}
+
+/// Preserve raw speech behind reversible corrections, including in the live host dashboard.
+pub fn export_json_from_store(
+    store: &crate::state::MeetingStateStore,
+    state: &MeetingState,
+    row: &ow_db::Meeting,
+) -> MeetingResult<String> {
+    let raw = store.raw_segments();
+    export_json_from_raw(state, raw, row)
+}
+
+/// Desktop readers can also export a paired meeting already present on this computer.
+pub fn export_json_from_raw(
+    state: &MeetingState,
+    raw: Vec<StoredSegment>,
+    row: &ow_db::Meeting,
+) -> MeetingResult<String> {
+    let segments = state.project(raw.clone());
+    json_document(state, &segments, Some(row), Some(&raw))
+}
+
+fn json_document(
+    state: &MeetingState,
+    segments: &[StoredSegment],
+    row: Option<&ow_db::Meeting>,
+    raw: Option<&[StoredSegment]>,
+) -> MeetingResult<String> {
+    // Explicit allowlist. Never serialize a DB row wholesale: metadata can
+    // include private agent notes, machine paths and pairing information.
+    let mut meeting = json!({
+        "id": state.meeting_id, "meeting_id": state.meeting_id, "title": state.title,
+        "status": state.status, "started_at": state.started_at, "ended_at": state.ended_at,
+        "state_seq": state.seq, "summary": state.rolling_summary,
+    });
+    if let Some(row) = row {
+        meeting["paused_total_ms"] = json!(row.paused_total_ms);
+        meeting["asr_model"] = json!(row.asr_model);
+        meeting["agent_provider"] = json!(row.agent_provider);
+        meeting["agent_model"] = json!(row.agent_model);
+        meeting["created_at"] = json!(row.created_at);
+        meeting["updated_at"] = json!(row.updated_at);
+    }
+    // Retain the earlier Rust top-level keys for clients reading older exports.
     let mut doc = json!({
+        "format_version": FORMAT_VERSION,
+        "meeting": meeting,
         "meeting_id": state.meeting_id,
         "title": state.title,
         "status": state.status,
@@ -406,35 +380,59 @@ pub fn export_json(state: &MeetingState, segments: &[StoredSegment]) -> MeetingR
         "state": state,
         "segments": segments,
     });
+    if let Some(raw) = raw {
+        for (i, (original, displayed)) in raw.iter().zip(segments).enumerate() {
+            if original.text != displayed.text {
+                doc["segments"][i]["original_text"] = json!(original.text);
+            }
+        }
+    }
     if !state.edited_notes.is_empty() {
         doc["notes"] = json!(state.edited_notes);
+        doc["meeting"]["notes"] = json!(state.edited_notes);
     }
     Ok(serde_json::to_string_pretty(&doc)?)
+}
+
+/// The interchange text format always includes the hour, even in short meetings.
+fn transcript_clock(seconds: f64) -> String {
+    let total = if seconds.is_finite() {
+        seconds as u64
+    } else {
+        0
+    };
+    format!(
+        "{:02}:{:02}:{:02}",
+        total / 3600,
+        total % 3600 / 60,
+        total % 60
+    )
 }
 
 /// Export a meeting's transcript as clean timestamped plain text.
 #[must_use]
 pub fn export_txt(state: &MeetingState, segments: &[StoredSegment]) -> String {
-    let mut out = String::new();
-    let title = if state.title.trim().is_empty() {
-        "Untitled meeting"
-    } else {
-        state.title.trim()
-    };
-    out.push_str(&format!("{title}\n"));
-    out.push_str(&"=".repeat(title.chars().count().clamp(3, 80)));
-    out.push_str("\n\n");
-    for seg in segments {
-        let text = seg.text.trim();
-        if text.is_empty() {
-            continue;
-        }
+    let mut out = format!("{}\n", resolve_title(state));
+    let date = date_line(state);
+    if !date.is_empty() {
+        out.push_str(&format!("{date}\n"));
+    }
+    let names = participant_names(state);
+    if !names.is_empty() {
+        out.push_str(&format!("Participants: {names}\n"));
+    }
+    out.push('\n');
+    let start = out.len();
+    for seg in segments.iter().filter(|s| !s.text.trim().is_empty()) {
         out.push_str(&format!(
             "[{}] {}: {}\n",
-            format_elapsed(seg.start_s),
-            speaker_display(seg),
-            text
+            transcript_clock(seg.start_s),
+            speaker_display(state, seg),
+            seg.text.trim()
         ));
+    }
+    if out.len() == start {
+        out.push_str("(no transcript)\n");
     }
     out
 }
@@ -497,7 +495,8 @@ pub fn export_bulk_zip(
     let file = std::fs::File::create(dest_zip)?;
     let mut zip = zip::ZipWriter::new(file);
     for (idx, (state, segments)) in meetings.iter().enumerate() {
-        write_member(&mut zip, idx, state, segments, format)?;
+        let content = export_meeting(format, state, segments)?;
+        write_member(&mut zip, idx, state, &content, format)?;
     }
     zip.finish()
         .map_err(|e| MeetingError::Export(format!("zip finish failed: {e}")))?;
@@ -508,7 +507,7 @@ fn write_member(
     zip: &mut zip::ZipWriter<std::fs::File>,
     idx: usize,
     state: &MeetingState,
-    segments: &[StoredSegment],
+    content: &str,
     format: ExportFormat,
 ) -> MeetingResult<()> {
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -520,7 +519,6 @@ fn write_member(
         sanitize_filename(&state.meeting_id),
         format.extension()
     );
-    let content = export_meeting(format, state, segments)?;
     zip.start_file(&entry_name, options)
         .map_err(|e| MeetingError::Export(format!("zip start_file failed: {e}")))?;
     zip.write_all(content.as_bytes())?;
@@ -536,9 +534,9 @@ pub fn export_saved_archive(
     dir: &Path,
 ) -> MeetingResult<PathBuf> {
     let mut seen = std::collections::HashSet::new();
-    if ids.is_empty() || ids.len() > 500 || !ids.iter().all(|id| seen.insert(id)) {
+    if ids.is_empty() || !ids.iter().all(|id| seen.insert(id)) {
         return Err(MeetingError::Validation(
-            "Select between 1 and 500 different meetings.".into(),
+            "Select at least one meeting and avoid duplicate entries.".into(),
         ));
     }
     std::fs::create_dir_all(dir)?;
@@ -554,15 +552,21 @@ pub fn export_saved_archive(
         for (idx, id) in ids.iter().enumerate() {
             let store = crate::state::MeetingStateStore::open_from_db(Arc::clone(repo), id)?;
             let mut state = store.snapshot();
-            if let Some(row) = repo.get(id)? {
-                state.edited_notes = crate::state::editable_notes(&row, &state.topic);
-            }
+            let row = repo
+                .get(id)?
+                .ok_or_else(|| MeetingError::NotFound(id.clone()))?;
+            state.edited_notes = crate::state::editable_notes(&row, &state.topic);
             if !matches!(state.status.as_str(), "ended" | "failed" | "completed") {
                 return Err(MeetingError::Validation(
                     "Only finished meetings can be exported.".into(),
                 ));
             }
-            write_member(&mut zip, idx, &state, &store.segments(), format)?;
+            let content = if format == ExportFormat::Json {
+                export_json_from_store(&store, &state, &row)?
+            } else {
+                export_meeting(format, &state, &store.segments())?
+            };
+            write_member(&mut zip, idx, &state, &content, format)?;
         }
         zip.finish()
             .map_err(|e| MeetingError::Export(e.to_string()))?

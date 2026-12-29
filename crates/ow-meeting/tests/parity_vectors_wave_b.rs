@@ -16,7 +16,7 @@
 //! - `tools/parity/cases/meeting.agent.scheduler.py` (`CheckpointScheduler` cadence, watermark
 //!   seeding, backup failover, 3-failure offline transition)
 //! - `tools/parity/cases/meeting.agent.typesafe_signals.py` (`detect_topic_shift` local-only judge
-//!   and 0.72 probability threshold; `VoiceCommandListener` local-only judge guard)
+//!   and 0.50 probability threshold; `VoiceCommandListener` local-only judge guard)
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -131,10 +131,183 @@ impl FastJudge for RecordingJudge {
     }
 }
 
+#[tokio::test]
+async fn split_voice_request_uses_explicit_content_and_both_source_rows() {
+    let store = Arc::new(MeetingStateStore::new(
+        MeetingState::new("m", "Notes"),
+        None,
+    ));
+    store
+        .append_segments(vec![make_seg(
+            "old",
+            0,
+            1.,
+            2.,
+            "mic",
+            "Unrelated sentence",
+        )])
+        .unwrap();
+    let judge = Arc::new(RecordingJudge::new(
+        true,
+        Some(json!({"q":{"choice":"note_this","confidence":0.6}})),
+    ));
+    let listener = VoiceCommandListener::new(store.clone(), Some(judge.clone()), None);
+    let heard = listener
+        .observe(&make_seg(
+            "wake",
+            1,
+            3.,
+            4.,
+            "mic",
+            "Assistant, could you please take a note that",
+        ))
+        .await;
+    assert_eq!(heard.feedback.unwrap().phase, "heard");
+    assert_eq!(judge.call_count(), 0);
+    let saved = listener
+        .observe(&make_seg(
+            "content",
+            2,
+            5.,
+            6.,
+            "mic",
+            "We launch on Tuesday.",
+        ))
+        .await;
+    assert_eq!(saved.applied_ops, 1);
+    let note = store.snapshot().cards["live_notes"][0].clone();
+    assert_eq!(note.text, "We launch on Tuesday.");
+    assert_eq!(note.evidence, ["wake", "content"]);
+    assert_eq!(note.data["heading"], "Requested note");
+    assert_eq!(note.data["start_s"], 3.);
+    listener
+        .observe(&make_seg(
+            "same",
+            3,
+            7.,
+            8.,
+            "mic",
+            "Choose the green option, Assistant, save this as a note.",
+        ))
+        .await;
+    assert_eq!(
+        store.snapshot().cards["live_notes"][1].text,
+        "Choose the green option"
+    );
+    listener
+        .observe(&make_seg("stub", 4, 9., 10., "mic", "Assistant."))
+        .await;
+    assert!(
+        !listener
+            .observe(&make_seg("other", 5, 11., 12., "loopback", "Unrelated."))
+            .await
+            .triggered
+    );
+    listener
+        .observe(&make_seg("stub2", 6, 13., 14., "mic", "Assistant."))
+        .await;
+    assert!(
+        !listener
+            .observe(&make_seg("late", 7, 18., 20., "mic", "Unrelated."))
+            .await
+            .triggered
+    );
+}
+
+#[tokio::test]
+async fn spoken_recap_reaches_the_selected_writer_and_reports_its_result() {
+    use ow_engine::backend::{FakeSpeechBackend, ModelLoadConfig, SpeechBackend};
+    use ow_engine::{CancellationToken, Transcript};
+    use ow_meeting::agent::external::NoteOutcome;
+    use ow_meeting::asr::{MeetingAsrConfig, MeetingAsrWorker};
+    use ow_meeting::capture::FakeMeetingAudioPort;
+    use ow_meeting::{MeetingEngine, MeetingEngineDeps, MeetingStartOptions, ScriptedConsentGate};
+    let speech = Arc::new(FakeSpeechBackend::new());
+    speech.load_model(ModelLoadConfig::default()).unwrap();
+    speech.push_response(Ok(Transcript {
+        text: "Assistant, recap the decisions.".into(),
+        ..Default::default()
+    }));
+    let root = tempdir().unwrap();
+    let engine = MeetingEngine::new(MeetingEngineDeps {
+        repo: Arc::new(ow_db::MeetingsRepository::new(
+            ow_db::Database::in_memory().unwrap(),
+        )),
+        asr_worker: Arc::new(MeetingAsrWorker::new(speech, MeetingAsrConfig::default())),
+        audio_port: Arc::new(FakeMeetingAudioPort::new()),
+        consent_gate: Arc::new(ScriptedConsentGate::with_insights_sequence(vec![])),
+        diarizer: None,
+        core_factory: None,
+        read_sources: None,
+        fast_judge: Some(Arc::new(RecordingJudge::new(
+            true,
+            Some(json!({"q":{"choice":"recap","confidence":0.9}})),
+        ))),
+    });
+    engine
+        .start(MeetingStartOptions {
+            voice_commands_enabled: true,
+            external_notes: true,
+            spool_root: root.path().into(),
+            polish_at_end: false,
+            report_at_end: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let frame = AudioFrame {
+        channel: AudioChannel::Me,
+        start_s: 0.,
+        end_s: 1.,
+        samples_16k: vec![0.2; 16000],
+    };
+    let cancel = CancellationToken::none();
+    assert!(
+        engine
+            .ingest_frame(&frame, &cancel)
+            .await
+            .unwrap()
+            .voice_command_triggered
+    );
+    let notes = engine.external_notes().unwrap();
+    let request = notes.status()["pending_note_requests"][0].clone();
+    assert!(
+        request["text"]
+            .as_str()
+            .unwrap()
+            .contains("recap the decisions")
+    );
+    assert!(notes.complete(
+        request["request_id"].as_str().unwrap(),
+        NoteOutcome {
+            ok: true,
+            applied: 1,
+            rejected: 0,
+            error: None
+        }
+    ));
+    let store = engine.active_store().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while store
+            .snapshot()
+            .voice_feedback
+            .as_ref()
+            .is_none_or(|f| f["phase"] != "saved")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    engine.end(&cancel).await.unwrap();
+}
+
 struct ScriptedAgentCore {
     outcomes: Mutex<Vec<AgentPassResult>>,
     online: bool,
     seen_seqs: Mutex<Vec<Vec<i64>>>,
+    passes: Mutex<Vec<&'static str>>,
+    recent: Mutex<Vec<Vec<i64>>>,
 }
 
 impl ScriptedAgentCore {
@@ -143,6 +316,8 @@ impl ScriptedAgentCore {
             outcomes: Mutex::new(outcomes),
             online,
             seen_seqs: Mutex::new(Vec::new()),
+            passes: Mutex::default(),
+            recent: Mutex::default(),
         }
     }
 
@@ -167,6 +342,17 @@ impl MeetingAgentCore for ScriptedAgentCore {
         _host: Arc<dyn MeetingToolHost>,
         _on_activity: Option<Arc<dyn Fn(ActivityTick) + Send + Sync>>,
     ) -> AgentPassResult {
+        self.passes.lock().unwrap().push(if payload.is_note_taker {
+            "notes"
+        } else if payload.is_polish {
+            "polish"
+        } else {
+            "cards"
+        });
+        self.recent
+            .lock()
+            .unwrap()
+            .push(payload.recent_segments.iter().map(|s| s.seq).collect());
         self.seen_seqs
             .lock()
             .expect("seen_seqs")
@@ -198,6 +384,132 @@ impl MeetingAgentCore for ScriptedAgentCore {
     fn total_usage(&self) -> LlmUsage {
         LlmUsage::default()
     }
+}
+
+#[tokio::test]
+async fn requests_and_guidance_replay_only_permitted_speech_and_leave_automatic_pages_intact() {
+    let store = Arc::new(MeetingStateStore::new(
+        MeetingState::new("m", "Review"),
+        None,
+    ));
+    let core = Arc::new(ScriptedAgentCore::new(vec![], true));
+    let scheduler = CheckpointScheduler::new(
+        store.clone(),
+        core.clone(),
+        Arc::new(DisabledReadSources),
+        None,
+        SchedulerConfig::default(),
+    );
+    store
+        .append_segments(vec![make_seg("before", 0, 0., 2., "mic", "Private")])
+        .unwrap();
+    scheduler.seed_watermark_to_current();
+    store
+        .append_segments(vec![make_seg("late", 0, 1., 2.5, "mic", "Still private")])
+        .unwrap();
+    let spoken = |i: i64| {
+        make_seg(
+            &format!("sg_{i}"),
+            0,
+            i as f64 + 3.,
+            i as f64 + 4.,
+            "mic",
+            "Now shared",
+        )
+    };
+    store
+        .append_segments((0..305).map(spoken).collect())
+        .unwrap();
+    assert!(
+        scheduler
+            .run_checkpoint(true, Some("Review first note".into()), None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert_eq!(scheduler.health().delivered_seq, 1);
+    for end in [302, 307] {
+        assert!(scheduler.run_checkpoint(true, None, None).await.unwrap().ok);
+        assert_eq!(scheduler.health().delivered_seq, end);
+    }
+    let note = json!({"op":"add_item","card":"user_notes","text":"Check the timeline"});
+    assert!(store.apply(ActorType::Guest, None, &[note])[0].ok);
+    core.outcomes.lock().unwrap().push(AgentPassResult::failure(
+        "offline",
+        false,
+        LlmUsage::default(),
+    ));
+    assert!(
+        !scheduler
+            .run_checkpoint(false, None, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(
+        scheduler.run_checkpoint(false, None, None).await.is_none(),
+        "respect retry delay"
+    );
+    store.append_segments(vec![spoken(305)]).unwrap();
+    assert!(scheduler.run_checkpoint(true, None, None).await.unwrap().ok);
+    assert_eq!(scheduler.health().delivered_seq, 307);
+    assert!(scheduler.run_checkpoint(true, None, None).await.unwrap().ok);
+    assert_eq!(
+        core.seen_seqs(),
+        vec![
+            (3..=307).collect::<Vec<_>>(),
+            (3..=302).collect(),
+            (303..=307).collect(),
+            (8..=307).collect(),
+            (9..=308).collect(),
+            vec![308],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_quiet_checkpoint_rereads_the_brief_and_user_notes_only_after_human_guidance() {
+    let store = Arc::new(MeetingStateStore::new(
+        MeetingState::new("m", "Quiet"),
+        None,
+    ));
+    let core = Arc::new(ScriptedAgentCore::new(vec![], true));
+    let scheduler = CheckpointScheduler::new(
+        store.clone(),
+        core.clone(),
+        Arc::new(DisabledReadSources),
+        None,
+        SchedulerConfig::default(),
+    );
+    assert!(scheduler.run_checkpoint(false, None, None).await.is_none());
+    let brief = json!({"op":"set_meeting_intent","text":"Watch for owners"});
+    assert!(store.apply(ActorType::Host, None, &[brief])[0].ok);
+    assert!(
+        scheduler
+            .run_checkpoint(false, None, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let note = json!({"op":"add_item","card":"user_notes","text":"Name is Maia"});
+    let seq = store.apply(ActorType::Guest, None, &[note])[0].seq.unwrap();
+    assert!(
+        scheduler
+            .run_checkpoint(false, None, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(store.undo(seq, None).ok);
+    assert!(
+        scheduler
+            .run_checkpoint(false, None, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(scheduler.run_checkpoint(false, None, None).await.is_none());
+    assert_eq!(core.seen_seqs(), vec![Vec::<i64>::new(); 3]);
 }
 
 #[test]
@@ -604,7 +916,7 @@ fn meeting_voice_help_and_wake_pattern_golden_vectors_parity() {
     // Default wake names preserve OpenWhisper identity (`a29-wake-names-from-identity`).
     assert!(DEFAULT_WAKE_NAMES.contains(&"openwhisper"));
     assert!(DEFAULT_WAKE_NAMES.contains(&"open whisper"));
-    assert!((VOICE_COMMAND_CONFIDENCE - 0.65).abs() < 1e-9);
+    assert!((VOICE_COMMAND_CONFIDENCE - 0.6).abs() < 1e-9);
 
     // `voice_command_guide` deduplicates "OpenWhisper" / "open whisper" and skips blank entries
     // (`meeting.voice_help.py`).
@@ -765,7 +1077,7 @@ async fn meeting_agent_scheduler_and_typesafe_signals_golden_vectors_parity() {
     );
     assert_eq!(cloud_judge.call_count(), 0);
 
-    // 2. Local FastJudge enforces the 0.72 topic-shift probability threshold & skips empty segments.
+    // 2. Local FastJudge enforces the Python 0.50 topic-shift probability threshold & skips empty segments.
     let local_shift = Arc::new(RecordingJudge::new(true, Some(json!({"q": 0.91}))));
     let sched_local = CheckpointScheduler::new(
         Arc::clone(&store),
@@ -783,7 +1095,7 @@ async fn meeting_agent_scheduler_and_typesafe_signals_golden_vectors_parity() {
     );
     assert_eq!(local_shift.call_count(), 1);
 
-    let local_no_shift = Arc::new(RecordingJudge::new(true, Some(json!({"q": 0.71}))));
+    let local_no_shift = Arc::new(RecordingJudge::new(true, Some(json!({"q": 0.49}))));
     let sched_no_shift = CheckpointScheduler::new(
         Arc::clone(&store),
         Arc::new(ScriptedAgentCore::new(vec![], true)),
@@ -880,4 +1192,147 @@ async fn meeting_agent_scheduler_and_typesafe_signals_golden_vectors_parity() {
         out.feedback.as_ref().map(|f| f.phase.as_str()),
         Some("unavailable")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduler_runs_live_notes_polish_and_quiet_checkpoint_on_separate_cursors() {
+    let store = Arc::new(MeetingStateStore::new(
+        MeetingState::new("m", "Cadence"),
+        None,
+    ));
+    let core = Arc::new(ScriptedAgentCore::new(vec![], true));
+    let scheduler = CheckpointScheduler::new(
+        store.clone(),
+        core.clone(),
+        Arc::new(DisabledReadSources),
+        None,
+        SchedulerConfig::default(),
+    );
+    let tick = |s| scheduler.run_due(s, None);
+    store
+        .append_segments(vec![make_seg("sg_1", 0, 0., 1., "mic", "Private")])
+        .unwrap();
+    scheduler.seed_watermark_to_current();
+    store
+        .append_segments(vec![make_seg(
+            "sg_2",
+            0,
+            100.,
+            110.,
+            "mic",
+            "First discussion",
+        )])
+        .unwrap();
+    tick(119.).await;
+    assert!(core.seen_seqs().is_empty());
+    tick(120.).await;
+    assert_eq!(core.seen_seqs(), [vec![2], vec![2]]);
+    assert_eq!(*core.passes.lock().unwrap(), ["cards", "notes"]);
+    tokio::time::advance(std::time::Duration::from_secs(15)).await;
+    tick(135.).await;
+    assert_eq!(*core.passes.lock().unwrap(), ["cards", "notes", "polish"]);
+    store
+        .append_segments(vec![make_seg("sg_3", 0, 3., 6., "loopback", "Late audio")])
+        .unwrap();
+    tick(135.).await;
+    assert_eq!(core.seen_seqs().len(), 3);
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    tick(140.).await;
+    assert_eq!(core.seen_seqs()[3], vec![3]);
+    assert_eq!(core.recent.lock().unwrap()[3], vec![2]);
+    tokio::time::advance(std::time::Duration::from_secs(25)).await;
+    tick(165.).await;
+    assert_eq!(
+        *core.passes.lock().unwrap(),
+        ["cards", "notes", "polish", "cards", "notes"]
+    );
+    assert_eq!(core.seen_seqs()[4], vec![3]);
+    assert!(!core.seen_seqs().iter().flatten().any(|s| *s == 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_topic_change_uses_two_minute_windows_and_respects_installed_pacing() {
+    for installed in [false, true] {
+        let store = Arc::new(MeetingStateStore::new(
+            MeetingState::new("m", "Topic"),
+            None,
+        ));
+        let core = Arc::new(ScriptedAgentCore::new(vec![], true));
+        let judge = Arc::new(RecordingJudge::new(true, Some(json!({"q":0.5}))));
+        let scheduler = CheckpointScheduler::new(
+            store.clone(),
+            core.clone(),
+            Arc::new(DisabledReadSources),
+            Some(judge.clone()),
+            SchedulerConfig::default(),
+        )
+        .with_installed_agent(installed);
+        let a = "winter launch regional budgets quarterly sales expense targets";
+        let b = "summer hiring training candidates mentors staffing headcount openings";
+        store
+            .append_segments(vec![make_seg("sg_a", 0, 45., 49., "mic", a)])
+            .unwrap();
+        scheduler.run_due(120., None).await;
+        store
+            .append_segments(vec![make_seg("sg_b", 0, 121., 123., "mic", b)])
+            .unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        scheduler.run_due(125., None).await;
+        if installed {
+            assert_eq!(judge.call_count(), 0);
+            tokio::time::advance(std::time::Duration::from_secs(25)).await;
+            scheduler.run_due(150., None).await;
+        }
+        assert_eq!(
+            judge.calls.lock().unwrap()[0],
+            json!({"previous_window":a,"window":b})
+        );
+        assert_eq!(scheduler.health().completed_checkpoints, 2);
+        assert_eq!(core.seen_seqs()[2], vec![2]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_card_and_notes_back_off_independently_without_consuming_speech() {
+    let store = Arc::new(MeetingStateStore::new(
+        MeetingState::new("m", "Retry"),
+        None,
+    ));
+    let failure = || AgentPassResult::failure("offline", false, LlmUsage::default());
+    let core = Arc::new(ScriptedAgentCore::new(vec![failure()], true));
+    let scheduler = CheckpointScheduler::new(
+        store.clone(),
+        core.clone(),
+        Arc::new(DisabledReadSources),
+        None,
+        SchedulerConfig::default(),
+    );
+    store
+        .append_segments(vec![make_seg("sg_1", 0, 1., 2., "mic", "Discuss")])
+        .unwrap();
+    scheduler.run_due(120., None).await;
+    tokio::time::advance(std::time::Duration::from_secs(29)).await;
+    scheduler.run_due(149., None).await;
+    assert_eq!(scheduler.health().delivered_seq, 0);
+    assert_eq!(core.seen_seqs().len(), 1);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    core.outcomes.lock().unwrap().extend([
+        AgentPassResult {
+            ok: true,
+            ..failure()
+        },
+        failure(),
+    ]);
+    scheduler.run_due(150., None).await;
+    assert_eq!(scheduler.health().delivered_seq, 1);
+    assert_eq!(core.seen_seqs().len(), 3);
+    scheduler.run_due(151., None).await;
+    assert_eq!(core.seen_seqs().len(), 3);
+    tokio::time::advance(std::time::Duration::from_secs(45)).await;
+    scheduler.run_due(195., None).await;
+    assert_eq!(
+        *core.passes.lock().unwrap(),
+        ["cards", "cards", "notes", "notes", "polish"]
+    );
+    assert_eq!(core.seen_seqs()[3], vec![1]);
 }

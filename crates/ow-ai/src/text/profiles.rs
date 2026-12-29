@@ -12,7 +12,7 @@ use crate::error::{AiError, AiResult};
 use crate::text::prompts::{SENTENCE_GUARD, SENTENCE_LANGUAGE, SENTENCE_SPOKEN_CORRECTIONS};
 use crate::text::transforms::load_transforms;
 
-mod targets;
+pub(super) mod targets;
 
 /// Maximum profile name length in code points.
 pub const PROFILE_NAME_MAX_CHARS: usize = 80;

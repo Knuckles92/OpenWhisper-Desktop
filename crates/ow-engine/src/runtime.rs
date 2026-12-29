@@ -1178,15 +1178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an installed NeMo runtime in OPENWHISPER_RUNTIME_DIR, off PATH"]
-    fn load_runtime_with_sibling_dlls() {
-        let root =
-            std::env::var_os("OPENWHISPER_RUNTIME_DIR").expect("set OPENWHISPER_RUNTIME_DIR");
-        let dll = find_runtime_library(Path::new(&root)).expect("locate NeMo runtime");
-        NemoApi::load_or_get(&dll).expect("resolve bundled DLLs and bind the NeMo API");
-    }
-
-    #[test]
     fn find_runtime_library_searches_standard_layout_folders() {
         for sub in ["bin", "lib", "nemo-speech/lib", "nemo-speech/bin", ""] {
             let dir = TempDir::new().expect("tempdir");

@@ -71,231 +71,9 @@ pub struct BuiltinAppEntry {
     pub surface: AppSurface,
 }
 
-/// Built-in catalog of common email, work chat, personal chat, code editors, and terminals.
-pub const BUILTIN_APP_CATALOG: &[BuiltinAppEntry] = &[
-    // Email
-    BuiltinAppEntry {
-        pattern: "outlook",
-        display_name: "Outlook",
-        category: AppCategory::Email,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "thunderbird",
-        display_name: "Thunderbird",
-        category: AppCategory::Email,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "gmail",
-        display_name: "Gmail",
-        category: AppCategory::Email,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "apple mail",
-        display_name: "Mail",
-        category: AppCategory::Email,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "superhuman",
-        display_name: "Superhuman",
-        category: AppCategory::Email,
-        surface: AppSurface::Text,
-    },
-    // Work messaging
-    BuiltinAppEntry {
-        pattern: "slack",
-        display_name: "Slack",
-        category: AppCategory::Work,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "teams",
-        display_name: "Microsoft Teams",
-        category: AppCategory::Work,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "linear",
-        display_name: "Linear",
-        category: AppCategory::Work,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "jira",
-        display_name: "Jira",
-        category: AppCategory::Work,
-        surface: AppSurface::Text,
-    },
-    // Personal messaging
-    BuiltinAppEntry {
-        pattern: "discord",
-        display_name: "Discord",
-        category: AppCategory::Personal,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "whatsapp",
-        display_name: "WhatsApp",
-        category: AppCategory::Personal,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "telegram",
-        display_name: "Telegram",
-        category: AppCategory::Personal,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "signal",
-        display_name: "Signal",
-        category: AppCategory::Personal,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "imessage",
-        display_name: "Messages",
-        category: AppCategory::Personal,
-        surface: AppSurface::Text,
-    },
-    // Code editors
-    BuiltinAppEntry {
-        pattern: "code",
-        display_name: "Visual Studio Code",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "visual studio",
-        display_name: "Visual Studio",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "cursor",
-        display_name: "Cursor",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "zed",
-        display_name: "Zed",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "sublime",
-        display_name: "Sublime Text",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "jetbrains",
-        display_name: "JetBrains IDE",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "idea",
-        display_name: "IntelliJ IDEA",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "pycharm",
-        display_name: "PyCharm",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    BuiltinAppEntry {
-        pattern: "rustrover",
-        display_name: "RustRover",
-        category: AppCategory::Work,
-        surface: AppSurface::Code,
-    },
-    // Terminals
-    BuiltinAppEntry {
-        pattern: "windowsterminal",
-        display_name: "Windows Terminal",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "powershell",
-        display_name: "PowerShell",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "pwsh",
-        display_name: "PowerShell",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "cmd.exe",
-        display_name: "Command Prompt",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "wezterm",
-        display_name: "WezTerm",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "alacritty",
-        display_name: "Alacritty",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "iterm",
-        display_name: "iTerm2",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "kitty",
-        display_name: "kitty",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    BuiltinAppEntry {
-        pattern: "terminal",
-        display_name: "Terminal",
-        category: AppCategory::Work,
-        surface: AppSurface::Terminal,
-    },
-    // Documents / Notes (Other)
-    BuiltinAppEntry {
-        pattern: "notepad",
-        display_name: "Notepad",
-        category: AppCategory::Other,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "notion",
-        display_name: "Notion",
-        category: AppCategory::Other,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "obsidian",
-        display_name: "Obsidian",
-        category: AppCategory::Other,
-        surface: AppSurface::Text,
-    },
-    BuiltinAppEntry {
-        pattern: "word",
-        display_name: "Microsoft Word",
-        category: AppCategory::Other,
-        surface: AppSurface::Text,
-    },
-];
+mod catalog;
+use crate::text::profiles::targets;
+pub use catalog::{BUILTIN_APP_CATALOG, focused_site};
 
 /// Category serialization string matching OpenWhisper settings.
 #[must_use]
@@ -341,92 +119,87 @@ pub fn parse_tone(value: &str) -> Option<WritingTone> {
     }
 }
 
-fn strip_exe_suffix(s: &str) -> &str {
-    s.strip_suffix(".exe")
-        .or_else(|| s.strip_suffix(".app"))
-        .unwrap_or(s)
-}
-
-fn matches_identity(identity: &FocusIdentity, pattern: &str) -> bool {
-    let needle = pattern.trim().to_lowercase();
-    if needle.is_empty() {
-        return false;
-    }
-    let app_id = identity.app_id.trim().to_lowercase();
-    let app_id_stem = strip_exe_suffix(&app_id);
-    let app_name = identity.app_name.trim().to_lowercase();
-    let title = identity
-        .window_title
-        .as_deref()
-        .unwrap_or("")
-        .to_lowercase();
-
-    app_id == needle
-        || app_id_stem == needle
-        || app_name == needle
-        || app_name.contains(&needle)
-        || title.contains(&needle)
-}
-
-/// Look up the built-in category for an app name/pattern, if recognized.
+/// Look up the built-in category for an app or site name.
 #[must_use]
 pub fn builtin_category(name: &str) -> Option<AppCategory> {
-    let lower = name.trim().to_lowercase();
-    let stem = strip_exe_suffix(&lower);
-    BUILTIN_APP_CATALOG
-        .iter()
-        .find(|entry| {
-            entry.pattern == lower
-                || entry.pattern == stem
-                || entry.display_name.to_lowercase() == lower
+    catalog::site(name)
+        .map(|(_, category)| category)
+        .or_else(|| {
+            BUILTIN_APP_CATALOG
+                .iter()
+                .find(|entry| entry.display_name.eq_ignore_ascii_case(name.trim()))
+                .map(|entry| entry.category)
         })
-        .map(|entry| entry.category)
 }
 
-/// Classify a focused app into `(display_name, category, surface)`.
+/// Site defaults precede browser overrides. Any app with an ID but no known
+/// category inherits Other. Retain which override won for its optional tone
+/// and instructions, without exposing the app name to the cleanup provider.
+#[must_use]
+pub fn matched_style(
+    identity: &FocusIdentity,
+    site_hint: Option<&str>,
+    overrides: &[AppStyleOverride],
+    settings: &Value,
+) -> Option<(AppStyle, Option<usize>)> {
+    if identity.is_self || identity.app_id.trim().is_empty() {
+        return None;
+    }
+    let known = catalog::lookup(&identity.app_id);
+    let surface = known.map_or(AppSurface::Text, |app| app.surface);
+    let site = focused_site(
+        &identity.app_id,
+        identity.window_title.as_deref().unwrap_or(""),
+        site_hint,
+    )
+    .and_then(catalog::site);
+    let (app_name, category, matched) = if let Some((name, category)) = site {
+        let matched = overrides
+            .iter()
+            .position(|rule| rule.match_pattern.eq_ignore_ascii_case(name));
+        (name, category, matched)
+    } else {
+        let keys = targets::focused_app(&identity.app_id, &identity.app_name);
+        let matched = overrides
+            .iter()
+            .position(|rule| keys.contains(&targets::key(&rule.match_pattern)));
+        let name = known.map_or(identity.app_name.as_str(), |app| app.display_name);
+        (
+            name,
+            known.map_or(AppCategory::Other, |app| app.category),
+            matched,
+        )
+    };
+    let category = matched.map_or(category, |index| overrides[index].category);
+    let tone = resolve_tones(settings)[category_str(category)];
+    Some((
+        AppStyle {
+            app_name: app_name.to_owned(),
+            category,
+            surface,
+            tone,
+        },
+        matched,
+    ))
+}
+
 #[must_use]
 pub fn classify_app(
     identity: &FocusIdentity,
     overrides: &[AppStyleOverride],
 ) -> Option<(String, AppCategory, AppSurface)> {
-    if identity.is_self {
-        return None;
-    }
-    let builtin = BUILTIN_APP_CATALOG
-        .iter()
-        .find(|entry| matches_identity(identity, entry.pattern));
-    let surface = builtin.map(|b| b.surface).unwrap_or(AppSurface::Text);
-
-    // User override wins over built-in category.
-    for ov in overrides {
-        if matches_identity(identity, &ov.match_pattern) {
-            let name = if !identity.app_name.trim().is_empty() {
-                identity.app_name.trim().to_owned()
-            } else {
-                ov.match_pattern.clone()
-            };
-            return Some((name, ov.category, surface));
-        }
-    }
-
-    builtin.map(|entry| (entry.display_name.to_owned(), entry.category, entry.surface))
+    let (style, _) = matched_style(identity, None, overrides, &Value::Null)?;
+    Some((style.app_name, style.category, style.surface))
 }
 
-/// Returns `true` if `identity` represents a terminal application.
 #[must_use]
 pub fn is_terminal_app(identity: &FocusIdentity) -> bool {
-    BUILTIN_APP_CATALOG.iter().any(|entry| {
-        entry.surface == AppSurface::Terminal && matches_identity(identity, entry.pattern)
-    })
+    catalog::lookup(&identity.app_id).is_some_and(|entry| entry.surface == AppSurface::Terminal)
 }
 
-/// Returns `true` if `identity` is an editor that copies the whole line when Ctrl+C is pressed
-/// with no selection (VS Code, Visual Studio, JetBrains IDEs, Sublime Text, Zed, Cursor).
 #[must_use]
 pub fn is_copy_line_editor(identity: &FocusIdentity) -> bool {
-    BUILTIN_APP_CATALOG
-        .iter()
-        .any(|entry| entry.surface == AppSurface::Code && matches_identity(identity, entry.pattern))
+    catalog::lookup(&identity.app_id).is_some_and(|entry| entry.surface == AppSurface::Code)
 }
 
 /// Resolve per-category writing tones from settings.
@@ -510,7 +283,7 @@ pub fn category_for(snapshot: Option<&FocusSnapshot>, settings: &Value) -> Optio
 }
 
 /// Resolve the active [`AppStyle`] for `snapshot`, or `None` if styles are disabled,
-/// there is no identity, it is our own window, or the app is unrecognized.
+/// there is no identity, it is our own window, or there is no app ID.
 #[must_use]
 pub fn style_for(snapshot: Option<&FocusSnapshot>, settings: &Value) -> Option<AppStyle> {
     let enabled = settings
@@ -521,22 +294,7 @@ pub fn style_for(snapshot: Option<&FocusSnapshot>, settings: &Value) -> Option<A
         return None;
     }
     let identity = snapshot?.identity.as_ref()?;
-    if identity.is_self {
-        return None;
-    }
-    let overrides = resolve_overrides(settings);
-    let (app_name, category, surface) = classify_app(identity, &overrides)?;
-    let tones = resolve_tones(settings);
-    let tone = tones
-        .get(category_str(category))
-        .copied()
-        .unwrap_or(WritingTone::Formal);
-    Some(AppStyle {
-        category,
-        tone,
-        app_name,
-        surface,
-    })
+    matched_style(identity, None, &resolve_overrides(settings), settings).map(|(style, _)| style)
 }
 
 /// Build the AI cleanup prompt block for `style`.

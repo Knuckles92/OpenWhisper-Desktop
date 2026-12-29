@@ -198,6 +198,11 @@ impl CaptureHealth {
 /// Injectable dual-channel capture seam wired to `ow-audio` in `src-tauri` / `ow-cli`
 /// and to [`FakeMeetingAudioPort`] in unit/integration tests.
 pub trait MeetingAudioPort: Send + Sync {
+    /// Required output capture must open before creating a recoverable meeting.
+    fn system_audio_required(&self) -> bool {
+        false
+    }
+
     /// Begin capturing `Me` (mic) and `Others` (system audio loopback) audio.
     fn start(&self) -> MeetingResult<()>;
     /// Reserve the current capture session without changing its output. The
@@ -237,6 +242,7 @@ pub struct FakeMeetingAudioPort {
 struct FakeAudioState {
     started: bool,
     paused: bool,
+    fail_required_system_audio: bool,
     fail_pause_change: bool,
     mic_private: bool,
     health: CaptureHealth,
@@ -251,6 +257,7 @@ impl FakeMeetingAudioPort {
             state: Mutex::new(FakeAudioState {
                 started: false,
                 paused: false,
+                fail_required_system_audio: false,
                 fail_pause_change: false,
                 mic_private: false,
                 health: CaptureHealth {
@@ -260,6 +267,14 @@ impl FakeMeetingAudioPort {
                 },
             }),
         }
+    }
+
+    /// Simulate a revoked permission between preflight and the first open.
+    pub fn fail_next_system_audio_open(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_required_system_audio = true;
     }
 
     /// Simulate a lost device while preparing the next pause or resume.
@@ -314,11 +329,21 @@ impl Default for FakeMeetingAudioPort {
 }
 
 impl MeetingAudioPort for FakeMeetingAudioPort {
+    fn system_audio_required(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_required_system_audio
+    }
+
     fn start(&self) -> MeetingResult<()> {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if std::mem::take(&mut guard.fail_required_system_audio) {
+            return Err(MeetingError::SystemAudioUnavailable);
+        }
         guard.started = true;
         guard.paused = false;
         guard.health.mic_active = true;
@@ -460,6 +485,7 @@ pub fn resample_to_16k(samples: &[f32], src_rate: u32) -> Vec<f32> {
 #[derive(Debug, Clone)]
 pub struct MeetingClock {
     started_at: Instant,
+    initial_elapsed: Duration,
     paused_since: Option<Instant>,
     paused_total: Duration,
 }
@@ -467,8 +493,13 @@ pub struct MeetingClock {
 impl MeetingClock {
     #[must_use]
     pub fn start_now() -> Self {
+        Self::start_with_elapsed(Duration::ZERO)
+    }
+
+    pub(crate) fn start_with_elapsed(initial_elapsed: Duration) -> Self {
         Self {
             started_at: Instant::now(),
+            initial_elapsed,
             paused_since: None,
             paused_total: Duration::ZERO,
         }
@@ -494,7 +525,7 @@ impl MeetingClock {
     /// Active (non-paused) elapsed meeting seconds.
     #[must_use]
     pub fn elapsed_s(&self) -> f64 {
-        let raw = self.started_at.elapsed();
+        let raw = self.initial_elapsed + self.started_at.elapsed();
         let current_pause = self
             .paused_since
             .map(|s| s.elapsed())
@@ -576,6 +607,25 @@ struct SessionTrack {
 }
 
 impl SessionTrack {
+    fn seal(&mut self, pcm: &Path, wav: PathBuf) -> MeetingResult<Option<PathBuf>> {
+        self.file.flush()?;
+        if self.samples == 0 {
+            return Ok(None);
+        }
+        // A missing or truncated track is a failed save, not an unused input.
+        // Check the same file handle we will copy, even while the writer is open.
+        let input = File::open(pcm)?;
+        let length = input.metadata()?.len();
+        if length / 2 != self.samples {
+            return Err(MeetingError::Capture(format!(
+                "Recording length changed before saving {}.",
+                pcm.display()
+            )));
+        }
+        write_pcm_stream(&wav, input, length, TARGET_SAMPLE_RATE)?;
+        Ok(Some(wav))
+    }
+
     fn new(mut file: File, manifest: &SpoolManifest, channel: AudioChannel) -> MeetingResult<Self> {
         let samples = file.seek(SeekFrom::End(0))? / 2;
         let origin = manifest
@@ -828,26 +878,14 @@ impl MeetingSpool {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.mic_pcm.file.flush()?;
-            guard.loopback_pcm.file.flush()?;
-
-            let mic_pcm_path = self.dir.join("session_mic.pcm");
-            let lb_pcm_path = self.dir.join("session_loopback.pcm");
-            let mic_wav = self.dir.join("session_mic.wav");
-            let lb_wav = self.dir.join("session_loopback.wav");
-
-            let mic_out = if pcm_file_non_empty(&mic_pcm_path) {
-                pcm16_file_to_wav(&mic_pcm_path, &mic_wav, TARGET_SAMPLE_RATE)?;
-                Some(mic_wav)
-            } else {
-                None
-            };
-            let lb_out = if pcm_file_non_empty(&lb_pcm_path) {
-                pcm16_file_to_wav(&lb_pcm_path, &lb_wav, TARGET_SAMPLE_RATE)?;
-                Some(lb_wav)
-            } else {
-                None
-            };
+            let mic_out = guard.mic_pcm.seal(
+                &self.dir.join("session_mic.pcm"),
+                self.session_wav_path(AudioChannel::Me),
+            )?;
+            let lb_out = guard.loopback_pcm.seal(
+                &self.dir.join("session_loopback.pcm"),
+                self.session_wav_path(AudioChannel::Others),
+            )?;
 
             guard.manifest.status = "finalized".to_owned();
             guard.manifest.updated_at = Utc::now().to_rfc3339();
@@ -939,6 +977,21 @@ pub(crate) fn write_pcm_stream(
     length: u64,
     sample_rate: u32,
 ) -> MeetingResult<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let out = std::io::BufWriter::new(tmp.as_file_mut());
+    write_pcm_wav(out, input, length, sample_rate)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+/// The same PCM container for a saved session or an in-memory speaker window.
+pub(crate) fn write_pcm_wav(
+    mut file: impl Write,
+    input: impl Read,
+    length: u64,
+    sample_rate: u32,
+) -> MeetingResult<()> {
     let bytes = length & !1;
     let byte_rate = sample_rate
         .checked_mul(2)
@@ -951,8 +1004,6 @@ pub(crate) fn write_pcm_stream(
         .ok()
         .and_then(|size| size.checked_add(36 + 8 + list_payload_len as u32))
         .ok_or_else(|| MeetingError::Capture("Recording exceeds the WAV size limit.".into()))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    let mut file = std::io::BufWriter::new(tmp.as_file_mut());
     file.write_all(b"RIFF")?;
     file.write_all(&riff_size.to_le_bytes())?;
     file.write_all(b"WAVE")?;
@@ -985,9 +1036,6 @@ pub(crate) fn write_pcm_stream(
     file.write_all(isft_val)?;
 
     file.flush()?;
-    drop(file);
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -1058,10 +1106,6 @@ pub fn read_wav_pcm16(path: &Path) -> MeetingResult<(Vec<f32>, u32)> {
     Ok((pcm16_le_to_f32(&pcm), wav.rate))
 }
 
-fn pcm_file_non_empty(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.len() >= 2)
-}
-
 pub(crate) fn atomic_write_text(path: &Path, content: &str) -> MeetingResult<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     tmp.write_all(content.as_bytes())?;
@@ -1072,6 +1116,43 @@ pub(crate) fn atomic_write_text(path: &Path, content: &str) -> MeetingResult<()>
 #[cfg(test)]
 mod wav_tests {
     use super::*;
+
+    #[test]
+    fn a_shortened_track_cannot_be_finalized_as_a_silent_meeting() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (channel, name) in [
+            (AudioChannel::Me, "mic"),
+            (AudioChannel::Others, "loopback"),
+        ] {
+            let spool = MeetingSpool::open(tmp.path(), name, "Test", false).unwrap();
+            let chunk = spool
+                .write_chunk(&AudioFrame {
+                    channel,
+                    samples_16k: vec![0.2; 320],
+                    start_s: 0.,
+                    end_s: 0.02,
+                })
+                .unwrap();
+            let pcm = spool.dir().join(format!("session_{name}.pcm"));
+            let bytes = std::fs::read(&pcm).unwrap();
+            for len in [0, 128] {
+                std::fs::write(&pcm, &bytes[..len]).unwrap();
+                assert!(spool.finalize().is_err());
+                assert_ne!(spool.manifest().status, "finalized");
+                assert!(spool.dir().join(&chunk.path).is_file());
+                assert!(!spool.session_wav_path(channel).exists());
+            }
+            std::fs::write(&pcm, bytes).unwrap();
+            let (mic, other) = spool.finalize().unwrap();
+            assert_ne!(mic.is_some(), other.is_some());
+            assert_eq!(
+                SessionWav::open(&spool.session_wav_path(channel))
+                    .unwrap()
+                    .samples,
+                320
+            );
+        }
+    }
 
     #[test]
     fn recovery_trims_partial_samples_and_never_publishes_partial_files() {

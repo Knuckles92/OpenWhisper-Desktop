@@ -5,7 +5,7 @@
 //! record dictation statistics — callers must invoke `StatsRepository::record`
 //! explicitly.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -20,6 +20,9 @@ use crate::fts::{
     MAX_TITLE_CHARS, count_words, escape_fts5_query, format_utc, has_disallowed_control, parse_utc,
     preview_text, validate_title,
 };
+
+mod recordings;
+pub use recordings::HistoryClearResult;
 
 /// Allowed `record_kind` values in `record_annotations`.
 pub const ANNOTATION_RECORD_KINDS: &[&str] = &["transcription", "meeting", "walkthrough"];
@@ -76,7 +79,76 @@ pub struct HistoryEntry {
     pub metadata_json: Option<String>,
 }
 
+/// The subset of persisted metadata shown in History. Keep private metadata out of list responses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcription_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_level: Option<String>,
+}
+
+/// Store the actual cleanup destination alongside the timing of a completed transcription.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscriptionDetails {
+    pub seconds: f64,
+    pub file_size: Option<u64>,
+    pub cleanup: Option<ow_core::EventCleanupInfo>,
+}
+
+impl TranscriptionDetails {
+    #[must_use]
+    pub fn into_metadata(self, mut metadata: serde_json::Value) -> String {
+        if !metadata.is_object() {
+            metadata = serde_json::json!({});
+        }
+        metadata["transcription_time_s"] = self.seconds.into();
+        if let Some(bytes) = self.file_size {
+            metadata["file_size"] = bytes.into();
+        }
+        if let Some(info) = self.cleanup {
+            metadata["cleanup_level"] = info.level.into();
+            metadata["cleanup_provider"] = info.provider.into();
+            metadata["cleanup_model"] = info.model.into();
+        }
+        metadata.to_string()
+    }
+}
+
 impl HistoryEntry {
+    #[must_use]
+    pub fn details(&self) -> Option<HistoryDetails> {
+        let metadata: serde_json::Value =
+            serde_json::from_str(self.metadata_json.as_deref()?).ok()?;
+        let field = |key: &str| {
+            metadata
+                .get(key)?
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let details = HistoryDetails {
+            transcription_ms: metadata["transcription_time_s"]
+                .as_f64()
+                .or_else(|| metadata["transcription_time"].as_f64())
+                .filter(|s| *s >= 0.0)
+                .map(|s| (s * 1000.0).round() as u64),
+            file_size_bytes: metadata["file_size"].as_u64(),
+            cleanup_provider: field("cleanup_provider"),
+            cleanup_model: field("cleanup_model"),
+            cleanup_level: field("cleanup_level"),
+        };
+        (details != HistoryDetails::default()).then_some(details)
+    }
+
     /// Python's history label survives profile changes and renames.
     #[must_use]
     pub fn source_name(&self) -> Option<String> {
@@ -176,6 +248,7 @@ pub struct HistoryUpdate {
     pub starred: Option<bool>,
     pub archived: Option<bool>,
     pub metadata_json: Option<Option<String>>,
+    pub transcription_details: Option<TranscriptionDetails>,
 }
 
 /// Filter and pagination options for listing or searching history entries.
@@ -255,6 +328,41 @@ pub struct RecordAnnotation {
     pub external_refs: Vec<ExternalRef>,
     pub author: Option<String>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl RecordAnnotation {
+    /// A compact indication for History, including tags-only and links-only records.
+    pub fn preview(&self) -> String {
+        if let Some(text) = self.notes.as_ref().or(self.summary.as_ref()) {
+            text.clone()
+        } else if !self.tags.is_empty() {
+            self.tags.join(", ")
+        } else {
+            "Agent notes attached".into()
+        }
+    }
+}
+
+/// Sidebar metadata. Note bodies and external targets stay inside the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationBadge {
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+    pub author: Option<String>,
+    pub link_count: usize,
+}
+
+/// A desktop edit preserves the author and links attached by an agent.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum RecordAnnotationEdit {
+    Save {
+        summary: String,
+        notes: String,
+        tags: Vec<String>,
+    },
+    Clear,
 }
 
 /// Input payload for creating or updating a [`RecordAnnotation`].
@@ -351,6 +459,24 @@ impl HistoryRepository {
     ///
     /// Does **not** implicitly write to `dictation_stats`.
     pub fn insert(&self, input: NewHistoryEntry) -> DbResult<HistoryEntry> {
+        self.insert_with_guide(input, None)
+    }
+
+    /// The same W number opens the guide in the Library and the words in History.
+    pub fn insert_walkthrough(
+        &self,
+        guide_id: &str,
+        mut input: NewHistoryEntry,
+    ) -> DbResult<HistoryEntry> {
+        input.source = Some("walkthrough".into());
+        self.insert_with_guide(input, Some(guide_id))
+    }
+
+    fn insert_with_guide(
+        &self,
+        input: NewHistoryEntry,
+        guide_id: Option<&str>,
+    ) -> DbResult<HistoryEntry> {
         let id = input
             .id
             .filter(|s| !s.trim().is_empty())
@@ -445,6 +571,14 @@ impl HistoryRepository {
                 ],
             )?;
 
+            if let Some(guide) = guide_id {
+                tx.execute(
+                    "UPDATE record_refs AS h SET prefix='W', number=g.number
+                     FROM record_refs AS g WHERE h.record_kind='transcription' AND h.record_id=?1
+                     AND g.record_kind='walkthrough' AND g.record_id=?2",
+                    params![entry.id, guide],
+                )?;
+            }
             sync_entry_tags(tx, &entry.id, &tags)?;
             Ok(())
         })?;
@@ -515,11 +649,32 @@ impl HistoryRepository {
 
     /// Update fields on an existing history entry and return the updated record.
     pub fn update(&self, id: &str, changes: HistoryUpdate) -> DbResult<HistoryEntry> {
+        self.update_entry(id, changes, false)
+    }
+
+    /// A slow retry may finish after the row was deleted or replaced.
+    pub fn complete_failed_recording(
+        &self,
+        id: &str,
+        changes: HistoryUpdate,
+    ) -> DbResult<HistoryEntry> {
+        self.update_entry(id, changes, true)
+    }
+
+    fn update_entry(
+        &self,
+        id: &str,
+        changes: HistoryUpdate,
+        retry: bool,
+    ) -> DbResult<HistoryEntry> {
         self.db.with_tx(|tx| {
             let mut sql = format!(
                 "SELECT {SELECT_HISTORY_COLUMNS} FROM transcription_history h WHERE h.id = ?1"
             );
-            if changes.version.is_some()
+            if retry {
+                sql.push_str(" AND h.source = 'failed_recording'");
+            }
+            if (retry || changes.version.is_some())
                 && let Some(local) = crate::OriginFilter::LocalOnly.predicate(tx, "transcription_history", "h", &mut Vec::new())?
             {
                 sql.push_str(&format!(" AND {local}"));
@@ -532,6 +687,9 @@ impl HistoryRepository {
                     id: id.to_owned(),
                 })?;
 
+            if retry {
+                recordings::finish_retry(tx, &mut entry)?;
+            }
             if let Some(version) = changes.version {
                 if !entry.is_local() || entry.version().is_none() {
                     return Err(DbError::Validation(
@@ -608,6 +766,13 @@ impl HistoryRepository {
             }
             if let Some(metadata_json) = changes.metadata_json {
                 entry.metadata_json = metadata_json;
+            }
+            if let Some(details) = changes.transcription_details {
+                let metadata = entry.metadata_json.as_deref()
+                    .map(serde_json::from_str::<serde_json::Value>)
+                    .transpose()?
+                    .unwrap_or_default();
+                entry.metadata_json = Some(details.into_metadata(metadata));
             }
 
             entry.word_count = count_words(entry.effective_text());
@@ -738,7 +903,7 @@ impl HistoryRepository {
         };
         let (recordings,protected) = self.db.with_conn(|conn| {
             let mut query = conn.prepare("SELECT audio_path,source FROM transcription_history
-                WHERE audio_path IS NOT NULL AND source IN ('dictation','command','failed_recording')
+                WHERE audio_path IS NOT NULL AND source IN ('dictation','command','action','walkthrough','failed_recording')
                 ORDER BY (source='failed_recording') DESC,created_at DESC,rowid DESC")?;
             let mut seen = HashSet::new();
             let mut recordings = Vec::new();
@@ -759,7 +924,7 @@ impl HistoryRepository {
                 continue;
             }
             self.db.with_conn(|conn| {
-                conn.execute("UPDATE transcription_history SET audio_path=NULL WHERE audio_path=?1 AND source IN ('dictation','command')", [&path])?;
+                conn.execute("UPDATE transcription_history SET audio_path=NULL WHERE audio_path=?1 AND source IN ('dictation','command','action','walkthrough')", [&path])?;
                 Ok(())
             })?;
             self.remove_unreferenced_recording(root, Path::new(&path))?;
@@ -794,12 +959,38 @@ impl HistoryRepository {
                 let needle=format!("%{}%",escape_sql_like(search.trim()));
                 where_clause.push_str(if where_clause.is_empty() {" WHERE ("} else {" AND ("});
                 let fields=["h.raw_text","h.cleaned_text","h.created_at","h.source","h.title","h.app_name","h.tags_text",
+                    "CASE WHEN json_valid(h.metadata_json) THEN json_extract(h.metadata_json,'$.source_name') END",
                     "CASE WHEN json_valid(h.metadata_json) THEN json_extract(h.metadata_json,'$.origin_device_name') END"];
                 let matches=fields.iter().map(|field|{
                     params.push(SqlValue::Text(needle.clone()));
                     format!("{field} LIKE ? ESCAPE '\\'")
                 }).collect::<Vec<_>>().join(" OR ");
                 where_clause.push_str(&matches);
+                // Match only local annotation summaries and tags. Filtering at
+                // this stage lets older matches appear on the first page.
+                let local = crate::OriginFilter::LocalOnly
+                    .predicate(conn, "transcription_history", "h", &mut params)?
+                    .expect("local filter always has a predicate");
+                where_clause.push_str(&format!(
+                    " OR ({local} AND (
+                        h.id IN (SELECT record_id FROM record_annotations
+                            WHERE record_kind = 'transcription'
+                              AND (summary LIKE ? ESCAPE '\\'
+                                OR EXISTS (SELECT 1 FROM json_each(
+                                    CASE WHEN json_valid(tags_json) THEN tags_json ELSE '[]' END
+                                ) WHERE value LIKE ? ESCAPE '\\')))
+                        OR h.id IN (SELECT record_id FROM record_refs
+                            WHERE record_kind = 'transcription'
+                              AND (printf('%s-%03d', prefix, number) LIKE ? ESCAPE '\\'
+                                   OR printf('%s-%03d', prefix, number) = ?))
+                    ))"
+                ));
+                params.extend([
+                    SqlValue::Text(needle.clone()),
+                    SqlValue::Text(needle.clone()),
+                    SqlValue::Text(needle),
+                    crate::refs::transcription_reference(search).map_or(SqlValue::Null, SqlValue::Text),
+                ]);
                 where_clause.push(')');
             }
             let count_sql = format!("SELECT COUNT(*) FROM transcription_history h {where_clause}");
@@ -1188,6 +1379,74 @@ impl HistoryRepository {
                 params![kind, rid],
             )?;
             Ok(deleted > 0)
+        })
+    }
+
+    pub fn edit_annotation(
+        &self,
+        kind: &str,
+        id: &str,
+        edit: RecordAnnotationEdit,
+    ) -> DbResult<Option<RecordAnnotation>> {
+        match edit {
+            RecordAnnotationEdit::Save {
+                summary,
+                notes,
+                tags,
+            } => {
+                let previous = self.get_annotation(kind, id)?;
+                self.save_annotation(
+                    kind,
+                    id,
+                    AnnotationInput {
+                        summary: Some(summary),
+                        notes: Some(notes),
+                        tags,
+                        author: previous
+                            .as_ref()
+                            .and_then(|a| a.author.clone())
+                            .or_else(|| Some("User".into())),
+                        external_refs: previous.map(|a| a.external_refs).unwrap_or_default(),
+                    },
+                )
+            }
+            RecordAnnotationEdit::Clear => {
+                self.delete_annotation(kind, id)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Fetch the badges for a page with one query. A library can request all
+    /// of its badges before matching titles, tags and spoken words together.
+    pub fn annotation_badges(
+        &self,
+        kind: &str,
+        ids: Option<&[&str]>,
+    ) -> DbResult<HashMap<String, AnnotationBadge>> {
+        let kind = validate_annotation_kind(kind)?;
+        let ids = ids.map(serde_json::to_string).transpose()?;
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT record_id, summary, tags_json, author,
+                    CASE WHEN json_valid(external_refs_json) THEN json_array_length(external_refs_json) ELSE 0 END
+                 FROM record_annotations
+                 WHERE record_kind = ?1
+                   AND (?2 IS NULL OR record_id IN (SELECT value FROM json_each(?2)))",
+            )?;
+            let rows = stmt.query_map(params![kind, ids], |row| {
+                let tags: String = row.get(2)?;
+                Ok((
+                    row.get(0)?,
+                    AnnotationBadge {
+                        summary: row.get(1)?,
+                        tags: serde_json::from_str(&tags).unwrap_or_default(),
+                        author: row.get(3)?,
+                        link_count: row.get(4)?,
+                    },
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

@@ -12,12 +12,16 @@ mod original;
 mod pairing_save;
 mod quick_record;
 mod quit;
+mod rules;
+mod styles;
+mod walkthrough_history;
 mod walkthrough_paste;
 mod walkthrough_send;
 mod walkthrough_writing;
 
 pub use backups::UiBackupStatus;
 pub use quick_record::UiRecordingProfile;
+pub use rules::RuleProgress;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -42,10 +46,11 @@ use ow_ai::text::prompts as ai_prompts;
 use ow_ai::text::transforms::{TextTransform, load_transforms};
 use ow_ai::text::{dictionary as ai_dict, snippets as ai_snippets};
 use ow_audio::cues::{Cue, CuePlayer};
+use ow_audio::input_preferences::InputPreferences;
 use ow_audio::{
     AudioBackend, AudioPlaybackBackend, AudioPlayer, AudioRecorder, CaptureStream,
-    CpalAudioBackend, CpalPlaybackBackend, DeviceKey, RecorderCallbacks, RecorderConfig,
-    RecordingResult, recover_recordings,
+    CpalAudioBackend, CpalPlaybackBackend, RecorderCallbacks, RecorderConfig, RecordingResult,
+    recover_recordings,
 };
 use ow_automation::actions::consent::{ActionConsentGate, FailClosedConsentGate};
 use ow_automation::actions::runtime::{
@@ -57,7 +62,6 @@ use ow_automation::hooks::filters::FilterContext;
 use ow_automation::hooks::models::FilterStage;
 use ow_automation::hooks::programs::ProgramLauncher;
 use ow_automation::hooks::webhooks::{InMemorySecretStore, ReqwestHttpTransport, SecretStore};
-use ow_automation::mcp::tools::validate_setting_control;
 use ow_core::host_records::{HostIndexChange, HostedKey, HostedKind};
 use ow_core::{
     ActivityState, AppEvent, AppIdentity, AppInfo, AppPaths, AppSettings, CleanupLevel,
@@ -75,7 +79,7 @@ use ow_db::backup::{
 use ow_db::import::{ImportOptions, stage_import};
 use ow_db::refs::{RecordKind, RefRepository};
 use ow_db::{
-    AnnotationInput, AppStyleOverride, CheckpointMode, CleanupRuleUpdate, Database, DictionaryTerm,
+    AppStyleOverride, CheckpointMode, CleanupRuleUpdate, Database, DictionaryTerm,
     DictionaryTermUpdate, ExportFormat, ExportOptions, HistoryEntry as DbHistory, HistoryFilter,
     HistoryRepository, HistoryUpdate, Meeting as DbMeeting, MeetingsRepository, NewCleanupRule,
     NewDictionaryTerm, NewHistoryEntry, NewSnippet, PersonalizeRepository, RecordAnnotation,
@@ -211,6 +215,10 @@ pub type ControllerResult<T> = Result<T, ControllerError>;
 /// Receives UI-facing events from [`AppController`].
 pub trait EventEmitter: Send + Sync {
     fn emit(&self, event_name: &str, payload: Value);
+    fn tray_meeting_starting(&self, _starting: bool) {}
+    fn insert_into_scratchpad(&self, _text: &str) -> bool {
+        false
+    }
     fn walkthrough_click(&self, _id: &str, _point: ow_walkthrough::snap::Point) -> bool {
         false
     }
@@ -374,6 +382,10 @@ pub struct UiAppSettings {
     // Speech Engine & Models
     pub selected_backend: String,
     pub selected_model_id: String,
+    pub speech_endpoint_id: String,
+    pub speech_destination: String,
+    pub speech_service_name: String,
+    pub speech_service_local: bool,
     pub compute_device: String,
     pub language: String,
     pub engine_language: String,
@@ -404,8 +416,20 @@ pub struct UiAppSettings {
     // Overlays & Appearance
     pub theme_mode: String,
     pub accent_color: String,
+    pub accent_pinned: bool,
     pub font_scale: u16,
     pub last_tab_index: u8,
+    pub desktop_mode: ow_core::window_layout::DesktopMode,
+    pub host_view: Option<ow_core::window_layout::HostView>,
+    pub scratchpad_always_on_top: bool,
+    pub guided_setup_state: ow_core::window_layout::GuidedSetup,
+    pub whats_new_seen: String,
+    pub macos_accessibility_intro_seen: bool,
+    pub macos_accessibility_granted: Option<bool>,
+    pub macos_signing_notice_seen: bool,
+    pub update_restart_prompt_enabled: bool,
+    pub walkthrough_intro_seen: bool,
+    pub walkthrough_closed: String,
     pub meeting_mode_notice: Option<ow_core::settings::MeetingModeNotice>,
     pub overlay_look: String,
     pub overlay_visible_look: String,
@@ -421,6 +445,11 @@ pub struct UiAppSettings {
     pub cleanup_preset: String,
     pub cleanup_provider: String,
     pub cleanup_model: String,
+    pub cleanup_endpoint_provider: String,
+    pub cleanup_installed_agent_id: Option<String>,
+    pub cleanup_model_memory: BTreeMap<String, String>,
+    pub cleanup_model_sort: String,
+    pub cleanup_agent_offer_pending: bool,
     pub cleanup_custom_prompt: String,
 
     // Meetings
@@ -429,13 +458,16 @@ pub struct UiAppSettings {
     #[serde(default)]
     pub meeting_mode_intro_seen: bool,
     pub meeting_separate_engine: bool,
+    pub meeting_resolved_model: String,
     pub meeting_auto_notes: bool,
     pub meeting_insights_enabled: bool,
     pub meeting_past_recall_enabled: bool,
     pub meeting_dashboard_bind: String,
     pub meeting_dashboard_port: u16,
+    pub meeting_builtin_available: bool,
     pub meeting_llm_provider: String,
     pub meeting_llm_model: String,
+    pub meeting_model_memory: BTreeMap<String, String>,
 
     // Walkthroughs
     pub walkthrough_default_export: String,
@@ -491,6 +523,8 @@ pub struct UiAppSettingsPatch {
 
     pub selected_backend: Option<String>,
     pub selected_model_id: Option<String>,
+    pub speech_endpoint_id: Option<String>,
+    pub speech_server: Option<ow_core::speech_endpoints::SpeechServerEdit>,
     pub compute_device: Option<String>,
     pub language: Option<String>,
     pub dictation_languages: Option<Vec<String>>,
@@ -520,6 +554,17 @@ pub struct UiAppSettingsPatch {
     pub accent_color: Option<String>,
     pub font_scale: Option<u16>,
     pub last_tab_index: Option<u8>,
+    pub desktop_mode: Option<ow_core::window_layout::DesktopMode>,
+    pub host_view: Option<ow_core::window_layout::HostView>,
+    pub scratchpad_always_on_top: Option<bool>,
+    pub guided_setup_state: Option<ow_core::window_layout::GuidedSetup>,
+    pub whats_new_seen: Option<String>,
+    pub macos_accessibility_intro_seen: Option<bool>,
+    pub macos_accessibility_granted: Option<bool>,
+    pub macos_signing_notice_seen: Option<bool>,
+    pub update_restart_prompt_enabled: Option<bool>,
+    pub walkthrough_intro_seen: Option<bool>,
+    pub walkthrough_closed: Option<String>,
     pub acknowledge_meeting_mode: Option<ow_core::settings::MeetingModeNotice>,
     pub overlay_look: Option<String>,
     pub overlay_show_labels: Option<bool>,
@@ -531,6 +576,8 @@ pub struct UiAppSettingsPatch {
     pub cleanup_level: Option<String>,
     pub cleanup_provider: Option<String>,
     pub cleanup_model: Option<String>,
+    pub cleanup_model_sort: Option<String>,
+    pub cleanup_agent_offer_answered: Option<bool>,
     pub cleanup_custom_prompt: Option<String>,
 
     pub meeting_mode_intro_seen: Option<bool>,
@@ -570,6 +617,8 @@ pub struct UiHistoryEntry {
     /// Present only on the live result. Historical records don't retain host timings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation_stats: Option<UiDictationStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ow_db::history::HistoryDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -690,10 +739,30 @@ pub struct UiMeetingInsight {
     pub timestamp_sec: Option<f64>,
 }
 
+/// Desktop card metadata stays out of the remote and export summaries.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotatedCard<T> {
+    #[serde(flatten)]
+    pub item: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_badge: Option<ow_db::history::AnnotationBadge>,
+}
+
 /// Mirrors `MeetingSummary` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiMeetingSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_text: Option<String>,
+    #[serde(default)]
+    pub content_match: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_recording_folder: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_audio: Option<bool>,
+    #[serde(default)]
+    pub failed_start: bool,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_device_id: Option<String>,
@@ -719,16 +788,7 @@ pub struct UiMeetingSummary {
     pub audio_path: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
-pub enum MeetingAnnotationEdit {
-    Save {
-        summary: String,
-        notes: String,
-        tags: Vec<String>,
-    },
-    Clear,
-}
+pub use ow_db::history::RecordAnnotationEdit as MeetingAnnotationEdit;
 
 /// Mirrors `MeetingDetail` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -797,6 +857,8 @@ pub use walkthrough_paste::WalkthroughReady;
 pub struct UiDictionaryEntry {
     pub starred: bool,
     pub learned: bool,
+    #[serde(default)]
+    pub new: bool,
     pub protected: bool,
     pub id: String,
     pub phrase: String,
@@ -928,11 +990,14 @@ pub struct UiSpeechModelInfo {
     pub backend: String,
     pub family: String,
     pub size_mb: u64,
+    pub storage_bytes: Option<u64>,
     pub languages: String,
     pub installed: bool,
     pub active: bool,
     pub description: String,
     pub streaming_supported: bool,
+    #[serde(default)]
+    pub meeting_supported: bool,
     #[serde(default)]
     pub english_only: bool,
 }
@@ -952,6 +1017,22 @@ pub struct UiRuntimeStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vram_mb: Option<u64>,
     pub message: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingDestination {
+    pub backend: String,
+    pub speech_destination: Option<String>,
+    pub model: String,
+    pub host: Option<String>,
+    pub cleanup_provider: Option<String>,
+    pub cleanup_model: Option<String>,
+}
+
+enum SavedTake {
+    New(Option<ow_remote::record_browser::PreviewAudio>),
+    Retry { queued: bool },
 }
 
 pub(crate) enum CleanupJob<'a> {
@@ -976,6 +1057,11 @@ pub struct UiUploadJob {
     pub combined: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_transcript: Option<String>,
+    /// The original words for one file in a successful combined transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_part: Option<String>,
+    #[serde(default)]
+    pub cleanup_applied: bool,
     pub status: String,
     pub progress: u8,
     pub model_id: String,
@@ -1200,6 +1286,7 @@ impl Drop for PrivateMeetingMic {
 
 struct ActiveDictation {
     job_id: JobId,
+    source: JobSource,
     private_mic: Option<PrivateMeetingMic>,
     prefetch: Option<tokio::sync::oneshot::Receiver<ow_platform::clipboard::ClipboardPrefetch>>,
     incremental: Option<IncrementalDictation>,
@@ -1209,6 +1296,7 @@ struct ActiveDictation {
     started_at: DateTime<Utc>,
     command_mode: bool,
     route_by_voice: bool,
+    ask_on_action_name: bool,
     target_action_id: Option<String>,
     /// Output format chosen when the recording started.
     profile: Option<RecordingProfile>,
@@ -1222,6 +1310,7 @@ pub(crate) struct WalkthroughObserver {
 }
 
 pub(crate) struct StoredWalkthrough {
+    pub(crate) narration: Option<ow_core::host_jobs::NarrationTarget>,
     pub(crate) latest_thumbnail: Option<(String, String)>,
     pub(crate) observer: Option<WalkthroughObserver>,
     pub(crate) writeup_style: Option<String>,
@@ -1363,6 +1452,7 @@ pub struct AppControllerDeps {
 /// Thin desktop application controller wiring all OpenWhisper crates.
 pub struct AppController {
     diagnostics: Diagnostics,
+    pub(crate) scratchpad: ow_db::scratchpad::Scratchpad,
     pub(crate) paths: AppPaths,
     pub(crate) settings: Arc<RwLock<AppSettings>>,
     pub(crate) runtime_change: Mutex<()>,
@@ -1378,6 +1468,7 @@ pub struct AppController {
     pub(crate) audio_backend: Arc<dyn AudioBackend>,
     recorder: Mutex<AudioRecorder>,
     recorder_callbacks: RecorderCallbacks,
+    capture_owner: std::sync::OnceLock<std::sync::Weak<Self>>,
     pub(crate) mic_test_stream: Mutex<Option<Box<dyn CaptureStream>>>,
     pub(crate) audio_player: AudioPlayer,
     pub(crate) playback_backend: Arc<dyn AudioPlaybackBackend>,
@@ -1402,10 +1493,12 @@ pub struct AppController {
     active_preview_options: Arc<Mutex<TranscribeOptions>>,
     dictation_state: Mutex<DictationStateMachine>,
     active_dictation: Mutex<DictationSlot>,
+    rule_take: Mutex<Option<rules::RuleTake>>,
     pub(crate) recent_dictation: ow_db::last_dictation::RecentDictation,
     pub(crate) activity_state: Mutex<ActivityState>,
     event_bus: EventBus,
     pub(crate) action_runtime: Arc<ActionRuntime>,
+    pub(crate) link_opener: Arc<dyn LinkOpener>,
     pub(crate) automation_actions: Mutex<Vec<AutomationActionItem>>,
     pub(crate) hooks: RwLock<Arc<crate::controller_hooks::HookEngines>>,
     pub(crate) meeting_speech: crate::meeting_runtime::MeetingSpeechState,
@@ -1447,7 +1540,9 @@ pub struct AppController {
     backups: Mutex<ow_db::BackupManager>,
     pub(crate) component_store: ComponentStore,
     update_schedule: UpdateSchedule,
+    pub(crate) update_delivery: Arc<ow_platform::updater::delivery::Delivery>,
     pub(crate) model_jobs: Arc<ow_remote::models::ModelJobs>,
+    pub(crate) hub_downloads: ow_platform::speech_hub::HubDownloads,
     single_instance_guard: Mutex<Option<SingleInstanceGuard>>,
     single_instance_server: Mutex<Option<SingleInstanceServer>>,
     bootstrap_report: BootstrapReport,
@@ -1505,7 +1600,8 @@ impl AppController {
     pub fn production(ctx: BootstrapContext, event_emitter: Arc<dyn EventEmitter>) -> Self {
         let audio_backend: Arc<dyn AudioBackend> = Arc::new(CpalAudioBackend::new());
         let playback_backend: Arc<dyn AudioPlaybackBackend> = Arc::new(CpalPlaybackBackend::new());
-        let speech_backend: Arc<dyn SpeechBackend> = Arc::new(ParakeetBackend::new());
+        let speech_backend: Arc<dyn SpeechBackend> =
+            Arc::new(ParakeetBackend::isolated_current_exe());
         let llm_client: Option<Arc<dyn TextLlmClient>> = ReqwestLlmClient::new()
             .ok()
             .map(|c| Arc::new(c) as Arc<dyn TextLlmClient>);
@@ -1579,11 +1675,28 @@ impl AppController {
         Self::with_servers(deps, BackgroundServers::new())
     }
 
-    fn with_servers(deps: AppControllerDeps, servers: BackgroundServers) -> Self {
+    fn with_servers(mut deps: AppControllerDeps, servers: BackgroundServers) -> Self {
+        if deps.bootstrap_report.client_only {
+            deps.settings.use_client_edition();
+        }
         let history_repo = HistoryRepository::new(deps.database.clone());
         let stats_repo = StatsRepository::new(deps.database.clone());
         let personalize_repo = PersonalizeRepository::new(deps.database.clone());
         let lists = &deps.settings.personalize;
+        if !lists.transcript_cleanup_rules.is_empty() {
+            let rules: Vec<_> = lists
+                .transcript_cleanup_rules
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(ow_core::domain::MAX_CLEANUP_RULES)
+                .map(str::to_owned)
+                .collect();
+            if let Err(err) = personalize_repo.import_python_rules(&rules) {
+                warn!("Could not import the Python cleanup rules: {err}");
+            }
+        }
         if !lists.dictation_dictionary.is_empty() || !lists.dictation_snippets.is_empty() {
             let words = ai_dict::parse_terms(&Value::Array(lists.dictation_dictionary.clone()));
             let snippets = ai_snippets::load_snippets(
@@ -1623,9 +1736,10 @@ impl AppController {
             }) as Arc<dyn TextLlmClient>
         });
 
-        let speech_router = Arc::new(SwitchableSpeechBackend::new(Arc::clone(
-            &deps.speech_backend,
-        )));
+        let speech_router = Arc::new(
+            SwitchableSpeechBackend::new(Arc::clone(&deps.speech_backend))
+                .with_settings(Arc::clone(&settings_arc)),
+        );
         speech_router
             .remote_backend()
             .set_connect_options(ow_remote::RemoteConnectOptions {
@@ -1749,11 +1863,24 @@ impl AppController {
             }
         });
 
+        let switch_emitter = deps.event_emitter.clone();
+        let switch_settings = settings_arc.clone();
         let recorder_callbacks = RecorderCallbacks {
             on_level: Some(on_level),
             on_pcm_16k: Some(on_pcm_16k),
             on_vad_event: None,
             on_error: None,
+            on_device_switch: Some(Arc::new(move |old, new| {
+                let name = if new.is_empty() { "the system default microphone" } else { &new };
+                let look = overlay_look(&switch_settings.read().unwrap_or_else(std::sync::PoisonError::into_inner)).to_owned();
+                switch_emitter.emit("toast", json!({
+                    "message": format!("{old} disconnected. Recording continues on {name}."),
+                    "tone": "info"
+                }));
+                switch_emitter.emit("overlay:state", json!({
+                    "state": "MomentNotice", "noticeText": format!("Switched to {name}"), "look": look
+                }));
+            })),
         };
         let initial_settings_snap = settings_arc
             .read()
@@ -1768,6 +1895,7 @@ impl AppController {
         let desktop_consent_gate = deps
             .desktop_consent_gate
             .unwrap_or_else(|| Arc::new(DesktopConsentGate::new(Arc::clone(&deps.event_emitter))));
+        desktop_consent_gate.use_routing_settings(&settings_arc);
 
         let event_bus = EventBus::for_app_session();
         let transport: Arc<dyn ow_automation::hooks::webhooks::HttpTransport> =
@@ -1800,12 +1928,14 @@ impl AppController {
             Arc::clone(&secrets),
             event_bus.clone(),
             Arc::clone(&settings_arc),
+            &deps.paths.data_dir,
+            servers.mcp_running_probe(),
         );
         let action_runtime = Arc::new(ActionRuntime::new(
             transport,
             launcher,
             secrets,
-            links,
+            Arc::clone(&links),
             clip_sink,
             agents,
             action_consent,
@@ -1854,17 +1984,36 @@ impl AppController {
         );
         let locator = speaker_files.clone();
         let speaker_embedder = Arc::new(LocalSpeakerModel::new(move |pin| locator.resolve(pin)));
+        let client_only = deps.bootstrap_report.client_only;
         let online_diarizer = Some(Arc::new(OnlineDiarizer::new(Arc::new(
             crate::remote_ai::RoutedEmbedder {
-                own: Some(speaker_embedder.clone()),
+                own: if client_only {
+                    None
+                } else {
+                    Some(speaker_embedder.clone())
+                },
                 remote: Arc::clone(&remote_ai),
                 settings: Arc::clone(&settings_arc),
             },
         ))));
+        let saved_asr = MeetingAsrWorker::new(
+            speech_router.local_backend(),
+            MeetingAsrConfig {
+                preview_enabled: false,
+                ..Default::default()
+            },
+        );
+        let saved_asr = if client_only {
+            saved_asr
+        } else {
+            saved_asr.with_local_speakers(speaker_embedder.clone())
+        };
 
         let meeting_events = ow_automation::hooks::meeting_events::MeetingEventForwarder::new();
         let meeting_bus = event_bus.clone();
         let meeting_emitter = Arc::clone(&deps.event_emitter);
+        let agent_events = event_bus.clone();
+        let agent_emitter = Arc::clone(&deps.event_emitter);
         let meeting_engine = Arc::new(
             MeetingEngine::new(MeetingEngineDeps {
                 repo: Arc::clone(&meetings_repo),
@@ -1876,6 +2025,12 @@ impl AppController {
                 read_sources: Some(meeting_read_sources),
                 fast_judge: Some(meeting_judge),
             })
+            .with_event_listener(Arc::new(move |event| {
+                agent_emitter.emit(
+                    "openwhisper://event",
+                    agent_events.publish_app_event(event).to_wire_value(),
+                );
+            }))
             .with_segment_listener(Arc::new(move |id, status, added| {
                 meeting_events.forward(&meeting_bus, "segments", &json!({ "items": added }), id);
                 // The end worker drains the final frames after capture stops.
@@ -1890,16 +2045,7 @@ impl AppController {
                     );
                 }
             }))
-            .with_saved_asr(Arc::new(
-                MeetingAsrWorker::new(
-                    speech_router.local_backend(),
-                    MeetingAsrConfig {
-                        preview_enabled: false,
-                        ..Default::default()
-                    },
-                )
-                .with_local_speakers(speaker_embedder.clone()),
-            )),
+            .with_saved_asr(Arc::new(saved_asr)),
         );
         meeting_engine.set_echo_canceller(Some(Arc::new(crate::meeting_runtime::MeetingEcho)));
 
@@ -2058,6 +2204,7 @@ impl AppController {
         let backups = ow_db::BackupManager::new(&deps.paths.data_dir, backup_gate.clone());
         let ctrl = Self {
             diagnostics: Diagnostics::default(),
+            scratchpad: ow_db::scratchpad::Scratchpad::new(deps.paths.scratchpad_file()),
             paths: deps.paths,
             settings: settings_arc,
             runtime_change: Mutex::new(()),
@@ -2073,6 +2220,7 @@ impl AppController {
             audio_backend: deps.audio_backend,
             recorder: Mutex::new(recorder),
             recorder_callbacks,
+            capture_owner: Default::default(),
             mic_test_stream: Mutex::new(None),
             audio_player,
             playback_backend: deps.playback_backend,
@@ -2096,10 +2244,12 @@ impl AppController {
             active_preview_options,
             dictation_state: Mutex::new(DictationStateMachine::new()),
             active_dictation: Mutex::default(),
+            rule_take: Mutex::default(),
             recent_dictation: Default::default(),
             activity_state: Mutex::new(activity),
             event_bus,
             action_runtime,
+            link_opener: links,
             automation_actions: Mutex::new(persisted_actions),
             hooks: RwLock::new(Arc::new(hooks)),
             meeting_speech: crate::meeting_runtime::MeetingSpeechState {
@@ -2149,7 +2299,9 @@ impl AppController {
             backups: Mutex::new(backups),
             component_store: deps.component_store,
             update_schedule: UpdateSchedule::default(),
+            update_delivery: Arc::default(),
             model_jobs: Arc::default(),
+            hub_downloads: Default::default(),
             single_instance_guard: Mutex::new(deps.single_instance_guard),
             single_instance_server: Mutex::new(None),
             bootstrap_report: deps.bootstrap_report,
@@ -2178,7 +2330,44 @@ impl AppController {
 
     #[must_use]
     pub fn app_info(&self) -> AppInfo {
-        AppInfo::current()
+        use ow_platform::command::{LinuxSessionKind, SystemCommandRunner, detect_linux_session};
+        let mut info = AppInfo::current();
+        info.wayland = cfg!(target_os = "linux")
+            && matches!(
+                detect_linux_session(&SystemCommandRunner),
+                LinuxSessionKind::Wayland | LinuxSessionKind::Hyprland
+            );
+        if self.client_only() {
+            info.name = ow_platform::edition::Edition::Client.label().into();
+            info.client_only = true;
+        }
+        info
+    }
+
+    #[must_use]
+    pub fn client_only(&self) -> bool {
+        self.bootstrap_report.client_only
+    }
+
+    pub(crate) fn require_local_models(&self) -> ControllerResult<()> {
+        if self.client_only() {
+            return Err(ControllerError::InvalidInput(
+                "Local models require the full edition of OpenWhisper.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_edition_settings(
+        &self,
+        old: &AppSettings,
+        next: &AppSettings,
+    ) -> ControllerResult<()> {
+        if self.client_only() {
+            old.validate_client_change(next)
+                .map_err(ControllerError::InvalidInput)?;
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -2349,6 +2538,27 @@ impl AppController {
             .clone()
     }
 
+    // Moving the window must not republish settings and refresh every settings page.
+    pub(crate) fn remember_geometry(
+        &self,
+        kind: ow_core::window_layout::WindowKind,
+        rect: ow_core::window_layout::Geometry,
+    ) -> ControllerResult<()> {
+        let mut guard = self
+            .settings
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = guard.clone();
+        kind.remember(&mut next.general, rect);
+        if next.general != guard.general {
+            if self.persist_settings {
+                save_settings_atomic(&self.paths.settings_file(), &next)?;
+            }
+            *guard = next;
+        }
+        Ok(())
+    }
+
     pub fn emit_ui_event(&self, event_name: &str, payload: Value) {
         if event_name == "walkthrough:removed"
             && let Some(card) = self.walkthrough_ready()
@@ -2418,32 +2628,20 @@ impl AppController {
     /// Apply raw key/value setting updates strictly validated against the MCP/Live API allowlist.
     pub fn apply_raw_settings_changes(
         &self,
-        changes: BTreeMap<String, Value>,
-    ) -> ControllerResult<AppSettings> {
-        let mut validated = BTreeMap::new();
-        for (k, v) in changes {
-            let clean = validate_setting_control(&k, &v).map_err(ControllerError::InvalidInput)?;
-            validated.insert(k, clean);
-        }
-
-        let (updated, ui) = {
+        changes: &BTreeMap<String, Value>,
+    ) -> ControllerResult<(AppSettings, AppSettings)> {
+        let (previous, updated, ui) = {
             let mut guard = self
                 .settings
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut val = serde_json::to_value(&*guard)
-                .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
-            if let Some(obj) = val.as_object_mut() {
-                for (k, v) in validated {
-                    obj.insert(k, v);
-                }
-            }
-            let updated: AppSettings = serde_json::from_value(val)
-                .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
-            *guard = updated.clone();
+            let updated = ow_core::mcp_preferences::change(&guard, changes)
+                .map_err(ControllerError::InvalidInput)?;
+            self.check_edition_settings(&guard, &updated)?;
             if self.persist_settings {
-                save_settings_atomic(&self.paths.settings_file(), &guard)?;
+                save_settings_atomic(&self.paths.settings_file(), &updated)?;
             }
+            let previous = std::mem::replace(&mut *guard, updated.clone());
             let restore_clip = guard.paste.restore_clipboard;
             let mut paste = self
                 .auto_paste
@@ -2453,7 +2651,7 @@ impl AppController {
             cfg.restore_clipboard = restore_clip;
             paste.set_config(cfg);
             let ui = self.ui_settings(&guard);
-            (updated, ui)
+            (previous, updated, ui)
         };
         self.sync_speech_route_from_settings(&updated);
         if self.hotkey_runtime.is_running() {
@@ -2463,16 +2661,37 @@ impl AppController {
             "openwhisper://settings-updated",
             serde_json::to_value(&ui).unwrap_or(Value::Null),
         );
-        Ok(updated)
+        // Layout is independent of the React settings snapshot. Apply the
+        // latest saved choice without echoing a second settings write or
+        // displacing Host mode if the user switched views during the save.
+        if changes.contains_key("compact_mode") {
+            let general = &self.core_settings_snapshot().general;
+            if !general.host_mode {
+                let action = if general.compact_mode {
+                    "set_compact_mode"
+                } else {
+                    "set_normal_mode"
+                };
+                self.event_emitter.emit(
+                    "window:control",
+                    json!({ "action": action, "saved": true, "text": "", "tab": "" }),
+                );
+            }
+        }
+        Ok((previous, updated))
     }
 
     /// Recover any unacknowledged dictation recording journals left over from a prior crash
     /// (`A04-35`) and persist them as `failed_recording` history rows ready for Retry.
     pub fn recover_unacknowledged_recordings(&self) -> Vec<UiHistoryEntry> {
+        self.recover_capture(None, true)
+    }
+
+    fn recover_capture(&self, id: Option<&str>, retry: bool) -> Vec<UiHistoryEntry> {
         let recovered = match recover_recordings(
             &self.paths.recorded_audio_file(),
             &self.save_folders().recordings,
-            None,
+            id,
         ) {
             Ok(list) => list,
             Err(err) => {
@@ -2480,6 +2699,11 @@ impl AppController {
                 return Vec::new();
             }
         };
+        // An interrupted command or action must never become a dictation
+        // retry. Keep its recovered file in Recordings.
+        if !retry {
+            return Vec::new();
+        }
         let mut created = Vec::new();
         for session in recovered {
             let duration_s = if session.format.sample_rate > 0 {
@@ -2537,6 +2761,7 @@ impl AppController {
     ///
     /// Called by desktop startup in `lib.rs` (NOT during headless unit tests).
     pub fn start_background_runtime_tasks(self: &Arc<Self>) {
+        self.enable_capture_recovery();
         self.start_remote_link_watch();
         self.start_update_schedule();
         let ctrl = Arc::clone(self);
@@ -2547,7 +2772,9 @@ impl AppController {
                     return;
                 }
                 let _ = ctrl.recover_unacknowledged_recordings();
-                let _ = ctrl.check_gpu_crash_offer();
+                if !ctrl.client_only() {
+                    let _ = ctrl.check_gpu_crash_offer();
+                }
                 ctrl.notify_recoverable_meetings_if_any();
                 match ow_audio::recover_recordings(
                     &ctrl.paths.recorded_audio_file(),
@@ -2586,6 +2813,9 @@ impl AppController {
     /// Discover and load the configured local speech runtime + `.gguf` model on the local backend,
     /// recording any custom `runtime_dir` validation error (`a14-runtime-folder-checked`).
     pub fn reload_local_speech_runtime(&self) {
+        if self.client_only() {
+            return;
+        }
         let _reload = self.servers.engine_updates.begin_reload();
         let settings = self.core_settings_snapshot();
         let local_backend = self.speech_router.local_backend();
@@ -2718,7 +2948,7 @@ impl AppController {
         self.root_platform_cancel.clone()
     }
 
-    /// Returns whether an active recording, meeting, or transcription would be interrupted by Quit.
+    /// Lists work and unsaved edits that would be interrupted by Quit.
     #[must_use]
     pub fn busy_reasons(&self) -> Vec<&'static str> {
         self.quit_review().reasons
@@ -2789,6 +3019,33 @@ impl AppController {
         self.reload_configured_runtime(true)
     }
 
+    /// A verified worker completion can arrive after either package or after
+    /// the user switches models. Serialize it with selection and capture.
+    pub fn activate_installed_speech(&self, component_id: &str) {
+        let _change = self
+            .runtime_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let settings = self.core_settings_snapshot();
+        if self.client_only()
+            || !catalog::serves_selected_speech(
+                &settings,
+                runtime_discovery::normalize_component_id(component_id),
+            )
+        {
+            return;
+        }
+        let info = self.speech_router.local_backend().runtime_info();
+        if info.state == ReadyState::Ready
+            && info.model_key
+                == catalog::selected_model_for_backend(&settings, &settings.speech.selected_model)
+                    .ok()
+        {
+            return;
+        }
+        self.reload_runtime_locked(false);
+    }
+
     fn reload_configured_runtime(&self, refresh_pairing: bool) -> UiRuntimeStatus {
         let _change = self
             .runtime_change
@@ -2803,6 +3060,7 @@ impl AppController {
 
     pub(crate) fn capture_active(&self) -> bool {
         self.setup_open()
+            || self.rule_dictation_busy()
             || self
                 .upload_jobs
                 .lock()
@@ -2859,6 +3117,9 @@ impl AppController {
         mut patch: UiAppSettingsPatch,
         routing: Option<(&ow_core::host_jobs::RouteChange, &Value)>,
     ) -> ControllerResult<UiAppSettings> {
+        if patch.compute_device.is_some() {
+            self.require_local_models()?;
+        }
         let hotkeys_changed = patch.record_toggle_hotkey.is_some()
             || patch.global_hotkeys_enabled.is_some()
             || patch.cancel_hotkey.is_some()
@@ -2877,6 +3138,8 @@ impl AppController {
         let speech_changed = routing.is_some_and(|(change, _)| change.dictation)
             || patch.selected_backend.is_some()
             || patch.selected_model_id.is_some()
+            || patch.speech_endpoint_id.is_some()
+            || patch.speech_server.is_some()
             || patch.compute_device.is_some();
         let audio_changed = patch.audio_input_device_id.is_some()
             || patch.audio_input_priority.is_some()
@@ -2906,24 +3169,52 @@ impl AppController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut next = match routing {
                 Some((change, offers)) => change
-                    .apply(
-                        &guard,
-                        offers,
-                        std::env::var("OPENWHISPER_EDITION")
-                            .is_ok_and(|e| e.eq_ignore_ascii_case("client")),
-                    )
+                    .apply(&guard, offers, self.client_only())
                     .map_err(ControllerError::InvalidInput)?,
                 None => guard.clone(),
             };
+            if patch.speech_endpoint_id.is_some()
+                || patch.speech_server.is_some()
+                || (patch.selected_model_id.is_some()
+                    && matches!(
+                        patch
+                            .selected_backend
+                            .as_deref()
+                            .unwrap_or(&next.speech.selected_model),
+                        "openai_api" | "api"
+                    ))
+            {
+                let id = patch
+                    .speech_endpoint_id
+                    .take()
+                    .unwrap_or_else(|| next.speech.api_transcription_endpoint.clone());
+                ow_core::speech_endpoints::apply_choice(
+                    &mut next.speech,
+                    &id,
+                    patch.selected_model_id.take().as_deref(),
+                    patch.speech_server.as_ref(),
+                    &chrono::Utc::now().date_naive().to_string(),
+                )
+                .map_err(ControllerError::InvalidInput)?;
+            }
             let requested = patch
                 .selected_model_id
                 .as_deref()
                 .map(runtime_discovery::normalize_component_id)
                 .map(str::to_owned);
+            if requested.is_some() {
+                self.require_local_models()?;
+            }
             let chosen = patch.dictation_languages.take();
             let add = patch.add_dictation_language.take();
             let active = patch.active_language.take();
+            if let (Some(provider), Some(model)) =
+                (&patch.meeting_llm_provider, &patch.meeting_llm_model)
+            {
+                crate::text_endpoints::validate_model(&next, provider, model)?;
+            }
             apply_ui_patch(&mut next, patch);
+            self.check_edition_settings(&guard, &next)?;
             if let Some(codes) = chosen {
                 self.dictation_preferences(&next)
                     .set_chosen(&mut next.speech, &codes);
@@ -2955,7 +3246,8 @@ impl AppController {
                 }
                 if catalog::is_local_backend(backend)
                     && let Some(key) = requested
-                    && catalog::backend_of_model(&key) != backend
+                    && ow_core::custom_speech::descriptor(&next, &key)
+                        .is_none_or(|m| m.backend != backend)
                 {
                     return Err(ControllerError::InvalidInput(
                         "Incompatible speech model and engine.".into(),
@@ -3060,7 +3352,13 @@ impl AppController {
             self.servers
                 .set_remote_host_tailscale_trust(remote.remote_host_tailscale_trust);
         }
-        if style_changed && !self.capture_active() {
+        if style_changed
+            && self.speech_router.active_route() == crate::speech_router::ActiveSpeechRoute::Cloud
+        {
+            // Hosted Cohere takes the style on each request. Update the route
+            // snapshot without unloading an unrelated local or shared model.
+            self.sync_speech_route_from_settings(&self.core_settings_snapshot());
+        } else if style_changed && !self.capture_active() {
             // The model is told its style when it loads.
             let _reload = self.servers.engine_updates.begin_reload();
             if let Err(err) = self.speech_router.local_backend().unload() {
@@ -3090,6 +3388,7 @@ impl AppController {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let next = edit(&guard)?;
+            self.check_edition_settings(&guard, &next)?;
             if self.persist_settings {
                 save_settings_atomic(&self.paths.settings_file(), &next)?;
             }
@@ -3138,7 +3437,7 @@ impl AppController {
         doc
     }
 
-    fn settings_json(&self) -> Value {
+    pub(crate) fn settings_json(&self) -> Value {
         serde_json::to_value(self.core_settings_snapshot()).unwrap_or(Value::Null)
     }
 
@@ -3230,7 +3529,8 @@ impl AppController {
         } else if self.get_dictation_state() == DictationState::Recording {
             self.stop_dictation().map(|_| ())
         } else if let Some(id) = binding.strip_prefix("cleanup_profile:") {
-            self.start_profile_dictation(id).map(|_| ())
+            self.start_profile_dictation_from(id, JobSource::Hotkey)
+                .map(|_| ())
         } else if let Some(id) = binding.strip_prefix("action:") {
             self.start_action_dictation(id.to_owned()).map(|_| ())
         } else {
@@ -3243,12 +3543,20 @@ impl AppController {
 
     /// Record once from a profile tile or shortcut. Leave Start unchanged.
     pub fn start_profile_dictation(&self, profile_id: &str) -> ControllerResult<DictationState> {
+        self.start_profile_dictation_from(profile_id, JobSource::Ui)
+    }
+
+    pub(crate) fn start_profile_dictation_from(
+        &self,
+        profile_id: &str,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
         let profile =
             RecordingProfile::resolve(&self.settings_json(), profile_id).ok_or_else(|| {
                 ControllerError::NotFound("Cleanup profile no longer exists.".to_owned())
             });
         profile
-            .and_then(|p| self.start_dictation_inner(false, false, None, Some(p)))
+            .and_then(|p| self.start_dictation_inner(false, false, None, Some(p), source))
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
@@ -3278,7 +3586,12 @@ impl AppController {
                 &load_cleanup_profiles(&settings),
                 &focus.app_id,
                 &focus.app_name,
-                focus.site_hint.as_deref(),
+                ai_styles::focused_site(
+                    &focus.app_id,
+                    &focus.window_title,
+                    focus.site_hint.as_deref(),
+                )
+                .or(focus.site_hint.as_deref()),
                 focus.is_self,
             )
             .cloned()
@@ -3352,18 +3665,31 @@ impl AppController {
     }
 
     /// Run a saved action on words a program sent. The user still confirms actions that ask first.
-    pub fn run_program_action(&self, action_id: &str, text: &str) -> ControllerResult<String> {
+    pub(crate) fn run_program_action(
+        &self,
+        action_id: &str,
+        text: &str,
+        source: JobSource,
+    ) -> ControllerResult<String> {
         let item = self
             .list_automation_actions()
             .into_iter()
             .find(|a| a.id == action_id && a.enabled)
             .ok_or_else(|| ControllerError::NotFound("That action was not found.".into()))?;
         let action = item.to_action();
-        let job_id = JobId::from(format!("mcp-{}", Uuid::new_v4()));
+        let prefix = if source == JobSource::Api {
+            "api"
+        } else {
+            "mcp"
+        };
+        let job_id = JobId::from(format!("{prefix}-{}", Uuid::new_v4()));
         let context = ow_automation::actions::runtime::ActionExecutionContext {
             job_id: job_id.clone(),
-            source: JobSource::Mcp,
+            source,
             text: text.to_owned(),
+            raw_text: None,
+            language: String::new(),
+            html: None,
             selection: None,
             app: None,
             program_words: true,
@@ -3428,7 +3754,10 @@ impl AppController {
                 .settings
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let next = crate::bootstrap::desktop_defaults();
+            let mut next = crate::bootstrap::desktop_defaults();
+            if self.client_only() {
+                next.use_client_edition();
+            }
             if self.persist_settings {
                 save_settings_atomic(&self.paths.settings_file(), &next)?;
             }
@@ -3461,6 +3790,26 @@ impl AppController {
             .state()
     }
 
+    /// Link live API responses to the same job the recording events carry.
+    pub(crate) fn recording_identifiers(&self) -> (Option<String>, Option<String>) {
+        let slot = self
+            .active_dictation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(recording) = &slot.recording {
+            return (
+                Some(recording.job_id.as_str().to_owned()),
+                recording.target_action_id.clone(),
+            );
+        }
+        (
+            slot.finishing
+                .as_ref()
+                .map(|job| job.job_id.as_str().to_owned()),
+            None,
+        )
+    }
+
     pub(crate) fn input_priority(&self) -> Vec<ow_audio::DeviceKey> {
         let devices = self.audio_backend.list_input_devices().unwrap_or_default();
         self.input_priority_for(&devices)
@@ -3470,32 +3819,24 @@ impl AppController {
         &self,
         devices: &[ow_audio::AudioDevice],
     ) -> Vec<ow_audio::DeviceKey> {
-        let audio = self.core_settings_snapshot().audio;
-        audio
-            .audio_input_device
-            .iter()
-            .chain(&audio.audio_input_priority)
-            .filter_map(|value| {
-                if let Some(id) = value.as_str() {
-                    devices
-                        .iter()
-                        .find(|d| d.id == id || d.name == id)
-                        .map(|d| d.key())
-                } else {
-                    serde_json::from_value(value.clone()).ok()
-                }
-            })
-            .collect()
+        input_preferences(&self.core_settings_snapshot()).capture_keys(devices)
     }
 
     pub fn start_dictation(&self) -> ControllerResult<DictationState> {
-        self.start_dictation_inner(false, false, None, None)
+        self.start_dictation_from(JobSource::Ui)
+    }
+
+    pub(crate) fn start_dictation_from(
+        &self,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
+        self.start_dictation_inner(false, false, None, None, source)
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
     /// Start a Command Mode dictation session (spoken instruction over current selection / cursor).
     pub fn start_command_dictation(&self) -> ControllerResult<DictationState> {
-        self.start_dictation_inner(true, false, None, None)
+        self.start_dictation_inner(true, false, None, None, JobSource::Ui)
     }
 
     pub fn voice_routing_status(&self) -> ow_automation::actions::routing::RoutingStatus {
@@ -3513,22 +3854,30 @@ impl AppController {
             .resolved_hotkeys(ow_core::TargetOs::current())
             .get("route_record")
             .is_some_and(|s| !s.trim().is_empty());
-        ow_automation::actions::routing::explicit_routing_status(
+        ow_automation::actions::routing::desktop_routing_status(
             enabled,
             judge_ready,
             self.list_automation_actions().iter().any(|a| a.enabled),
             shortcut,
+            settings.automation.voice_routing_confirm_on_dictation,
         )
     }
 
     /// Start an explicit Route-by-Voice dictation session (`a19-explicit-routing`).
     pub fn start_route_by_voice_dictation(&self) -> ControllerResult<DictationState> {
+        self.start_route_by_voice_from(JobSource::Hotkey)
+    }
+
+    pub(crate) fn start_route_by_voice_from(
+        &self,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
         let status = self.voice_routing_status();
         if !status.ready {
             self.emit_ui_event("toast", json!({"message":status.message, "tone":"warning"}));
             return Err(ControllerError::InvalidInput(status.message));
         }
-        self.start_dictation_inner(false, true, None, None)
+        self.start_dictation_inner(false, true, None, None, source)
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
@@ -3547,12 +3896,25 @@ impl AppController {
 
     /// Start an action-targeted dictation session (`a19-confirmed-actions`).
     pub fn start_action_dictation(&self, action_id: String) -> ControllerResult<DictationState> {
+        self.start_action_dictation_from(&action_id, JobSource::Hotkey)
+    }
+
+    pub fn start_action_dictation_from(
+        &self,
+        action_id: &str,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
         let target = self
             .list_automation_actions()
             .into_iter()
             .find(|a| a.id == action_id && a.enabled)
             .ok_or_else(|| ControllerError::NotFound("That action is unavailable.".into()))?;
-        self.start_dictation_inner(false, false, Some(target), None)
+        if !source.is_user_started() && !self.takes_program_words(&target) {
+            return Err(ControllerError::InvalidInput(
+                ow_automation::actions::runtime::PROGRAM_WORDS_REFUSED_MESSAGE.to_owned(),
+            ));
+        }
+        self.start_dictation_inner(false, false, Some(target), None, source)
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
@@ -3562,6 +3924,7 @@ impl AppController {
         route_by_voice: bool,
         target_action: Option<AutomationActionItem>,
         profile: Option<RecordingProfile>,
+        source: JobSource,
     ) -> ControllerResult<DictationState> {
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
@@ -3628,6 +3991,11 @@ impl AppController {
             .clone()
             .filter(|_| self.core_settings_snapshot().paste.app_context_enabled);
         let plain = !command_mode && !route_by_voice && target_action.is_none();
+        let ask_on_action_name = plain
+            && source.is_user_started()
+            && profile.is_none()
+            && !self.meeting_engine.is_active()
+            && self.desktop_consent_gate.allow_auto_routing();
         let (profile, mut destination) = if plain && profile.is_none() {
             self.dictation_profile(focus.as_ref())
         } else {
@@ -3642,7 +4010,7 @@ impl AppController {
 
         let in_meeting = self.meeting_engine.is_active();
         // Start live preview session if enabled, carrying the active dictation language.
-        let (streaming_enabled, preview_lang, echo_enabled, prefetch) = {
+        let (streaming_enabled, preview_chunk_seconds, preview_lang, echo_enabled, prefetch) = {
             let s = self
                 .settings
                 .read()
@@ -3654,6 +4022,7 @@ impl AppController {
                     && status.live_preview_supported
                     && !s.audio.audio_echo_cancellation
                     && !in_meeting,
+                s.audio.streaming_chunk_duration,
                 Some(lang),
                 s.audio.audio_echo_cancellation,
                 plain && s.paste.auto_paste && s.paste.restore_clipboard,
@@ -3691,6 +4060,7 @@ impl AppController {
             StreamingPreviewMachine::start_live(
                 &self.streaming_preview,
                 job_id.as_str(),
+                preview_chunk_seconds,
                 self.speech_router.preview_backend(),
                 move |snapshot| {
                     emitter.emit(
@@ -3740,6 +4110,29 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             recorder.set_input_priority(self.input_priority());
+            if let Some(owner) = self.capture_owner.get() {
+                let owner = owner.clone();
+                let id = job_id.clone();
+                let mut callbacks = self.recorder_callbacks.clone();
+                callbacks.on_error = Some(Arc::new(move |_| {
+                    let owner = owner.clone();
+                    let id = id.clone();
+                    // The recorder can fire this on its own worker or during
+                    // startup. Neither thread can join or lock itself.
+                    let _ = std::thread::Builder::new()
+                        .name("ow-capture-recovery".into())
+                        .spawn(move || {
+                            if let Some(controller) = owner.upgrade() {
+                                // Let start_dictation_inner publish the job first.
+                                drop(controller.runtime_change.lock().unwrap_or_else(
+                                    std::sync::PoisonError::into_inner,
+                                ));
+                                let _ = controller.stop_dictation_job(Some(&id));
+                            }
+                        });
+                }));
+                recorder.set_callbacks(callbacks);
+            }
             recorder.start()
         };
         if let Err(err) = start_res {
@@ -3787,6 +4180,7 @@ impl AppController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             active.recording = Some(ActiveDictation {
                 job_id: job_id.clone(),
+                source,
                 private_mic,
                 prefetch: prefetch.then(|| self.prefetch_clipboard()),
                 incremental,
@@ -3796,7 +4190,8 @@ impl AppController {
                 started_at: Utc::now(),
                 command_mode,
                 route_by_voice,
-                target_action_id,
+                ask_on_action_name,
+                target_action_id: target_action_id.clone(),
                 profile,
                 _activity_guard: activity_guard,
             });
@@ -3812,13 +4207,30 @@ impl AppController {
             });
         }
 
-        let mode_str = if command_mode { "command" } else { "dictation" };
+        let mode_str = if command_mode {
+            "command"
+        } else if target_action_id.is_some() {
+            "action"
+        } else {
+            "dictation"
+        };
+        let route = if route_by_voice {
+            if source.is_user_started() {
+                "hotkey"
+            } else {
+                "api"
+            }
+        } else if ask_on_action_name {
+            "auto"
+        } else {
+            ""
+        };
         let ev = AppEvent::RecordingStarted {
             job_id,
             mode: mode_str.to_owned(),
-            action_id: None,
-            source: JobSource::Ui,
-            route: mode_str.to_owned(),
+            action_id: target_action_id,
+            source,
+            route: route.to_owned(),
         };
         self.publish_event(ev, None);
         self.emit_dictation_state(DictationState::Recording);
@@ -3830,14 +4242,25 @@ impl AppController {
         Ok(DictationState::Recording)
     }
 
+    /// Bind recorder failures to the lifetime of this desktop controller.
+    pub fn enable_capture_recovery(self: &Arc<Self>) {
+        let _ = self.capture_owner.set(Arc::downgrade(self));
+    }
+
     pub fn stop_dictation(&self) -> ControllerResult<StopDictationResponse> {
+        self.stop_dictation_job(None)
+    }
+
+    fn stop_dictation_job(&self, expected: Option<&JobId>) -> ControllerResult<StopDictationResponse> {
         let requested_at = Instant::now();
         let (active, finish) = {
             let mut slot = self
                 .active_dictation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(active) = slot.recording.take() else {
+            let Some(active) = slot.recording.take_if(|recording| {
+                expected.is_none_or(|id| id == &recording.job_id)
+            }) else {
                 return Ok(StopDictationResponse {
                     state: self.get_dictation_state(),
                     entry: None,
@@ -3868,6 +4291,7 @@ impl AppController {
             .recordings
             .join(format!("recording_{}.wav", active.job_id.as_str()));
         let job_id = active.job_id.clone();
+        let retry_capture = !active.command_mode && active.target_action_id.is_none() && !active.route_by_voice;
         let result = self.finalize_dictation(active, &wav, &finish);
         // Errors and early exits also close the cancellation window.
         let result = if self.settle_dictation(&finish).is_err() {
@@ -3880,11 +4304,18 @@ impl AppController {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .release_recording(job_id.as_str());
         if result.is_err() {
-            self.recorder
+            let mut recorder = self.recorder
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .preserve_journal_for_recovery()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let id = recorder.journal_id();
+            recorder.preserve_journal_for_recovery()
                 .unwrap_or_else(|e| warn!("Recording recovery: {e}"));
+            drop(recorder);
+            if let Some(id) = id
+                && matches!(result, Err(ControllerError::Audio(ow_audio::AudioError::CaptureFailed(_))))
+            {
+                self.recover_capture(Some(&id), retry_capture);
+            }
         }
         if let Err(err) = self.history_repo.enforce_retention(
             &self.save_folders().recordings,
@@ -4013,6 +4444,8 @@ impl AppController {
         self.diagnostics.record(&[
             ("captured_frames", recording.captured_frames as f64),
             ("dropped_frames", recording.dropped_frames as f64),
+            ("device_switches", recording.device_switches as f64),
+            ("input_overflows", recording.input_overflows as f64),
         ]);
         if let Some(early) = &active.incremental {
             early.stop();
@@ -4382,9 +4815,11 @@ impl AppController {
                 Filtered::Handled => handled_by_filter = true,
             }
             cancel.check()?;
-            if active.route_by_voice && !handled_by_filter {
+            let ask_on_name =
+                active.ask_on_action_name && self.desktop_consent_gate.allow_auto_routing();
+            if (active.route_by_voice || ask_on_name) && !handled_by_filter {
                 // Words that no action claims are pasted as a normal dictation.
-                let routed = self.resolve_routed_action(&active.job_id, &spoken);
+                let routed = self.resolve_routed_action(&active.job_id, &spoken, ask_on_name);
                 cancel.check()?;
                 match routed {
                     RoutedDictation::Action(item, payload) => {
@@ -4466,6 +4901,7 @@ impl AppController {
             .as_ref()
             .filter(|_| {
                 !handled_by_filter
+                    && active.source.is_user_started()
                     && prefs.app_context_enabled
                     && action.as_ref().is_some_and(|a| {
                         a.kind == ow_automation::actions::ActionKind::InstalledAgent
@@ -4482,6 +4918,8 @@ impl AppController {
         let mut rich_delivery = None;
         let mut before_ai = None;
         let mut cleanup_ms = None;
+        let mut cleanup_info = None;
+        let mut personalization = ai_snippets::PersonalizationUsage::default();
         let (final_text, was_cleaned) = if active.command_mode {
             self.emit_overlay(json!({"state":"CleaningUp", "cleaningLabel":"Rewriting..."}));
             let rewrite = self.run_command_mode_rewrite(&raw_text, finish.cleanup.clone());
@@ -4525,13 +4963,15 @@ impl AppController {
                 &spoken,
                 Some(LiveSnippets {
                     focus: active.focus.as_ref(),
-                    personal_dictation: active.target_action_id.is_none()
+                    personal_dictation: active.source.is_user_started()
+                        && active.target_action_id.is_none()
                         && !active.route_by_voice
                         && target.is_none()
                         && !program_words
                         && spoken == raw_text,
                 }),
             )?;
+            personalization = prepared.usage;
             cancel.check()?;
             let cleaned = if cleanup_enabled {
                 let started = Instant::now();
@@ -4547,6 +4987,8 @@ impl AppController {
             } else {
                 None
             };
+            let (cleaned, info) = cleaned.unzip();
+            cleanup_info = info;
             let by_ai = cleaned.is_some();
             let local = prepared.local();
             if cleaned.as_ref().is_some_and(|res| res.plain != local.plain) {
@@ -4568,7 +5010,10 @@ impl AppController {
             let transformed = self.transform_cancelable(id, &final_text, finish.cleanup.clone());
             cancel.check()?;
             match transformed {
-                Ok(text) if !text.trim().is_empty() => final_text = text,
+                Ok(text) if !text.trim().is_empty() => {
+                    before_ai.get_or_insert_with(|| final_text.clone());
+                    final_text = text;
+                }
                 _ => self.emit_ui_event("toast", json!({"message":"The transform was unavailable. Review the original words before sending.", "tone":"warning"})),
             }
         }
@@ -4597,16 +5042,36 @@ impl AppController {
         )]);
         finish.speech.token().check()?;
         let mut delivered_by_action = false;
+        let action_target = action.as_ref().map(|a| a.name.clone());
+        // A post-cleanup filter may have changed the text. Never paste or copy stale HTML.
+        let html = rich_delivery
+            .as_ref()
+            .filter(|(plain, _)| plain == &final_text)
+            .map(|(_, html)| html.as_str());
+        let app_category = active.focus.as_ref().and_then(|f| self.usage_category(f));
         if !handled_by_filter && let Some(action) = action {
             let action_name = action.name.clone();
             let act_ctx = ow_automation::actions::runtime::ActionExecutionContext {
                 job_id: active.job_id.clone(),
-                source: JobSource::Ui,
+                source: active.source,
                 text: final_text.clone(),
+                raw_text: before_ai.clone(),
+                language: language.clone(),
+                html: html.map(str::to_owned),
                 selection: selected
                     .and_then(|p| p.finish())
                     .and_then(|s| s.selected_text),
-                app: None,
+                app: active
+                    .focus
+                    .as_ref()
+                    .filter(|f| {
+                        !f.app_id.is_empty() && !ow_platform::context_capture::excluded(f, &prefs)
+                    })
+                    .map(|f| EventAppInfo {
+                        id: f.app_id.clone(),
+                        name: f.app_name.clone(),
+                        category: app_category.clone().unwrap_or_default(),
+                    }),
                 program_words,
             };
             let settings_snap = self.core_settings_snapshot();
@@ -4628,16 +5093,18 @@ impl AppController {
                         entry: None,
                     });
                 }
+                let message = if outcome.copied_fallback {
+                    format!("{} — copied instead", outcome.message)
+                } else if outcome.message.is_empty() {
+                    format!("Ran action \"{action_name}\".")
+                } else {
+                    outcome.message
+                };
+                self.emit_overlay_moment("MomentNotice", Some(&message), None);
                 self.emit_ui_event(
                     "toast",
                     json!({
-                        "message": if outcome.copied_fallback {
-                            format!("{} — copied instead",outcome.message)
-                        } else if outcome.message.is_empty() {
-                            format!("Ran action \"{action_name}\".")
-                        } else {
-                            outcome.message
-                        },
+                        "message": message,
                         "tone": if outcome.ok { "success" } else { "warning" },
                     }),
                 );
@@ -4648,11 +5115,6 @@ impl AppController {
             self.settle_dictation(finish)?;
         }
 
-        // A post-cleanup filter may have changed the text. Never paste stale HTML.
-        let html = rich_delivery
-            .as_ref()
-            .filter(|(plain, _)| plain == &final_text)
-            .map(|(_, html)| html.as_str());
         // The recording already has a recoverable row. Dispatch before the
         // final database writes and save the text even if delivery fails.
         self.transition_dictation(DictationState::Pasting);
@@ -4667,6 +5129,9 @@ impl AppController {
                 Some("Transcript recovered. Ready to copy."),
                 None,
             );
+            Ok(())
+        } else if self.event_emitter.insert_into_scratchpad(&final_text) {
+            self.emit_overlay_moment("MomentNotice", Some("Added to Scratchpad"), None);
             Ok(())
         } else if auto_paste_enabled {
             self.paste_dictation(
@@ -4711,15 +5176,22 @@ impl AppController {
             .map(|f| f.window_title.clone())
             .filter(|s| !s.is_empty());
 
-        let source_name = match &active.profile {
+        let source_name = match (&action_target, &active.profile) {
             _ if active.command_mode => "Command Mode".to_owned(),
-            Some(RecordingProfile::Named(p)) => format!("Quick Record · {}", p.name),
+            (Some(name), _) => format!("Action · {name}"),
+            (_, Some(RecordingProfile::Named(p))) => format!("Quick Record · {}", p.name),
             _ => "Quick Record".to_owned(),
         };
+        let file_size_bytes = wav.metadata().ok().map(|metadata| metadata.len());
         let saved = self.history_repo.update(
             &pending.id,
             HistoryUpdate {
                 metadata_json: Some(Some(json!({ "source_name": source_name }).to_string())),
+                transcription_details: Some(ow_db::history::TranscriptionDetails {
+                    seconds: transcription_ms as f64 / 1000.0,
+                    file_size: file_size_bytes,
+                    cleanup: cleanup_info,
+                }),
                 raw_text: Some(raw_text.clone()),
                 cleaned_text: Some(
                     (was_cleaned || cleanup_enabled || final_text != raw_text)
@@ -4728,6 +5200,8 @@ impl AppController {
                 source: Some(
                     if active.command_mode {
                         "command"
+                    } else if action_target.is_some() {
+                        "action"
                     } else {
                         "dictation"
                     }
@@ -4745,6 +5219,18 @@ impl AppController {
 
         self.recent_dictation.saved(&saved);
         let mut stat_input = StatRecordInput::from_history_entry(&saved);
+        stat_input.snippets_used = personalization.snippets;
+        stat_input.snippet_words = personalization.snippet_words;
+        stat_input.corrections = personalization.corrections;
+        if let Some(name) = action_target {
+            stat_input.entry_kind = "action".into();
+            stat_input.target = Some(name);
+        }
+        if stat_input.entry_kind != "dictation" {
+            stat_input.word_count = 0;
+            stat_input.duration_ms = 0;
+        }
+        stat_input.app_category = app_category;
         if cleanup_enabled {
             stat_input.cleanup_level = Some(cleanup_level_str(cleanup_level).to_owned());
         }
@@ -4761,9 +5247,9 @@ impl AppController {
                 "dictation"
             }
             .to_owned(),
-            routed: active.route_by_voice && target.is_some(),
+            routed: (active.route_by_voice || active.ask_on_action_name) && target.is_some(),
             action_id: target.map(|item| item.id),
-            source: JobSource::Ui,
+            source: active.source,
             text: final_text.clone(),
             raw_text: Some(raw_text),
             language,
@@ -4807,7 +5293,7 @@ impl AppController {
             profile: active.profile.as_ref().map(UiRecordingProfile::from),
             transcription_ms,
             cleanup_ms,
-            file_size_bytes: wav.metadata().ok().map(|metadata| metadata.len()),
+            file_size_bytes,
             remote_host: remote_timing.as_ref().map(|t| t.host.clone()),
             network_ms: remote_timing.as_ref().and_then(|t| t.network_s).map(millis),
             host_ms: remote_timing.as_ref().and_then(|t| t.host_s).map(millis),
@@ -5059,6 +5545,14 @@ impl AppController {
         &self,
         settings: &AppSettings,
     ) -> Option<TranscriptCleanupClient> {
+        self.cleanup_client_and_model(settings)
+            .map(|(client, _)| client)
+    }
+
+    fn cleanup_client_and_model(
+        &self,
+        settings: &AppSettings,
+    ) -> Option<(TranscriptCleanupClient, String)> {
         let llm = self.llm_client.as_ref()?.clone();
         let provider_id = settings.ai.transcript_cleanup_provider.trim().to_owned();
         if provider_id.is_empty() {
@@ -5069,7 +5563,7 @@ impl AppController {
             .or_else(|| llm_profiles::builtin_profile(&provider_id))?;
 
         let api_key = if profile.requires_api_key() {
-            self.resolve_provider_api_key(&profile.id, Some(&profile.api_key_env))?
+            crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), &profile)?
         } else {
             llm_profiles::AUTH_FREE_API_KEY.to_owned()
         };
@@ -5080,13 +5574,14 @@ impl AppController {
             llm_profiles::default_model_for_profile(&profile).to_owned()
         };
 
-        Some(TranscriptCleanupClient::new(
+        let client = TranscriptCleanupClient::new(
             llm,
             profile,
-            model,
+            model.clone(),
             api_key,
             settings.ai.transcript_cleanup_reasoning,
-        ))
+        );
+        Some((client, model))
     }
 
     /// Resolve a provider's API key from the OS credential store first, then environment variables.
@@ -5114,7 +5609,7 @@ impl AppController {
         focus: Option<&FocusSnapshot>,
         profile: Option<&CleanupProfile>,
         job: CleanupJob<'_>,
-    ) -> Option<ai_snippets::SnippetExpansion> {
+    ) -> Option<(ai_snippets::SnippetExpansion, EventCleanupInfo)> {
         let live_dictation = matches!(job, CleanupJob::Dictation(_));
         let settings = match &job {
             CleanupJob::Restyle(snapshot) => (*snapshot).clone(),
@@ -5131,6 +5626,18 @@ impl AppController {
             return None;
         }
         let settings_val = serde_json::to_value(&settings).unwrap_or(Value::Null);
+        let cleanup_info = |provider: String, model: String| EventCleanupInfo {
+            provider,
+            model,
+            level: if profile.is_some() {
+                "profile"
+            } else if !ai_prompts::custom_prompt(&settings_val).is_empty() {
+                "custom"
+            } else {
+                cleanup_level_str(level)
+            }
+            .to_owned(),
+        };
         let mut system_prompt = if let Some(profile) = profile {
             // Learned rules are added below, never for an installed agent (`a04-agent-cleanup-scope`).
             compose_profile_prompt(profile, &[])
@@ -5151,6 +5658,7 @@ impl AppController {
             }
             let agent_id = approved_cleanup_agent(&settings)?;
             let model = settings.ai.transcript_cleanup_model.clone();
+            let info = cleanup_info(agent_id.clone(), model.clone());
             let plan = prepared.agent_plan();
             if plan.whole.is_some() {
                 return None;
@@ -5162,6 +5670,10 @@ impl AppController {
                 system_prompt.push_str(&guard);
             }
             let runner = self.agent_runner();
+            let effort = ow_ai::llm::effective_level(
+                settings.ai.transcript_cleanup_reasoning,
+                &runner.thinking_levels(&agent_id, &model),
+            );
             self.emit_overlay(json!({"state":"CleaningUp"}));
             let res = run_future_sync(async move {
                 runner
@@ -5170,7 +5682,7 @@ impl AppController {
                         system_prompt,
                         user_prompt: user_text,
                         model,
-                        effort: String::new(),
+                        effort: llm_profiles::reasoning_effort_str(effort).into(),
                         timeout_s: 30.0,
                         cancel,
                         tools: Vec::new(),
@@ -5178,95 +5690,45 @@ impl AppController {
                     .await
             })?;
             return if res.ok {
-                prepared.finish(&res.text, Some(&plan))
+                prepared
+                    .finish(&res.text, Some(&plan))
+                    .map(|result| (result, info))
             } else {
                 None
             };
         }
 
-        // Built-in LLM cleanup path: apply per-app writing style guidance (settings + DB app_styles),
-        // focus/caret context, and enabled DB cleanup_rules instructions.
-        if let Some(f) = focus.filter(|f| settings.paste.app_context_enabled && !f.is_self) {
-            let ai_focus = AiFocusSnapshot {
-                identity: Some(FocusIdentity {
-                    app_id: f.app_id.clone(),
-                    app_name: f.app_name.clone(),
-                    window_title: (!f.window_title.is_empty()).then_some(f.window_title.clone()),
-                    is_self: f.is_self,
-                }),
-                text_before: f
-                    .caret_context
-                    .as_ref()
-                    .and_then(|c| c.before_caret.clone()),
-                text_after: f.caret_context.as_ref().and_then(|c| c.after_caret.clone()),
-                selected_text: f.selected_text.clone(),
-                is_password_field: f
-                    .caret_context
-                    .as_ref()
-                    .is_some_and(|c| c.is_password_field),
-                is_excluded_app: !allows_nearby_text(f, &settings.paste),
-            };
-
-            // 1. Check persisted DB `app_styles` first (unifies Personalize CRUD with live cleanup).
-            // A profile sets the format itself, so no app style is added to it.
-            let mut db_style_applied =
-                profile.is_some() || !settings.personalize.app_styles_enabled;
-            if !db_style_applied
-                && let Ok(db_styles) = self.personalize_repo.app_styles().list(true)
+        // Styles use local identity. Nearby text follows its separate permission.
+        let focused = focus.filter(|f| settings.paste.app_context_enabled && !f.is_self);
+        let mut blocks = Vec::new();
+        if profile.is_none() {
+            let mut terminal_covered = false;
+            if settings.personalize.app_styles_enabled
+                && let Some((style, instruction)) =
+                    focused.and_then(|f| self.style_for_target(f, &settings_val))
             {
-                let app_name_l = f.app_name.to_ascii_lowercase();
-                let app_id_l = f.app_id.to_ascii_lowercase();
-                let title_l = f.window_title.to_ascii_lowercase();
-                if let Some(matched) = db_styles.into_iter().find(|rule| {
-                    let pat = rule.app_pattern.trim().to_ascii_lowercase();
-                    !pat.is_empty()
-                        && (app_name_l.contains(&pat)
-                            || app_id_l.contains(&pat)
-                            || title_l.contains(&pat))
-                }) {
-                    let mut block = format!(
-                        "Writing style for {} ({}, tone: {}):",
-                        matched.app_pattern, matched.category, matched.tone
-                    );
-                    if let Some(instr) = matched
-                        .custom_prompt
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        block.push(' ');
-                        block.push_str(instr);
-                    }
-                    system_prompt.push_str("\n\n");
-                    system_prompt.push_str(&block);
-                    db_style_applied = true;
-                }
+                terminal_covered = style.surface == ow_core::AppSurface::Terminal;
+                blocks.push(ai_styles::prompt_block(Some(&style)));
+                blocks.push(instruction);
             }
-
-            if !db_style_applied {
-                let style = ai_styles::style_for(Some(&ai_focus), &settings_val);
-                let guidance = ai_styles::prompt_block(style.as_ref());
-                if !guidance.trim().is_empty() {
-                    system_prompt.push_str("\n\n");
-                    system_prompt.push_str(&guidance);
-                }
-            }
-
-            let focus_ctx = if allows_nearby_text(f, &settings.paste) {
-                ow_platform::focus::prompt_block_for_snapshot(Some(f))
-            } else {
-                String::new()
-            };
-            if !focus_ctx.trim().is_empty() {
-                system_prompt.push_str("\n\n");
-                system_prompt.push_str(&focus_ctx);
+            if live_dictation && !terminal_covered {
+                let snapshot = focused.map(|f| AiFocusSnapshot {
+                    identity: Some(styles::identity(f)),
+                    ..Default::default()
+                });
+                blocks.push(ai_prompts::inline_lists_block(
+                    &settings_val,
+                    snapshot.as_ref(),
+                    None,
+                ));
             }
         }
-
-        for instructions in [
-            ai_dict::prompt_block(&prepared.terms),
-            ai_snippets::prompt_guard(&prepared.plan),
-        ] {
+        blocks.push(ai_dict::prompt_block(&prepared.terms));
+        blocks.push(ai_snippets::prompt_guard(&prepared.plan));
+        if let Some(f) = focused.filter(|f| allows_nearby_text(f, &settings.paste)) {
+            blocks.push(ow_platform::focus::prompt_block_for_snapshot(Some(f)));
+        }
+        for instructions in blocks {
             if !instructions.is_empty() {
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&instructions);
@@ -5299,7 +5761,7 @@ impl AppController {
         if let Some(context) = context {
             system_prompt = ow_engine::batch::compose_batch_cleanup_prompt(&system_prompt, context);
         }
-        let cleaner = self.cleanup_client_from(&settings)?;
+        let (cleaner, model) = self.cleanup_client_and_model(&settings)?;
         if live_dictation {
             self.emit_overlay(json!({"state":"CleaningUp"}));
         }
@@ -5324,7 +5786,10 @@ impl AppController {
             warn!("AI transcript cleanup failed (falling back to local text): {err}");
             return None;
         }
-        prepared.finish(&res.text, None)
+        let info = cleanup_info(settings.ai.transcript_cleanup_provider, model);
+        prepared
+            .finish(&res.text, None)
+            .map(|result| (result, info))
     }
 
     fn run_command_mode_rewrite(
@@ -5396,7 +5861,12 @@ impl AppController {
         )
     }
 
-    fn resolve_routed_action(&self, job_id: &JobId, spoken: &str) -> RoutedDictation {
+    fn resolve_routed_action(
+        &self,
+        job_id: &JobId,
+        spoken: &str,
+        ask_on_name: bool,
+    ) -> RoutedDictation {
         use ow_automation::actions::routing::{
             ROUTE_TIMEOUT_SECS, RouteTrigger, RoutingFailure, TEXT_MODEL_ROUTE_TIMEOUT_SECS,
             VoiceRouter,
@@ -5406,6 +5876,18 @@ impl AppController {
             .into_iter()
             .filter(|a| a.enabled)
             .collect();
+        let actions: Vec<_> = items.iter().map(AutomationActionItem::to_action).collect();
+        let trigger = if ask_on_name {
+            // Keep unmatched speech out of the judge and credential store.
+            if ow_automation::actions::routing::gate(spoken, &actions, RouteTrigger::Auto)
+                .is_empty()
+            {
+                return RoutedDictation::Paste;
+            }
+            RouteTrigger::Auto
+        } else {
+            RouteTrigger::Hotkey
+        };
         if items.is_empty() {
             return RoutedDictation::Unavailable(
                 "Route by voice has no actions turned on. Your words were pasted.".to_owned(),
@@ -5430,7 +5912,6 @@ impl AppController {
                 "Set up Fast judgments to use Route by voice. Your words were pasted.".to_owned(),
             );
         };
-        let actions: Vec<_> = items.iter().map(AutomationActionItem::to_action).collect();
         let timeout = if route.profile.is_some() {
             TEXT_MODEL_ROUTE_TIMEOUT_SECS
         } else {
@@ -5443,12 +5924,11 @@ impl AppController {
         )
         .with_timeout(Duration::from_secs_f64(timeout));
         let (job_id, spoken) = (job_id.clone(), spoken.to_owned());
-        let decision = run_future_sync(async move {
-            router
-                .decide(&job_id, &spoken, RouteTrigger::Hotkey, &actions)
-                .await
-        })
-        .flatten();
+        let decision =
+            run_future_sync(
+                async move { router.decide(&job_id, &spoken, trigger, &actions).await },
+            )
+            .flatten();
         let Some(decision) = decision else {
             return RoutedDictation::Paste;
         };
@@ -5602,12 +6082,9 @@ impl AppController {
             return HashMap::new();
         };
         list.into_iter()
-            .filter_map(|ann| {
-                let text = ann
-                    .notes
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| ann.summary.filter(|s| !s.trim().is_empty()))?;
-                Some((ann.record_id, text))
+            .map(|ann| {
+                let text = ann.preview();
+                (ann.record_id, text)
             })
             .collect()
     }
@@ -5617,12 +6094,10 @@ impl AppController {
             .history_repo
             .get_annotation("transcription", id)
             .ok()??;
-        ann.notes
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| ann.summary.filter(|s| !s.trim().is_empty()))
+        Some(ann.preview())
     }
 
-    pub fn query_history(&self, query: UiHistoryQuery) -> ControllerResult<Vec<UiHistoryEntry>> {
+    fn history_page_entries(&self, query: UiHistoryQuery) -> ControllerResult<Vec<DbHistory>> {
         let source = query.source.filter(|s| !s.trim().is_empty() && s != "all");
         let filter = HistoryFilter {
             source,
@@ -5643,11 +6118,42 @@ impl AppController {
         } else {
             OriginFilter::All
         };
-        let entries = self
+        Ok(self
             .history_repo
             .list_matching(&filter, origin, &search)?
-            .entries;
-        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+            .entries)
+    }
+
+    /// Desktop lists need the badge, never the text or addresses in the note.
+    pub fn history_sidebar_cards(
+        &self,
+        query: UiHistoryQuery,
+    ) -> ControllerResult<Vec<AnnotatedCard<UiHistoryEntry>>> {
+        let entries = self.history_page_entries(query)?;
+        let ids: Vec<_> = entries
+            .iter()
+            .filter(|e| e.is_local())
+            .map(|e| e.id.as_str())
+            .collect();
+        let mut badges = self
+            .history_repo
+            .annotation_badges("transcription", Some(&ids))?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| AnnotatedCard {
+                agent_badge: badges.remove(&entry.id),
+                item: self.history_to_ui(entry),
+            })
+            .collect())
+    }
+
+    pub fn query_history(&self, query: UiHistoryQuery) -> ControllerResult<Vec<UiHistoryEntry>> {
+        let entries = self.history_page_entries(query)?;
+        let ids: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.is_local())
+            .map(|e| e.id.as_str())
+            .collect();
         let mut annotations = self.load_annotation_map(&ids);
         Ok(entries
             .into_iter()
@@ -5689,18 +6195,20 @@ impl AppController {
         )?;
         let mut ui = self.history_to_ui(updated);
         if let Some(notes) = patch.annotations {
-            let _ = self.history_repo.save_annotation(
+            let previous = self.history_repo.get_annotation("transcription", id)?;
+            let saved = self.history_repo.edit_annotation(
                 "transcription",
                 id,
-                AnnotationInput {
-                    summary: None,
-                    notes: Some(notes.clone()),
-                    tags: Vec::new(),
-                    external_refs: Vec::new(),
-                    author: Some("user".to_owned()),
+                ow_db::history::RecordAnnotationEdit::Save {
+                    summary: previous
+                        .as_ref()
+                        .and_then(|a| a.summary.clone())
+                        .unwrap_or_default(),
+                    notes,
+                    tags: previous.map(|a| a.tags).unwrap_or_default(),
                 },
-            );
-            ui.annotations = Some(notes);
+            )?;
+            ui.annotations = saved.map(|a| a.preview());
         } else {
             ui.annotations = self.load_single_annotation(id);
         }
@@ -5739,17 +6247,51 @@ impl AppController {
         if self.history_repo.get(id)?.is_none() {
             return Ok(None);
         }
-        let ann = self.history_repo.save_annotation(
-            "transcription",
+        self.record_annotation(
+            RecordKind::Transcription,
             id,
-            AnnotationInput {
-                summary,
-                notes,
+            Some(ow_db::history::RecordAnnotationEdit::Save {
+                summary: summary.unwrap_or_default(),
+                notes: notes.unwrap_or_default(),
                 tags: tags.unwrap_or_default(),
-                external_refs: Vec::new(),
-                author: Some("user".to_owned()),
-            },
-        )?;
+            }),
+        )
+    }
+
+    /// Desktop edits are restricted to local records. Reads must not create
+    /// annotations or send a change event.
+    pub fn record_annotation(
+        &self,
+        kind: RecordKind,
+        id: &str,
+        edit: Option<ow_db::history::RecordAnnotationEdit>,
+    ) -> ControllerResult<Option<RecordAnnotation>> {
+        match kind {
+            RecordKind::Walkthrough => return self.walkthrough_annotation(id, edit),
+            RecordKind::Meeting => {
+                if let Some(edit) = edit {
+                    return self.annotate_meeting(id, edit);
+                }
+                if self.meetings_repo.get(id)?.is_none() {
+                    return Err(ControllerError::NotFound(
+                        "Local meeting no longer available.".into(),
+                    ));
+                }
+                return Ok(self.history_repo.get_annotation("meeting", id)?);
+            }
+            RecordKind::Transcription => {}
+        }
+        if self.history_repo.get(id)?.is_none() {
+            return Err(ControllerError::NotFound(
+                "Local transcription no longer available.".into(),
+            ));
+        }
+        let Some(edit) = edit else {
+            return Ok(self.history_repo.get_annotation("transcription", id)?);
+        };
+        let ann = self
+            .history_repo
+            .edit_annotation("transcription", id, edit)?;
         self.event_emitter.emit(
             "history:changed",
             json!({ "action": "updated", "entryId": id }),
@@ -5757,44 +6299,137 @@ impl AppController {
         Ok(ann)
     }
 
+    pub fn recording_retry_queue(&self) -> ControllerResult<Vec<UiHistoryEntry>> {
+        Ok(self
+            .history_repo
+            .retry_queue()?
+            .into_iter()
+            .map(|mut entry| {
+                entry.audio_path = entry.audio_path.filter(|path| Path::new(path).is_file());
+                self.history_to_ui(entry)
+            })
+            .collect())
+    }
+
+    pub fn keep_failed_recording(&self, id: &str) -> ControllerResult<bool> {
+        let kept = self.history_repo.keep_failed_recording(id)?;
+        if kept {
+            self.event_emitter
+                .emit("history:changed", json!({"action":"updated","entryId":id}));
+        }
+        Ok(kept)
+    }
+
     /// Retry a saved local clip in place. Never paste into whichever app now has focus.
     pub fn retry_recording(&self, id: &str) -> ControllerResult<UiHistoryEntry> {
+        self.decode_saved_recording(id, SavedTake::Retry { queued: false }, None)
+    }
+
+    pub fn retry_recording_to(
+        &self,
+        id: &str,
+        destination: RecordingDestination,
+        queued: bool,
+    ) -> ControllerResult<UiHistoryEntry> {
+        self.decode_saved_recording(id, SavedTake::Retry { queued }, Some(destination))
+    }
+
+    /// A new transcription keeps the original result. Remote audio stays
+    /// alive through the decode, without storing its temporary path in History.
+    pub fn transcribe_saved_recording(
+        &self,
+        id: &str,
+        paired: Option<ow_remote::record_browser::PreviewAudio>,
+        destination: RecordingDestination,
+    ) -> ControllerResult<UiHistoryEntry> {
+        self.decode_saved_recording(id, SavedTake::New(paired), Some(destination))
+    }
+
+    fn decode_saved_recording(
+        &self,
+        id: &str,
+        take: SavedTake,
+        destination: Option<RecordingDestination>,
+    ) -> ControllerResult<UiHistoryEntry> {
         let _change = self
             .runtime_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.meeting_engine.is_active() {
+            return Err(ControllerError::Busy(
+                "End the meeting before transcribing a recording.".into(),
+            ));
+        }
+        self.check_rule_idle()?;
         let _guard = self
             .backup_gate
             .try_acquire_activity(GateActivity::Dictation)?;
-        let entry = self
-            .history_repo
-            .get(id)?
-            .ok_or_else(|| ControllerError::NotFound(id.to_owned()))?;
-        if entry.source != "failed_recording" {
-            return Err(ControllerError::InvalidInput(
-                "This recording has already been transcribed.".into(),
-            ));
-        }
-        let path =
-            entry.audio_path.as_deref().map(Path::new).ok_or_else(|| {
-                ControllerError::NotFound("Recording is no longer available.".into())
+        let original;
+        let retry = matches!(take, SavedTake::Retry { .. });
+        let path: &Path = if let SavedTake::New(Some(audio)) = &take {
+            audio.as_ref().as_ref()
+        } else {
+            original = match take {
+                SavedTake::Retry { queued: true } => self.history_repo.queued_recording(id)?,
+                _ => self.history_repo.get(id)?,
+            }
+            .ok_or_else(|| {
+                ControllerError::NotFound("Recording no longer available for retry.".into())
             })?;
-        // Recordings stay where they were when a save folder changes, so check the file itself.
-        let is_recording = path.symlink_metadata()?.is_file()
-            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n.starts_with("recording_") && n.to_ascii_lowercase().ends_with(".wav")
-            });
-        if !is_recording {
-            return Err(ControllerError::InvalidInput(
-                "Recording is outside this profile.".into(),
-            ));
-        }
+            if (original.source == "failed_recording") != retry {
+                return Err(ControllerError::InvalidInput(
+                    "The recording changed. Refresh History and try again.".into(),
+                ));
+            }
+            let path = original
+                .audio_path
+                .as_deref()
+                .map(Path::new)
+                .ok_or_else(|| {
+                    ControllerError::NotFound("Recording is no longer available.".into())
+                })?;
+            // A prior save location may differ from the current recordings folder.
+            if !path.symlink_metadata()?.is_file()
+                || !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("recording_") && n.to_ascii_lowercase().ends_with(".wav")
+                })
+            {
+                return Err(ControllerError::InvalidInput(
+                    "Recording is outside this profile.".into(),
+                ));
+            }
+            path
+        };
         let runtime = self.get_runtime_status();
         if !runtime.ready {
             return Err(ControllerError::Busy(runtime.message));
         }
         let settings = self.get_settings();
-        if !catalog::is_local_backend(&settings.selected_backend) {
+        let snapshot = self.core_settings_snapshot();
+        if let Some(choice) = &destination {
+            if choice.backend != settings.selected_backend
+                || choice.speech_destination
+                    != (settings.selected_backend == "openai_api")
+                        .then(|| settings.speech_destination.clone())
+                || choice.model != settings.selected_model_id
+                || choice.host != settings.remote_paired_host
+                || choice.cleanup_provider
+                    != settings.cleanup_enabled.then(|| {
+                        settings
+                            .cleanup_installed_agent_id
+                            .clone()
+                            .unwrap_or_else(|| settings.cleanup_provider.clone())
+                    })
+                || choice.cleanup_model
+                    != settings
+                        .cleanup_enabled
+                        .then(|| settings.cleanup_model.clone())
+            {
+                return Err(ControllerError::InvalidInput(
+                    "Speech settings changed. Review the destination again.".into(),
+                ));
+            }
+        } else if !catalog::is_local_backend(&settings.selected_backend) {
             return Err(ControllerError::InvalidInput(
                 "Select a local model to retry saved recordings.".into(),
             ));
@@ -5812,11 +6447,14 @@ impl AppController {
                 },
             )
             .map_err(|e| ControllerError::Busy(e.to_string()))?;
+        let pcm = ow_audio::read_wav_as_16k_mono_f32(path)?;
+        let duration_ms = (pcm.len() / 16) as i64;
+        let started = Instant::now();
         let transcript = self
             .speech_scheduler
             .submit(SpeechJob {
                 lane: SpeechLane::Dictation,
-                pcm_16k: ow_audio::read_wav_as_16k_mono_f32(path)?,
+                pcm_16k: pcm,
                 options: TranscribeOptions {
                     language: Some(settings.language.clone()),
                     phrases: self.recognition_phrases(),
@@ -5826,6 +6464,7 @@ impl AppController {
                 progress_cb: None,
             })
             .wait()?;
+        let seconds = started.elapsed().as_secs_f64();
         lease.settle();
         let text = transcript.text.trim();
         if text.is_empty() {
@@ -5833,36 +6472,132 @@ impl AppController {
                 "No speech detected. Recording kept for retry.".into(),
             ));
         }
-        let clean = self.prepare_personalized_text(text, None)?.local().plain;
+        let prepared = self.prepare_personalized_text(text, None)?;
+        let cleaned = if destination.is_some() && settings.cleanup_enabled {
+            self.try_ai_transcript_cleanup(
+                &prepared,
+                snapshot.ai.transcript_cleanup_level,
+                None,
+                None,
+                CleanupJob::Restyle(&snapshot),
+            )
+        } else {
+            None
+        };
+        let (cleaned, cleanup) = cleaned.unzip();
+        let details = ow_db::history::TranscriptionDetails {
+            seconds,
+            file_size: path.metadata().ok().map(|metadata| metadata.len()),
+            cleanup,
+        };
+        let clean = cleaned.unwrap_or_else(|| prepared.local()).plain;
         let changed = clean != text;
-        let saved = self.history_repo.update(
-            id,
-            HistoryUpdate {
+        let saved = if !retry {
+            let name = if matches!(take, SavedTake::New(Some(_))) {
+                "Paired recording"
+            } else {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Recording")
+            };
+            self.history_repo.insert(NewHistoryEntry {
                 source: Some("dictation".into()),
-                raw_text: Some(text.to_owned()),
-                cleaned_text: Some(changed.then_some(clean)),
-                language: Some(Some(settings.language)),
-                engine: Some(Some(runtime.runtime_name)),
-                model: Some(runtime.loaded_model_id),
+                raw_text: text.to_owned(),
+                cleaned_text: changed.then_some(clean),
+                language: Some(settings.language),
+                engine: Some(runtime.runtime_name),
+                model: runtime.loaded_model_id,
+                duration_ms: Some(duration_ms),
+                metadata_json: Some(
+                    details.into_metadata(json!({"source_name":name,"retranscription":true})),
+                ),
                 ..Default::default()
-            },
-        )?;
-        if let Err(err) = self
-            .stats_repo
-            .record(StatRecordInput::from_history_entry(&saved))
-        {
-            warn!("Cannot update usage statistics: {err}");
+            })?
+        } else {
+            self.history_repo.complete_failed_recording(
+                id,
+                HistoryUpdate {
+                    transcription_details: Some(details),
+                    source: Some("dictation".into()),
+                    raw_text: Some(text.to_owned()),
+                    cleaned_text: Some(changed.then_some(clean)),
+                    language: Some(Some(settings.language)),
+                    engine: Some(Some(runtime.runtime_name)),
+                    model: Some(runtime.loaded_model_id),
+                    ..Default::default()
+                },
+            )?
+        };
+        // A new transcription of a successful take has already been counted.
+        if retry {
+            let mut stats = StatRecordInput::from_history_entry(&saved);
+            stats.corrections = prepared.usage.corrections;
+            if let Err(err) = self.stats_repo.record(stats) {
+                warn!("Cannot update usage statistics: {err}");
+            }
         }
         let entry = self.history_to_ui(saved);
         self.event_emitter
             .emit("openwhisper://history-added", json!(entry));
-        self.event_emitter
-            .emit("history:changed", json!({"action":"updated","entryId":id}));
+        let action = if retry { "updated" } else { "created" };
+        self.event_emitter.emit(
+            "history:changed",
+            json!({"action":action,"entryId":entry.id}),
+        );
         Ok(entry)
     }
 
+    pub fn clear_local_history(
+        &self,
+        delete_audio: bool,
+    ) -> ControllerResult<ow_db::history::HistoryClearResult> {
+        let _guard = self
+            .backup_gate
+            .try_acquire_backup(BackupOperation::Backup)
+            .map_err(|_| {
+                ControllerError::Busy(
+                    "Finish recording, backups and transfers before clearing History.".into(),
+                )
+            })?;
+        self.check_desktop_maintenance()?;
+        if self.capture_active() {
+            return Err(ControllerError::Busy(
+                "Finish recording or transcription before clearing History.".into(),
+            ));
+        }
+        self.audio_playback_stop();
+        let root = self.save_folders().recordings;
+        let result = self
+            .history_repo
+            .clear_local_history(delete_audio.then_some(root.as_path()))?;
+        self.recent_dictation.clear();
+        self.event_bus.clear_replay_buffer();
+        self.event_emitter
+            .emit("history:changed", json!({"action":"cleared"}));
+        Ok(result)
+    }
+
     pub fn delete_history_entry(&self, id: &str) -> ControllerResult<bool> {
-        if let Some(key) = host_index::source(&self.database, HostedKind::Dictation, id)? {
+        self.delete_history_entry_with_audio(id, true)
+    }
+
+    pub fn delete_history_entry_with_audio(
+        &self,
+        id: &str,
+        delete_audio: bool,
+    ) -> ControllerResult<bool> {
+        self.delete_history_entry_guarded(id, delete_audio, false)
+    }
+
+    pub fn delete_history_entry_guarded(
+        &self,
+        id: &str,
+        delete_audio: bool,
+        failed_only: bool,
+    ) -> ControllerResult<bool> {
+        if !failed_only
+            && let Some(key) = host_index::source(&self.database, HostedKind::Dictation, id)?
+        {
             return self
                 .remote_host_record_store
                 .delete_indexed(&key)
@@ -5872,11 +6607,18 @@ impl AppController {
             return Ok(false);
         };
         let audio = entry.audio_path;
-        let deleted = self.history_repo.delete(id)?;
+        let deleted = if failed_only {
+            self.history_repo.discard_failed_recording(id)?
+        } else {
+            self.history_repo.delete(id)?
+        };
         if deleted {
             self.recent_dictation.forget(id);
         }
-        if deleted && let Some(path) = audio {
+        if deleted
+            && delete_audio
+            && let Some(path) = audio
+        {
             self.history_repo.remove_unreferenced_recording(
                 Path::new(&path).parent().unwrap_or(Path::new("")),
                 Path::new(&path),
@@ -6027,19 +6769,54 @@ impl AppController {
             .dictionary()
             .list()?
             .into_iter()
-            .map(|t| CoreDictionaryEntry {
-                id: t.id,
-                starred: t.starred,
-                heard: ai_dict::parse_heard(&t.phrase)
-                    .into_iter()
-                    .filter(|p| !p.eq_ignore_ascii_case(&t.replacement))
-                    .collect(),
-                term: t.replacement,
-                learned: t.learned,
-                new: false,
-                protected: t.protected,
-            })
+            .map(Self::dictionary_term)
             .collect())
+    }
+
+    fn dictionary_term(t: DictionaryTerm) -> CoreDictionaryEntry {
+        CoreDictionaryEntry {
+            id: t.id,
+            starred: t.starred,
+            heard: ai_dict::parse_heard(&t.phrase)
+                .into_iter()
+                .filter(|p| !p.eq_ignore_ascii_case(&t.replacement))
+                .collect(),
+            term: t.replacement,
+            learned: t.learned,
+            new: false,
+            protected: t.protected,
+        }
+    }
+
+    pub fn dictionary_spelling_rules(&self, apply: bool) -> ControllerResult<usize> {
+        let moved = self
+            .personalize_repo
+            .move_spelling_rules(apply, |words, rules| {
+                let words = words
+                    .into_iter()
+                    .map(Self::dictionary_term)
+                    .map(|term| ai_dict::term_to_json(&term))
+                    .collect::<Vec<_>>();
+                let mut document = json!({"dictation_dictionary": words});
+                rules
+                    .into_iter()
+                    .filter_map(|rule| {
+                        let entry = ai_dict::apply_spelling_rule(
+                            &mut document,
+                            rule.instruction.as_deref()?,
+                        )?;
+                        Some((rule.id, entry))
+                    })
+                    .collect()
+            })?;
+        if apply && !moved.is_empty() {
+            self.cleanup_rule_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|id, _| !moved.contains(id));
+            self.persist_personalize_ui_meta();
+        }
+        Ok(moved.len())
     }
 
     fn supports_recognition_hints(&self) -> bool {
@@ -6064,28 +6841,59 @@ impl AppController {
     }
 
     pub fn list_dictionary(&self) -> ControllerResult<Vec<UiDictionaryEntry>> {
-        let terms = self.personalize_repo.dictionary().list()?;
-        Ok(terms.into_iter().map(db_dict_to_ui).collect())
+        let repo = self.personalize_repo.dictionary();
+        let pending = repo.pending_corrections()?;
+        Ok(repo
+            .list()?
+            .into_iter()
+            .map(db_dict_to_ui)
+            .map(|mut word| {
+                word.new = word.learned && !word.starred && pending.contains(&word.id);
+                word
+            })
+            .collect())
+    }
+
+    pub fn keep_dictionary_corrections(&self) -> ControllerResult<usize> {
+        Ok(self.personalize_repo.dictionary().keep_corrections()?)
+    }
+
+    pub fn undo_dictionary_correction(&self, id: &str) -> ControllerResult<bool> {
+        Ok(self.personalize_repo.dictionary().undo_correction(id)?)
     }
 
     pub fn upsert_dictionary_entry(
         &self,
-        input: UiDictionaryEntryInput,
+        mut input: UiDictionaryEntryInput,
     ) -> ControllerResult<UiDictionaryEntry> {
         let repo = self.personalize_repo.dictionary();
-        let (replacement, heard) = ai_dict::validate_term_and_heard(
+        let (replacement, mut heard) = ai_dict::validate_term_and_heard(
             &input.replacement,
             &ai_dict::parse_heard(&input.phrase),
         )
         .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
+        let mut edit = input.id.filter(|s| !s.trim().is_empty());
+        if edit.is_none() {
+            let key = ow_ai::text::vocabulary::fold_str(&replacement);
+            if let Some(existing) = repo
+                .list()?
+                .into_iter()
+                .find(|entry| ow_ai::text::vocabulary::fold_str(&entry.replacement) == key)
+            {
+                let mut variants = ai_dict::parse_heard(&existing.phrase);
+                variants.append(&mut heard);
+                (_, heard) = ai_dict::validate_term_and_heard(&replacement, &variants)
+                    .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
+                edit = Some(existing.id);
+                input.notes = input.notes.or(existing.notes);
+            }
+        }
         let phrase = if heard.is_empty() {
             replacement.to_lowercase()
         } else {
             heard.join(", ")
         };
-        let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty())
-            && repo.get(&id)?.is_some()
-        {
+        let saved = if let Some(id) = edit {
             repo.update(
                 &id,
                 DictionaryTermUpdate {
@@ -6142,11 +6950,41 @@ impl AppController {
             .collect())
     }
 
+    fn snippet_library(&self) -> ControllerResult<Vec<CoreSnippetEntry>> {
+        Ok(self
+            .personalize_repo
+            .snippets()
+            .list(false)?
+            .into_iter()
+            .map(|s| CoreSnippetEntry {
+                id: s.id,
+                trigger: s.trigger,
+                text: s.expansion,
+                formatted: s.formatted,
+            })
+            .collect())
+    }
+
+    pub fn snippet_hints(
+        &self,
+        draft: &CoreSnippetEntry,
+    ) -> ControllerResult<ai_snippets::SnippetHints> {
+        Ok(ai_snippets::draft_hints(draft, &self.snippet_library()?))
+    }
+
     pub fn upsert_snippet_entry(
         &self,
         input: UiSnippetEntryInput,
     ) -> ControllerResult<UiSnippetEntry> {
         let repo = self.personalize_repo.snippets();
+        let draft = CoreSnippetEntry {
+            id: input.id.clone().unwrap_or_default(),
+            trigger: input.trigger.clone(),
+            text: input.expansion.clone(),
+            formatted: input.formatted,
+        };
+        ai_snippets::validate_in_library(&draft, &self.snippet_library()?)
+            .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
         let notes = Some(input.category);
         let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty())
             && repo.get(&id)?.is_some()
@@ -6203,53 +7041,6 @@ impl AppController {
         Ok(deleted)
     }
 
-    pub fn list_app_styles(&self) -> ControllerResult<Vec<UiAppStyleRule>> {
-        let items = self.personalize_repo.app_styles().list(false)?;
-        let labels = self
-            .app_style_labels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(items
-            .into_iter()
-            .map(|row| {
-                let label_pair = labels.get(&row.id);
-                db_style_to_ui(row, label_pair)
-            })
-            .collect())
-    }
-
-    pub fn upsert_app_style(&self, input: UiAppStyleRuleInput) -> ControllerResult<UiAppStyleRule> {
-        let db_category = ui_style_category_to_db(&input.category);
-        let db_tone = ui_style_tone_to_db(&input.tone);
-        let saved = self.personalize_repo.app_styles().upsert(UpsertAppStyle {
-            app_pattern: input.app_name,
-            category: db_category.to_owned(),
-            tone: db_tone.to_owned(),
-            custom_prompt: Some(input.custom_instruction),
-            enabled: input.enabled,
-        })?;
-        let label_pair = {
-            let mut labels = self
-                .app_style_labels
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            labels.insert(saved.id.clone(), (input.category, input.tone));
-            labels.get(&saved.id).cloned()
-        };
-        self.persist_personalize_ui_meta();
-        Ok(db_style_to_ui(saved, label_pair.as_ref()))
-    }
-
-    pub fn delete_app_style(&self, id: &str) -> ControllerResult<bool> {
-        let deleted = self.personalize_repo.app_styles().delete(id)?;
-        self.app_style_labels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
-        self.persist_personalize_ui_meta();
-        Ok(deleted)
-    }
-
     pub fn list_cleanup_rules(&self) -> ControllerResult<Vec<UiCleanupRule>> {
         let items = self.personalize_repo.cleanup_rules().list(false)?;
         let sources = self
@@ -6280,24 +7071,15 @@ impl AppController {
     ) -> ControllerResult<UiCleanupRule> {
         let repo = self.personalize_repo.cleanup_rules();
         let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty()) {
-            if repo.get(&id)?.is_some() {
-                repo.update(
-                    &id,
-                    CleanupRuleUpdate {
-                        name: Some(input.name),
-                        instruction: Some(Some(input.instruction)),
-                        enabled: Some(input.enabled),
-                        ..CleanupRuleUpdate::default()
-                    },
-                )?
-            } else {
-                repo.add(NewCleanupRule {
-                    name: input.name,
-                    instruction: Some(input.instruction),
-                    enabled: input.enabled,
-                    ..NewCleanupRule::default()
-                })?
-            }
+            repo.update(
+                &id,
+                CleanupRuleUpdate {
+                    name: Some(input.name),
+                    instruction: Some(Some(input.instruction)),
+                    enabled: Some(input.enabled),
+                    ..CleanupRuleUpdate::default()
+                },
+            )?
         } else {
             repo.add(NewCleanupRule {
                 name: input.name,
@@ -6341,18 +7123,49 @@ impl AppController {
 
     pub fn list_audio_devices(&self) -> ControllerResult<Vec<UiAudioDevice>> {
         let devices = self.audio_backend.list_input_devices()?;
+        let saved = input_preferences(&self.core_settings_snapshot());
+        let mut seen = std::collections::HashSet::new();
         Ok(devices
-            .into_iter()
+            .iter()
+            .filter(|d| !ow_audio::backend::is_system_alias(&d.name))
+            .filter(|d| seen.insert(d.key()))
             .map(|d| UiAudioDevice {
-                id: d.id,
-                name: d.name,
-                host_api: d.host_api,
+                id: saved.device_token(d, &devices),
+                name: d.name.clone(),
+                host_api: d.host_api.clone(),
                 is_default: d.is_default,
                 is_connected: true,
                 sample_rate_hz: d.default_sample_rate,
                 channels: d.channels,
             })
             .collect())
+    }
+
+    pub fn register_custom_speech_model(
+        &self,
+        model: ow_core::custom_speech::CustomSpeechModel,
+    ) -> ControllerResult<String> {
+        self.require_local_models()?;
+        let model =
+            ow_engine::custom_speech::prepare(model).map_err(ControllerError::InvalidInput)?;
+        let mut key = String::new();
+        self.commit_core_settings(|current| {
+            let mut next = current.clone();
+            key = ow_core::custom_speech::register(&mut next, model)
+                .map_err(ControllerError::InvalidInput)?;
+            Ok(next)
+        })?;
+        Ok(key)
+    }
+
+    pub fn forget_custom_speech_model(&self, key: &str) -> ControllerResult<()> {
+        self.require_local_models()?;
+        self.commit_core_settings(|current| {
+            let mut next = current.clone();
+            ow_core::custom_speech::forget(&mut next, key)
+                .map_err(ControllerError::InvalidInput)?;
+            Ok(next)
+        })
     }
 
     #[must_use]
@@ -6369,7 +7182,11 @@ impl AppController {
             .iter()
             .map(|m| {
                 let model_dir = self.paths.models_dir.join(m.key);
-                let installed = runtime_discovery::is_model_dir_installed(&model_dir, m);
+                let storage_bytes = if self.client_only() {
+                    None
+                } else {
+                    ow_engine::model_files::installed_bytes(&model_dir, m)
+                };
                 let size_mb = m.artifacts.iter().map(|a| a.size_bytes).sum::<u64>() / (1024 * 1024);
                 UiSpeechModelInfo {
                     id: m.key.to_owned(),
@@ -6378,29 +7195,65 @@ impl AppController {
                     family: m.family.to_owned(),
                     size_mb,
                     languages: m.languages_summary.to_owned(),
-                    installed,
+                    installed: storage_bytes.is_some(),
+                    storage_bytes,
                     active: settings.speech.selected_model == m.backend && active_model == m.key,
                     description: m.purpose.to_owned(),
                     streaming_supported: m.preview,
+                    meeting_supported: m.meeting_supported,
                     english_only: m.language_codes == ["en"],
                 }
             })
             .collect();
 
-        // Include OpenAI cloud model descriptor expected by the UI catalog
+        for model in ow_core::custom_speech::registered(&settings).filter(|_| !self.client_only()) {
+            let Some(base) = model.base() else {
+                continue;
+            };
+            let file = std::fs::metadata(&model.path)
+                .ok()
+                .filter(|meta| meta.is_file());
+            models.push(UiSpeechModelInfo {
+                active: settings.speech.selected_model == model.backend
+                    && active_model == model.key,
+                streaming_supported: model.supports_preview(),
+                meeting_supported: model.supports_meetings(),
+                family: base.family.to_owned(),
+                size_mb: file.as_ref().map_or(0, |meta| meta.len() / (1024 * 1024)),
+                storage_bytes: file.as_ref().map(std::fs::Metadata::len),
+                installed: file.is_some(),
+                languages: match model.multilingual {
+                    Some(true) => "Multilingual",
+                    Some(false) => "English",
+                    None => "Languages depend on the model",
+                }
+                .into(),
+                english_only: model.multilingual == Some(false),
+                description: "A local file you added".into(),
+                backend: model.backend,
+                id: model.key,
+                name: model.label,
+            });
+        }
+
+        let (cloud, selected) = ow_core::speech_endpoints::current(
+            &settings.speech,
+            &chrono::Utc::now().date_naive().to_string(),
+        );
         models.push(UiSpeechModelInfo {
-            id: "gpt-4o-transcribe".to_owned(),
-            name: "OpenAI gpt-4o-transcribe".to_owned(),
+            id: selected.clone(),
+            name: format!("{} {selected}", cloud.name),
             backend: "openai_api".to_owned(),
             family: "Cloud Speech API".to_owned(),
             size_mb: 0,
+            storage_bytes: None,
             languages: "90+ languages".to_owned(),
             installed: true,
             active: settings.speech.selected_model == "api"
                 || settings.speech.selected_model == "openai_api",
-            description: "Hosted cloud speech transcription via OpenAI API (requires API key)."
-                .to_owned(),
+            description: ow_core::speech_endpoints::audio_destination_sentence(&cloud),
             streaming_supported: false,
+            meeting_supported: false,
             english_only: false,
         });
 
@@ -6442,9 +7295,22 @@ impl AppController {
             }
         };
 
+        // The selected file may have changed while the speech worker is
+        // loading it. Honor an explicit preview opt-out on either file.
+        let allows_preview = |key: &str| {
+            ow_core::custom_speech::find(&settings, key).is_none_or(|m| m.supports_preview())
+        };
+        let local_preview = !catalog::is_local_backend(&settings.speech.selected_model)
+            || (loaded_model_id.as_deref().is_none_or(allows_preview)
+                && settings
+                    .speech
+                    .local_asr_models
+                    .get(&settings.speech.selected_model)
+                    .is_none_or(|key| allows_preview(key)));
         UiRuntimeStatus {
             recognition_hints: self.supports_recognition_hints(),
-            live_preview_supported: self.speech_backend.capabilities().live_preview,
+            live_preview_supported: self.speech_backend.capabilities().live_preview
+                && local_preview,
             backend,
             runtime_name: if catalog::uses_transcribe_cpp(&settings.speech.selected_model) {
                 "transcribe.cpp".into()
@@ -6473,6 +7339,25 @@ impl AppController {
         local_only: bool,
         limit: usize,
     ) -> ControllerResult<Vec<UiMeetingSummary>> {
+        self.meeting_cards_page(local_only, limit, 0)
+    }
+
+    pub fn meeting_cards_page(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> ControllerResult<Vec<UiMeetingSummary>> {
+        self.meeting_search_page(local_only, limit, offset, "")
+    }
+
+    fn meeting_search_page(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+        search: &str,
+    ) -> ControllerResult<Vec<UiMeetingSummary>> {
         let origin = if local_only {
             OriginFilter::LocalOnly
         } else {
@@ -6480,16 +7365,58 @@ impl AppController {
         };
         Ok(self
             .meetings_repo
-            .desktop_overviews(limit, origin)?
+            .desktop_overviews_search(limit, offset, origin, search)?
             .into_iter()
             .map(|card| {
-                self.meeting_summary(
+                let mut summary = self.meeting_summary(
                     &card.meeting,
                     card.speakers,
                     card.words,
                     card.has_insights,
                     false,
-                )
+                );
+                let folder = summary.origin_device_id.is_none()
+                    && ow_meeting::playback::local_recording_folder(&card.meeting).is_some();
+                summary.has_recording_folder = Some(folder);
+                summary.has_audio = Some(
+                    summary.audio_path.is_some()
+                        || (folder && self.meeting_recording(&card.meeting).is_some()),
+                );
+                summary.preview_text = (!card.preview_text.is_empty()).then_some(card.preview_text);
+                summary.content_match = card.content_match;
+                summary
+            })
+            .collect())
+    }
+
+    pub fn meeting_sidebar_cards(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> ControllerResult<Vec<AnnotatedCard<UiMeetingSummary>>> {
+        self.meeting_sidebar_search(local_only, limit, offset, "")
+    }
+
+    pub fn meeting_sidebar_search(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+        search: &str,
+    ) -> ControllerResult<Vec<AnnotatedCard<UiMeetingSummary>>> {
+        let rows = self.meeting_search_page(local_only, limit, offset, search)?;
+        let ids: Vec<_> = rows
+            .iter()
+            .filter(|m| m.origin_device_id.is_none())
+            .map(|m| m.id.as_str())
+            .collect();
+        let mut badges = self.history_repo.annotation_badges("meeting", Some(&ids))?;
+        Ok(rows
+            .into_iter()
+            .map(|item| AnnotatedCard {
+                agent_badge: badges.remove(&item.id),
+                item,
             })
             .collect())
     }
@@ -6510,33 +7437,7 @@ impl AppController {
         let meeting = self.meetings_repo.get(id)?.ok_or_else(|| {
             ControllerError::NotFound("Local meeting no longer available.".into())
         })?;
-        let saved = match edit {
-            MeetingAnnotationEdit::Save {
-                summary,
-                notes,
-                tags,
-            } => {
-                let previous = self.history_repo.get_annotation("meeting", id)?;
-                self.history_repo.save_annotation(
-                    "meeting",
-                    id,
-                    AnnotationInput {
-                        summary: Some(summary),
-                        notes: Some(notes),
-                        tags,
-                        author: previous
-                            .as_ref()
-                            .and_then(|a| a.author.clone())
-                            .or_else(|| Some("User".into())),
-                        external_refs: previous.map(|a| a.external_refs).unwrap_or_default(),
-                    },
-                )?
-            }
-            MeetingAnnotationEdit::Clear => {
-                self.history_repo.delete_annotation("meeting", id)?;
-                None
-            }
-        };
+        let saved = self.history_repo.edit_annotation("meeting", id, edit)?;
         let status = self.meeting_summary(&meeting, 0, 0, false, false).status;
         self.event_emitter.emit(
             "meeting:updated",
@@ -6591,6 +7492,26 @@ impl AppController {
         external_notes: Option<bool>,
         capture_only: bool,
     ) -> ControllerResult<UiMeetingDetail> {
+        self.start_meeting_with_input(
+            title,
+            with_insights,
+            ow_audio::meeting::SystemAudioPolicy::optional(capture_system_audio),
+            external_notes,
+            capture_only,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_meeting_with_input(
+        &self,
+        title: String,
+        with_insights: bool,
+        system_audio: ow_audio::meeting::SystemAudioPolicy,
+        external_notes: Option<bool>,
+        capture_only: bool,
+        demo: bool,
+    ) -> ControllerResult<UiMeetingDetail> {
         let _starting = self
             .meeting_speech
             .starting
@@ -6641,6 +7562,16 @@ impl AppController {
             }
         }
 
+        // The engine is still idle during a cold load. Restore the tray on
+        // failure or cancellation as well as after a successful start.
+        struct Starting<'a>(&'a dyn EventEmitter);
+        impl Drop for Starting<'_> {
+            fn drop(&mut self) {
+                self.0.tray_meeting_starting(false);
+            }
+        }
+        let _tray = Starting(self.event_emitter.as_ref());
+        self.event_emitter.tray_meeting_starting(true);
         // Loading the meeting's own model can take a while, so nothing else is held yet.
         if capture_only {
             let m = self.core_settings_snapshot().meetings;
@@ -6654,13 +7585,18 @@ impl AppController {
                         .into(),
                 ));
             }
-        } else {
-            self.prepare_meeting_speech(capture_system_audio).await?;
+        } else if !demo {
+            self.prepare_meeting_speech(
+                system_audio != ow_audio::meeting::SystemAudioPolicy::Disabled,
+            )
+            .await?;
         }
 
         // Stop active mic test and audio playback before opening meeting capture (`A04-07`).
-        let _ = self.stop_mic_test();
-        self.audio_player.stop();
+        if !demo {
+            let _ = self.stop_mic_test();
+            self.audio_player.stop();
+        }
 
         // Acquire speech scheduler lease cleanly (`A03-13`).
         let claim_gates = ClaimGates {
@@ -6677,9 +7613,9 @@ impl AppController {
                 self.release_meeting_speech();
                 ControllerError::Busy(reason.to_string())
             })?;
-        if let Some(ref cpal_port) = self.meeting_cpal_port {
+        if !demo && let Some(ref cpal_port) = self.meeting_cpal_port {
             cpal_port.set_input_priority(self.input_priority());
-            cpal_port.set_capture_system_audio(capture_system_audio);
+            cpal_port.set_system_audio_policy(system_audio);
         }
 
         let (destination, engine_name) = {
@@ -6715,14 +7651,20 @@ impl AppController {
             external_notes: external_notes.unwrap_or_else(|| {
                 crate::meeting_runtime::notes_are_external(&self.core_settings_snapshot())
             }),
-            ..meeting_options_from_settings(&self.core_settings_snapshot().meetings)
+            ..meeting_options_from_settings(
+                &self.core_settings_snapshot().meetings,
+                self.client_only(),
+            )
         };
 
-        let outcome = match self
-            .meeting_engine
-            .start_capturing(options, self.root_speech_cancel.token())
-            .await
-        {
+        let started = if demo {
+            self.meeting_engine.start_demo(options).await
+        } else {
+            self.meeting_engine
+                .start_capturing(options, self.root_speech_cancel.token())
+                .await
+        };
+        let outcome = match started {
             Ok(out) => out,
             Err(err) => {
                 engine_lease.release();
@@ -6756,8 +7698,10 @@ impl AppController {
         }
 
         // Meter the microphone and system audio independently of transcript commits.
-        self.spawn_meeting_live_monitor(outcome.meeting_id.clone());
-        self.call_meeting_started();
+        if !demo {
+            self.spawn_meeting_live_monitor(outcome.meeting_id.clone());
+            self.call_meeting_started();
+        }
 
         self.publish_event(
             AppEvent::MeetingStarted {
@@ -7065,6 +8009,11 @@ impl AppController {
 
         let origin = host_index::origin(m.metadata_json.as_deref());
         UiMeetingSummary {
+            preview_text: None,
+            content_match: false,
+            has_recording_folder: None,
+            has_audio: None,
+            failed_start: m.status == "failed" && word_count == 0,
             origin_device_id: origin.as_ref().map(|o| o.device.clone()),
             origin_device_name: origin.as_ref().map(|o| o.name.clone()),
             reference: if !preview && origin.is_none() {
@@ -7194,7 +8143,7 @@ impl AppController {
         repo: &MeetingsRepository,
         preview: bool,
     ) -> ControllerResult<UiMeetingDetail> {
-        let segments = repo.list_segments(&m.id)?;
+        let segments = repo.displayed_segments(&m.id)?;
         let insights = repo.list_insights(&m.id, None)?;
         let speakers = repo.list_speakers(&m.id)?;
 
@@ -7323,13 +8272,103 @@ impl AppController {
 
     #[must_use]
     pub fn list_walkthroughs(&self) -> Vec<UiWalkthroughSummary> {
+        self.walkthroughs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|w| walkthrough_detail_to_summary(&w.detail))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn search_walkthroughs(&self, query: &str) -> Vec<UiWalkthroughSummary> {
+        self.walkthrough_sidebar_cards(query)
+            .into_iter()
+            .map(|card| card.item)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn walkthrough_sidebar_cards(
+        &self,
+        query: &str,
+    ) -> Vec<AnnotatedCard<UiWalkthroughSummary>> {
+        let search = ow_walkthrough::desktop::LibraryQuery::new(query);
+        let mut badges = self
+            .history_repo
+            .annotation_badges("walkthrough", None)
+            .unwrap_or_default();
         let list = self
             .walkthroughs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         list.iter()
-            .map(|w| walkthrough_detail_to_summary(&w.detail))
+            .filter_map(|w| {
+                let agent_badge = badges.remove(&w.detail.id);
+                let found = match &agent_badge {
+                    Some(badge) => search.matches_with_metadata(
+                        &w.detail,
+                        badge.summary.as_deref(),
+                        &badge.tags,
+                    ),
+                    None => search.matches(&w.detail),
+                };
+                found.then(|| AnnotatedCard {
+                    item: walkthrough_detail_to_summary(&w.detail),
+                    agent_badge,
+                })
+            })
             .collect()
+    }
+
+    pub fn walkthrough_annotation(
+        &self,
+        id: &str,
+        edit: Option<ow_db::history::RecordAnnotationEdit>,
+    ) -> ControllerResult<Option<RecordAnnotation>> {
+        let _publish = self.walkthrough_publish.try_lock().map_err(|_| {
+            ControllerError::Busy("A walkthrough is being saved. Please try again.".into())
+        })?;
+        if !self
+            .walkthroughs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|w| w.detail.id == id)
+        {
+            return Err(ControllerError::NotFound(
+                "Walkthrough no longer available.".into(),
+            ));
+        }
+        Ok(match edit {
+            Some(edit) => self.history_repo.edit_annotation("walkthrough", id, edit)?,
+            None => self.history_repo.get_annotation("walkthrough", id)?,
+        })
+    }
+
+    pub fn open_walkthrough_reference(&self, id: &str, url: &str) -> ControllerResult<()> {
+        self.open_record_reference(RecordKind::Walkthrough, id, url)
+    }
+
+    pub fn open_record_reference(
+        &self,
+        kind: RecordKind,
+        id: &str,
+        url: &str,
+    ) -> ControllerResult<()> {
+        let saved = self.record_annotation(kind, id, None)?;
+        if !saved.is_some_and(|a| {
+            a.external_refs
+                .iter()
+                .any(|r| r.url.as_deref() == Some(url))
+        }) {
+            return Err(ControllerError::NotFound("This link has changed.".into()));
+        }
+        let url = crate::adapters::OsLinkOpener::validate_http_url(url)
+            .map_err(ControllerError::InvalidInput)?;
+        self.link_opener
+            .open_url(&url)
+            .map_err(ControllerError::InvalidInput)
     }
 
     #[must_use]
@@ -7384,16 +8423,26 @@ impl AppController {
             .into_iter()
             .find(|w| matches!(w.status.as_str(), "capturing" | "paused"))
         {
-            if !self.event_emitter.finish_open_snap(&active.id) {
-                self.stop_interactive_walkthrough(&active.id)?;
-            }
+            self.finish_walkthrough_capture(&active.id)?;
         } else {
-            let prefs = self.core_settings_snapshot().walkthroughs;
-            self.start_interactive_walkthrough(
-                prefs.walkthrough_title,
-                prefs.walkthrough_auto_mode,
-                prefs.walkthrough_write_up.then(|| "Walkthrough".to_owned()),
-            )?;
+            self.start_walkthrough_with_preferences()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_walkthrough_with_preferences(self: &Arc<Self>) -> ControllerResult<()> {
+        let prefs = self.core_settings_snapshot().walkthroughs;
+        self.start_interactive_walkthrough(
+            prefs.walkthrough_title,
+            prefs.walkthrough_auto_mode,
+            prefs.walkthrough_write_up.then(|| "Walkthrough".to_owned()),
+        )
+        .map(|_| ())
+    }
+
+    pub(crate) fn finish_walkthrough_capture(self: &Arc<Self>, id: &str) -> ControllerResult<()> {
+        if !self.event_emitter.finish_open_snap(id) {
+            self.stop_interactive_walkthrough(id)?;
         }
         Ok(())
     }
@@ -7426,6 +8475,85 @@ impl AppController {
         );
     }
 
+    fn narration_target(
+        &self,
+        saved_audio: bool,
+    ) -> ControllerResult<ow_core::host_jobs::NarrationTarget> {
+        use ow_core::host_jobs::NarrationTarget;
+        let settings = self.core_settings_snapshot();
+        let target =
+            NarrationTarget::selected(&settings, &chrono::Utc::now().date_naive().to_string())
+                .map_err(ControllerError::InvalidInput)?;
+        if saved_audio && target != NarrationTarget::Local {
+            let ui = self.ui_settings(&settings);
+            let destination = match &target {
+                NarrationTarget::Paired(_) => ui
+                    .remote_paired_host
+                    .unwrap_or_else(|| "Paired computer".into()),
+                _ => ui.speech_destination,
+            };
+            let allowed = self.desktop_consent_gate().prompt_blocking(crate::consent::ConsentRequestPayload {
+                request_id: String::new(),
+                kind: "walkthrough_audio".into(),
+                title: "Send saved walkthrough audio for transcription?".into(),
+                destination,
+                detail: "The selected speech engine will receive narration and spoken notes. Screenshots stay out of the transcription request.".into(),
+                allow_label: "Allow for this draft".into(),
+                deny_label: "Cancel".into(),
+            }).map_err(ControllerError::InvalidInput)?;
+            if !allowed {
+                return Err(ControllerError::InvalidInput(
+                    "The saved recording was not sent.".into(),
+                ));
+            }
+        }
+        Ok(target)
+    }
+
+    fn narration_backend(
+        &self,
+        target: &ow_core::host_jobs::NarrationTarget,
+    ) -> ControllerResult<Arc<dyn SpeechBackend>> {
+        use ow_core::host_jobs::NarrationTarget;
+        let changed = || {
+            ControllerError::InvalidInput(
+                "The speech destination changed. Check your settings and recover this draft."
+                    .into(),
+            )
+        };
+        let settings = self.core_settings_snapshot();
+        let today = chrono::Utc::now().date_naive().to_string();
+        if NarrationTarget::selected(&settings, &today).as_ref().ok() != Some(target) {
+            return Err(changed());
+        }
+        match target {
+            NarrationTarget::Local => Ok(self.speech_router.local_backend()),
+            NarrationTarget::Server { .. } => {
+                let (ep, model) = ow_core::speech_endpoints::current(&settings.speech, &today);
+                Ok(
+                    crate::speech_router::SwitchableSpeechBackend::cloud_backend(
+                        &ep,
+                        model,
+                        self.speech_credential(&ep),
+                        settings.speech.transcript_style != "verbatim",
+                    ),
+                )
+            }
+            NarrationTarget::Paired(fp) => {
+                let (pairing, token) = self
+                    .load_active_remote_pairing_and_token()
+                    .ok_or_else(changed)?;
+                if !pairing.fingerprint.eq_ignore_ascii_case(fp) {
+                    return Err(changed());
+                }
+                let speech = ow_remote::RemoteSpeechBackend::new(pairing, token);
+                speech.set_connect_options(self.remote_options.clone());
+                speech.connect()?;
+                Ok(Arc::new(speech))
+            }
+        }
+    }
+
     fn start_walkthrough_inner(
         &self,
         title: String,
@@ -7454,6 +8582,7 @@ impl AppController {
             ));
         }
 
+        let narration = self.narration_target(resume.is_some())?;
         let clean_title = if title.trim().is_empty() {
             self.core_settings_snapshot().walkthroughs.walkthrough_title
         } else {
@@ -7465,6 +8594,17 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.check_desktop_maintenance()?;
+        if self
+            .activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot()
+            .unsaved_walkthrough
+        {
+            return Err(ControllerError::Busy(
+                "Save or discard your Walkthrough edits before starting another recording.".into(),
+            ));
+        }
         if self.capture_active() {
             return Err(ControllerError::Busy(
                 "Finish the active recording before starting a walkthrough.".into(),
@@ -7584,7 +8724,13 @@ impl AppController {
                 on_level: self.recorder_callbacks.on_level.clone(),
                 on_pcm_16k: None,
                 on_vad_event: None,
-                on_error: None,
+                on_device_switch: self.recorder_callbacks.on_device_switch.clone(),
+                on_error: Some({
+                    let emitter = self.event_emitter.clone();
+                    Arc::new(move |error| {
+                        emitter.emit("toast", json!({"message": error, "tone":"warning"}));
+                    })
+                }),
             });
 
         let detail = if let Some(mut detail) = previous {
@@ -7656,6 +8802,7 @@ impl AppController {
         list.insert(
             0,
             StoredWalkthrough {
+                narration: Some(narration),
                 latest_thumbnail: None,
                 observer,
                 writeup_style,
@@ -7820,12 +8967,15 @@ impl AppController {
         interactive: bool,
         recovering: bool,
     ) -> ControllerResult<Option<UiWalkthroughDetail>> {
+        let recovery_target = recovering
+            .then(|| self.narration_target(true))
+            .transpose()?;
         let publishing = self
             .walkthrough_publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = self.walkthrough_folder(id);
-        let (mut detail, mut session, recorder, _guard, writeup_style) = if recovering {
+        let (mut detail, mut session, recorder, _guard, writeup_style, narration) = if recovering {
             if self.is_shutting_down() || self.capture_active() {
                 return Err(ControllerError::Busy(
                     "Finish the active recording before recovering a walkthrough.".into(),
@@ -7837,7 +8987,7 @@ impl AppController {
             let mut detail = self.prepare_walkthrough_audio(id, None)?;
             let session = ow_walkthrough::session::recover_session(&folder, false)?;
             detail.restore_session(&folder, &session);
-            (detail, session, None, Some(guard), None)
+            (detail, session, None, Some(guard), None, recovery_target)
         } else {
             let mut list = self
                 .walkthroughs
@@ -7861,14 +9011,15 @@ impl AppController {
                 Some(recorder),
                 entry.recording_guard.take(),
                 entry.writeup_style.take(),
+                entry.narration.take(),
             )
         };
         session.end();
         detail.notes_enabled = false;
         let prefs = self.core_settings_snapshot().walkthroughs;
-        let saved = (|| -> ControllerResult<()> {
+        let saved = (|| -> ControllerResult<bool> {
             let wav = folder.join(&session.audio_name);
-            let samples = if let Some(mut recorder) = recorder {
+            let mut samples = if let Some(mut recorder) = recorder {
                 let audio = recorder.stop_and_finalize(Some(&wav))?;
                 recorder.acknowledge_recording()?;
                 let _ = std::fs::remove_dir(ow_audio::journal::recovery_directory(
@@ -7879,86 +9030,140 @@ impl AppController {
             } else {
                 ow_audio::wav::read_wav_as_16k_mono_i16(&wav)?
             };
-            // Narration always stays with the local speech backend.
-            let backend = self.speech_router.local_backend();
+            let target = narration.ok_or_else(|| {
+                ControllerError::InvalidInput("Missing walkthrough speech selection.".into())
+            })?;
+            let board = session.storyboard();
+            let marks = &board.cuts_s;
+            let sections = marks.len() + 1 + board.notes_s.len();
+            let progress =
+                self.begin_walkthrough_job(id, Uuid::new_v4().to_string(), true, Some(sections))?;
+            let backend = self.narration_backend(&target)?;
             let options = TranscribeOptions {
                 language: Some(self.get_settings().language),
                 ..Default::default()
             };
-            let board = session.storyboard();
-            let marks = &board.cuts_s;
-            let aligned = if !board.notes_s.is_empty() || marks.len() > 1 {
-                ow_walkthrough::sections::decode_with_notes(
-                    &samples,
-                    16_000,
-                    marks,
-                    &board.notes_s,
-                    |clip| {
-                        if audible(clip) {
-                            backend.transcribe(clip, &options, None).map(|t| t.text)
-                        } else {
-                            Ok(String::new())
-                        }
-                    },
-                )?
-            } else {
-                let samples: Vec<_> = samples
-                    .into_iter()
-                    .map(|s| f32::from(s) / 32768.0)
-                    .collect();
-                let transcript = if audible(&samples) {
-                    backend.transcribe(&samples, &options, None)?
-                } else {
-                    Default::default()
-                };
-                use ow_walkthrough::sections::TranscriptSegment;
-                let segment = |text, start_s, end_s| TranscriptSegment {
-                    text,
-                    start_s,
-                    end_s,
-                    words: Vec::new(),
-                };
-                let segments: Vec<_> = if transcript.words.is_empty() {
-                    transcript
-                        .segments
-                        .into_iter()
-                        .map(|s| segment(s.text, s.start_s, s.end_s))
-                        .collect()
-                } else {
-                    transcript
-                        .words
-                        .into_iter()
-                        .map(|w| segment(w.text, w.start_s, w.end_s))
-                        .collect()
-                };
-                if segments.is_empty() {
-                    ow_walkthrough::sections::AlignedTranscript {
-                        section_texts: vec![transcript.text],
-                        notes: Vec::new(),
+            let aligned = ow_walkthrough::sections::decode_with_progress(
+                &samples,
+                16_000,
+                marks,
+                &board.notes_s,
+                |index| {
+                    if progress.report_section(index, sections, false) {
+                        Ok(())
+                    } else {
+                        Err(ow_engine::EngineError::Canceled)
                     }
-                } else {
-                    ow_walkthrough::sections::split_transcript_by_marks(&segments, marks, &[])
+                },
+                |clip| {
+                    if audible(clip) {
+                        backend.transcribe(clip, &options, None).map(|t| t.text)
+                    } else {
+                        Ok(String::new())
+                    }
+                },
+            )?;
+            let aligned = board.arrange(aligned);
+            let raw = ow_walkthrough::marked_text(&aligned.section_texts, board.shots.len());
+            let cleanup = self.core_settings_snapshot();
+            let mut index = 0;
+            let total = aligned
+                .section_texts
+                .iter()
+                .filter(|text| !text.trim().is_empty())
+                .count();
+            detail.apply_narration(aligned, |text| {
+                index += 1;
+                if !progress.report_section(index, total, true) {
+                    return text;
                 }
-            };
-            detail.apply_narration(board.arrange(aligned), |text| {
-                self.prepare_personalized_text(
+                let Ok(prepared) = self.prepare_personalized_text(
                     &text,
                     interactive.then_some(LiveSnippets {
                         focus: None,
                         personal_dictation: false,
                     }),
-                )
-                .map(|t| t.local().plain)
-                .unwrap_or(text)
+                ) else {
+                    return text;
+                };
+                let cleaned = if interactive && cleanup.ai.transcript_cleanup_enabled {
+                    self.try_ai_transcript_cleanup(
+                        &prepared,
+                        cleanup.ai.transcript_cleanup_level,
+                        None,
+                        None,
+                        CleanupJob::Restyle(&cleanup),
+                    )
+                } else {
+                    None
+                };
+                cleaned
+                    .map(|(result, _)| result)
+                    .unwrap_or_else(|| prepared.local())
+                    .plain
             });
-            let spoken = detail.publish(&folder, &prefs)?;
+            self.finish_writeup_operation()?;
+            drop(progress);
+            ow_walkthrough::sections::silence_held_notes(&mut samples, 16_000, &board.notes_s);
+            let text = detail.history_text();
+            if text.is_empty()
+                && detail.shots.is_empty()
+                && detail.writeup_markdown.trim() == format!("# {}", detail.title).trim()
+            {
+                // A recovered recording can be irreplaceable, and private
+                // notes may still matter even with no public narration.
+                if recovering || session.is_continuation() || !board.notes_s.is_empty() {
+                    return Err(ControllerError::InvalidInput(
+                        "No narration or screenshots were found.".into(),
+                    ));
+                }
+                ow_walkthrough::library::delete_entry(&folder)?;
+                return Ok(false);
+            }
+            if !text.is_empty()
+                && let Err(error) = self.save_walkthrough_history(
+                    &detail,
+                    raw,
+                    &text,
+                    &samples,
+                    interactive || recovering,
+                )
+            {
+                warn!("Walkthrough History save failed: {error}");
+                self.emit_ui_event(
+                    "toast",
+                    json!({"tone":"warning","message":"Could not add the walkthrough to History."}),
+                );
+            }
+            let spoken = detail.publish(&folder, &prefs).inspect_err(|_| {
+                if interactive && !text.is_empty() && self.clipboard.write_text(&text).is_ok() {
+                    self.emit_ui_event("toast", json!({"tone":"warning","message":"Could not write the document. Copied the transcript instead."}));
+                }
+            })?;
             detail.refresh_spoken(&spoken)?;
             detail.status = "ready".into();
             detail.draft_audio_ready = None;
             detail.save_metadata(&folder)?;
             session.complete_draft(&folder)?;
-            Ok(())
+            Ok(true)
         })();
+        if matches!(saved, Ok(false)) {
+            self.walkthroughs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|item| item.detail.id != id);
+            self.remove_walkthrough_annotation(id);
+            self.emit_ui_event("walkthrough:removed", json!({"ids":[id]}));
+            self.emit_ui_event(
+                "walkthrough:updated",
+                json!({"walkthroughId":id, "shotCount":0, "status":"ready"}),
+            );
+            self.emit_ui_event(
+                "toast",
+                json!({"tone":"info", "message":"No speech or screenshots to save."}),
+            );
+            return Ok(None);
+        }
         if let Err(err) = saved {
             // Preserve the checkpoint on any failure, including local model
             // failures. A failed attempt must never report a successful copy.
@@ -8210,8 +9415,13 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|(_, cancel)| !cancel.is_canceled())
-            .map(|(job, _)| job.clone())
+            .map(|(job, cancel)| {
+                let mut snapshot = job.clone();
+                if cancel.is_canceled() {
+                    snapshot.status = "canceling".into();
+                }
+                snapshot
+            })
             .collect()
     }
 
@@ -8236,6 +9446,7 @@ impl AppController {
                 "fileName":job.file_name, "durationSec":job.duration_sec,
                 "fileSizeBytes":job.file_size_bytes, "combined":job.combined,
                 "transcript":job.transcript,"rawTranscript":job.raw_transcript,"error":job.error,
+                "sourcePart":job.source_part,"cleanupApplied":job.cleanup_applied,
             }),
         );
     }
@@ -8278,6 +9489,7 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.check_desktop_maintenance()?;
+            self.check_rule_idle()?;
             let settings = self.get_settings();
             if runtime_discovery::normalize_component_id(&model_id) != settings.selected_model_id {
                 return Err(ControllerError::InvalidInput(
@@ -8305,6 +9517,8 @@ impl AppController {
                         duration_sec: None,
                         combined: request.combine(),
                         raw_transcript: None,
+                        source_part: None,
+                        cleanup_applied: false,
                         status: "queued".into(),
                         progress: 0,
                         model_id: settings.selected_model_id.clone(),
@@ -8372,6 +9586,11 @@ impl AppController {
                     job.duration_sec = Some(duration_s);
                     job.progress = 95;
                     self.publish_upload(job);
+                    // Keep source boundaries even when a file contains blank lines.
+                    // Publish them only after all parts have decoded successfully.
+                    if job.combined {
+                        job.source_part = Some(text.trim().to_owned());
+                    }
                     Ok(ow_engine::batch::DecodedPart {
                         text,
                         duration_s,
@@ -8398,12 +9617,21 @@ impl AppController {
                     Ok(())
                 });
             if cancel.is_canceled() {
+                let canceled = &batch[group];
                 let ids: std::collections::HashSet<_> =
-                    batch[group].iter().map(|(job, _, _)| &job.id).collect();
+                    canceled.iter().map(|(job, _, _)| &job.id).collect();
                 self.upload_jobs
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .retain(|(row, _)| !ids.contains(&row.id));
+                // A Stop request only signals the worker. Notify a re-opened
+                // queue too, once the worker has released the pinned route.
+                for (job, _, _) in canceled {
+                    self.event_emitter.emit(
+                        "upload:progress",
+                        json!({"jobId": job.id, "status": "stopped", "progress": job.progress}),
+                    );
+                }
                 continue;
             }
             for (job, _, _) in &mut batch[group] {
@@ -8414,6 +9642,7 @@ impl AppController {
                     }
                     Err(error) => {
                         job.status = "failed".into();
+                        job.source_part = None;
                         job.error = Some(error.clone());
                     }
                 }
@@ -8533,16 +9762,47 @@ impl AppController {
         ow_remote::nearby::scan(&self.servers.tailnet, &interfaces, sweep, own.as_deref()).await
     }
 
-    fn update_feed() -> FeedConfig {
+    fn update_feed(&self) -> FeedConfig {
         let override_env = std::env::var(UPDATE_FEED_URL_ENV).ok();
-        FeedConfig::resolve(UpdateSource::None, override_env.as_deref())
+        let source = option_env!("OPENWHISPER_RUST_UPDATE_REPO")
+            .filter(|s| {
+                s.split_once('/').is_some_and(|(owner, repo)| {
+                    [owner, repo].iter().all(|part| {
+                        !part.is_empty()
+                            && *part != "."
+                            && *part != ".."
+                            && part.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+                            })
+                    })
+                })
+            })
+            .map_or(UpdateSource::None, |repo| UpdateSource::GitHub {
+                repo: repo.to_owned(),
+            });
+        let mut config = FeedConfig::resolve(source, override_env.as_deref());
+        if self.client_only() {
+            config.edition = ow_platform::edition::Edition::Client;
+        }
+        config
+    }
+
+    /// Never open a URL supplied by feed response text or a renderer.
+    pub fn update_release_page(&self) -> Option<String> {
+        let config = self.update_feed();
+        match config.source {
+            UpdateSource::GitHub { repo } if config.loopback_override.is_none() => {
+                Some(format!("https://github.com/{repo}/releases"))
+            }
+            _ => None,
+        }
     }
 
     fn start_update_schedule(self: &Arc<Self>) {
         let settings = Arc::clone(&self.settings);
         let weak = Arc::downgrade(self);
         if let Err(err) = self.update_schedule.start(
-            &Self::update_feed(),
+            &self.update_feed(),
             move || {
                 settings
                     .read()
@@ -8591,7 +9851,7 @@ impl AppController {
             ReleaseTrack::Stable => "stable",
             ReleaseTrack::Beta => "beta",
         };
-        let config = Self::update_feed();
+        let config = self.update_feed();
         if !config.has_source() {
             return Ok(UpdateCheckOutcome {
                 current_version: current_version.clone(),
@@ -8603,16 +9863,22 @@ impl AppController {
                 checked_at: Utc::now().to_rfc3339(),
                 download_url: None,
                 sha256: None,
+                package_kind: None,
+                setup_fallback: None,
                 staged_components: Vec::new(),
             });
         }
 
+        let mut cooldown = self.core_settings_snapshot().updates.update_api_retry_at;
         let result = ReqwestFeedClient::new().and_then(|http| {
             let mut client = ReleaseFeedClient::new(&http, config);
+            client.restore_cooldown(cooldown.as_ref());
             let now_unix_s = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            client.fetch_latest(track, now_unix_s)
+            let result = client.fetch_latest(track, now_unix_s);
+            cooldown = client.persisted_cooldown();
+            result
         });
         let checked_at = Utc::now();
         if !self.is_shutting_down() {
@@ -8623,6 +9889,7 @@ impl AppController {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             record_check(&mut guard.updates, beta_channel, result.is_ok(), checked_at);
+            guard.updates.update_api_retry_at = cooldown;
             if self.persist_settings
                 && let Err(err) = save_settings_atomic(&self.paths.settings_file(), &guard)
             {
@@ -8638,12 +9905,29 @@ impl AppController {
         } else {
             format!("OpenWhisper {current_version} is up to date.")
         };
-        let (download_url, sha256) = release
-            .archive_asset
-            .as_ref()
-            .or(release.setup_asset.as_ref())
-            .map(|a| (Some(a.download_url.clone()), a.sha256.clone()))
-            .unwrap_or((None, None));
+        use ow_platform::updater::delivery::{InstallTarget, installed_target, packages};
+        let target = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(installed_target))
+            .unwrap_or(InstallTarget::Manual);
+        let offers = packages(&release, &current_version, track, target);
+        let download_url = offers.first().map(|p| p.asset.download_url.clone());
+        let sha256 = offers.first().and_then(|p| p.asset.sha256.clone());
+        let package_kind = offers.first().map(|p| p.kind);
+        let setup_fallback = offers.get(1).and_then(|p| {
+            Some(crate::phase8_dtos::UpdateSetupFallback {
+                download_url: p.asset.download_url.clone(),
+                sha256: p.asset.sha256.clone()?,
+            })
+        });
+        if self
+            .core_settings_snapshot()
+            .updates
+            .update_beta_track_enabled
+            == beta_channel
+        {
+            self.update_delivery.offer(offers);
+        }
 
         Ok(UpdateCheckOutcome {
             current_version,
@@ -8655,6 +9939,8 @@ impl AppController {
             checked_at: checked_at.to_rfc3339(),
             download_url,
             sha256,
+            package_kind,
+            setup_fallback,
             staged_components: self
                 .list_components()
                 .into_iter()
@@ -8671,12 +9957,12 @@ impl AppController {
 
     #[must_use]
     pub fn get_diagnostics(&self) -> DiagnosticsSummary {
-        let app = AppInfo::current();
+        let app = self.app_info();
         let cred_status = self.credential_store.status();
         let components = self.list_components();
         let installed_components: Vec<String> = components
             .iter()
-            .filter(|c| c.status == "installed")
+            .filter(|c| c.usable())
             .map(|c| c.id.clone())
             .collect();
         let staged_restarts_pending = components.iter().filter(|c| c.restart_required).count();
@@ -8716,7 +10002,11 @@ impl AppController {
             "anthropic",
             "google",
             "groq",
+            "assemblyai",
+            "cohere",
             "typesafe",
+            "opencode_go",
+            "opencode_zen",
         ];
         providers
             .iter()
@@ -8752,7 +10042,58 @@ impl AppController {
                     }
                 }
             })
+            .chain(self.text_key_status())
+            .chain(self.speech_key_status())
             .collect()
+    }
+
+    fn speech_key_status(&self) -> Vec<ApiKeyStatus> {
+        let service = AppIdentity::openwhisper().credential_service;
+        ow_core::speech_endpoints::keyed_servers(&self.core_settings_snapshot().speech)
+            .into_iter()
+            .map(|(provider, ep)| {
+                let source = if self
+                    .credential_store
+                    .has(service, &provider)
+                    .unwrap_or(false)
+                {
+                    "keyring"
+                } else if speech_environment_key(&ep.api_key_env).is_some() {
+                    "env"
+                } else {
+                    "none"
+                };
+                ApiKeyStatus {
+                    provider,
+                    configured: source != "none",
+                    source: source.into(),
+                }
+            })
+            .collect()
+    }
+
+    fn saved_speech_server(
+        &self,
+        provider: &str,
+    ) -> ControllerResult<ow_core::speech_endpoints::SpeechEndpoint> {
+        ow_core::speech_endpoints::keyed_servers(&self.core_settings_snapshot().speech)
+            .into_iter()
+            .find_map(|(account, ep)| (account == provider).then_some(ep))
+            .ok_or_else(|| {
+                ControllerError::InvalidInput(
+                    "The speech server settings changed. Reopen API keys.".into(),
+                )
+            })
+    }
+
+    fn credential_account(&self, provider: &str) -> ControllerResult<String> {
+        if provider.starts_with(ow_core::speech_endpoints::SERVER_KEY_PREFIX) {
+            self.saved_speech_server(provider)?;
+            return Ok(provider.into());
+        }
+        Ok(self
+            .text_credential_account(provider)?
+            .unwrap_or_else(|| api_key_credential_name(provider)))
     }
 
     fn refresh_cloud_credentials(&self) {
@@ -8780,9 +10121,9 @@ impl AppController {
             return Ok(ApiKeyMutationResult { ok: false });
         }
         let service = AppIdentity::openwhisper().credential_service;
-        let cred_name = api_key_credential_name(&normalized);
+        let cred_name = self.credential_account(&normalized)?;
         self.credential_store.set(service, &cred_name, trimmed)?;
-        if normalized == "openai" {
+        if is_speech_credential(&normalized) {
             self.refresh_cloud_credentials();
         }
         Ok(ApiKeyMutationResult { ok: true })
@@ -8795,24 +10136,152 @@ impl AppController {
             return Ok(ApiKeyMutationResult { ok: false });
         }
         let service = AppIdentity::openwhisper().credential_service;
-        let cred_name = api_key_credential_name(&normalized);
+        let cred_name = self.credential_account(&normalized)?;
         let _ = self.credential_store.remove(service, &cred_name)?;
         if let Some(env_name) = default_env_var_for_provider(&normalized) {
             let _ = self.credential_store.remove(service, env_name);
         }
-        if normalized == "openai" {
+        if is_speech_credential(&normalized) {
             self.refresh_cloud_credentials();
         }
         Ok(ApiKeyMutationResult { ok: true })
     }
 
-    /// Verify a stored API key against its provider endpoint via [`TextLlmClient::verify_key`].
+    pub fn cleanup_providers(&self) -> BTreeMap<String, String> {
+        let settings = serde_json::to_value(self.core_settings_snapshot()).unwrap_or(Value::Null);
+        llm_profiles::list_profiles(&settings)
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect()
+    }
+
+    /// Only saved providers can supply the destination for a credentialed request.
+    pub async fn cleanup_models(
+        &self,
+        provider: &str,
+        sort: &str,
+    ) -> ControllerResult<Vec<String>> {
+        let settings = serde_json::to_value(self.core_settings_snapshot()).unwrap_or(Value::Null);
+        let profile = llm_profiles::get_profile(Some(provider), &settings)
+            .ok_or_else(|| ControllerError::InvalidInput("Choose a saved endpoint.".into()))?;
+        let llm = self.llm_client.as_ref().ok_or_else(|| {
+            ControllerError::InvalidInput("The text model client is unavailable.".into())
+        })?;
+        let key = if profile.requires_api_key() {
+            crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), &profile)
+                .ok_or_else(|| {
+                    ControllerError::InvalidInput(format!(
+                        "Add an API key for {} first.",
+                        profile.name
+                    ))
+                })?
+        } else {
+            llm_profiles::AUTH_FREE_API_KEY.to_owned()
+        };
+        llm.list_models(&profile, &key, Some(sort), &AiCancelToken::new())
+            .await
+            .map_err(|err| ControllerError::InvalidInput(err.to_string()))
+    }
+
+    pub fn fast_judge_options(&self) -> ow_ai::judge::JudgeOptions {
+        ow_ai::judge::judge_options(
+            serde_json::to_value(self.core_settings_snapshot()).unwrap_or_default(),
+        )
+    }
+
+    pub async fn verify_fast_judge(
+        &self,
+        expected: ow_ai::judge::JudgeDestination,
+    ) -> Result<ow_ai::judge::JudgeVerifyResult, String> {
+        let mut settings = self.core_settings_snapshot();
+        let route = ow_ai::judge::route_from_settings(
+            &serde_json::to_value(&settings).map_err(|err| err.to_string())?,
+        );
+        if ow_ai::judge::JudgeDestination::from(&route) != expected {
+            return Err("The judge changed. Check the destination and try again.".into());
+        }
+        settings.meetings.typesafe_enabled = true;
+        let paired = crate::remote_ai::judge_for(&settings, &self.remote_ai);
+        let key = if route.credential_env.is_empty() {
+            None
+        } else if let Some(profile) = &route.profile {
+            crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), profile)
+        } else {
+            self.resolve_provider_api_key(&route.id, Some(&route.credential_env))
+        };
+        let transport =
+            ow_ai::llm::client::ReqwestLlmTransport::new().map_err(|err| err.to_string())?;
+        Ok(ow_ai::judge::verify_route(
+            &route,
+            Arc::new(transport),
+            self.llm_client.clone(),
+            paired,
+            key,
+        )
+        .await)
+    }
+
+    async fn verify_speech_key(&self, provider: &str) -> ApiKeyVerifyResult {
+        use ow_engine::cloud::{
+            ReqwestCloudTransport, list_server_models, verify_hosted_speech_key,
+        };
+        let unavailable = |message: String| ApiKeyVerifyResult {
+            valid: false,
+            message,
+            models_count: None,
+        };
+        let ep = if matches!(provider, "assemblyai" | "cohere") {
+            ow_core::speech_endpoints::configured_endpoint(provider, &Value::Null)
+        } else {
+            match self.saved_speech_server(provider) {
+                Ok(ep) => ep,
+                Err(err) => return unavailable(err.to_string()),
+            }
+        };
+        // Only the validated, saved server may receive this credential. Never
+        // follow a caller-supplied URL or substitute a text provider.
+        let Some(key) = self.speech_credential(&ep) else {
+            return unavailable("Save a speech API key first.".into());
+        };
+        let result = tokio::task::spawn_blocking(move || {
+            let transport = ReqwestCloudTransport::new().map_err(|err| err.to_string())?;
+            if ep.configurable {
+                list_server_models(&ep, Some(&key), &transport).map(|models| Some(models.len()))
+            } else {
+                verify_hosted_speech_key(&ep.id, &key, &transport).map(|()| None)
+            }
+        })
+        .await;
+        match result {
+            Ok(Ok(Some(0))) => unavailable(
+                "No speech models were listed. Check this key by transcribing audio.".into(),
+            ),
+            Ok(Ok(models_count)) => ApiKeyVerifyResult {
+                valid: true,
+                message: if models_count.is_some() {
+                    "The speech server accepted the model list request.".into()
+                } else {
+                    "The speech service accepted the key.".into()
+                },
+                models_count,
+            },
+            Ok(Err(err)) => unavailable(err),
+            Err(_) => unavailable("Could not check the speech server.".into()),
+        }
+    }
+
+    /// Verify a stored API key against its provider endpoint.
     pub async fn verify_api_key(
         &self,
         provider: &str,
         base_url: Option<String>,
     ) -> ApiKeyVerifyResult {
         let normalized = normalize_api_provider(provider);
+        if normalized.starts_with(ow_core::speech_endpoints::SERVER_KEY_PREFIX)
+            || matches!(normalized.as_str(), "assemblyai" | "cohere")
+        {
+            return self.verify_speech_key(&normalized).await;
+        }
         if normalized.is_empty() {
             return ApiKeyVerifyResult {
                 valid: false,
@@ -8821,35 +10290,54 @@ impl AppController {
             };
         }
 
-        let mut profile = llm_profiles::builtin_profile(&normalized).unwrap_or_else(|| {
+        let profile = if normalized == "typesafe" {
             llm_profiles::TextLlmProfile {
                 id: normalized.clone(),
-                name: provider.trim().to_owned(),
+                name: "TypeSafe".into(),
                 kind: normalized.clone(),
-                base_url: base_url.clone(),
-                api_key_env: default_env_var_for_provider(&normalized)
-                    .unwrap_or("OPENAI_API_KEY")
-                    .to_owned(),
-                builtin: false,
+                base_url: Some("https://api.typesafe.ai/v1".into()),
+                api_key_env: ow_ai::judge::TYPESAFE_CREDENTIAL_ENV.into(),
+                builtin: true,
                 model_metadata: None,
                 protocol: llm_profiles::LlmProtocol::Chat,
             }
-        });
-        if let Some(url) = base_url.filter(|u| !u.trim().is_empty()) {
-            profile.base_url = Some(url);
+        } else if let Some(profile) =
+            llm_profiles::get_profile(Some(&normalized), &self.settings_json())
+        {
+            profile
+        } else {
+            return ApiKeyVerifyResult {
+                valid: false,
+                message: "Choose a saved endpoint.".into(),
+                models_count: None,
+            };
+        };
+        if let Some(url) = base_url.filter(|u| !u.trim().is_empty())
+            && url.trim().trim_end_matches('/')
+                != profile.effective_base_url().trim_end_matches('/')
+        {
+            return ApiKeyVerifyResult {
+                valid: false,
+                message: "The saved endpoint changed. Check the destination and try again.".into(),
+                models_count: None,
+            };
         }
 
-        let api_key = match self.resolve_provider_api_key(&normalized, Some(&profile.api_key_env)) {
-            Some(k) => k,
-            None if !profile.requires_api_key() => llm_profiles::AUTH_FREE_API_KEY.to_owned(),
-            None => {
-                return ApiKeyVerifyResult {
-                    valid: false,
-                    message: format!("No API key stored in OS Credential Manager for {provider}."),
-                    models_count: None,
-                };
-            }
-        };
+        let api_key =
+            match crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), &profile)
+            {
+                Some(k) => k,
+                None if !profile.requires_api_key() => llm_profiles::AUTH_FREE_API_KEY.to_owned(),
+                None => {
+                    return ApiKeyVerifyResult {
+                        valid: false,
+                        message: format!(
+                            "No API key stored in OS Credential Manager for {provider}."
+                        ),
+                        models_count: None,
+                    };
+                }
+            };
 
         let Some(ref llm) = self.llm_client else {
             return ApiKeyVerifyResult {
@@ -8886,13 +10374,60 @@ impl AppController {
 
     #[must_use]
     pub fn list_components(&self) -> Vec<UiComponentInfo> {
-        runtime_discovery::list_all_components(&self.paths, &self.component_store)
+        if self.client_only() {
+            return Vec::new();
+        }
+        runtime_discovery::list_all_components(
+            &self.paths,
+            &self.component_store,
+            &self.core_settings_snapshot(),
+        )
+    }
+
+    #[must_use]
+    pub fn download_profiles(&self) -> Vec<ow_core::download_profiles::DownloadProfile> {
+        if self.client_only() {
+            return Vec::new();
+        }
+        let loaded = self.speech_router.local_backend().runtime_info().model_key;
+        ow_core::download_profiles::profiles(
+            &self.core_settings_snapshot(),
+            loaded.as_deref(),
+            catalog::PlatformTag::current(),
+        )
+    }
+
+    pub fn open_download_link(
+        &self,
+        id: &str,
+        kind: ow_core::download_profiles::LinkKind,
+    ) -> ControllerResult<()> {
+        let link = self
+            .download_profiles()
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .and_then(|profile| profile.links.into_iter().find(|link| link.kind == kind))
+            .ok_or_else(|| ControllerError::NotFound("This catalog link is unavailable.".into()))?;
+        let url = crate::adapters::OsLinkOpener::validate_http_url(&link.url)
+            .map_err(ControllerError::InvalidInput)?;
+        self.link_opener
+            .open_url(&url)
+            .map_err(ControllerError::InvalidInput)
     }
 
     pub fn download_component(
         &self,
         component_id: &str,
         hf_consent_accepted: bool,
+    ) -> DownloadComponentResult {
+        self.download_with_consent(component_id, hf_consent_accepted, None)
+    }
+
+    pub(crate) fn download_with_consent(
+        &self,
+        component_id: &str,
+        hf_consent_accepted: bool,
+        once_offline_model: Option<&str>,
     ) -> DownloadComponentResult {
         let Some(transfer) = self
             .model_jobs
@@ -8904,10 +10439,27 @@ impl AppController {
                 message: "This item is already being downloaded.".into(),
             };
         };
-        self.start_tracked_download(component_id, hf_consent_accepted, transfer)
+        self.start_tracked_download(
+            component_id,
+            hf_consent_accepted,
+            once_offline_model,
+            transfer,
+        )
+    }
+
+    pub fn cancel_component_download(&self, component_id: &str) -> bool {
+        self.component_store
+            .cancel_runtime_download(runtime_discovery::normalize_component_id(component_id))
     }
 
     pub fn remove_component(&self, component_id: &str) -> RemoveComponentResult {
+        if let Err(err) = self.require_local_models() {
+            return RemoveComponentResult {
+                removed: false,
+                restart_required: false,
+                message: err.to_string(),
+            };
+        }
         let Some(_claim) = self
             .model_jobs
             .local(runtime_discovery::normalize_component_id(component_id))
@@ -8936,6 +10488,13 @@ impl AppController {
     }
 
     pub fn adopt_existing_models(&self, source_dir: &str) -> AdoptModelsResult {
+        if let Err(err) = self.require_local_models() {
+            return AdoptModelsResult {
+                adopted_runtimes: 0,
+                adopted_models: 0,
+                warnings: vec![err.to_string()],
+            };
+        }
         let Some(_claim) = self.model_jobs.local("adopt-existing-models") else {
             return AdoptModelsResult {
                 adopted_runtimes: 0,
@@ -9044,6 +10603,16 @@ impl AppController {
         path: &str,
         start_ms: u64,
     ) -> ControllerResult<AudioPlaybackPlayResult> {
+        if self.get_dictation_state() == DictationState::Recording {
+            return Err(ControllerError::Busy(
+                "Stop recording before playing saved audio.".into(),
+            ));
+        }
+        if self.meeting_engine.active_meeting_id().is_some() {
+            return Err(ControllerError::Busy(
+                "End the meeting before playing saved audio.".into(),
+            ));
+        }
         let resolved = self.resolve_audio_path(path);
         let st = self.audio_player.load_and_play(&resolved, start_ms)?;
         self.emit_audio_playback(&st);
@@ -9110,6 +10679,25 @@ impl AppController {
     pub fn get_server_statuses(&self) -> ServerStatuses {
         let settings = self.core_settings_snapshot();
         self.servers.statuses(&settings)
+    }
+
+    pub fn mcp_connections(&self) -> Result<ow_automation::mcp::setup::McpConnections, String> {
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let profile =
+            std::env::var_os("OPENWHISPER_DATA_DIR").map(|_| self.paths.data_dir.as_path());
+        Ok(ow_automation::mcp::setup::McpConnections::current(
+            self.event_bus(),
+            &self.hook_engines().mcp_events,
+            &executable,
+            profile,
+        ))
+    }
+
+    pub fn clear_mcp_subscriptions(&self) -> Result<usize, String> {
+        self.hook_engines()
+            .mcp_events
+            .try_clear_subscriptions()
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn copy_reviewed_log(&self, bytes: &[u8]) -> Result<(), String> {
@@ -9182,6 +10770,9 @@ impl AppController {
     /// recorder/hotkeys/speech/meeting/remote subsystems, and cleanly checkpointing & closing SQLite.
     pub fn shutdown(&self) -> ShutdownReport {
         let started = Instant::now();
+        if let Err(error) = self.scratchpad.flush(None) {
+            warn!(%error, "Could not save Scratchpad during shutdown");
+        }
         self.cancel_meeting_setup();
         self.walkthrough_paste.shutdown();
         {
@@ -9204,12 +10795,15 @@ impl AppController {
             match task.step {
                 ShutdownStep::CancelRoot => {
                     self.root_cancel_flag.store(true, Ordering::Release);
+                    self.discard_rule_take();
                     if let Some(job) = self.walkthrough_writing() {
                         self.cancel_walkthrough_writeup(&job.id, &job.operation);
                     }
                     self.update_schedule.stop();
+                    self.update_delivery.stop(None);
                     self.root_speech_cancel.cancel();
                     self.root_platform_cancel.cancel();
+                    self.hub_downloads.cancel();
                     self.desktop_consent_gate.cancel_all();
                     let _ = self
                         .single_instance_server
@@ -9310,7 +10904,7 @@ impl AppController {
 // Conversion Helpers (`ow-core` / `ow-db` <-> `ui/src/lib/ipc.ts` 1:1)
 // ---------------------------------------------------------------------------
 
-fn meeting_mode_notice(s: &AppSettings) -> Option<ow_core::settings::MeetingModeNotice> {
+pub(crate) fn meeting_mode_notice(s: &AppSettings) -> Option<ow_core::settings::MeetingModeNotice> {
     #[cfg(target_os = "macos")]
     let major = {
         use ow_audio::backend::{DefaultMacOsLoopbackProbe, MacOsLoopbackProbe};
@@ -9330,28 +10924,13 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
     }
     .to_owned();
 
-    let audio_input_device_id = s
-        .audio
-        .audio_input_device
-        .as_ref()
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let audio_input_priority = s
-        .audio
-        .audio_input_priority
-        .iter()
-        .filter_map(Value::as_str)
-        .map(ToOwned::to_owned)
-        .collect();
+    let (audio_input_device_id, audio_input_priority) = input_preferences(s).selection();
 
     let selected_backend = map_core_backend_to_ui(&s.speech.selected_model).to_owned();
+    let (endpoint, api_model) =
+        ow_core::speech_endpoints::current(&s.speech, &chrono::Utc::now().date_naive().to_string());
     let selected_model_id = match selected_backend.as_str() {
-        "openai_api" => s
-            .speech
-            .local_asr_models
-            .get("api")
-            .cloned()
-            .unwrap_or_else(|| "gpt-4o-transcribe".to_owned()),
+        "openai_api" => api_model,
         "remote" => "remote".to_owned(),
         _ => catalog::selected_model_for_backend(s, &s.speech.selected_model)
             .unwrap_or_else(|_| "parakeet-v3".to_owned()),
@@ -9390,10 +10969,11 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
     }
     .to_owned();
 
-    let theme_mode = match s.appearance.ui_theme {
+    let theme_mode = match ow_platform::desktop_theme::effective(&s.appearance) {
         UiTheme::Light => "light",
         UiTheme::System => "system",
-        UiTheme::Dark | UiTheme::Omarchy => "dark",
+        UiTheme::Dark => "dark",
+        UiTheme::Omarchy => "omarchy",
     }
     .to_owned();
 
@@ -9479,6 +11059,10 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
 
         selected_backend,
         selected_model_id,
+        speech_destination: ow_core::speech_endpoints::audio_destination_sentence(&endpoint),
+        speech_service_name: ow_core::speech_endpoints::destination(&endpoint),
+        speech_service_local: endpoint.is_local(),
+        speech_endpoint_id: endpoint.id,
         compute_device,
         language: languages.current().to_owned(),
         engine_language: languages.engine,
@@ -9511,8 +11095,20 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
 
         theme_mode,
         accent_color,
+        accent_pinned: s.extra.get("ui_accent_color").is_some_and(Value::is_string),
         font_scale: s.appearance.ui_font_scale,
         last_tab_index: s.saved_tab(),
+        desktop_mode: s.general.desktop_mode(),
+        host_view: s.host_view(),
+        scratchpad_always_on_top: s.general.scratchpad_always_on_top,
+        guided_setup_state: s.general.setup_state(),
+        whats_new_seen: s.general.whats_new_seen.clone(),
+        macos_accessibility_intro_seen: s.paste.macos_accessibility_intro_seen,
+        macos_accessibility_granted: s.paste.macos_accessibility_granted,
+        macos_signing_notice_seen: s.paste.macos_signing_notice_seen,
+        update_restart_prompt_enabled: s.updates.update_restart_prompt_enabled,
+        walkthrough_intro_seen: s.walkthroughs.walkthrough_intro_seen,
+        walkthrough_closed: s.walkthroughs.walkthrough_closed.clone(),
         meeting_mode_notice: meeting_mode_notice(s),
         overlay_look,
         overlay_visible_look,
@@ -9528,18 +11124,40 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
         cleanup_preset,
         cleanup_provider: s.ai.transcript_cleanup_provider.clone(),
         cleanup_model: s.ai.transcript_cleanup_model.clone(),
+        cleanup_model_sort: s.ai.transcript_cleanup_model_sort.clone(),
+        cleanup_agent_offer_pending: s.cleanup_agent_offer_pending(),
+        cleanup_endpoint_provider: s.ai.cleanup_endpoint_provider.clone(),
+        cleanup_installed_agent_id: s
+            .extra
+            .get("cleanup_installed_agent_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        cleanup_model_memory: s
+            .ai
+            .cleanup_model_memory
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
         cleanup_custom_prompt,
 
         meeting_setup_complete: s.meetings.meeting_setup_complete,
         meeting_mode_intro_seen: s.meetings.meeting_mode_intro_seen,
         meeting_separate_engine: s.meetings.meeting_speech_separate,
+        meeting_resolved_model: catalog::resolve_meeting_speech(s).model_key,
         meeting_auto_notes: s.meetings.meeting_end_report,
         meeting_insights_enabled: s.privacy.meeting_cloud_last_enabled,
         meeting_past_recall_enabled: s.meetings.meeting_past_recall_enabled,
         meeting_dashboard_bind,
         meeting_dashboard_port: s.meetings.meeting_server_port,
+        meeting_builtin_available: s.meetings.builtin_note_taker().is_some(),
         meeting_llm_provider: s.meetings.meeting_llm_provider.clone(),
         meeting_llm_model: s.meetings.meeting_llm_model.clone(),
+        meeting_model_memory: s
+            .meetings
+            .meeting_model_memory
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
 
         walkthrough_default_export,
         walkthrough_ai_writeup: s.walkthroughs.walkthrough_write_up,
@@ -9645,11 +11263,11 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     if let Some(v) = p.retention_max_mb {
         s.audio.max_saved_recordings_mb = v;
     }
-    if let Some(v) = p.audio_input_device_id {
-        s.audio.audio_input_device = v.map(Value::String);
-    }
-    if let Some(v) = p.audio_input_priority {
-        s.audio.audio_input_priority = v.into_iter().map(Value::String).collect();
+    if p.audio_input_device_id.is_some() || p.audio_input_priority.is_some() {
+        let mut preferences = input_preferences(s);
+        preferences.update(p.audio_input_device_id, p.audio_input_priority);
+        s.audio.audio_input_device = None;
+        s.audio.audio_input_priority = preferences.saved();
     }
     if let Some(v) = p.echo_cancellation {
         s.audio.audio_echo_cancellation = v;
@@ -9667,7 +11285,7 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
         let backend = s.speech.selected_model.clone();
         let key = runtime_discovery::normalize_component_id(&v);
         if catalog::is_local_backend(&backend)
-            && let Some(model) = catalog::find_speech_model(key)
+            && let Some(model) = ow_core::custom_speech::descriptor(s, key)
         {
             s.speech.selected_model = model.backend.to_owned();
         }
@@ -9734,9 +11352,11 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
         };
     }
     if let Some(v) = p.theme_mode {
+        s.appearance.ui_theme_inherited = false;
         s.appearance.ui_theme = match v.as_str() {
             "light" => UiTheme::Light,
             "system" => UiTheme::System,
+            "omarchy" => UiTheme::Omarchy,
             _ => UiTheme::Dark,
         };
     }
@@ -9745,6 +11365,39 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     }
     if let Some(id @ (0 | 2 | 3)) = p.last_tab_index {
         s.general.last_tab_index = Some(json!(id));
+    }
+    if let Some(mode) = p.desktop_mode {
+        s.general.set_desktop_mode(mode);
+    }
+    if let Some(view) = p.host_view {
+        s.set_host_view(view);
+    }
+    if let Some(pin) = p.scratchpad_always_on_top {
+        s.general.scratchpad_always_on_top = pin;
+    }
+    if let Some(state) = p.guided_setup_state {
+        s.general.set_setup_progress(state);
+    }
+    if let Some(value) = p.whats_new_seen {
+        s.general.whats_new_seen = value;
+    }
+    if let Some(value) = p.macos_accessibility_granted {
+        s.paste.macos_accessibility_granted = Some(value);
+    }
+    if let Some(value) = p.macos_accessibility_intro_seen {
+        s.paste.macos_accessibility_intro_seen = value;
+    }
+    if let Some(value) = p.macos_signing_notice_seen {
+        s.paste.macos_signing_notice_seen = value;
+    }
+    if let Some(value) = p.update_restart_prompt_enabled {
+        s.updates.update_restart_prompt_enabled = value;
+    }
+    if let Some(value) = p.walkthrough_intro_seen {
+        s.walkthroughs.walkthrough_intro_seen = value;
+    }
+    if let Some(value) = p.walkthrough_closed {
+        s.walkthroughs.walkthrough_closed = value;
     }
     if let Some(notice) = p.acknowledge_meeting_mode
         && meeting_mode_notice(s) == Some(notice)
@@ -9803,6 +11456,13 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     }
     if let Some(v) = p.cleanup_provider {
         s.ai.transcript_cleanup_provider = v;
+        s.ai.cleanup_agent_offer_answered = true;
+    }
+    if let Some(v) = p.cleanup_model_sort {
+        s.ai.transcript_cleanup_model_sort = v;
+    }
+    if let Some(true) = p.cleanup_agent_offer_answered {
+        s.ai.cleanup_agent_offer_answered = true;
     }
     if let Some(v) = p.cleanup_model {
         s.ai.transcript_cleanup_model = v;
@@ -9836,11 +11496,12 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     if let Some(v) = p.meeting_dashboard_port {
         s.meetings.meeting_server_port = v;
     }
-    if let Some(v) = p.meeting_llm_provider {
-        s.meetings.meeting_llm_provider = v;
-    }
-    if let Some(v) = p.meeting_llm_model {
-        s.meetings.meeting_llm_model = v;
+    if p.meeting_llm_provider.is_some() || p.meeting_llm_model.is_some() {
+        ow_ai::llm::profiles::select_meeting_model(
+            &mut s.meetings,
+            p.meeting_llm_provider,
+            p.meeting_llm_model,
+        );
     }
     if let Some(v) = p.walkthrough_default_export {
         s.walkthroughs.walkthrough_copy_format = match v.as_str() {
@@ -9949,6 +11610,7 @@ fn number_walkthroughs(db: &Database, items: &mut [StoredWalkthrough]) {
 
 pub(crate) fn db_history_to_ui(e: DbHistory) -> UiHistoryEntry {
     let source_name = e.source_name();
+    let details = e.details();
     let text = e.effective_text().to_owned();
     let title = e.title.clone().unwrap_or_else(|| e.preview());
     let version = e.version();
@@ -9964,13 +11626,16 @@ pub(crate) fn db_history_to_ui(e: DbHistory) -> UiHistoryEntry {
     let source = match e.source.as_str() {
         "upload" | "file" => "upload".to_owned(),
         "meeting" => "meeting".to_owned(),
+        "walkthrough" => "walkthrough".to_owned(),
         "command" => "command".to_owned(),
+        "action" => "action".to_owned(),
         "failed_recording" => "failed_recording".to_owned(),
         _ => "dictation".to_owned(),
     };
 
     UiHistoryEntry {
         dictation_stats: None,
+        details,
         source_name,
         id: e.id,
         origin_device_id: None,
@@ -9999,6 +11664,7 @@ fn db_dict_to_ui(t: DictionaryTerm) -> UiDictionaryEntry {
     UiDictionaryEntry {
         starred: t.starred,
         learned: t.learned,
+        new: false,
         protected: t.protected,
         id: t.id,
         phrase: t.phrase,
@@ -10020,57 +11686,22 @@ fn db_snippet_to_ui(s: DbSnippet, allow_clipboard: bool) -> UiSnippetEntry {
     }
 }
 
-fn ui_style_category_to_db(cat: &str) -> &'static str {
-    match cat.trim().to_ascii_lowercase().as_str() {
-        "email" => "email",
-        "chat" | "personal" => "personal",
-        "code" | "docs" | "work" => "work",
-        _ => "other",
-    }
-}
-
-fn ui_style_tone_to_db(tone: &str) -> &'static str {
-    match tone.trim().to_ascii_lowercase().as_str() {
-        "casual" => "casual",
-        "very_casual" => "very_casual",
-        _ => "formal",
-    }
-}
-
-fn db_style_to_ui(
-    row: AppStyleOverride,
-    label_override: Option<&(String, String)>,
-) -> UiAppStyleRule {
-    let (category, tone) = match label_override {
-        Some((cat, t)) => (cat.clone(), t.clone()),
-        None => {
-            let cat = match row.category.as_str() {
-                "email" => "email",
-                "personal" => "chat",
-                "work" => "code",
-                _ => "general",
-            }
-            .to_owned();
-            let t = match row.tone.as_str() {
-                "casual" | "very_casual" => "casual",
-                _ => "professional",
-            }
-            .to_owned();
-            (cat, t)
-        }
-    };
-    UiAppStyleRule {
-        id: row.id,
-        app_name: row.app_pattern,
-        category,
-        tone,
-        custom_instruction: row.custom_prompt.unwrap_or_default(),
-        enabled: row.enabled,
-    }
-}
-
 fn normalize_api_provider(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
+}
+
+fn is_speech_credential(provider: &str) -> bool {
+    provider.starts_with(ow_core::speech_endpoints::SERVER_KEY_PREFIX)
+        || matches!(
+            provider,
+            "openai" | "groq" | "assemblyai" | "cohere" | "google"
+        )
+}
+
+pub(crate) fn speech_environment_key(name: &str) -> Option<String> {
+    std::env::var(ow_core::speech_endpoints::server_environment_name(name)?)
+        .ok()
+        .filter(|key| !key.trim().is_empty())
 }
 
 fn api_key_credential_name(provider: &str) -> String {
@@ -10084,7 +11715,11 @@ fn default_env_var_for_provider(provider: &str) -> Option<&'static str> {
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "google" => Some("GEMINI_API_KEY"),
         "groq" => Some("GROQ_API_KEY"),
+        "assemblyai" => Some("ASSEMBLYAI_API_KEY"),
+        "cohere" => Some("COHERE_API_KEY"),
         "typesafe" => Some("TYPESAFE_API_KEY"),
+        "opencode_go" => Some("OPENCODE_GO_API_KEY"),
+        "opencode_zen" => Some("OPENCODE_ZEN_API_KEY"),
         _ => None,
     }
 }
@@ -10163,33 +11798,18 @@ fn directory_size_bytes(path: &Path) -> u64 {
     total
 }
 
-fn parse_device_key(val: &Value) -> Option<DeviceKey> {
-    if let Some(s) = val.as_str() {
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        return Some(DeviceKey::new(trimmed, ""));
-    }
-    if let Some(obj) = val.as_object() {
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let host_api = obj
-            .get("hostapi")
-            .or_else(|| obj.get("host_api"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        return Some(DeviceKey::new(name, host_api));
-    }
-    None
+pub(crate) fn input_preferences(s: &AppSettings) -> InputPreferences {
+    InputPreferences::read(
+        s.audio.audio_input_device.as_ref(),
+        &s.audio.audio_input_priority,
+    )
 }
 
 /// What the After a meeting and Fast judgments pages ask of a new meeting.
-fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> MeetingStartOptions {
+fn meeting_options_from_settings(
+    m: &ow_core::settings::MeetingSettings,
+    client_only: bool,
+) -> MeetingStartOptions {
     use ow_meeting::agent::charter::ReportView;
     let mut report_views: Vec<ReportView> = [
         (m.meeting_report_ribbon, ReportView::Ribbon),
@@ -10204,7 +11824,9 @@ fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> Meet
     }
     let fast = m.typesafe_enabled;
     MeetingStartOptions {
-        redecode_at_end: m.meeting_end_redecode,
+        asr_language: Some(m.meeting_language.clone()),
+        // A host grant covers live speech only. Saved audio stays here.
+        redecode_at_end: m.meeting_end_redecode && !client_only,
         redecode_coverage_guard: m.meeting_redecode_coverage_guard,
         polish_at_end: m.meeting_end_polish,
         report_at_end: m.meeting_end_report,
@@ -10212,11 +11834,14 @@ fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> Meet
         topic_shift_enabled: fast && m.typesafe_topic_shift_enabled,
         highlights_enabled: fast && m.typesafe_highlights_enabled,
         questions_enabled: fast && m.typesafe_question_radar_enabled,
-        speakers_enabled: m.meeting_speaker_id_backend
-            != ow_core::settings::MeetingSpeakerIdBackend::Off,
+        speakers_enabled: match m.meeting_speaker_id_backend {
+            ow_core::settings::MeetingSpeakerIdBackend::Off => false,
+            ow_core::settings::MeetingSpeakerIdBackend::RemoteHost => true,
+            _ => !client_only,
+        },
         voice_commands_enabled: fast && m.typesafe_voice_commands_enabled,
         voice_wake_names: m.typesafe_voice_command_names.clone(),
-        insight_review_enabled: m.meeting_insight_review,
+        insight_review_enabled: m.review_enabled(),
         insight_review_sensitivity: m.meeting_insight_review_sensitivity,
         report_views,
         ..MeetingStartOptions::default()
@@ -10225,22 +11850,7 @@ fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> Meet
 
 fn build_recorder_config(paths: &AppPaths, s: &AppSettings) -> RecorderConfig {
     let mut cfg = RecorderConfig::new(paths.recorded_audio_file());
-    let mut priority: Vec<DeviceKey> = Vec::new();
-    if let Some(ref primary) = s.audio.audio_input_device
-        && let Some(key) = parse_device_key(primary)
-    {
-        priority.push(key);
-    }
-    for item in &s.audio.audio_input_priority {
-        if let Some(key) = parse_device_key(item)
-            && !priority
-                .iter()
-                .any(|existing| existing.name == key.name && existing.host_api == key.host_api)
-        {
-            priority.push(key);
-        }
-    }
-    cfg.device_priority = priority;
+    cfg.device_priority = input_preferences(s).capture_keys(&[]);
     let vad_enabled = s
         .extra
         .get("vad_enabled")
@@ -10316,8 +11926,11 @@ fn build_fast_judge_from(
     let settings = serde_json::to_value(s).ok()?;
     let transport = Arc::new(ow_ai::llm::client::ReqwestLlmTransport::new().ok()?);
     ow_ai::judge::judge_from_settings(&settings, transport, llm_client.cloned(), &|route| {
-        let provider = route.profile.as_ref().map_or(route.id.as_str(), |p| &p.id);
-        resolve_provider_api_key_from_store(credentials, provider, Some(&route.credential_env))
+        if let Some(profile) = &route.profile {
+            crate::text_endpoints::resolve_text_key(credentials, profile)
+        } else {
+            resolve_provider_api_key_from_store(credentials, &route.id, Some(&route.credential_env))
+        }
     })
 }
 

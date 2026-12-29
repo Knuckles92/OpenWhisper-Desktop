@@ -48,7 +48,8 @@ Check settings after reopening the app. A control that changes only the visible 
   A missing or canceled part discards the group. Separate files can succeed independently.
   The raw view, copy buttons and result statistics refer to the uploaded recordings.
 - The local decoder streams WAV samples through the resampler. Other supported media use FFmpeg
-  and FFprobe on PATH. Local and paired speech use quiet cuts from 24 to 30 seconds. The OpenAI
+  for decoding and FFprobe for duration previews. Use the installed tools, PATH or explicit
+  `OPENWHISPER_FFMPEG` and `OPENWHISPER_FFPROBE` paths. Local and paired speech use quiet cuts from 24 to 30 seconds. The OpenAI
   route keeps its existing whole-file PCM buffer, upload limit and overlap logic.
 - A paired engine normally receives decoded audio. Checking **Decode on the paired host** sends
   original media for the current batch, including any video and metadata. Hosts with FFmpeg
@@ -77,6 +78,25 @@ audio only. Check that Close still hides the window when close-to-tray is on.
 Use `cargo test --locked -p openwhisper-app --test quit` for fake-device
 coverage, including an unavailable confirmation bridge and the interval when
 a Walkthrough has stopped recording and its document is still being saved.
+
+Edit the last paragraph in both the Walkthrough tab and the Library in separate runs.
+Use Quit from the tray and from the main window. Check that **Keep working**
+retains the text. Try a layout shortcut and a tray action during an edit. Neither
+should replace the draft. The browser test `--busy-quit` and the Rust quit suite
+exercise these checks on opposite sides of the native event bridge.
+
+### Profile preferences and Scratchpad
+
+Run `cargo test --locked -p openwhisper-app --test desktop_preferences` with
+the isolated test profiles. Check the two `--desktop-*` scenarios in the
+[browser instructions](../tools/parity/README.md#ui-comparisons).
+For a native run use a disposable profile. Put the Scratchpad on a second
+display, unpin it, type and close immediately. Reopen, check the note and
+position, select part of the note, and apply a saved transform. A late action
+answer should append separately, preserving focus, selection and the pin.
+Clear the editor and reopen after a restart. History snapshots should still
+be available through **Load Saved**. Verify the draft in a backup made
+immediately after an edit.
 
 ## Walkthrough review, documents and clipboard
 
@@ -535,6 +555,9 @@ without filling a drive.
   downloads the recording on demand. Rust retains the most recent track in
   a temporary file and rechecks the host's manifest and attachment list
   before reuse. A missing chunk makes a chunk-only recording unavailable.
+  **Save editable copy** downloads a local version. Include recording and
+  screenshots independently, edit the local version, and reopen the original.
+  Confirm the original is unchanged and that a changed pairing cancels a stale transfer.
 - Deleting a local record leaves its remote copy alone. Deleting a host-only
   record names the computer in the confirmation. The request includes the
   pairing identity from the listing so switching hosts cannot redirect it.
@@ -610,7 +633,7 @@ saving to check that both edits remain. Reopen and press F5. Verify the selected
 section, speaker names, corrections and notes. Clearing the notes must leave the
 report intact. Check **Agent Notes** separately. Private annotations must stay out
 of exports. Verify **Show Recording Folder** on the local computer. Paired read-only
-meetings must not expose local edit or folder controls.
+meetings must not expose local edit or folder controls. After **Save editable copy**, check those controls on the new local meeting.
 
 ## Meeting playback
 
@@ -771,7 +794,8 @@ declares both the URL scheme and document type.
 ## Checking file transcription
 
 The Rust tests use temporary recordings and an in-memory speech backend. The checks below
-also need FFmpeg and FFprobe on PATH. The interop check uses the Python client from
+also need FFmpeg for decoding and FFprobe for duration previews. Use the installed tools, PATH or explicit
+  `OPENWHISPER_FFMPEG` and `OPENWHISPER_FFPROBE` paths. The interop check uses the Python client from
 `OW_QT_SOURCE` and its interpreter in `OW_QT_PYTHON`. It pairs over loopback and exercises
 an 80-second FLAC recording through the Rust host, including the second page of PCM. The
 reverse check sends a 34-second WAV to the Python host with PyAV and its test engine.

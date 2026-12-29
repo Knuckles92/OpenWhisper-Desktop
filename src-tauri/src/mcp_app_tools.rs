@@ -106,6 +106,9 @@ fn block<T: Send + 'static>(
 /// Run one tool.
 pub fn call(ctrl: &Arc<AppController>, name: &str, args: &Args) -> ToolResult {
     let tools = Tools { ctrl, args };
+    // A paired history grant never authorizes writing live notes. Check before
+    // dispatch, including activity and completion commands that use no store.
+    tools.local_only()?;
     tools.run(name).map_err(|err| err.0)
 }
 
@@ -142,7 +145,7 @@ impl Tools<'_> {
             "run_transform" => self.run_transform(),
             "list_languages" => Ok(self.languages()),
             "set_active_language" => self.set_language(),
-            "get_app_styles" => Ok(self.app_styles()),
+            "get_app_styles" => self.app_styles(),
             "set_app_style_tone" | "set_app_style_override" | "remove_app_style_override" => {
                 self.change_app_style(name)
             }
@@ -166,10 +169,7 @@ impl Tools<'_> {
             "reconnect_remote" => self.reconnect_remote(),
             "control_window" => self.control_window(),
             // Meeting Mode
-            "get_meeting_live_state" => {
-                self.local_only()?;
-                Ok(self.meeting_status())
-            }
+            "get_meeting_live_state" => Ok(self.meeting_status()),
             "get_meeting_dashboard_state" => self.dashboard_state(),
             "get_meeting_intelligence_context" => self.intelligence_context(),
             "start_meeting" => self.start_meeting(),
@@ -223,13 +223,13 @@ impl Tools<'_> {
         HistoryRepository::new(self.ctrl.database().clone())
     }
 
-    /// Meetings of paired computers are not readable from here yet.
+    /// The desktop's session grant covers saved peer history only.
     fn local_only(&self) -> Result<(), AppControlError> {
-        if text(self.args, "device_id").is_empty() {
+        if self.args.get("device_id").is_none_or(Value::is_null) {
             Ok(())
         } else {
             Err(AppControlError::Unavailable(
-                "Live meetings on paired computers are not available here.".to_owned(),
+                "Run meeting tools on the computer recording that meeting.".to_owned(),
             ))
         }
     }
@@ -560,7 +560,7 @@ impl Tools<'_> {
                 if !within(m.started_at) {
                     continue;
                 }
-                let segments = self.ctrl.meetings_repo().list_segments(&m.id)?;
+                let segments = self.ctrl.meetings_repo().displayed_segments(&m.id)?;
                 let mut item = json!({
                     "ref": numbers.get(&m.id),
                     "title": m.title,
@@ -906,45 +906,70 @@ impl Tools<'_> {
         Ok(self.languages())
     }
 
-    fn app_styles(&self) -> Value {
+    fn app_styles(&self) -> Reply {
         let settings = self.settings_json();
         let tones: BTreeMap<String, &str> = app_styles::resolve_tones(&settings)
             .into_iter()
             .map(|(category, tone)| (category, app_styles::tone_str(tone)))
             .collect();
-        let overrides: Vec<Value> = app_styles::resolve_overrides(&settings)
+        let overrides: Vec<Value> = self
+            .ctrl
+            .list_app_styles()?
             .into_iter()
+            .filter(|o| o.enabled)
             .map(|o| {
                 json!({
-                    "match": o.match_pattern,
-                    "category": app_styles::category_str(o.category),
+                    "match": o.app_name,
+                    "category": o.style_category(),
                 })
             })
             .collect();
-        json!({
+        Ok(json!({
             "enabled": self.settings().personalize.app_styles_enabled,
             "tones": tones,
             "overrides": overrides,
-        })
+        }))
     }
 
     fn change_app_style(&self, tool: &str) -> Reply {
         let category = app_styles::parse_category(text(self.args, "category"));
         let tone = app_styles::parse_tone(text(self.args, "tone"));
         let name = text(self.args, "match");
-        self.ctrl.commit_settings_json(|doc| {
-            match (tool, category, tone) {
-                ("set_app_style_tone", Some(category), Some(tone)) => {
+        match (tool, category, tone) {
+            ("set_app_style_tone", Some(category), Some(tone)) => {
+                self.ctrl.commit_settings_json(|doc| {
                     app_styles::set_tone(doc, category, tone)?;
-                }
-                ("set_app_style_override", Some(category), _) => {
-                    app_styles::set_override(doc, name, category)?;
-                }
-                _ => app_styles::remove_override(doc, name),
+                    Ok(())
+                })?;
             }
-            Ok(())
-        })?;
-        Ok(self.app_styles())
+            ("set_app_style_override", Some(category), _) => {
+                let current = self.ctrl.list_app_styles()?.into_iter().find(|row| {
+                    row.enabled && row.app_name.to_lowercase() == name.trim().to_lowercase()
+                });
+                self.ctrl
+                    .upsert_app_style(crate::controller::UiAppStyleRuleInput {
+                        id: None,
+                        app_name: name.into(),
+                        category: app_styles::category_str(category).into(),
+                        tone: current
+                            .as_ref()
+                            .map_or_else(|| "inherit".into(), |row| row.tone.clone()),
+                        custom_instruction: current
+                            .map(|row| row.custom_instruction)
+                            .unwrap_or_default(),
+                        enabled: true,
+                    })?;
+            }
+            ("remove_app_style_override", _, _) => {
+                if let Some(row) = self.ctrl.list_app_styles()?.into_iter().find(|row| {
+                    row.enabled && row.app_name.to_lowercase() == name.trim().to_lowercase()
+                }) {
+                    self.ctrl.delete_app_style(&row.id)?;
+                }
+            }
+            _ => return Err(refused("Choose a supported style and tone.").into()),
+        }
+        self.app_styles()
     }
 
     fn walkthrough_styles(&self) -> Vec<styles::WriteUpStyle> {
@@ -1089,7 +1114,7 @@ impl Tools<'_> {
             "dictionary": self.list_dictionary()?,
             "snippets": { "count": snippets.len(), "snippets": snippets },
             "cleanup_rules": self.list_rules()?,
-            "app_styles": self.app_styles(),
+            "app_styles": self.app_styles()?,
             "languages": self.languages(),
             "profiles": self.profiles(),
             "walkthrough_styles": self.walkthrough_styles(),
@@ -1168,40 +1193,56 @@ impl Tools<'_> {
     fn audio_devices(&self) -> Reply {
         let devices: Vec<Value> = self
             .ctrl
-            .list_audio_devices()?
+            .audio_backend
+            .list_input_devices()
+            .map_err(ControllerError::from)?
             .into_iter()
             .map(|d| {
                 json!({
                     "name": d.name,
+                    "display": d.display_name(),
                     "hostapi": d.host_api,
                     "channels": d.channels,
-                    "samplerate": d.sample_rate_hz,
+                    "samplerate": d.default_sample_rate,
                     "default": d.is_default,
+                    "default_api": d.default_api,
                 })
             })
             .collect();
         Ok(json!({
-            "priority": self.ctrl.get_settings().audio_input_priority,
+            "priority": crate::controller::input_preferences(&self.ctrl.core_settings_snapshot()).saved(),
             "devices": devices,
         }))
     }
 
     fn select_device(&self) -> Reply {
         let (name, api) = (text(self.args, "name"), text(self.args, "hostapi"));
-        let device = self
+        if name.is_empty() {
+            return Err(refused("Provide a microphone name.").into());
+        }
+        let devices = self
             .ctrl
-            .list_audio_devices()?
-            .into_iter()
-            .find(|d| {
-                d.name.eq_ignore_ascii_case(name)
-                    && (api.is_empty() || d.host_api.eq_ignore_ascii_case(api))
-            })
-            .ok_or_else(|| missing(format!("No input device matched {name:?}.")))?;
+            .audio_backend
+            .list_input_devices()
+            .map_err(ControllerError::from)?;
+        let device =
+            ow_audio::backend::match_device(&ow_audio::DeviceKey::new(name, api), &devices)
+                .or_else(|| {
+                    devices.iter().find(|d| {
+                        d.name.eq_ignore_ascii_case(name)
+                            || d.display_name().eq_ignore_ascii_case(name)
+                    })
+                })
+                .ok_or_else(|| missing(format!("No input device matched {name:?}.")))?;
+        let preferences = crate::controller::input_preferences(&self.ctrl.core_settings_snapshot());
         self.ctrl.update_settings(UiAppSettingsPatch {
-            audio_input_device_id: Some(Some(device.id)),
+            audio_input_device_id: Some(Some(preferences.device_token(device, &devices))),
             ..Default::default()
         })?;
-        Ok(json!({ "selected": device.name }))
+        Ok(json!({
+            "selected": { "name": device.name, "hostapi": device.host_api },
+            "display": device.display_name(),
+        }))
     }
 
     fn transcribe_file(&self) -> Reply {
@@ -1281,24 +1322,67 @@ impl Tools<'_> {
     // ---- Meeting Mode
 
     fn meeting_status(&self) -> Value {
+        use ow_core::MeetingState;
+
         let engine = self.ctrl.meeting_engine();
-        let status = json!(engine.lifecycle_state());
+        let phase = engine.lifecycle_state();
+        let active_id = engine.active_meeting_id();
+        let jobs: Vec<_> = self
+            .ctrl
+            .refinalize_coordinator()
+            .in_flight_ids()
+            .into_iter()
+            .filter(|id| Some(id) != active_id.as_ref())
+            .filter_map(|id| self.ctrl.meetings_repo().get(&id).ok().flatten())
+            .filter(|meeting| meeting.status == "finalizing")
+            .map(|meeting| {
+                json!({
+                    "meeting_id": meeting.id,
+                    "ref": self.refs().get(RecordKind::Meeting, &meeting.id).ok().flatten(),
+                    "title": meeting.title,
+                    "status": meeting.status,
+                })
+            })
+            .collect();
+        let status = match phase {
+            MeetingState::Starting => "starting",
+            MeetingState::Active => "active",
+            MeetingState::Paused => "paused",
+            MeetingState::Ending | MeetingState::Finalizing => "finalizing",
+            _ => "idle",
+        };
+        let mut result = json!({
+            "active": engine.is_active(),
+            "starting": phase == MeetingState::Starting,
+            "paused": phase == MeetingState::Paused,
+            "finalizing": status == "finalizing",
+            "status": status,
+            "meeting_id": null,
+            "ref": null,
+            "elapsed_s": 0,
+            "background_count": jobs.len(),
+            "background_jobs": jobs,
+            "finalization": null,
+            "meeting_intelligence_enabled": self.settings().automation.api_meeting_intelligence,
+        });
         let Some(store) = engine.active_store() else {
-            return json!({ "active": false, "status": "idle", "meeting_id": null });
+            return result;
         };
         let state = store.snapshot();
-        let elapsed = DateTime::parse_from_rfc3339(&state.started_at).map_or(0, |started| {
-            (Utc::now() - started.with_timezone(&Utc)).num_seconds()
-        });
-        json!({
-            "active": engine.is_active(),
-            "status": status,
+        let elapsed = engine
+            .elapsed_seconds(&state.meeting_id)
+            .unwrap_or_default();
+        let extra = json!({
             "meeting_id": state.meeting_id,
             "ref": self.refs().get(RecordKind::Meeting, &state.meeting_id).ok().flatten(),
             "title": state.title,
+            "display_title": state.title,
             "elapsed_s": elapsed.max(0),
             "cloud_enabled": state.cloud_enabled,
             "topic": state.topic,
+            "intent": { "text": state.meeting_brief },
+            "capture": engine.capture_status(&state.meeting_id),
+            "external_agent": engine.external_notes().map(|notes| notes.status()),
             "live_highlights_status": state.live_highlights_status,
             "counts": {
                 "segments": store.segments().len(),
@@ -1306,12 +1390,15 @@ impl Tools<'_> {
                 "cards": state.cards.iter().map(|(k, v)| (k.clone(), v.len())).collect::<BTreeMap<_, _>>(),
             },
             "finalization": state.finalization,
-        })
+        });
+        if let (Value::Object(base), Value::Object(fields)) = (&mut result, extra) {
+            base.extend(fields);
+        }
+        result
     }
 
     /// The store of the running meeting, or of a saved one.
     fn meeting_store(&self) -> Result<Arc<MeetingStateStore>, AppControlErrorBox> {
-        self.local_only()?;
         let engine = self.ctrl.meeting_engine();
         let wanted = text(self.args, "meeting_id");
         let active = engine.active_store();
@@ -1340,46 +1427,59 @@ impl Tools<'_> {
     }
 
     fn intelligence_context(&self) -> Reply {
+        use ow_meeting::agent::external::{ContextQuery, intelligence_context};
         let store = self.meeting_store()?;
-        let segments = store.segments();
-        let since = text(self.args, "since_segment_id");
-        let after = self.args.get("after_start_s").and_then(Value::as_f64);
-        let limit = number(self.args, "limit").unwrap_or(150) as usize;
-        let recent = number(self.args, "include_recent_context").unwrap_or(24) as usize;
-        let known = segments.iter().position(|s| s.id == since);
-        let cursor_reset = !since.is_empty() && known.is_none();
-        let start = match (known, after) {
-            (Some(at), _) => at + 1,
-            (None, Some(after)) if since.is_empty() => segments
-                .iter()
-                .position(|s| s.start_s > after)
-                .unwrap_or(segments.len()),
-            _ => 0,
-        };
-        let page = &segments[start..segments.len().min(start + limit)];
-        let last = page.last().or(segments[..start].last());
         let state = store.snapshot();
-        Ok(json!({
-            "meeting_id": state.meeting_id,
-            "dashboard": state,
-            "external_agent": self.assistant_seen(),
-            "transcript": {
-                "total_segments": segments.len(),
-                "new_segments": page,
-                "recent_context": &segments[start.saturating_sub(recent)..start],
-                "has_more": start + page.len() < segments.len(),
-                "last_segment_id": last.map(|s| &s.id),
-                "cursor_reset": cursor_reset,
-            },
-        }))
+        let query = ContextQuery {
+            since_segment_id: text(self.args, "since_segment_id"),
+            after_start_s: self.args.get("after_start_s").and_then(Value::as_f64),
+            limit: number(self.args, "limit").unwrap_or(150) as usize,
+            recent: number(self.args, "include_recent_context").unwrap_or(24) as usize,
+            elapsed_s: self
+                .ctrl
+                .meeting_engine()
+                .elapsed_seconds(&state.meeting_id)
+                .unwrap_or_default() as f64,
+        };
+        Ok(intelligence_context(
+            &state,
+            store.segments(),
+            query,
+            self.assistant_seen(&state.meeting_id),
+        ))
     }
 
     fn start_meeting(&self) -> Reply {
         let ctrl = Arc::clone(self.ctrl);
         let title = text(self.args, "title").to_owned();
-        // AI insights send the transcript out, so the user confirms them in the app each time.
-        let insights = flag(self.args, "cloud");
-        let detail = block(async move { ctrl.start_meeting(title, insights).await })??;
+        // The preference requests insights. The meeting controller still checks
+        // approval for this meeting and destination before sending anything.
+        let insights = self
+            .args
+            .get("cloud")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| self.settings().privacy.meeting_cloud_last_enabled);
+        let previous = ctrl.get_server_statuses().meeting_dashboard.auto_start;
+        let web_ui = self
+            .args
+            .get("web_ui")
+            .and_then(Value::as_bool)
+            .unwrap_or(previous);
+        let detail = block(async move {
+            if web_ui != previous {
+                if ctrl.meeting_engine().active_meeting_id().is_some() {
+                    return Err(ControllerError::Busy(
+                        "A meeting is already in progress.".into(),
+                    ));
+                }
+                ctrl.set_server_enabled("meeting_dashboard", web_ui).await?;
+            }
+            let started = ctrl.start_desktop_meeting(title, insights).await;
+            if started.is_err() && web_ui != previous {
+                let _ = ctrl.set_server_enabled("meeting_dashboard", previous).await;
+            }
+            started
+        })??;
         let brief = text(self.args, "intent");
         if !brief.is_empty() {
             self.apply(json!({ "op": "set_meeting_intent", "text": brief }))?;
@@ -1388,6 +1488,10 @@ impl Tools<'_> {
             "started": true,
             "meeting_id": detail.id,
             "title": detail.title,
+            "intent": brief,
+            "status": "active",
+            "cloud": detail.has_insights,
+            "web_ui": self.ctrl.get_server_statuses().meeting_dashboard.running,
             "cloud_enabled": detail.has_insights,
         }))
     }
@@ -1400,6 +1504,16 @@ impl Tools<'_> {
     }
 
     fn control_meeting(&self, tool: &str) -> Reply {
+        if tool == "background_meeting" {
+            // The engine releases the foreground capture automatically at handoff.
+            let state = self.meeting_status();
+            if state["background_count"] == 0 {
+                return Err(
+                    refused("No finalizing meeting is ready to move to the background.").into(),
+                );
+            }
+            return Ok(json!({ "backgrounded": true, "meeting_state": state }));
+        }
         let id = self.active_meeting()?;
         match tool {
             "pause_meeting" => {
@@ -1415,41 +1529,70 @@ impl Tools<'_> {
                         tracing::warn!("Could not end the meeting: {err}");
                     }
                 });
-                return Ok(json!({ "ending": true, "meeting_id": id }));
+                return Ok(
+                    json!({ "ending": true, "meeting_id": id, "meeting_state": self.meeting_status() }),
+                );
             }
-            // Finalizing already runs in the background here.
-            _ => {}
+            _ => return Err(refused("Unknown meeting command.").into()),
         }
-        Ok(self.meeting_status())
+        let mut result = self.meeting_status();
+        result["meeting_state"] = result.clone();
+        if tool == "resume_meeting" {
+            result["resumed"] = json!(true);
+        }
+        Ok(result)
     }
 
     fn retry_finalization(&self) -> Reply {
+        if self.ctrl.meeting_engine().active_meeting_id().is_some() {
+            return Err(AppControlError::Busy(
+                "End the active meeting before retrying finalization.".into(),
+            )
+            .into());
+        }
         let id = match text(self.args, "meeting_id") {
             "" => self.record("meeting", "latest")?,
             wanted => self.record("meeting", wanted)?,
         };
-        let step = text(self.args, "step");
-        let steps: &[&str] = match step {
-            "redecode" => &["retranscribe"],
-            "all" => &["retranscribe", "insights"],
-            "failed" | "consolidation" | "polish" | "insights" => &["insights"],
-            other => {
-                return Err(refused(format!("{other} runs only from Past Meetings.")).into());
-            }
+        if self.ctrl.refinalize_coordinator().is_busy(&id) {
+            return Err(
+                AppControlError::Busy("This meeting is already being processed.".into()).into(),
+            );
+        }
+        let step = match text(self.args, "step") {
+            "" => "failed",
+            other => other,
         };
+        let doc = self
+            .ctrl
+            .get_meeting_detail(&id)?
+            .and_then(|detail| detail.finalization);
+        let steps = ow_meeting::refinalize::agent_retry_steps(step, doc.as_ref())
+            .map_err(|err| refused(err.to_string()))?;
         let (ctrl, meeting) = (Arc::clone(self.ctrl), id.clone());
         spawn_async(async move {
             for step in steps {
-                if let Err(err) = ctrl.rerun_meeting_step(&meeting, step).await {
-                    tracing::warn!("Retrying {step} failed: {err}");
-                    break;
-                }
+                let message = match ctrl.rerun_meeting_step(&meeting, step).await {
+                    Ok(outcome) if outcome.ok => continue,
+                    Ok(outcome) => outcome.message,
+                    Err(err) => err.to_string(),
+                };
+                tracing::warn!("Retrying {step} failed: {message}");
+                break;
             }
         });
-        Ok(json!({ "started": true, "meeting_id": id, "steps": steps }))
+        Ok(
+            json!({ "started": true, "retrying": true, "meeting_id": id, "step": step, "steps": steps }),
+        )
     }
 
     fn recovered_meeting(&self) -> Reply {
+        if self.ctrl.meeting_engine().active_meeting_id().is_some() {
+            return Err(AppControlError::Busy(
+                "End the active meeting before managing recovered meetings.".into(),
+            )
+            .into());
+        }
         let wanted = text(self.args, "meeting_id");
         let id = self
             .refs()
@@ -1463,7 +1606,10 @@ impl Tools<'_> {
         if !done.ok {
             return Err(missing(done.message).into());
         }
-        Ok(json!({ "ok": true, "meeting_id": id, "message": done.message }))
+        Ok(
+            json!({ "ok": true, "meeting_id": id, "message": done.message,
+            "action": text(self.args, "action"), "started": action == "recover", "discarded": action == "discard" }),
+        )
     }
 
     fn open_meeting(&self) -> Reply {
@@ -1476,9 +1622,22 @@ impl Tools<'_> {
         };
         let ctrl = Arc::clone(self.ctrl);
         let meeting = id.clone();
-        block(async move { ctrl.open_meeting_dashboard(&meeting).await })??;
-        // Links carry access tokens, so they are opened here and not returned.
-        Ok(json!({ "opened": true, "meeting_id": id }))
+        let links = block(async move { ctrl.open_meeting_dashboard(&meeting).await })??;
+        let mut url = tauri::Url::parse(&links.host_url)
+            .map_err(|_| refused("Invalid meeting dashboard link."))?;
+        let view = if text(self.args, "view") == "report" {
+            url.query_pairs_mut().append_pair("view", "report");
+            "report"
+        } else {
+            "dashboard"
+        };
+        // A host link contains a capability token. Keep it local even when
+        // the browser launcher includes the URL in an error message.
+        self.ctrl
+            .link_opener
+            .open_url(url.as_str())
+            .map_err(|_| refused("Could not open the meeting dashboard."))?;
+        Ok(json!({ "opened": true, "meeting_id": id, "view": view }))
     }
 
     /// Apply one edit to the running meeting as the user.
@@ -1599,72 +1758,78 @@ impl Tools<'_> {
     }
 
     fn note_adjustment(&self) -> Reply {
-        self.active_meeting()?;
-        let ctrl = Arc::clone(self.ctrl);
-        let words = text(self.args, "text").to_owned();
-        let work = async move {
-            ctrl.request_meeting_note(&words)
-                .await
-                .map_err(|err| refused(err.to_string()))
-        };
+        let id = self.active_meeting()?;
+        let words = text(self.args, "text");
+        let request = self
+            .ctrl
+            .meeting_engine()
+            .queue_note_adjustment(&id, words)
+            .map_err(|err| refused(err.to_string()))?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        spawn_async(async move {
+            let _ = send.send(request.finish().await);
+        });
         if !flag(self.args, "wait") {
-            spawn_async(async move {
-                if let Err(err) = work.await {
-                    tracing::warn!("A note request failed: {err}");
-                }
-            });
-            return Ok(json!({ "accepted": true }));
+            return Ok(json!({ "ok":true, "accepted":true, "status":"queued", "meeting_id":id }));
         }
         let seconds = self
             .args
             .get("timeout_s")
             .and_then(Value::as_f64)
-            .unwrap_or(60.0);
-        block(async move {
-            tokio::time::timeout(std::time::Duration::from_secs_f64(seconds), work)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(AppControlError::Busy(
-                        "The note taker is still working.".into(),
-                    ))
-                })
-        })??;
-        Ok(json!({ "completed": true }))
+            .unwrap_or(60.0)
+            .clamp(1.0, 120.0);
+        match block(async move {
+            tokio::time::timeout(std::time::Duration::from_secs_f64(seconds), receive).await
+        })? {
+            Err(_) => Ok(json!({ "ok":true, "status":"running", "meeting_id":id,
+                "message":"Note adjustment is still running. Poll get_meeting_live_state to track progress." })),
+            Ok(Err(_)) => Err(refused("The note request stopped.").into()),
+            Ok(Ok(Err(err))) => Err(refused(err.to_string()).into()),
+            Ok(Ok(Ok(result))) => Ok(json!({
+                "ok":result.ok, "completed":true, "status":"completed", "meeting_id":id,
+                "applied":result.applied, "rejected":result.rejected, "error":result.error,
+            })),
+        }
     }
 
     /// The user's assistant finished a note request.
     fn complete_note(&self) -> Reply {
+        let meeting_id = self.meeting_store()?.snapshot().meeting_id;
         let external = self
             .ctrl
             .meeting_engine()
-            .external_notes()
+            .external_notes_for(&meeting_id)
             .ok_or_else(|| refused("This meeting is not using an external MCP note agent."))?;
-        external.seen("");
         let id = text(self.args, "request_id");
         let ok = self.args.get("ok").and_then(Value::as_bool).unwrap_or(true);
-        let outcome = if ok {
-            Ok(())
-        } else {
-            Err(match text(self.args, "message") {
+        let outcome = ow_meeting::agent::external::NoteOutcome {
+            ok,
+            applied: number(self.args, "applied").unwrap_or(0) as usize,
+            rejected: 0,
+            error: (!ok).then(|| match text(self.args, "message") {
                 "" => "Note adjustment failed.".to_owned(),
                 reason => reason.to_owned(),
-            })
+            }),
         };
         if !external.complete(id, outcome) {
             return Err(missing(format!("No note request {id:?} is waiting.")).into());
         }
-        Ok(json!({ "ok": true, "request_id": id }))
+        external.seen("");
+        Ok(json!({ "ok": true, "meeting_id": meeting_id, "request_id": id }))
     }
 
     /// Note that the user's assistant is at work on the running meeting.
-    fn assistant_seen(&self) -> Value {
+    fn assistant_seen(&self, id: &str) -> Value {
         self.ctrl
             .meeting_engine()
-            .external_notes()
-            .map_or(Value::Null, |external| {
-                external.seen(text(self.args, "agent_name"));
-                external.status()
-            })
+            .external_notes_for(id)
+            .map_or_else(
+                || json!({}),
+                |external| {
+                    external.seen(text(self.args, "agent_name"));
+                    external.status()
+                },
+            )
     }
 
     fn custom_report(&self) -> Reply {
@@ -1673,8 +1838,7 @@ impl Tools<'_> {
         let request = text(self.args, "request_text").to_owned();
         let report_id = ow_meeting::intel::reports::request_report(&store, &request)
             .map_err(|err| refused(err.to_string()))?;
-        let result =
-            json!({"started":true,"meeting_id":id,"report_id":report_id,"status":"running"});
+        let result = json!({"ok":true,"started":true,"meeting_id":id,"report_id":report_id,"run_id":report_id,"status":"running"});
         let ctrl = Arc::clone(self.ctrl);
         spawn_async(async move {
             if let Err(err) = ctrl
@@ -1701,38 +1865,32 @@ impl Tools<'_> {
 
     fn patch_state(&self) -> Reply {
         let store = self.meeting_store()?;
-        let ops: Vec<Value> = self.args["ops"].as_array().cloned().unwrap_or_default();
-        // Agent rules apply: it cannot change what the user pinned, or grant itself anything.
-        const ALLOWED: [&str; 11] = [
-            "add_item",
-            "update_item",
-            "remove_item",
-            "set_topic",
-            "set_rolling_summary",
-            "set_title",
-            "suggest_participant_name",
-            "ask_question",
-            "answer_question",
-            "resolve_question",
-            "revise_segment_text",
-        ];
-        if let Some(op) = ops
-            .iter()
-            .map(|op| op["op"].as_str().unwrap_or_default())
-            .find(|op| !ALLOWED.contains(op))
+        let id = store.snapshot().meeting_id;
+        if self.ctrl.meeting_engine().active_meeting_id().as_deref() != Some(&id)
+            && self.ctrl.refinalize_coordinator().is_busy(&id)
         {
-            return Err(refused(format!("Agents cannot use the operation {op:?}.")).into());
+            return Err(refused("The saved meeting is busy.").into());
         }
+        let ops = self.args["ops"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let pass = match text(self.args, "pass_kind") {
+            "" => "cards",
+            kind => kind,
+        };
         let actor = match text(self.args, "agent_name") {
             "" => "external_mcp",
             name => name,
         };
-        self.assistant_seen();
-        let results = store.apply(ActorType::Agent, Some(actor), &ops);
+        self.assistant_seen(&id);
+        let results = ow_meeting::agent::external::apply_external_ops(&store, actor, pass, ops)
+            .map_err(|err| refused(err.to_string()))?;
         let applied = results.iter().filter(|r| r.ok).count();
         Ok(json!({
             "ok": true,
-            "meeting_id": store.snapshot().meeting_id,
+            "meeting_id": id,
+            "pass_kind": pass,
             "applied": applied,
             "rejected": results.len() - applied,
             "results": results,
@@ -1740,12 +1898,27 @@ impl Tools<'_> {
     }
 
     fn agent_activity(&self) -> Reply {
-        let id = self.active_meeting()?;
-        self.assistant_seen();
+        let id = self.meeting_store()?.snapshot().meeting_id;
+        let pass = text(self.args, "pass_kind");
+        let tool = text(self.args, "tool");
+        let kind = match text(self.args, "kind") {
+            "" => "update",
+            kind => kind,
+        };
+        let label = text(self.args, "label");
+        let tick = ow_meeting::agent::charter::ActivityTick {
+            kind: kind.into(),
+            label: label.into(),
+            tool_name: (!tool.is_empty()).then(|| tool.to_owned()),
+        };
+        self.ctrl
+            .meeting_engine()
+            .report_external_activity(&id, tick, pass)
+            .map_err(|err| refused(err.to_string()))?;
+        self.assistant_seen(&id);
         let activity = json!({
-            "label": text(self.args, "label"),
-            "kind": text(self.args, "kind"),
-            "tool": text(self.args, "tool"),
+            "label": label, "kind": kind, "tool": tool, "pass_kind": pass,
+            "ts": chrono::Utc::now().to_rfc3339(),
             "agent": text(self.args, "agent_name"),
         });
         self.ctrl.emit_ui_event(
@@ -1756,13 +1929,13 @@ impl Tools<'_> {
     }
 
     fn complete_finalization(&self) -> Reply {
-        if self.ctrl.meeting_engine().is_active() && text(self.args, "meeting_id").is_empty() {
-            return Err(refused("End the meeting before completing finalization.").into());
-        }
         let store = self.meeting_store()?;
-        if flag(self.args, "run_repair") {
-            store.repair();
-        }
+        let id = store.snapshot().meeting_id;
+        let repair = self
+            .args
+            .get("run_repair")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let failed = text(self.args, "status") == "failed";
         let status = if failed { "failed" } else { "completed" };
         let message = match text(self.args, "message") {
@@ -1771,13 +1944,32 @@ impl Tools<'_> {
             words => words,
         }
         .to_owned();
-        let state = store.update_runtime(|s| {
-            s.finalization.status = status.to_owned();
-            s.finalization.detail.clone_from(&message);
-        });
-        Ok(
-            json!({ "ok": true, "meeting_id": state.meeting_id, "status": status, "message": message }),
-        )
+        let engine = self.ctrl.meeting_engine();
+        if engine.active_meeting_id().as_deref() == Some(&id) {
+            if engine.is_active() {
+                return Err(refused("End the meeting before completing finalization.").into());
+            }
+            if !engine
+                .external_notes_for(&id)
+                .is_some_and(|notes| notes.complete_finalization(failed, &message, repair))
+            {
+                return Err(refused("This meeting is not waiting for an external agent.").into());
+            }
+            return Ok(json!({
+                "ok": true, "meeting_id": id, "status": status, "mode": "live_finalization",
+            }));
+        }
+        let _claim = self
+            .ctrl
+            .refinalize_coordinator()
+            .claim(&id)
+            .map_err(|err| refused(err.to_string()))?;
+        let doc =
+            ow_meeting::finalization::EndRun::complete_saved(&store, failed, &message, repair);
+        Ok(json!({
+            "ok": true, "meeting_id": id, "status": status, "message": message,
+            "mode": "saved_meeting", "summary_stats": doc.summary_stats,
+        }))
     }
 
     fn submit_report(&self) -> Reply {
@@ -1793,7 +1985,10 @@ impl Tools<'_> {
         .map_err(|err| refused(err.to_string()))?;
         let state = store.snapshot();
         let report = state.custom_reports.iter().find(|r| r.id == id);
-        Ok(json!({ "ok": true, "meeting_id": state.meeting_id, "report_id": id, "report": report }))
+        Ok(json!({
+            "ok": true, "meeting_id": state.meeting_id, "report_id": id,
+            "status": report.map(|r| &r.status), "title": report.map(|r| &r.title), "report": report
+        }))
     }
 
     // ---- Walkthroughs

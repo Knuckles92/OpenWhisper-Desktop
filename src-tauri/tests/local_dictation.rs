@@ -22,6 +22,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn desktop_backend() -> ParakeetBackend {
+    ParakeetBackend::isolated(env!("CARGO_BIN_EXE_openwhisper").into())
+}
+
+#[test]
+#[ignore = "requires NeMo and Unified CPU runtimes, two GGUF models and a spoken WAV"]
+fn switch_ggml_runtimes_without_restarting_the_app() {
+    use ow_engine::EngineKind;
+    let path = |key| PathBuf::from(env::var_os(key).unwrap());
+    let pcm = ow_audio::wav::read_wav_as_16k_mono_f32(&path("OW_SPEECH_WAV")).unwrap();
+    let expected = env::var("OW_EXPECTED_PHRASE").unwrap().to_lowercase();
+    let backend = desktop_backend();
+    let nemo = ModelLoadConfig {
+        engine: EngineKind::ParakeetTdt,
+        model_key: "parakeet-v3".into(),
+        runtime_dir: path("OPENWHISPER_RUNTIME_DIR"),
+        model_path: path("OW_PARAKEET_MODEL"),
+        requested_device: DevicePreference::Cpu,
+        ..Default::default()
+    };
+    let unified = ModelLoadConfig {
+        engine: EngineKind::TranscribeCpp,
+        model_key: "parakeet-unified-en".into(),
+        runtime_dir: path("OW_TRANSCRIBE_DIR"),
+        model_path: path("OW_UNIFIED_MODEL"),
+        ..nemo.clone()
+    };
+    let mut generation = 0;
+    for cfg in [nemo.clone(), unified, nemo] {
+        let info = backend.load_model(cfg).unwrap();
+        assert!(info.generation > generation);
+        generation = info.generation;
+        let result = backend
+            .transcribe(&pcm, &TranscribeOptions::default(), None)
+            .unwrap();
+        assert!(result.text.to_lowercase().contains(&expected), "{result:?}");
+    }
+    backend.unload().unwrap();
+}
+
 #[test]
 #[ignore = "requires the matching CPU runtime, Parakeet GGUF and a spoken WAV"]
 fn native_cpu_dictation_to_history_and_clipboard() {
@@ -117,7 +157,7 @@ fn native_dictation(key: &str, device: DevicePreference, label: &str, live: bool
 fn load_backend(key: &str, device: DevicePreference) -> Arc<ParakeetBackend> {
     let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("set {name}")));
     let model = ow_core::catalog::find_speech_model(key).expect("unknown OW_MODEL_KEY");
-    let backend = Arc::new(ParakeetBackend::new());
+    let backend = Arc::new(desktop_backend());
     backend
         .load_model(ModelLoadConfig {
             runtime_dir: path("OPENWHISPER_RUNTIME_DIR"),
@@ -140,7 +180,7 @@ fn load_backend(key: &str, device: DevicePreference) -> Arc<ParakeetBackend> {
 #[ignore = "downloads the native runtime and pinned speech model into a temporary profile"]
 fn install_and_dictate_on_cpu() {
     let key = env::var("OW_MODEL_KEY").unwrap_or_else(|_| "parakeet-110m-en".into());
-    check_dictation(&key, Arc::new(ParakeetBackend::new()), true, "cpu", false);
+    check_dictation(&key, Arc::new(desktop_backend()), true, "cpu", false);
 }
 
 fn install(h: &common::TestHarness, id: &str) {
@@ -381,7 +421,7 @@ finally:
     );
     let expected: Vec<String> =
         serde_json::from_slice(&std::fs::read(tmp.path().join("expected.json")).unwrap()).unwrap();
-    let backend = ParakeetBackend::new();
+    let backend = desktop_backend();
     let info = backend
         .load_model(ModelLoadConfig {
             engine: ow_engine::EngineKind::Nemotron,

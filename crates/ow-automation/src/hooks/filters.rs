@@ -63,11 +63,13 @@ struct StoredLease {
 pub struct FilterLeaseRegistry {
     inner: Arc<Mutex<LeaseState>>,
     ttl: Duration,
+    listener: Option<Uuid>,
 }
 
 struct LeaseState {
     leases: HashMap<String, StoredLease>,
     next_order: u64,
+    active_listener: Option<Uuid>,
 }
 
 impl std::fmt::Debug for FilterLeaseRegistry {
@@ -97,8 +99,32 @@ impl FilterLeaseRegistry {
             inner: Arc::new(Mutex::new(LeaseState {
                 leases: HashMap::new(),
                 next_order: 0,
+                active_listener: None,
             })),
             ttl,
+            listener: None,
+        }
+    }
+
+    /// Scope API writes to one listener. The desktop pipeline keeps reading the shared registry.
+    #[must_use]
+    pub fn for_listener(&self) -> Self {
+        let listener = Some(Uuid::new_v4());
+        let mut state = self.inner.lock().expect("filter lease lock poisoned");
+        state.leases.clear();
+        state.active_listener = listener;
+        Self {
+            listener,
+            ..self.clone()
+        }
+    }
+
+    /// Invalidate pending registration requests too, even when shutdown races a restart.
+    pub fn close_listener(&self) {
+        let mut state = self.inner.lock().expect("filter lease lock poisoned");
+        if self.listener.is_some() && state.active_listener == self.listener {
+            state.active_listener = None;
+            state.leases.clear();
         }
     }
 
@@ -125,6 +151,11 @@ impl FilterLeaseRegistry {
         let cleaned_modes = validate_lease_modes(modes)?;
 
         let mut guard = self.inner.lock().expect("filter lease lock poisoned");
+        if self.listener != guard.active_listener {
+            return Err(AutomationError::validation(
+                "The live API listener stopped.",
+            ));
+        }
         purge_expired(&mut guard);
         if guard.leases.len() >= MAX_LEASES {
             return Err(AutomationError::validation(format!(
@@ -159,6 +190,11 @@ impl FilterLeaseRegistry {
     /// Extend an existing live lease by another TTL window.
     pub fn renew_lease(&self, lease_id: &str) -> AutomationResult<FilterLease> {
         let mut guard = self.inner.lock().expect("filter lease lock poisoned");
+        if self.listener != guard.active_listener {
+            return Err(AutomationError::validation(
+                "The live API listener stopped.",
+            ));
+        }
         purge_expired(&mut guard);
         let Some(stored) = guard.leases.get_mut(lease_id) else {
             return Err(AutomationError::not_found(
@@ -176,6 +212,9 @@ impl FilterLeaseRegistry {
     /// Drop a single lease; returns `true` if it was live.
     pub fn drop_lease(&self, lease_id: &str) -> bool {
         let mut guard = self.inner.lock().expect("filter lease lock poisoned");
+        if self.listener != guard.active_listener {
+            return false;
+        }
         purge_expired(&mut guard);
         guard.leases.remove(lease_id).is_some()
     }

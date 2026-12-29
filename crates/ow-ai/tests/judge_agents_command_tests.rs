@@ -149,6 +149,105 @@ async fn quick_answers_validate_questions_and_discard_stopped_text() {
 }
 
 #[tokio::test]
+async fn text_judge_retries_only_a_rejected_schema_on_the_same_budget() {
+    let llm = Arc::new(MockLlmClient::new());
+    let route = text_model_route(&json!({
+        "meeting_llm_provider": "ollama",
+        "meeting_llm_model": "legacy-format-fixture"
+    }));
+    let judge = TextModelJudge::new(llm.clone(), route, "").unwrap();
+    let error = |code| ow_ai::error::AiError::Stream {
+        message: "Request rejected".into(),
+        status: Some(code),
+        transient: false,
+        retry_after_s: None,
+        output_seen: false,
+        provider_message: "Unsupported response_format".into(),
+    };
+    let cancel = CancelToken::new();
+    let state = json!({"text":"yes"});
+    let ask = || judge.noul(&state, "Is the text yes?", None, Some(2.0), &cancel);
+    llm.push_completion(Err(error(401)));
+    assert_eq!(ask().await, None);
+    llm.push_completion(Err(error(422)));
+    llm.push_text_reply(r#"{"q":0.9}"#);
+    assert_eq!(ask().await, Some(0.9));
+    llm.push_text_reply(r#"{"q":0.8}"#);
+    assert_eq!(ask().await, Some(0.8));
+    let requests = llm.recorded_requests();
+    assert_eq!(requests.len(), 4);
+    for r in &requests[..2] {
+        assert_eq!(r.reasoning_level.as_deref(), Some("off"));
+        assert_eq!(r.options["response_format"]["json_schema"]["strict"], true);
+    }
+    for r in &requests[2..] {
+        assert!(r.options.get("response_format").is_none());
+        assert!(r.options["timeout"].as_f64().unwrap() <= 2.);
+    }
+    assert!(
+        judge
+            .noul(
+                &json!({"text":"x".repeat(24_000)}),
+                "Is it yes?",
+                None,
+                None,
+                &cancel
+            )
+            .await
+            .is_none()
+    );
+    assert_eq!(llm.recorded_requests().len(), 4);
+}
+
+#[tokio::test]
+async fn fast_judge_probe_uses_the_selected_profile_and_validates_answers_even_when_off() {
+    use ow_ai::judge::{judge_options, verify_route};
+    let transport = Arc::new(MockHttpTransport::new());
+    let mut settings = json!({
+        "typesafe_enabled": false,
+        "typesafe_provider": "text_model",
+        "typesafe_text_model": "cleanup",
+        "meeting_llm_provider": "ollama",
+        "meeting_llm_model": "meeting-model",
+        "transcript_cleanup_provider": "ollama",
+        "transcript_cleanup_model": "cleanup-model"
+    });
+    let options = judge_options(settings.clone());
+    assert_eq!(options.selected, options.cleanup);
+    assert!(options.selected.local);
+    assert_eq!(options.meeting.model, "meeting-model");
+    assert_eq!(options.cleanup.model, "cleanup-model");
+    let llm = Arc::new(MockLlmClient::new());
+    for (source, answer, valid) in [("cleanup", r#"{"q":0.95}"#, true), ("meeting", "ok", false)] {
+        settings["typesafe_text_model"] = json!(source);
+        let route = route_from_settings(&settings);
+        llm.push_text_reply(answer);
+        let result = verify_route(&route, transport.clone(), Some(llm.clone()), None, None).await;
+        assert_eq!(result.ok, valid, "{}", result.message);
+        let requests = llm.recorded_requests();
+        assert_eq!(requests.last().unwrap().model, format!("{source}-model"));
+    }
+    assert!(transport.recorded_requests().is_empty());
+    for (status, valid) in [(401, false), (200, true)] {
+        transport.push_json(status, json!({"answers": {"ping": 0.99}}));
+        let result = verify_route(
+            &typesafe_route(),
+            transport.clone(),
+            None,
+            None,
+            Some("fake".into()),
+        )
+        .await;
+        assert_eq!(result.ok, valid, "{}", result.message);
+    }
+    for request in transport.recorded_requests() {
+        assert_eq!(request.url, typesafe_route().endpoint);
+        let body: serde_json::Value = serde_json::from_str(&request.body.unwrap()).unwrap();
+        assert_eq!(body["state"], json!({"text":"yes"}));
+    }
+}
+
+#[tokio::test]
 async fn fast_judge_typesafe_text_model_and_local_meeting_privacy_enforcement() {
     // 1. TypeSafeJudge (cloud) answers noul + choice and reports is_local() == false
     let transport = Arc::new(MockHttpTransport::new());

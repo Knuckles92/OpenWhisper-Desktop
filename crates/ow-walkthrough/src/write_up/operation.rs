@@ -8,6 +8,15 @@ pub struct WalkthroughWriting {
     pub operation: String,
     pub automatic: bool,
     pub stopping: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<SectionProgress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SectionProgress {
+    pub index: usize,
+    pub total: usize,
+    pub cleaning: bool,
 }
 
 #[derive(Debug)]
@@ -24,6 +33,7 @@ impl WriteUpOperation {
                 operation,
                 automatic,
                 stopping: false,
+                section: None,
             },
             finishing: false,
         }
@@ -31,6 +41,18 @@ impl WriteUpOperation {
 
     pub fn state(&self) -> &WalkthroughWriting {
         &self.state
+    }
+
+    pub fn section(&mut self, index: usize, total: usize, cleaning: bool) -> bool {
+        if self.state.stopping || self.finishing {
+            return false;
+        }
+        self.state.section = Some(SectionProgress {
+            index,
+            total,
+            cleaning,
+        });
+        true
     }
 
     /// Only the operation displayed by the caller can be stopped. A second

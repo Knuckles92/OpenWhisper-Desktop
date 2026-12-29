@@ -585,8 +585,7 @@ impl AppController {
             offers_checked: !ready.is_null(),
             local_meeting_model: ow_core::catalog::resolve_meeting_speech(settings).model_key,
             meeting_on_host: settings.meeting_on_host(),
-            client_only: std::env::var("OPENWHISPER_EDITION")
-                .is_ok_and(|e| e.eq_ignore_ascii_case("client")),
+            client_only: self.client_only(),
         }
     }
 

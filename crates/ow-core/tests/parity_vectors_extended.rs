@@ -2215,10 +2215,10 @@ fn services_speech_endpoints_full_parity_golden_vectors() {
         ),
         "whisper-1"
     );
-    assert_eq!(list_models(&ep_openai, BEFORE).len(), 4);
+    assert_eq!(list_models(&ep_openai, BEFORE).len(), 5);
     assert_eq!(
         list_models(&ep_openai, AFTER),
-        vec!["gpt-transcribe".to_owned()]
+        vec!["gpt-transcribe".to_owned(), "gpt-6.3-astra".to_owned()]
     );
     assert_eq!(list_models(&ep_groq, AFTER).len(), 2);
     assert!(list_models(&configured_endpoint("whisper_cpp", &json!({})), BEFORE).is_empty());
@@ -2248,6 +2248,9 @@ fn services_speech_endpoints_full_parity_golden_vectors() {
         vec![
             ("OPENAI_API_KEY".to_owned(), "OpenAI".to_owned()),
             ("GROQ_API_KEY".to_owned(), "Groq".to_owned()),
+            ("ASSEMBLYAI_API_KEY".into(), "AssemblyAI".into()),
+            ("COHERE_API_KEY".into(), "Cohere".into()),
+            ("GEMINI_API_KEY".into(), "Google Gemini".into()),
         ]
     );
     assert_eq!(
@@ -2255,6 +2258,9 @@ fn services_speech_endpoints_full_parity_golden_vectors() {
         vec![
             ("OPENAI_API_KEY".to_owned(), "OpenAI".to_owned()),
             ("GROQ_API_KEY".to_owned(), "Groq".to_owned()),
+            ("ASSEMBLYAI_API_KEY".into(), "AssemblyAI".into()),
+            ("COHERE_API_KEY".into(), "Cohere".into()),
+            ("GEMINI_API_KEY".into(), "Google Gemini".into()),
             ("SPEACHES_API_KEY".to_owned(), "Speaches".to_owned()),
             ("LOCALAI_API_KEY".to_owned(), "LocalAI".to_owned()),
         ]

@@ -386,11 +386,7 @@ impl StatsRepository {
     pub fn app_breakdown(&self, filter: &StatsFilter, limit: usize) -> DbResult<Vec<AppBreakdown>> {
         self.db.with_conn(|conn| {
             let (mut where_clause, params) = build_stats_filter(filter);
-            if where_clause.is_empty() {
-                where_clause = "WHERE app_name IS NOT NULL AND TRIM(app_name) != ''".to_owned();
-            } else {
-                where_clause.push_str(" AND app_name IS NOT NULL AND TRIM(app_name) != ''");
-            }
+            where_clause.push_str(" AND app_name IS NOT NULL AND TRIM(app_name) != ''");
 
             let sql = format!(
                 "SELECT TRIM(app_name) AS app, \
@@ -518,10 +514,17 @@ impl StatsRepository {
         })
     }
 
-    /// Delete all rows in `dictation_stats`. Does **not** touch `transcription_history`.
+    /// Reset usage without allowing older history to be counted again.
     pub fn reset(&self) -> DbResult<usize> {
         self.db.with_tx(|tx| {
+            tx.execute("DELETE FROM dictation_stats WHERE entry_kind='marker'", [])?;
             let deleted = tx.execute("DELETE FROM dictation_stats", [])?;
+            let now = Utc::now();
+            tx.execute(
+                "INSERT INTO dictation_stats(recorded_at,recorded_date,entry_kind,target)
+                 VALUES (?1,?2,'marker',NULL),(?1,?2,'marker','features')",
+                rusqlite::params![format_utc(now), now.date_naive().to_string()],
+            )?;
             Ok(deleted)
         })
     }
@@ -698,7 +701,11 @@ fn compute_streaks(records: &[StatRecord], today: NaiveDate) -> StreakInfo {
 }
 
 fn build_stats_filter(filter: &StatsFilter) -> (String, Vec<SqlValue>) {
-    let mut conds = Vec::new();
+    // Hide only our one-time import/reset bookkeeping. Older profiles
+    // can have other marker records that raw repository clients can read.
+    let mut conds = vec![
+        "(entry_kind != 'marker' OR (target IS NOT NULL AND target NOT IN ('features','history_files')))".to_owned()
+    ];
     let mut params = Vec::new();
 
     if let Some(from) = filter.from {
@@ -722,11 +729,7 @@ fn build_stats_filter(filter: &StatsFilter) -> (String, Vec<SqlValue>) {
         params.push(SqlValue::Text(app.trim().to_owned()));
     }
 
-    if conds.is_empty() {
-        (String::new(), params)
-    } else {
-        (format!("WHERE {}", conds.join(" AND ")), params)
-    }
+    (format!("WHERE {}", conds.join(" AND ")), params)
 }
 
 fn row_to_stat_record(row: &Row<'_>) -> rusqlite::Result<StatRecord> {

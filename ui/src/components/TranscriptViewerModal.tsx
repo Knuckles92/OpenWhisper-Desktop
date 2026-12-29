@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   Maximize2,
   Minimize2,
@@ -12,11 +13,16 @@ import {
   X,
 } from "lucide-react";
 
-import { openMeetingDashboard, openMeetingFolder, saveReaderDocument, type MeetingDetail, type ReaderFormat } from "../lib/ipc";
+import {
+  interceptReaderClose, isTauriRuntime, openMeetingDashboard, openMeetingFolder, openReaderWindow,
+  saveReaderDocument, type MeetingDetail, type ReaderFormat,
+} from "../lib/ipc";
 import { openMeeting, recordKey } from "../lib/pairedRecords";
-import { activeReaderPage, findOtherPage } from "../lib/readerCommands";
+import { PairedCheckout } from "./PairedCheckout";
+import { activeReaderPage, findOtherPage, readerSearchText } from "../lib/readerCommands";
 import { MeetingReaderEditor } from "./MeetingReaderEditor";
-import { findText, meetingMetadata, meetingPages, printReader, readerHtml, readerLines, type ReaderPage } from "../lib/meetingReader";
+import { AgentNotesDialog } from "./AgentNotesDialog";
+import { findText, meetingMetadata, meetingPages, printReader, readerHtml, readerLines, readerPlain, type ReaderLine, type ReaderPage } from "../lib/meetingReader";
 import { MeetingScreenshots } from "./MeetingScreenshots";
 import "./reader.css";
 
@@ -25,12 +31,16 @@ const zoomSteps = [85, 100, 115, 130, 150, 175];
 
 export interface TranscriptViewerModalProps {
   open: boolean;
+  standalone?: boolean;
+  initialPageId?: string;
+  initialRaw?: boolean;
   title: string;
   refCode?: string;
   text: string;
   rawText?: string | null;
   pages?: TranscriptViewerPage[];
   meeting?: MeetingDetail;
+  transcriptionId?: string;
   onMeetingUpdated?: (previous: MeetingDetail, updated: MeetingDetail) => void;
   onReviewMeeting?: (meeting: MeetingDetail) => void;
   onClose: () => void;
@@ -39,12 +49,16 @@ export interface TranscriptViewerModalProps {
 
 export function TranscriptViewerModal({
   open,
+  standalone,
+  initialPageId,
+  initialRaw,
   title,
   refCode: ref,
   text,
   rawText,
   pages: suppliedPages,
   meeting,
+  transcriptionId,
   onMeetingUpdated,
   onReviewMeeting,
   onClose,
@@ -54,16 +68,23 @@ export function TranscriptViewerModal({
   const refCode = meeting?.ref ?? ref;
   const local = meeting && !meeting.storedOn && !meeting.originDeviceId && !meeting.originDeviceName;
   const full = pages?.find(p => p.id === "full");
-  const [activePageId, setActivePageId] = useState(pages?.[0]?.id);
+  const [activePageId, setActivePageId] = useState(initialPageId ?? pages?.[0]?.id);
+  const [detaching, setDetaching] = useState(false);
   const page = activeReaderPage(pages, activePageId);
   const [editor, setEditor] = useState<"agent" | "edit" | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [galleryRevision, setGalleryRevision] = useState(0);
-  const [version, setVersion] = useState<"fixed" | "raw">("fixed");
+  const [version, setVersion] = useState<"fixed" | "raw">(initialRaw ? "raw" : "fixed");
   const [zoom, setZoom] = useState(1);
   const zoomPct = zoomSteps[zoom];
-  const zoomIn = () => setZoom(i => Math.min(zoomSteps.length - 1, i + 1));
-  const zoomOut = () => setZoom(i => Math.max(0, i - 1));
+  const zoomPosition = useRef<number | undefined>(undefined);
+  function changeZoom(delta: number) {
+    const body = bodyRef.current;
+    if (body) zoomPosition.current = body.scrollTop / Math.max(1, body.scrollHeight - body.clientHeight);
+    setZoom(i => delta === 0 ? 1 : Math.max(0, Math.min(zoomSteps.length - 1, i + delta)));
+  }
+  const zoomIn = () => changeZoom(1);
+  const zoomOut = () => changeZoom(-1);
   const [wideMeasure, setWideMeasure] = useState(false);
   const [findOpen, setFindOpen] = useState(!!meeting);
   const [findQuery, setFindQuery] = useState("");
@@ -76,6 +97,42 @@ export function TranscriptViewerModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const meetingKey = meeting && recordKey(meeting);
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body && zoomPosition.current !== undefined) {
+      body.scrollTop = zoomPosition.current * (body.scrollHeight - body.clientHeight);
+    }
+    zoomPosition.current = undefined;
+  }, [zoom]);
+
+  useEffect(() => {
+    if (!standalone || !editor) return;
+    const handler = interceptReaderClose(() => {
+      dialogRef.current?.querySelector("dialog.ow-reader-editor[open]")?.dispatchEvent(
+        new Event("cancel", { cancelable: true }));
+    }).catch(err => {
+      onNotify?.("warning", "Use Cancel before closing this window. " + String(err));
+      return () => {};
+    });
+    return () => { void handler.then(unlisten => unlisten()); };
+  }, [standalone, editor]);
+
+  async function detach() {
+    if (detaching || editor || (meeting && !local)) return;
+    setDetaching(true);
+    try {
+      await openReaderWindow({
+        title, pageId: page?.id, raw: version === "raw",
+        ...(meeting ? { text: "", meetingId: meeting.id } : { text, rawText, pages, refCode, transcriptionId }),
+      });
+      onClose();
+    } catch (error) {
+      onNotify?.("error", "Could not open a separate window. " + String(error));
+    } finally {
+      setDetaching(false);
+    }
+  }
 
   useEffect(() => {
     const body = bodyRef.current;
@@ -92,10 +149,10 @@ export function TranscriptViewerModal({
 
   useEffect(() => {
     if (!open) return;
-    setActivePageId(pages?.[0]?.id);
+    setActivePageId(initialPageId ?? pages?.[0]?.id);
     setEditor(null);
     setRefreshing(false);
-    setVersion("fixed");
+    setVersion(initialRaw ? "raw" : "fixed");
     setFindOpen(!!meeting);
     setFindQuery("");
     setMatchIndex(0);
@@ -110,15 +167,16 @@ export function TranscriptViewerModal({
   const hasRawVariant = Boolean(raw && raw !== fixed);
   const activeText = version === "raw" && raw ? raw : fixed;
 
-  const lines = useMemo(() => readerLines(activeText, Boolean(meeting) && version !== "raw"), [activeText, meeting, version]);
-  const plain = useMemo(() => lines.map(line => line.text).join("\n"), [lines]);
+  const lines = useMemo(() => readerLines(activeText), [activeText]);
+  const plain = useMemo(() => readerPlain(lines), [lines]);
+  const searchable = useMemo(() => readerSearchText(lines), [lines]);
   const headings = useMemo(() => lines.flatMap((line, i) => line.kind.startsWith("h") ? [{ ...line, i }] : []), [lines]);
-  const matches = useMemo(() => findText(plain, findOpen ? findQuery : "", exactCase, words),
-    [plain, findOpen, findQuery, exactCase, words]);
+  const matches = useMemo(() => findText(searchable, findOpen ? findQuery : "", exactCase, words),
+    [searchable, findOpen, findQuery, exactCase, words]);
   const wordCount = useMemo(() => plain.trim() ? plain.trim().split(/\s+/).length : 0, [plain]);
   const elsewhere = useMemo(() => !findOpen || matches.length ? undefined :
-    findOtherPage(pages, page, findQuery, exactCase, words, !!meeting),
-    [findOpen, matches.length, pages, page, findQuery, exactCase, words, meeting]);
+    findOtherPage(pages, page, findQuery, exactCase, words, true),
+    [findOpen, matches.length, pages, page, findQuery, exactCase, words]);
 
   const selectPage = (id: string) => {
     setVersion("fixed");
@@ -158,7 +216,7 @@ export function TranscriptViewerModal({
     }
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMatchIndex(0);
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [meetingKey, page?.id, version, exactCase, words]);
@@ -167,14 +225,21 @@ export function TranscriptViewerModal({
     if (!hasRawVariant) setVersion("fixed");
     if (matchIndex >= matches.length) setMatchIndex(0);
   }, [page?.id, activePageId, hasRawVariant, matchIndex, matches.length]);
-  useEffect(() => {
-    bodyRef.current?.querySelector(".ow-viewer-mark--current")?.scrollIntoView({ block: "center" });
-  }, [matchIndex, findQuery, findOpen, page?.id, version, exactCase, words]);
+  // A single match can cross inline formatting. Update its fragments
+  // together without rebuilding thousands of speaker turns on every F3.
+  useLayoutEffect(() => {
+    if (!open || !matches.length) return;
+    const nodes = bodyRef.current?.querySelectorAll('[data-reader-match="' + matchIndex + '"]');
+    nodes?.forEach(mark => mark.classList.add("ow-viewer-mark--current"));
+    nodes?.[0]?.scrollIntoView({ block: "center" });
+    return () => nodes?.forEach(mark => mark.classList.remove("ow-viewer-mark--current"));
+  }, [open, matchIndex, matches, lines]);
 
   const handleCopy = async (value = activeText, label = meeting ? "Meeting" : "Transcript") => {
     setSaveMenuOpen(false);
+    if (!value.trim()) return;
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(value.trim());
       onNotify?.("success", label + " copied to clipboard");
     } catch {
       onNotify?.("error", "Clipboard unavailable");
@@ -188,15 +253,15 @@ export function TranscriptViewerModal({
     try {
       const source = whole && full ? full.text : activeText;
       const selected = whole && full ? readerLines(source) : lines;
-      const name = title + (page && full ? " - " + (whole ? full.label : page.label) : "");
+      const name = title + (page && pages && pages.length > 1 ? " - " + (whole && full ? full.label : page.label) : "");
       if (format === "print") {
         printReader(title, selected);
         return;
       }
       const content = format === "pdf" ? await (await import("../lib/readerPdf")).readerPdf(selected)
         : format === "html" ? readerHtml(title, selected)
-        : format === "txt" ? selected.map(l => l.text).join("\n")
-        : (meeting ? source : "# " + title + "\n\n" + source) + "\n";
+        : format === "txt" ? readerPlain(selected) + "\n"
+        : source.trim() + "\n";
       const saved = await saveReaderDocument(name, format, content);
       if (saved) onNotify?.("success", "Saved " + saved);
     } catch (err) {
@@ -224,7 +289,7 @@ export function TranscriptViewerModal({
         else return;
       } else if (key === "escape") {
         if (saveMenuOpen) setSaveMenuOpen(false);
-        else if (findOpen) closeFind();
+        else if (findOpen && (findQuery || e.target === findInputRef.current)) closeFind();
         else onClose();
       } else if (mod && key === "f") {
         setFindOpen(true);
@@ -246,11 +311,16 @@ export function TranscriptViewerModal({
         } else changeMatch(e.shiftKey ? -1 : 1);
       } else if (mod && key === "s") void handleSave("md");
       else if (mod && key === "p") void handleSave("print");
-      else if (mod && key === "0") setZoom(1);
+      else if (mod && key === "0") changeZoom(0);
       else if (mod && (key === "+" || key === "=")) zoomIn();
       else if (mod && key === "-") zoomOut();
       else if (mod && key === "c" && e.shiftKey) void handleCopy(plain, "Plain text");
-      else if (mod && key === "c" && !e.shiftKey && !window.getSelection()?.toString() && !(e.target instanceof HTMLInputElement)) void handleCopy();
+      else if (mod && key === "c" && !e.shiftKey) {
+        if (e.target instanceof HTMLInputElement && e.target.selectionStart !== e.target.selectionEnd) return;
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed && bodyRef.current?.contains(selection.anchorNode)) return;
+        void handleCopy();
+      }
       else return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -260,27 +330,6 @@ export function TranscriptViewerModal({
   });
 
   if (!open) return null;
-  let offset = 0, match = 0;
-  const renderText = (value: string) => {
-    const start = offset;
-    offset += value.length;
-    if (match >= matches.length || matches[match][0] >= offset) return value;
-    const result = [];
-    let cursor = start;
-    while (match < matches.length && matches[match][0] < offset) {
-      const [a, b] = matches[match];
-      if (a > cursor) result.push(value.slice(cursor - start, a - start));
-      result.push(<mark key={match} className={"ow-viewer-mark" + (match === matchIndex ? " ow-viewer-mark--current" : "")}>
-        {value.slice(Math.max(a - start, 0), b - start)}
-      </mark>);
-      cursor = b;
-      if (b > offset) break;
-      match++;
-    }
-    if (cursor < offset) result.push(value.slice(cursor - start));
-    return result;
-  };
-
   return (
     <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
       <div ref={dialogRef} tabIndex={-1} className="ow-viewer-dialog" onClick={e => {
@@ -327,7 +376,8 @@ export function TranscriptViewerModal({
               <button
                 type="button"
                 className="ow-viewer-zoom__pct"
-                onClick={() => setZoom(1)}
+                disabled={zoom === 1}
+                onClick={() => changeZoom(0)}
                 title="Reset zoom"
               >
                 {zoomPct}%
@@ -392,6 +442,11 @@ export function TranscriptViewerModal({
               {wideMeasure ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
 
+            {!standalone && (!meeting || local) && isTauriRuntime() &&
+              <button type="button" className="ow-viewer-tool-btn" title="Open in separate window"
+                aria-label="Open in separate window" disabled={detaching || refreshing || saving}
+                onClick={() => void detach()}><ExternalLink size={14} /></button>}
+
             <button
               type="button"
               className="ow-btn ow-btn--ghost ow-btn--icon"
@@ -406,13 +461,15 @@ export function TranscriptViewerModal({
         {meeting && (
           <div className="ow-viewer-meeting-actions">
             <span className="ow-muted">{meetingMetadata(meeting)}</span>
+            {meeting.storedOn && <PairedCheckout compact meeting={meeting}
+              disabled={refreshing} onOpen={applyUpdate} />}
             {!meeting.storedOn && <MeetingScreenshots key={galleryRevision} meetingId={meeting.id} />}
             {full && page !== full && <button type="button" className="ow-viewer-tool-btn" onClick={() => void handleCopy(full.text, "Full meeting")}>Copy full meeting</button>}
             {local && meeting.status === "completed" && <button type="button" className="ow-viewer-tool-btn"
               disabled={refreshing} onClick={() => setEditor("edit")}>Edit</button>}
             {local && <button type="button" className="ow-viewer-tool-btn" disabled={refreshing}
               aria-label="Agent Notes" onClick={() => setEditor("agent")}>{meeting.agentAnnotation && "✦ "}Agent Notes</button>}
-            {!local && meeting.status === "completed" && onReviewMeeting && (
+            {meeting.status === "completed" && onReviewMeeting && (
               <button type="button" className="ow-viewer-tool-btn" onClick={() => onReviewMeeting(meeting)}>Open meeting</button>
             )}
             {local && meeting.status === "completed" && <button type="button" className="ow-viewer-tool-btn"
@@ -434,10 +491,10 @@ export function TranscriptViewerModal({
             <div className="ow-viewer-tabs">
               {pages && pages.length > 1 && (
                 <>
-                  {!meeting && <span className="ow-viewer-tabs__count">{pages.length} files</span>}
                   {pages.map(p => (
                     <button
                       key={p.id}
+                      title={p.tooltip}
                       type="button"
                       className={`ow-viewer-tabs__tab ${page === p ? "is-active" : ""}`}
                       aria-pressed={page === p}
@@ -502,7 +559,7 @@ export function TranscriptViewerModal({
               {elsewhere.count} in {elsewhere.page.label} →
             </button>}
             <span className="ow-viewer-findbar__count">
-              {findQuery.trim()
+              {findQuery
                 ? matches.length > 0
                   ? `${matchIndex + 1} / ${matches.length}`
                   : "0 matches"
@@ -545,15 +602,7 @@ export function TranscriptViewerModal({
             className={`ow-viewer-reader ow-selectable ${wideMeasure ? "ow-viewer-reader--wide" : ""}`}
             style={{ fontSize: `${zoomPct}%` }}
           >
-            {lines.map((line, idx) => {
-              const Block = line.kind;
-              const content = line.parts.map((p, i) => {
-                const Inline = p.strong ? "strong" : p.code ? "code" : "span";
-                return <Inline key={i}>{renderText(p.text)}</Inline>;
-              });
-              offset++;
-              return <Block key={idx} data-line={idx}>{line.text ? content : null}</Block>;
-            })}
+            <ReaderContent lines={lines} matches={matches} />
           </div>
         </div>
 
@@ -566,8 +615,14 @@ export function TranscriptViewerModal({
             onClick={() => bodyRef.current?.scrollTo(0, 0)}><ChevronUp size={14} /></button>
           <button type="button" className="ow-viewer-tool-btn" aria-label="Scroll to Bottom" title="Scroll to Bottom"
             onClick={() => bodyRef.current?.scrollTo(0, bodyRef.current.scrollHeight)}><ChevronDown size={14} /></button>
-          {meeting && <button type="button" className="ow-viewer-tool-btn" style={{marginLeft: "auto", marginRight: 8}}
-            title="Copy as Plain Text (Ctrl+Shift+C)" onClick={() => void handleCopy(plain, "Plain text")}>Copy plain text</button>}
+          {!meeting && transcriptionId && <>
+            <button type="button" className="ow-viewer-tool-btn" onClick={() => setEditor("agent")}>Agent Notes</button>
+            {editor === "agent" && <AgentNotesDialog kind="transcription" id={transcriptionId}
+              title={title} onClose={() => setEditor(null)} />}
+          </>}
+          <button type="button" className="ow-viewer-tool-btn" style={{marginLeft: "auto", marginRight: 8}}
+            disabled={!plain.trim()} title="Copy as Plain Text (Ctrl+Shift+C)"
+            onClick={() => void handleCopy(plain, "Plain text")}>Copy plain text</button>
           <button type="button" className="ow-btn ow-btn--neutral" onClick={onClose}>
             Close
           </button>
@@ -576,3 +631,60 @@ export function TranscriptViewerModal({
     </div>
   );
 }
+
+const ReaderContent = memo(function ReaderContent({ lines, matches }: {
+  lines: ReturnType<typeof readerLines>;
+  matches: ReturnType<typeof findText>;
+}) {
+  let offset = 0, match = 0;
+  const renderText = (value: string) => {
+    const start = offset;
+    offset += value.length;
+    if (match >= matches.length || matches[match][0] >= offset) return value;
+    const result = [];
+    let cursor = start;
+    while (match < matches.length && matches[match][0] < offset) {
+      const [a, b] = matches[match];
+      if (a > cursor) result.push(value.slice(cursor - start, a - start));
+      result.push(<mark key={match} className="ow-viewer-mark" data-reader-match={match}>
+        {value.slice(Math.max(a - start, 0), b - start)}
+      </mark>);
+      cursor = b;
+      if (b > offset) break;
+      match++;
+    }
+    if (cursor < offset) result.push(value.slice(cursor - start));
+    return result;
+  };
+
+  const renderParts = (parts: ReaderLine["parts"]) => parts.map((p, i) => {
+    let content: ReactNode = renderText(p.text);
+    if (p.code) content = <code>{content}</code>;
+    if (p.emphasis) content = <em>{content}</em>;
+    if (p.strike) content = <del>{content}</del>;
+    return p.strong ? <strong key={i}>{content}</strong> : <span key={i}>{content}</span>;
+  });
+
+  const blocks: ReactNode[] = [];
+  let rows: ReactNode[] = [];
+  lines.forEach((line, idx) => {
+    if (line.cells) {
+      const Cell = line.header ? "th" : "td";
+      rows.push(<tr key={idx} data-line={idx}>{line.cells.map((parts, col) => {
+        if (col) offset++;
+        return <Cell key={col} dir="auto">{renderParts(parts)}</Cell>;
+      })}</tr>);
+      if (!lines[idx + 1]?.cells || lines[idx + 1].header) {
+        blocks.push(<table key={idx}><tbody>{rows}</tbody></table>);
+        rows = [];
+      }
+    } else if (line.rule) {
+      blocks.push(<hr key={idx} data-line={idx} />);
+    } else {
+      const Block = line.kind;
+      blocks.push(<Block key={idx} dir="auto" data-line={idx}>{line.text ? renderParts(line.parts) : null}</Block>);
+    }
+    offset++;
+  });
+  return <>{blocks}</>;
+});

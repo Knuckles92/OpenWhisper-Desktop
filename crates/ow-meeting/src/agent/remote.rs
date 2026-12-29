@@ -120,6 +120,9 @@ pub async fn run_pass_for_client(
             .unwrap_or_default()
             .to_owned(),
         state_snapshot: snapshot,
+        recent_segments: segments_from_wire(
+            &request["state_snapshot"]["recent_transcript_context"],
+        ),
         new_segments,
         is_polish: flag("is_polish"),
         is_consolidation: flag("is_consolidation"),
@@ -443,6 +446,9 @@ impl MeetingAgentCore for RemoteNotesCore {
 
 fn request_body(payload: &CheckpointPayload) -> Value {
     let mut snapshot = json!(payload.state_snapshot);
+    if !payload.recent_segments.is_empty() {
+        snapshot["recent_transcript_context"] = json!(payload.recent_segments);
+    }
     let mut extra = Map::new();
     if let Some(text) = &payload.note_adjustment {
         extra.insert("note_adjustment".into(), json!(text));
@@ -458,7 +464,7 @@ fn request_body(payload: &CheckpointPayload) -> Value {
         "request_id": payload.request_id,
         "state_snapshot": snapshot,
         "new_segments": payload.new_segments,
-        "known_segment_ids": payload.new_segments.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        "known_segment_ids": payload.new_segments.iter().chain(&payload.recent_segments).map(|s| &s.id).collect::<Vec<_>>(),
         "is_consolidation": payload.is_consolidation,
         "is_polish": payload.is_polish,
         "is_notes": payload.is_note_taker,
@@ -502,9 +508,10 @@ mod tests {
                 ]}),
             );
             let id = target_id(&added.payload["results"][0]);
+            let revision = &added.payload["results"][0]["effect"]["item"]["revision"];
             host.execute_tool(
                 "patch_state",
-                &json!({ "ops": [{ "op": "update_item", "id": id,
+                &json!({ "ops": [{ "op": "update_item", "id": id, "base_revision": revision,
                     "set": { "text": "Ship on Monday" }, "evidence": [line] }]}),
             );
             let past = host.execute_tool("search_past_meetings", &json!({ "query": "x" }));
@@ -576,6 +583,7 @@ mod tests {
                 CheckpointPayload {
                     request_id: "r1".to_owned(),
                     state_snapshot: store.snapshot(),
+                    recent_segments: Vec::new(),
                     new_segments: lines,
                     is_polish: false,
                     is_consolidation: false,
@@ -662,6 +670,7 @@ mod tests {
                     CheckpointPayload {
                         request_id: "r".to_owned(),
                         state_snapshot: store.snapshot(),
+                        recent_segments: Vec::new(),
                         new_segments: Vec::new(),
                         is_polish: false,
                         is_consolidation: false,

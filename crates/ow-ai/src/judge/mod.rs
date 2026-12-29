@@ -267,10 +267,131 @@ pub struct JudgeUsage {
 }
 
 /// Key/route verification outcome for Fast Judgments.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JudgeVerifyResult {
     pub ok: bool,
     pub message: String,
+}
+
+/// Public description for the settings page. Never send request headers, keys,
+/// endpoint paths or private profile metadata across the desktop bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgeDestination {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub model: String,
+    pub local: bool,
+}
+
+impl From<&JudgeRoute> for JudgeDestination {
+    fn from(route: &JudgeRoute) -> Self {
+        Self {
+            id: route.id.clone(),
+            name: route.name.clone(),
+            host: if route.id == REMOTE_HOST {
+                String::new()
+            } else {
+                route.host()
+            },
+            model: route.model.clone(),
+            local: route.is_local(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JudgeOptions {
+    pub selected: JudgeDestination,
+    pub meeting: JudgeDestination,
+    pub cleanup: JudgeDestination,
+}
+
+#[must_use]
+pub fn judge_options(mut settings: Value) -> JudgeOptions {
+    let selected = JudgeDestination::from(&route_from_settings(&settings));
+    settings["typesafe_text_model"] = json!("meeting");
+    let meeting = JudgeDestination::from(&text_model_route(&settings));
+    settings["typesafe_text_model"] = json!("cleanup");
+    let cleanup = JudgeDestination::from(&text_model_route(&settings));
+    JudgeOptions {
+        selected,
+        meeting,
+        cleanup,
+    }
+}
+
+/// An explicit Test uses synthetic text, even with live judgments disabled.
+/// A provider accepting a key or listing models does not establish that the
+/// requested model can answer a structured judgment.
+pub async fn verify_route(
+    route: &JudgeRoute,
+    transport: Arc<dyn LlmTransport>,
+    llm: Option<Arc<dyn TextLlmClient>>,
+    paired: Option<Arc<dyn FastJudge>>,
+    api_key: Option<String>,
+) -> JudgeVerifyResult {
+    let failure = |message| JudgeVerifyResult { ok: false, message };
+    let started = std::time::Instant::now();
+    let cancel = CancelToken::new();
+    let key = api_key.unwrap_or_default();
+    let label = if route.id == REMOTE_HOST {
+        route.name.clone()
+    } else {
+        format!("{} at {}", route.model, route.host())
+    };
+    let judge: Option<Arc<dyn FastJudge>> = if let Some(profile) = &route.profile {
+        if route.model.trim().is_empty() {
+            return failure(format!(
+                "Choose a model for {} in Settings first.",
+                route.name
+            ));
+        }
+        if profile.requires_api_key() && key.trim().is_empty() {
+            return failure(format!("Add the {} under API keys.", route.key_label()));
+        }
+        let Some(llm) = llm else {
+            return failure("The text model client is unavailable.".into());
+        };
+        let Ok(judge) = TextModelJudge::new(llm, route.clone(), key) else {
+            return failure(format!("Check the model configuration for {}.", route.name));
+        };
+        Some(Arc::new(judge))
+    } else if route.id == REMOTE_HOST {
+        if paired.is_none() {
+            return failure("Connect to the paired computer first.".into());
+        }
+        paired
+    } else {
+        let result = TypeSafeJudge::verify_key(transport, route, &key, &cancel).await;
+        if !result.ok {
+            return result;
+        }
+        None
+    };
+    if let Some(judge) = judge
+        && judge
+            .noul(
+                &json!({"text":"yes"}),
+                "Is the text 'yes'?",
+                None,
+                Some(route.timeout_s),
+                &cancel,
+            )
+            .await
+            .is_none()
+    {
+        return failure(format!(
+            "{label} did not return a valid answer. Check the model and connection."
+        ));
+    }
+    JudgeVerifyResult {
+        ok: true,
+        message: format!(
+            "{label} answered in {:.2} s.",
+            started.elapsed().as_secs_f64()
+        ),
+    }
 }
 
 /// Core async trait for Fast Judgments (voice routing, meeting live signals, citations, review).
@@ -1145,6 +1266,19 @@ pub struct TextModelJudge {
     usage: Mutex<JudgeUsage>,
 }
 
+// A following judge can be rebuilt for each question. Remember a server's
+// explicit refusal across those calls, scoped to the exact endpoint and model.
+static PLAIN_JSON_ONLY: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
+
+fn refused_schema(error: &AiError) -> bool {
+    if !matches!(error.http_status(), Some(400 | 422)) {
+        return false;
+    }
+    let message =
+        format!("{} {}", error, error.provider_message().unwrap_or_default()).to_lowercase();
+    message.contains("response_format") || message.contains("json_schema")
+}
+
 impl TextModelJudge {
     /// Construct a new `TextModelJudge`. Requires `route.profile` to be `Some`.
     pub fn new(
@@ -1190,8 +1324,7 @@ impl FastJudge for TextModelJudge {
             return None;
         }
 
-        let (shown_questions, choice_maps, _schema) =
-            render_text_judge_questions(questions).ok()?;
+        let (shown_questions, choice_maps, schema) = render_text_judge_questions(questions).ok()?;
 
         let user_content = json!({
             "state": state,
@@ -1200,13 +1333,9 @@ impl FastJudge for TextModelJudge {
         .to_string();
 
         let max_tokens = JUDGE_BASE_TOKENS + (q_map.len() as i64) * JUDGE_TOKENS_PER_QUESTION;
-        if fit_context(
-            profile,
-            &self.route.model,
-            user_content.chars().count(),
-            max_tokens,
-        )
-        .is_err()
+        let length = user_content.chars().count();
+        if length > MAX_STATE_CHARS
+            || fit_context(profile, &self.route.model, length, max_tokens).is_err()
         {
             return None;
         }
@@ -1214,17 +1343,47 @@ impl FastJudge for TextModelJudge {
         let budget = timeout_s
             .map(|t| t.min(self.route.timeout_s))
             .unwrap_or(self.route.timeout_s);
+        if budget <= 0.0 {
+            return None;
+        }
         let mut req =
             GenerateRequest::simple(&self.route.model, TEXT_JUDGE_SYSTEM_PROMPT, &user_content);
         req.cancel = cancel.clone();
+        req.reasoning_level = Some("off".into());
         req.options = json!({
             "temperature": 0,
             "max_tokens": max_tokens,
             "timeout": budget,
         });
+        let target = (self.route.endpoint.clone(), self.route.model.clone());
+        let structured = !PLAIN_JSON_ONLY
+            .lock()
+            .is_ok_and(|cache| cache.contains(&target));
+        if structured {
+            req.options["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": { "name": "judgments", "strict": true, "schema": schema }
+            });
+        }
 
         let started = std::time::Instant::now();
-        let resp = self.llm.complete(profile, &self.api_key, req).await;
+        let mut resp = self.llm.complete(profile, &self.api_key, req.clone()).await;
+        let remaining = budget - started.elapsed().as_secs_f64();
+        if structured
+            && remaining > 0.0
+            && !cancel.is_cancelled()
+            && resp.as_ref().is_err_and(refused_schema)
+        {
+            if let Ok(mut cache) = PLAIN_JSON_ONLY.lock() {
+                if cache.len() >= 64 {
+                    cache.pop_front();
+                }
+                cache.push_back(target);
+            }
+            req.options.as_object_mut()?.remove("response_format");
+            req.options["timeout"] = json!(remaining);
+            resp = self.llm.complete(profile, &self.api_key, req).await;
+        }
         let elapsed = started.elapsed().as_secs_f64();
 
         let parsed = match resp {

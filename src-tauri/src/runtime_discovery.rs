@@ -13,7 +13,6 @@ use ow_engine::{DevicePreference, EngineKind};
 use ow_platform::components::{
     ChangeOutcome, ComponentAdopter, ComponentManifest, ComponentStore, DownloadOptions,
     DownloadPhase, MODEL_INSTALLED_FILE, ReqwestHttpTransfer, VerifiedDownloader,
-    describe_staged_change,
 };
 use ow_platform::process::CancelToken as PlatformCancelToken;
 use serde::{Deserialize, Serialize};
@@ -34,6 +33,30 @@ pub struct UiComponentInfo {
     pub size_bytes: u64,
     pub restart_required: bool,
     pub detail: String,
+    #[serde(default)]
+    pub downloading: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_dir: Option<String>,
+    #[serde(default)]
+    pub hf_offline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_name: Option<String>,
+}
+
+impl UiComponentInfo {
+    /// Installed and usable now, including user-managed runtimes and a working
+    /// previous release. Staged changes count separately until restart.
+    #[must_use]
+    pub fn usable(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "installed" | "external" | "update_available"
+        )
+    }
 }
 
 /// Mirrors `DownloadComponentResult` in `ui/src/lib/ipc.ts`.
@@ -97,10 +120,46 @@ pub fn normalize_component_id(raw: &str) -> &str {
     }
 }
 
+fn has_runtime_libraries(dir: &Path, id: &str) -> bool {
+    use catalog::component_id::*;
+    let device = match id {
+        ONNXRUNTIME_CPU => return ow_engine::runtime::find_onnxruntime_library(dir).is_ok(),
+        ASR_TRANSCRIBE => return ow_engine::runtime::find_transcribe_library(dir).is_ok(),
+        ASR_NVIDIA_CPU => DevicePreference::Cpu,
+        ASR_NVIDIA_CUDA => DevicePreference::Cuda,
+        ASR_NVIDIA_VULKAN => DevicePreference::Vulkan,
+        ASR_NVIDIA_METAL => DevicePreference::Metal,
+        _ => return false,
+    };
+    validate_runtime_dir(dir, "parakeet", device, 0).is_ok()
+}
+
+fn external_runtime(settings: &AppSettings) -> Option<&'static str> {
+    use catalog::component_id::*;
+    use ow_engine::runtime::{GpuBackendKind, probe_runtime_dir};
+    let custom = settings.extra.get("runtime_dir")?.as_str()?.trim();
+    if custom.is_empty() {
+        return None;
+    }
+    let probe = probe_runtime_dir(Path::new(custom)).ok()?;
+    Some(match probe.preferred_gpu_backend() {
+        None => ASR_NVIDIA_CPU,
+        Some(GpuBackendKind::Cuda) => ASR_NVIDIA_CUDA,
+        Some(GpuBackendKind::Metal) => ASR_NVIDIA_METAL,
+        Some(GpuBackendKind::Vulkan) => ASR_NVIDIA_VULKAN,
+    })
+}
+
 /// Inspect all known native runtimes (`ComponentStore`) and speech models (`models_dir`)
 /// for the Settings -> Speech Engine / Components panel.
 #[must_use]
-pub fn list_all_components(paths: &AppPaths, store: &ComponentStore) -> Vec<UiComponentInfo> {
+pub fn list_all_components(
+    paths: &AppPaths,
+    store: &ComponentStore,
+    settings: &AppSettings,
+) -> Vec<UiComponentInfo> {
+    use ow_core::ComponentState;
+    let external = external_runtime(settings);
     let mut out = Vec::new();
     let current_platform = catalog::PlatformTag::current();
 
@@ -115,52 +174,52 @@ pub fn list_all_components(paths: &AppPaths, store: &ComponentStore) -> Vec<UiCo
         if !seen_runtime_ids.insert(entry.component_id) {
             continue;
         }
-        let installed = store.is_installed(entry.component_id);
-        let staged = store.staged_change(entry.component_id);
-        let manifest = store.read_manifest(entry.component_id);
-
-        let (status, restart_required, detail) = match staged {
-            StagedChange::Install => (
-                "staged".to_owned(),
-                true,
-                describe_staged_change(staged)
-                    .unwrap_or("Restart OpenWhisper to finish installing.")
-                    .to_owned(),
-            ),
-            StagedChange::Removal => (
-                "pending_removal".to_owned(),
-                true,
-                describe_staged_change(staged)
-                    .unwrap_or("Restart OpenWhisper to finish removing.")
-                    .to_owned(),
-            ),
-            StagedChange::None if installed => {
-                ("installed".to_owned(), false, entry.summary.to_owned())
-            }
-            StagedChange::None => (
-                if entry.is_published() {
+        let info = store.inspect_runtime(entry, external == Some(entry.component_id), |dir| {
+            has_runtime_libraries(dir, entry.component_id)
+        });
+        let restart_required = info.staged != StagedChange::None;
+        let status = match info.staged {
+            StagedChange::Install => "staged",
+            StagedChange::Removal => "pending_removal",
+            StagedChange::None => match info.state {
+                ComponentState::Installed => "installed",
+                ComponentState::External => "external",
+                ComponentState::Broken => "broken",
+                ComponentState::Incompatible => "incompatible",
+                ComponentState::UpdateAvailable => "update_available",
+                ComponentState::NotInstalled
+                    if info.available_version.is_some() && info.reason.is_empty() =>
+                {
                     "available"
-                } else {
-                    "unavailable"
                 }
-                .to_owned(),
-                false,
-                entry.summary.to_owned(),
-            ),
+                ComponentState::NotInstalled => "unavailable",
+            },
+        }
+        .to_owned();
+        let detail = if info.reason.is_empty() {
+            info.summary
+        } else {
+            format!("{} {}", info.summary, info.reason)
         };
 
         out.push(UiComponentInfo {
             id: entry.component_id.to_owned(),
+            downloading: store.runtime_downloading(entry.component_id),
+            models_dir: None,
+            hf_offline: false,
+            runtime_id: None,
+            gpu_runtime: None,
+            gpu_name: None,
             name: entry.display_name.to_owned(),
             kind: "runtime".to_owned(),
             status,
-            version: manifest
-                .map(|m| m.version)
+            version: info
+                .installed_version
                 .unwrap_or_else(|| entry.version.to_owned()),
-            size_bytes: if entry.install_bytes > 0 {
-                entry.install_bytes
-            } else {
-                entry.download_bytes()
+            size_bytes: match info.state {
+                ComponentState::Installed => info.install_bytes,
+                ComponentState::External => 0,
+                _ => info.download_bytes,
             },
             restart_required,
             detail,
@@ -168,12 +227,38 @@ pub fn list_all_components(paths: &AppPaths, store: &ComponentStore) -> Vec<UiCo
     }
 
     // 2. Local speech models.
+    let hf_offline =
+        ow_core::hf_access::is_hf_hub_offline(std::env::var("HF_HUB_OFFLINE").ok().as_deref());
+    let host = catalog::HostCapabilities {
+        platform: current_platform,
+        installed_components: out
+            .iter()
+            .filter(|c| c.usable())
+            .map(|c| c.id.clone())
+            .collect(),
+        nvidia_gpu: ow_platform::gpu::nvidia_gpu().map(ow_core::NvidiaGpu::to_info),
+        ..Default::default()
+    };
+    // Only Linux has a published Vulkan build of NeMo. Check for a system
+    // loader without loading third-party libraries into the desktop process.
+    let vulkan = cfg!(target_os = "linux")
+        && ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"]
+            .iter()
+            .any(|dir| Path::new(dir).join("libvulkan.so.1").is_file());
     for model in catalog::SPEECH_MODELS {
         let model_dir = paths.models_dir.join(model.key);
         let installed = is_model_dir_installed(&model_dir, model);
         let size_bytes: u64 = model.artifacts.iter().map(|a| a.size_bytes).sum();
+        let runtime = catalog::runtime_for_download(model.backend, settings, &host);
+        let gpu = catalog::gpu_runtime_offer(model.key, settings, &host, vulkan);
         out.push(UiComponentInfo {
             id: model.key.to_owned(),
+            downloading: false,
+            models_dir: Some(paths.models_dir.display().to_string()),
+            hf_offline,
+            runtime_id: Some(runtime.to_owned()),
+            gpu_runtime: gpu.map(str::to_owned),
+            gpu_name: gpu.and_then(|_| host.nvidia_gpu.as_ref().map(|gpu| gpu.short_name())),
             name: model.label.to_owned(),
             kind: "model".to_owned(),
             status: if installed {
@@ -194,15 +279,7 @@ pub fn list_all_components(paths: &AppPaths, store: &ComponentStore) -> Vec<UiCo
 /// Require the selected GGUF artifact with its pinned byte length.
 #[must_use]
 pub fn is_model_dir_installed(model_dir: &Path, desc: &catalog::SpeechModelDescriptor) -> bool {
-    desc.artifacts
-        .iter()
-        .filter(|a| a.name.ends_with(".gguf"))
-        .any(|a| {
-            model_dir
-                .join(a.name)
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.len() == a.size_bytes)
-        })
+    ow_engine::model_files::installed_bytes(model_dir, desc).is_some()
 }
 
 /// Discover the first valid `NeMo-Speech.cpp` runtime directory across custom `runtime_dir`
@@ -324,7 +401,14 @@ pub fn auto_discover_and_load_runtime(
         );
         return Ok(());
     };
-    let Some((found_key, found_label, model_path)) = discover_model_file(paths, &model_key) else {
+    let source = match ow_core::custom_speech::find(settings, &model_key) {
+        Some(model) => {
+            let model = ow_engine::custom_speech::prepare(model)?;
+            Some((model.key, model.label, PathBuf::from(model.path)))
+        }
+        None => discover_model_file(paths, &model_key),
+    };
+    let Some((found_key, found_label, model_path)) = source else {
         info!(
             runtime = %runtime_id,
             "Speech runtime discovered, but no .gguf speech model found in {}",
@@ -504,6 +588,13 @@ pub fn start_component_download(
 
     // Case 1: Pinned runtime component from COMPONENT_CATALOG.
     if let Some(entry) = catalog::find_component_entry(&canonical, platform) {
+        if let Err(reason) = store.check_runtime_change(entry) {
+            return DownloadComponentResult {
+                started: false,
+                status: "unavailable".into(),
+                message: reason.into(),
+            };
+        }
         if !entry.is_published() {
             return DownloadComponentResult {
                 started: false,
@@ -530,6 +621,13 @@ pub fn start_component_download(
         let expected_size = archive.size_bytes;
         let expected_sha = archive.sha256.to_owned();
 
+        let Some(download) = store.begin_runtime_download(&canonical, &cancel) else {
+            return DownloadComponentResult {
+                started: false,
+                status: "busy".into(),
+                message: "This runtime is already downloading.".into(),
+            };
+        };
         emitter.emit(
             "download:progress",
             json!({
@@ -548,6 +646,7 @@ pub fn start_component_download(
                 let transfer = match ReqwestHttpTransfer::new() {
                     Ok(t) => t,
                     Err(err) => {
+                        drop(download);
                         emit_download_error(&emitter, &id_emit, expected_size, &err.to_string());
                         return;
                     }
@@ -566,7 +665,7 @@ pub fn start_component_download(
                     &archive_name,
                     expected_size,
                     &expected_sha,
-                    &cancel,
+                    download.token(),
                     |phase, done, total| {
                         let pct = if total > 0 {
                             ((done as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8
@@ -591,6 +690,7 @@ pub fn start_component_download(
                         );
                     },
                 );
+                drop(download);
                 match res {
                     Ok(ChangeOutcome::Done) => {
                         emitter.emit(
@@ -780,19 +880,17 @@ fn check_hf_consent(
     policy: HfAccessPolicy,
     hf_consent_accepted: bool,
 ) -> Option<DownloadComponentResult> {
-    match policy {
-        HfAccessPolicy::Never => Some(DownloadComponentResult {
-            started: false,
-            status: "offline".to_owned(),
-            message: "Hugging Face downloads are disabled by your offline policy.".to_owned(),
-        }),
-        HfAccessPolicy::Ask if !hf_consent_accepted => Some(DownloadComponentResult {
-            started: false,
-            status: "consent_required".to_owned(),
-            message: "Hugging Face download consent is required before downloading.".to_owned(),
-        }),
-        HfAccessPolicy::Ask | HfAccessPolicy::Always => None,
-    }
+    let blocked = ow_platform::speech_hub::authorize(
+        policy,
+        std::env::var("HF_HUB_OFFLINE").ok().as_deref(),
+        hf_consent_accepted,
+    )
+    .err()?;
+    Some(DownloadComponentResult {
+        started: false,
+        status: blocked.status.into(),
+        message: blocked.message.into(),
+    })
 }
 
 fn emit_download_error(emitter: &Arc<dyn EventEmitter>, id: &str, total: u64, msg: &str) {
@@ -842,6 +940,19 @@ pub fn remove_component_by_id(
     }
 
     // Otherwise treat as a native runtime component via ComponentStore.
+    let entry =
+        catalog::PlatformTag::current().and_then(|p| catalog::find_component_entry(canonical, p));
+    if let Err(reason) = entry
+        .ok_or("Unknown runtime for this platform.")
+        .and_then(|entry| store.check_runtime_change(entry))
+    {
+        return RemoveComponentResult {
+            removed: false,
+            restart_required: entry.is_some()
+                && store.staged_change(canonical) != StagedChange::None,
+            message: reason.into(),
+        };
+    }
     match store.uninstall(canonical) {
         Ok(ChangeOutcome::Done) => RemoveComponentResult {
             removed: true,

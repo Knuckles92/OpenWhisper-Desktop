@@ -18,7 +18,6 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::engine::{DashboardSession, MeetingEngine};
-use crate::intel::voice::voice_command_guide;
 use crate::state::{ActorType, MeetingState, StatePatchEvent};
 use crate::web::auth::{AuthRole, TokenPair, parse_query_last};
 
@@ -35,6 +34,7 @@ pub struct ConnectedGuest {
 
 pub(super) fn visible_state(state: &MeetingState, role: AuthRole) -> Value {
     let mut snapshot = json!(state);
+    snapshot["spotlight"] = json!(state.spotlight().iter().map(|i| &i.id).collect::<Vec<_>>());
     if role == AuthRole::Guest
         && let Some(fields) = snapshot.as_object_mut()
     {
@@ -252,6 +252,7 @@ impl WsHub {
         let mut patch_rx = store.subscribe();
         let mut push_rx = self.push_tx.subscribe();
         let mut previews = live.captions.subscribe();
+        let mut voice_hints = live.captions.subscribe_voice();
         let mut last_previews = previews.borrow_and_update().clone();
 
         let (state, segments, mut transcript_rx) = store.dashboard_snapshot(200);
@@ -263,7 +264,7 @@ impl WsHub {
         }
         let base = self.base_url.lock().map(|b| b.clone()).unwrap_or_default();
         let guest_url = format!("{}/m/{}", base.trim_end_matches('/'), live.guest);
-        let guide = voice_command_guide(&[]);
+        let guide = live.voice_guide();
         let mut hello = json!({
             "type":"hello", "role":role.as_str(), "participant_id":actor_id, "seq":hello_seq,
             "meeting_id":live.id, "meeting":public_live_meeting(&state),
@@ -313,6 +314,14 @@ impl WsHub {
         monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'socket: loop {
             tokio::select! {
+                hint = voice_hints.recv() => {
+                    if let Ok(feedback) = hint {
+                        let mut frame = json!(feedback);
+                        frame["type"] = json!("voice_feedback");
+                        frame["transient"] = json!(true);
+                        if ws_tx.send(Message::Text(frame.to_string().into())).await.is_err() {break;}
+                    }
+                }
                 changed = previews.changed() => {
                     if changed.is_err() {break;}
                     let latest=previews.borrow_and_update().clone();

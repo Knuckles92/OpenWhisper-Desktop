@@ -15,6 +15,10 @@ pub struct AppInfo {
     pub name: String,
     pub version: String,
     pub platform: String,
+    #[serde(default)]
+    pub client_only: bool,
+    #[serde(default)]
+    pub wayland: bool,
 }
 
 impl AppInfo {
@@ -25,6 +29,8 @@ impl AppInfo {
             name: AppIdentity::openwhisper().product.to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             platform: std::env::consts::OS.to_owned(),
+            client_only: false,
+            wayland: false,
         }
     }
 }

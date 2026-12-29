@@ -12,7 +12,7 @@ use crate::fts::format_utc;
 use crate::legacy_compat;
 
 /// Current latest schema version applied by `ow-db`.
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 struct Migration {
     version: i64,
@@ -508,6 +508,11 @@ END;
         name: "history_transcript_version",
         sql: "ALTER TABLE transcription_history ADD COLUMN show_original INTEGER NOT NULL DEFAULT 0",
     },
+    Migration {
+        version: 9,
+        name: "walkthrough_history_references",
+        sql: crate::refs::SHARED_WALKTHROUGH_REFS,
+    },
 ];
 
 /// Record of an applied migration stored in `schema_migrations`.
@@ -668,6 +673,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                             }
                         }
                     }
+                }
+                9 => {
+                    tx.execute_batch(migration.sql)?;
+                    tx.execute_batch(crate::refs::MIGRATION)?;
+                    crate::refs::import_walkthrough_numbers(&tx)?;
                 }
                 _ => {
                     tx.execute_batch(migration.sql)?;

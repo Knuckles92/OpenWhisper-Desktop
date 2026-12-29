@@ -1,9 +1,12 @@
+import type { ReaderLine } from "./readerMarkdown";
+export { readerLines, readerPlain, type ReaderLine } from "./readerMarkdown";
 import { formatDurationSec } from "./format";
 import type { MeetingDetail } from "./ipc";
 
 export interface ReaderPage {
   id: string;
   label: string;
+  tooltip?: string;
   text: string;
   rawText?: string | null;
 }
@@ -68,45 +71,8 @@ export function meetingPages(meeting: MeetingDetail): ReaderPage[] {
   return pages;
 }
 
-export interface ReaderLine {
-  kind: "h1" | "h2" | "h3" | "p" | "pre" | "blockquote";
-  text: string;
-  parts: Array<{ text: string; strong?: boolean; code?: boolean }>;
-}
-
-/** Keep markup inert. Only supported Markdown becomes formatting.
- * Links, images and arbitrary HTML never create active elements. */
-export function readerLines(source: string, markdown = true): ReaderLine[] {
-  let fenced = false;
-  const lines: ReaderLine[] = [];
-  for (const raw of source.split(/\r\n?|\n/)) {
-    if (markdown && /^\s*```/.test(raw)) { fenced = !fenced; continue; }
-    let kind: ReaderLine["kind"] = fenced ? "pre" : "p";
-    let value = raw;
-    const formatted = markdown && !fenced;
-    if (formatted) {
-      const heading = /^(#{1,6})\s+(.+)/.exec(raw);
-      if (heading) {
-        kind = heading[1].length === 1 ? "h1" : heading[1].length === 2 ? "h2" : "h3";
-        value = heading[2];
-      } else if (raw.startsWith("> ")) {
-        kind = "blockquote";
-        value = raw.slice(2);
-      } else {
-        value = raw.replace(/^(\s*)[-*+] +/, "$1• ");
-      }
-    }
-    const parts = formatted ? value.trimEnd().split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean).map(part =>
-      part.startsWith("**") && part.endsWith("**") && part.length > 4 ? { text: part.slice(2, -2), strong: true }
-        : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? { text: part.slice(1, -1), code: true }
-        : { text: part }) : [{ text: value }];
-    lines.push({ kind, text: parts.map(part => part.text).join(""), parts });
-  }
-  return lines;
-}
-
 export function findText(text: string, query: string, exactCase: boolean, words: boolean): Array<[number, number]> {
-  const literal = query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (!literal) return [];
   const pattern = words ? "(?<![\\p{L}\\p{N}_])" + literal + "(?![\\p{L}\\p{N}_])" : literal;
   return Array.from(text.matchAll(new RegExp(pattern, exactCase ? "gu" : "giu")), m => [m.index, m.index + m[0].length]);
@@ -117,15 +83,28 @@ function escapeText(value: string): string {
 }
 
 export function readerHtml(title: string, lines: ReaderLine[]): string {
-  const body = lines.map(line => {
-    const content = line.parts.map(part => {
-      const text = escapeText(part.text);
-      return part.strong ? "<strong>" + text + "</strong>" : part.code ? "<code>" + text + "</code>" : text;
+  function render(parts: ReaderLine["parts"]) {
+    return parts.map(part => {
+      let value = escapeText(part.text);
+      if (part.code) value = "<code>" + value + "</code>";
+      if (part.emphasis) value = "<em>" + value + "</em>";
+      if (part.strike) value = "<del>" + value + "</del>";
+      if (part.strong) value = "<strong>" + value + "</strong>";
+      return value;
     }).join("");
-    return "<" + line.kind + ">" + content + "</" + line.kind + ">";
+  }
+  const body = lines.map((line, i) => {
+    if (line.rule) return "<hr>";
+    if (line.cells) {
+      const tag = line.header ? "th" : "td";
+      const cells = line.cells.map(parts => "<" + tag + ">" + render(parts) + "</" + tag + ">").join("");
+      return (line.header ? "<table>" : "") + "<tr>" + cells + "</tr>" +
+        (lines[i + 1]?.cells && !lines[i + 1].header ? "" : "</table>");
+    }
+    return "<" + line.kind + ">" + render(line.parts) + "</" + line.kind + ">";
   }).join("\n");
   return '<!doctype html><html><head><meta charset="utf-8"><title>' + escapeText(title) +
-    '</title><style>body{max-width:780px;margin:36px auto;padding:0 24px;color:#1d1d1f;background:white;font:16px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}p,pre{margin:.24em 0;white-space:pre-wrap}h1,h2,h3{line-height:1.25;break-after:avoid}h2{border-bottom:1px solid #ddd;padding-bottom:.28em}blockquote{border-left:3px solid #bbb;padding-left:1em}code{background:#f3f3f4}@media print{body{padding:0;margin:0;max-width:none;font-size:11pt}}</style></head><body>' +
+    '</title><style>body{max-width:780px;margin:36px auto;padding:0 24px;color:#1d1d1f;background:white;font:16px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{border:1px solid #bbb;padding:.3em;text-align:start}p,pre{margin:.24em 0;white-space:pre-wrap}h1,h2,h3{line-height:1.25;break-after:avoid}h2{border-bottom:1px solid #ddd;padding-bottom:.28em}blockquote{border-left:3px solid #bbb;padding-left:1em}code{background:#f3f3f4}@media print{body{padding:0;margin:0;max-width:none;font-size:11pt}}</style></head><body>' +
     body + "</body></html>";
 }
 

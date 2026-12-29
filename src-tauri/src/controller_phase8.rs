@@ -49,18 +49,15 @@ use ow_meeting::intel::knowledge::{CombinedReadSources, KnowledgeFolderIndex};
 use ow_meeting::intel::recall::MeetingRecallService;
 use ow_meeting::intel::reports::{CustomReportRunner, MAX_REPORT_REQUEST_CHARS};
 use ow_meeting::recovery::{
-    delete_local_meeting, finalize_recovered_meeting, scan_profile_meetings,
+    delete_local_meeting, recover_with_optional_speech, scan_profile_meetings,
 };
 use ow_meeting::state::{MeetingState, MeetingStateStore, StoredSegment};
 use ow_meeting::web::routes::RerunCoreFactory;
 use ow_platform::capture::CaptureRect;
-use ow_platform::components::{HttpTransfer, ReqwestHttpTransfer, sha256_file_cancelable};
 use ow_platform::hotkeys::{
     ConflictBinding, ConflictKind, Vocabulary, detect_conflict, normalize_hotkey, parse_hotkey,
 };
-use ow_platform::updater::{
-    DEFAULT_APP_ID, JournalContext, parse_strict_version, prepare_transaction,
-};
+use ow_platform::updater::{DEFAULT_APP_ID, JournalContext};
 use ow_remote::ai_client::RemoteWriteUp;
 use ow_remote::client::{RemoteClient, RemoteConnection};
 use ow_remote::discovery::is_tailscale_address;
@@ -76,7 +73,7 @@ use ow_walkthrough::snap::RgbaImage;
 use ow_walkthrough::storage as wt_storage;
 use ow_walkthrough::write_up::{parse_document_text, publish_write_up};
 use serde_json::{Value, json};
-use tracing::{info, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::adapters::{decode_base64, discover_installed_agents_list, encode_base64};
@@ -106,15 +103,6 @@ fn writeup_error(error: ow_remote::RemoteError) -> ControllerError {
     }
 }
 
-/// Bundled intelligence dependencies wired into `ow_meeting::web::routes::DashboardState`.
-pub struct DashboardIntelligenceWiring {
-    pub insights_destination: Option<ConsentDestination>,
-    pub fast_judge: Option<Arc<dyn FastJudge>>,
-    pub report_runner: Option<Arc<CustomReportRunner>>,
-    pub rerun_core_factory: Option<RerunCoreFactory>,
-    pub read_sources: Option<Arc<dyn ReadSourceProvider>>,
-}
-
 const RESERVED_SYSTEM_SHORTCUTS: &[&str] = &[
     "ctrl+c",
     "ctrl+v",
@@ -142,17 +130,30 @@ impl AppController {
         crate::meeting_runtime::notes_destination(&self.core_settings_snapshot())
     }
 
-    /// Build a strictly device-local [`FastJudge`] (`a29-local-meeting-judgments`) when a local
-    /// loopback LLM endpoint is configured. Never returns a cloud judge for meeting features.
-    #[must_use]
-    pub fn build_local_fast_judge(&self) -> Option<Arc<dyn FastJudge>> {
-        let s = self.core_settings_snapshot();
-        build_local_fast_judge_from(
-            self.llm_client.as_ref(),
-            self.credential_store.as_ref(),
-            &self.remote_ai,
-            &s,
-        )
+    /// A listener can serve several meetings. Recheck permission and destination
+    /// together before each batch, even if preferences change mid-search.
+    pub(crate) fn build_archive_judge(&self, review: bool) -> Option<Arc<dyn FastJudge>> {
+        let (llm, settings) = (self.llm_client.clone(), Arc::clone(&self.settings));
+        let credentials = Arc::clone(&self.credential_store);
+        let remote = Arc::clone(&self.remote_ai);
+        let judge = ow_ai::judge::FollowingJudge::new(Arc::new(move || {
+            let live = settings
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let enabled = if review {
+                live.meetings.review_enabled()
+            } else {
+                live.meetings.typesafe_semantic_search_enabled
+            };
+            if !enabled {
+                return None;
+            }
+            build_local_fast_judge_from(llm.as_ref(), credentials.as_ref(), &remote, &live)
+        }));
+        judge
+            .is_local()
+            .then(|| Arc::new(judge) as Arc<dyn FastJudge>)
     }
 
     /// Build a [`ReadSourceProvider`] for past-meeting recall and optional context folder.
@@ -190,26 +191,12 @@ impl AppController {
         ))
     }
 
-    /// Build all intelligence hooks injected into `ow_meeting::web::routes::DashboardState`.
+    /// Create new cores on demand using the saved meeting's destination.
+    /// The desktop controls resolve all other intelligence hooks per request.
     #[must_use]
-    pub fn build_dashboard_intelligence_wiring(&self) -> DashboardIntelligenceWiring {
-        let insights_destination = Some(self.configured_meeting_insights_destination());
-        let fast_judge = self.build_local_fast_judge();
-        let read_sources = Some(self.build_meeting_read_sources(""));
-        // Desktop dashboard requests resolve their writer after the meeting and destination are known.
-        let report_runner = None;
-        let rerun_core_factory: Option<RerunCoreFactory> =
-            self.build_meeting_core_factory().map(|f| {
-                let wrapped: RerunCoreFactory = Arc::new(move |dest| f(dest).ok());
-                wrapped
-            });
-        DashboardIntelligenceWiring {
-            insights_destination,
-            fast_judge,
-            report_runner,
-            rerun_core_factory,
-            read_sources,
-        }
+    pub(crate) fn build_dashboard_rerun_factory(&self) -> Option<RerunCoreFactory> {
+        let factory = self.build_meeting_core_factory()?;
+        Some(Arc::new(move |dest| factory(dest).ok()))
     }
 
     // -----------------------------------------------------------------------
@@ -240,6 +227,7 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.check_desktop_maintenance()?;
+        self.check_rule_idle()?;
         if self.setup_open() {
             return Err(ControllerError::Busy(
                 "Close Meeting Mode setup first.".into(),
@@ -251,7 +239,7 @@ impl AppController {
         let chosen = device_id
             .as_deref()
             .filter(|id| !id.trim().is_empty())
-            .and_then(|id| devices.iter().find(|d| d.id == id || d.name == id))
+            .and_then(|id| ow_audio::input_preferences::resolve_selection(id, &devices))
             .cloned()
             .or_else(|| {
                 ow_audio::backend::ranked_candidates(
@@ -974,6 +962,9 @@ impl AppController {
             job_id: JobId::from(format!("act-test-{}", Uuid::new_v4())),
             source: JobSource::Ui,
             text: text.to_owned(),
+            raw_text: None,
+            language: String::new(),
+            html: None,
             selection: None,
             app: None,
             program_words: false,
@@ -1185,6 +1176,11 @@ impl AppController {
             paired_host_name,
             paired_host_address,
             paired_fingerprint: settings.paired_fingerprint().map(str::to_owned),
+            paired_scope: ow_remote::pairing::load_client_pairing(
+                &json!({"remote_engine_client":settings.remote.remote_engine_client}),
+            )
+            .as_ref()
+            .map(ow_remote::record_browser::pairing_scope),
             tailscale_fallback,
             link_engine: link.engine_label,
             link_device: link.device,
@@ -1458,6 +1454,26 @@ impl AppController {
     pub fn forget_remote_host(&self) -> ControllerResult<RemoteStatusSummary> {
         let mut saves = self.pairing_attempts();
         saves.forget();
+        // Keep the existing host and credential usable if the profile write fails
+        // so the user can retry Forget.
+        let legacy = {
+            let mut settings = self
+                .settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let legacy = settings
+                .remote
+                .remote_engine_client
+                .as_ref()
+                .is_some_and(|client| client.contains_key("via_tailscale"));
+            let mut next = settings.clone();
+            next.replace_paired_client(None);
+            if self.persist_settings {
+                save_settings_atomic(&self.paths.settings_file(), &next)?;
+            }
+            *settings = next;
+            legacy
+        };
         self.speech_router.clear_remote_pairing();
         self.meeting_speech.speech.revoke_host();
         self.peer_history_store.close_session();
@@ -1471,27 +1487,12 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let service = AppIdentity::openwhisper().credential_service;
-        let legacy = self
-            .core_settings_snapshot()
-            .remote
-            .remote_engine_client
-            .is_some_and(|client| client.contains_key("via_tailscale"));
         let key = if legacy {
             "remote_engine_token".to_owned()
         } else {
             profile_credential(&self.paths)
         };
         let _ = self.credential_store.remove(service, &key);
-        {
-            let mut s = self
-                .settings
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            s.replace_paired_client(None);
-            if self.persist_settings {
-                save_settings_atomic(&self.paths.settings_file(), &s)?;
-            }
-        }
         drop(saves);
         let settings = self.get_settings();
         self.emit_ui_event("openwhisper://settings-updated", json!(settings));
@@ -1515,7 +1516,7 @@ impl AppController {
 
     /// Share again if this computer was sharing when it last closed.
     pub fn resume_sharing(self: &Arc<Self>) {
-        if !self.core_settings_snapshot().remote.remote_host_enabled {
+        if self.client_only() || !self.core_settings_snapshot().remote.remote_host_enabled {
             return;
         }
         let app = Arc::clone(self);
@@ -1808,6 +1809,7 @@ impl AppController {
             let word_count = text.split_whitespace().count() as i64;
             out.push(UiHistoryEntry {
                 dictation_stats: None,
+                details: None,
                 source_name: item
                     .get("source_name")
                     .and_then(Value::as_str)
@@ -1848,6 +1850,16 @@ impl AppController {
         kind: &str,
         include_audio: bool,
     ) -> ControllerResult<TransferRemoteRecordsResult> {
+        self.transfer_remote_records_for(None, record_ids, kind, include_audio)
+    }
+
+    pub fn transfer_remote_records_for(
+        &self,
+        scope: Option<&str>,
+        record_ids: Vec<String>,
+        kind: &str,
+        include_audio: bool,
+    ) -> ControllerResult<TransferRemoteRecordsResult> {
         let _guard = match self
             .backup_gate
             .try_acquire_activity(GateActivity::RemoteHostTransfer)
@@ -1869,6 +1881,13 @@ impl AppController {
                 message: "No paired remote host configured.".to_owned(),
             });
         };
+        if scope
+            .is_some_and(|expected| ow_remote::record_browser::pairing_scope(&pairing) != expected)
+        {
+            return Err(ControllerError::InvalidInput(
+                "The paired computer changed. Select the records again.".into(),
+            ));
+        }
         let host_name = pairing.host_name.clone();
         let kind_norm = match kind.trim().to_ascii_lowercase().as_str() {
             "walkthrough" | "walkthroughs" => "walkthrough",
@@ -1970,6 +1989,13 @@ impl AppController {
     pub fn bring_back_remote_dictations(
         &self,
     ) -> ControllerResult<BringBackRemoteDictationsResult> {
+        self.bring_back_remote_dictations_for(None)
+    }
+
+    pub fn bring_back_remote_dictations_for(
+        &self,
+        scope: Option<&str>,
+    ) -> ControllerResult<BringBackRemoteDictationsResult> {
         let _guard = self
             .backup_gate
             .try_acquire_activity(GateActivity::RemoteHostTransfer)?;
@@ -1980,6 +2006,13 @@ impl AppController {
             });
         };
 
+        if scope
+            .is_some_and(|expected| ow_remote::record_browser::pairing_scope(&pairing) != expected)
+        {
+            return Err(ControllerError::InvalidInput(
+                "The paired computer changed. Check the connection again.".into(),
+            ));
+        }
         let sync = Arc::clone(&self.manual_record_sync);
         let repo = self.history_repo.clone();
         let recordings = self.save_folders().recordings;
@@ -2077,6 +2110,9 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|item| !deleted.contains(&item.detail.id));
+            for id in &report.removed {
+                self.remove_walkthrough_annotation(id);
+            }
             self.emit_ui_event("walkthrough:removed", json!({"ids":report.removed}));
         }
         Ok(report)
@@ -2170,6 +2206,7 @@ impl AppController {
                 && let Ok(detail) = UiWalkthroughDetail::load(&dir)
             {
                 out.push(StoredWalkthrough {
+                    narration: None,
                     latest_thumbnail: None,
                     observer: None,
                     writeup_style: None,
@@ -2489,53 +2526,42 @@ impl AppController {
     ) -> ControllerResult<UiWalkthroughDetail> {
         let png_bytes = decode_base64(&image_data_url)
             .map_err(|e| ControllerError::InvalidInput(format!("invalid PNG data URL: {e}")))?;
-        if !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(ControllerError::InvalidInput(
-                "Expected a PNG screenshot".into(),
-            ));
-        }
         let _publish = self
             .walkthrough_publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = self.walkthrough_folder(id);
-        let mut list = self
-            .walkthroughs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
-            return Err(ControllerError::NotFound(format!(
-                "Walkthrough `{id}` not found"
-            )));
+        let prefs = self.core_settings_snapshot().walkthroughs;
+        let library = || {
+            self.walkthroughs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        entry.detail.require_editable()?;
-        let Some(shot) = entry.detail.shots.iter_mut().find(|s| s.id == shot_id) else {
+        let missing = || ControllerError::NotFound(format!("Walkthrough `{id}` not found"));
+        let list = library();
+        let entry = list
+            .iter()
+            .find(|w| w.detail.id == id)
+            .ok_or_else(missing)?;
+        if !entry.detail.shots.iter().any(|s| s.id == shot_id) {
             return Err(ControllerError::NotFound(format!(
                 "Shot `{shot_id}` not found"
             )));
-        };
-        let out_path =
-            wt_storage::save_frame(&folder, shot.step_number.saturating_add(1), &png_bytes)?;
-        entry.latest_thumbnail = None;
-        shot.image_data_url = None;
-        shot.image_path = Some(out_path.display().to_string());
-        shot.annotation_summary = annotation_summary;
-        let mut detail = entry.detail.clone();
-        drop(list);
-        if detail.status == "ready" {
-            let spoken = detail.publish(&folder, &self.core_settings_snapshot().walkthroughs)?;
-            detail.refresh_spoken(&spoken)?;
-            if let Some(entry) = self
-                .walkthroughs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter_mut()
-                .find(|w| w.detail.id == id)
-            {
-                entry.detail.clone_from(&detail);
-            }
         }
-        detail.save_metadata(&folder)?;
+        // Release the library lock during potentially long PDF/Word generation.
+        // Live boards retain it to prevent a concurrent shot addition or undo.
+        let prior = entry.detail.clone();
+        let guard = (prior.status != "ready").then_some(list);
+        let mut detail =
+            prior.save_markup(&folder, &prefs, shot_id, &png_bytes, annotation_summary)?;
+        let mut list = guard.unwrap_or_else(library);
+        let entry = list
+            .iter_mut()
+            .find(|w| w.detail.id == id)
+            .ok_or_else(missing)?;
+        entry.latest_thumbnail = None;
+        entry.detail.clone_from(&detail);
+        drop(list);
         if let Some(shot) = detail.shots.iter_mut().find(|s| s.id == shot_id) {
             shot.image_data_url = Some(image_data_url);
         }
@@ -2650,6 +2676,14 @@ impl AppController {
     }
 
     pub fn cancel_walkthrough(&self, id: &str) -> ControllerResult<bool> {
+        // A decoder holds the publication lock. Let MCP and panel cancellation
+        // reach the operation without waiting for every section to finish.
+        if let Some(job) = self
+            .walkthrough_writing()
+            .filter(|job| job.id == id && job.section.is_some())
+        {
+            return Ok(self.cancel_walkthrough_writeup(id, &job.operation));
+        }
         self.discard_walkthrough(id, true)
     }
 
@@ -2727,6 +2761,7 @@ impl AppController {
         }
         list.remove(pos);
         drop(list);
+        self.remove_walkthrough_annotation(id);
         self.emit_ui_event("walkthrough:removed", json!({"ids":[id]}));
         self.event_emitter.emit(
             "walkthrough:updated",
@@ -2737,6 +2772,12 @@ impl AppController {
             }),
         );
         Ok(true)
+    }
+
+    pub(crate) fn remove_walkthrough_annotation(&self, id: &str) {
+        if let Err(err) = self.history_repo.delete_annotation("walkthrough", id) {
+            warn!("Could not remove notes for a deleted walkthrough: {err}");
+        }
     }
 
     pub fn delete_walkthrough(&self, id: &str) -> ControllerResult<bool> {
@@ -3005,7 +3046,13 @@ impl AppController {
             });
         }
 
-        let dest = self.configured_meeting_insights_destination();
+        let settings = self.core_settings_snapshot();
+        if settings.meetings.builtin_note_taker().is_none() {
+            return Err(ControllerError::InvalidInput(
+                "Choose a built-in note taker in Meeting Intelligence settings.".into(),
+            ));
+        }
+        let dest = crate::meeting_runtime::notes_destination(&settings);
         match self
             .meeting_engine
             .enable_live_intelligence(dest, false)
@@ -3181,6 +3228,36 @@ impl AppController {
 
     /// Delete a local meeting and its spool directory (`a28-delete-keeps-host-copy`).
     pub fn delete_meeting(&self, id: &str) -> ControllerResult<bool> {
+        self.delete_meeting_with_recordings(id, true)
+    }
+
+    pub fn clear_past_meetings(
+        &self,
+        recordings: bool,
+    ) -> ControllerResult<ow_meeting::recovery::ClearedMeetings> {
+        let _activity = self
+            .backup_gate
+            .try_acquire_activity(GateActivity::Meeting)?;
+        let result = ow_meeting::recovery::clear_past_meetings(
+            &self.meeting_folders()?,
+            &self.meetings_repo,
+            &self.refinalize_coordinator,
+            recordings,
+        )?;
+        if !result.deleted.is_empty() {
+            self.event_emitter.emit(
+                "meeting:updated",
+                json!({"meetingId": "", "deletedIds": result.deleted}),
+            );
+        }
+        Ok(result)
+    }
+
+    pub fn delete_meeting_with_recordings(
+        &self,
+        id: &str,
+        recordings: bool,
+    ) -> ControllerResult<bool> {
         if self.refinalize_coordinator.is_busy(id) {
             return Err(ControllerError::Busy(
                 "Wait for processing to finish before deleting this meeting.".into(),
@@ -3208,7 +3285,7 @@ impl AppController {
         let Some(meeting) = self.meetings_repo.get(id)? else {
             return Ok(false);
         };
-        let deleted = delete_local_meeting(
+        let deleted = ow_meeting::recovery::delete_meeting_with_recordings(
             &self.meeting_folders()?,
             &self.meetings_repo,
             id,
@@ -3217,6 +3294,7 @@ impl AppController {
                 .as_deref()
                 .filter(|p| !p.is_empty())
                 .map(std::path::Path::new),
+            recordings,
         )?;
         if deleted {
             self.event_emitter.emit(
@@ -3238,23 +3316,35 @@ impl AppController {
         state
     }
 
-    fn stored_segments_for_meeting(&self, id: &str) -> ControllerResult<Vec<StoredSegment>> {
-        let raw = self.meetings_repo.list_segments(id)?;
+    fn stored_segments_for_meeting(
+        &self,
+        id: &str,
+        original: bool,
+    ) -> ControllerResult<Vec<StoredSegment>> {
+        let raw = if original {
+            self.meetings_repo.list_segments(id)?
+        } else {
+            self.meetings_repo.displayed_segments(id)?
+        };
         let keys = ow_meeting::state::speaker_keys(&self.meetings_repo, id)?;
         Ok(raw
             .into_iter()
-            .enumerate()
-            .map(|(idx, seg)| StoredSegment {
+            .map(|seg| StoredSegment {
                 id: seg.id,
-                seq: (idx + 1) as i64,
+                seq: seg.seq,
                 start_s: seg.start_ms as f64 / 1000.0,
                 end_s: seg.end_ms as f64 / 1000.0,
                 text: seg.text,
                 channel: seg.channel,
                 speaker_participant_id: seg.speaker_id.and_then(|id| keys.get(&id).cloned()),
                 speaker_label: seg.speaker_label,
-                speaker_pinned: false,
-                speaker_source: "local".to_owned(),
+                speaker_pinned: seg.speaker_pinned,
+                speaker_source: if seg.speaker_pinned {
+                    "human"
+                } else {
+                    "channel"
+                }
+                .into(),
             })
             .collect())
     }
@@ -3270,7 +3360,8 @@ impl AppController {
             .meetings_repo
             .get_by_origin(id, ow_db::OriginFilter::All)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
-        let segments = self.stored_segments_for_meeting(id)?;
+        let segments =
+            self.stored_segments_for_meeting(id, format.trim().eq_ignore_ascii_case("json"))?;
         let state = self.build_meeting_state_for_export(&m);
 
         let fmt_lower = format.trim().to_ascii_lowercase();
@@ -3307,7 +3398,11 @@ impl AppController {
             MeetingExportFmt::Txt => "txt",
             MeetingExportFmt::Json => "json",
         };
-        let content = export_meeting(export_fmt, &state, &segments)?;
+        let content = if export_fmt == MeetingExportFmt::Json {
+            ow_meeting::export::export_json_from_raw(&state, segments, &m)?
+        } else {
+            export_meeting(export_fmt, &state, &segments)?
+        };
         let dest = output_path
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
@@ -3581,7 +3676,15 @@ impl AppController {
                     .as_deref()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.save_folders().meetings.join(&m.id));
-                let asr = self.saved_meeting_worker();
+                let Some(asr) = self.saved_meeting_worker() else {
+                    return Ok(RerunMeetingStepResult {
+                        ok: false,
+                        message:
+                            "Transcribing a saved meeting requires the full edition of OpenWhisper."
+                                .into(),
+                        detail: self.get_meeting_detail(id)?,
+                    });
+                };
                 let cancel = self.root_speech_cancel.token();
                 let repo = Arc::clone(&self.meetings_repo);
                 let meeting_id = m.id.clone();
@@ -3700,73 +3803,53 @@ impl AppController {
             .get(id)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
 
-        let segments = self.meetings_repo.list_segments(id)?;
         let recall = MeetingRecallService::new(Arc::clone(&self.meetings_repo));
-        let local_judge = self
-            .core_settings_snapshot()
-            .meetings
-            .typesafe_semantic_search_enabled
-            .then(|| self.build_local_fast_judge())
-            .flatten();
-
-        // 1. Try MeetingRecallService semantic/keyword search filtered to this meeting first.
+        let local_judge = self.build_archive_judge(false);
         let mut ranked_excerpts: Vec<(f64, String, String)> = Vec::new();
-        if let Ok(sem) = recall.semantic_search(&q, local_judge.clone(), 12).await {
-            for (idx, hit) in sem
-                .hits
-                .into_iter()
-                .filter(|h| h.meeting_id == id)
-                .enumerate()
-            {
+        let mut used_semantic = false;
+        if let Ok(result) = recall
+            .semantic_search_in(&q, local_judge, 12, Some(id))
+            .await
+        {
+            used_semantic = result.used_semantic;
+            for (idx, hit) in result.hits.into_iter().enumerate() {
                 let score = 10.0 - (idx as f64 * 0.5);
-                let citation_id = if !hit.item_id.trim().is_empty() {
-                    hit.item_id.clone()
-                } else {
+                let citation = if hit.item_id.trim().is_empty() {
                     format!("note:{}", hit.meeting_id)
+                } else {
+                    hit.item_id
                 };
-                ranked_excerpts.push((score, citation_id, hit.snippet));
+                ranked_excerpts.push((score, citation, hit.snippet));
             }
         }
 
-        // 2. Complement with direct segment matching & optional local FastJudge relevance scoring.
-        let terms: Vec<String> = q
-            .to_ascii_lowercase()
-            .split_whitespace()
-            .filter(|w| w.len() >= 3)
-            .map(ToOwned::to_owned)
-            .collect();
-        let mut seen_ids: std::collections::HashSet<String> = ranked_excerpts
-            .iter()
-            .map(|(_, cid, _)| cid.clone())
-            .collect();
-        for seg in &segments {
-            if seen_ids.contains(&seg.id) {
-                continue;
-            }
-            let lower = seg.text.to_ascii_lowercase();
-            let lex_hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
-            if lex_hits > 0 {
-                let mut score = lex_hits as f64;
-                if let Some(ref judge) = local_judge {
-                    let rel = judge
-                        .noul(
-                            &json!({
-                                "question": q,
-                                "meeting_title": m.title,
-                                "segment": seg.text,
-                            }),
-                            "How relevant is this transcript segment to answering the user's question?",
-                            None,
-                            Some(4.0),
-                            &AiCancelToken::new(),
-                        )
-                        .await
-                        .unwrap_or(0.5);
-                    score += rel * 4.0;
+        // Supplement keyword matches with literal terms. Once semantic ranking
+        // succeeds, don't ask a second time about rejected passages.
+        if !used_semantic {
+            let terms: Vec<String> = q
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .filter(|w| w.len() >= 3)
+                .map(ToOwned::to_owned)
+                .collect();
+            let seen_ids: std::collections::HashSet<String> = ranked_excerpts
+                .iter()
+                .map(|(_, cid, _)| cid.clone())
+                .collect();
+            for seg in self.meetings_repo.displayed_segments(id)? {
+                if seen_ids.contains(&seg.id) {
+                    continue;
                 }
-                let speaker = seg.speaker_label.as_deref().unwrap_or("Speaker");
-                seen_ids.insert(seg.id.clone());
-                ranked_excerpts.push((score, seg.id.clone(), format!("[{speaker}] {}", seg.text)));
+                let lower = seg.text.to_ascii_lowercase();
+                let lex_hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
+                if lex_hits > 0 {
+                    let speaker = seg.speaker_label.as_deref().unwrap_or("Speaker");
+                    ranked_excerpts.push((
+                        lex_hits as f64,
+                        seg.id,
+                        format!("[{speaker}] {}", seg.text),
+                    ));
+                }
             }
         }
 
@@ -3803,20 +3886,25 @@ impl AppController {
                 Some(m) => (m.title, m.started_at.to_rfc3339()),
                 None => (item.title, item.started_at),
             };
-            let audio_bytes = fs::read_dir(&item.spool_dir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| e.metadata().ok())
-                .map(|m| m.len())
-                .sum();
+            let audio_bytes = if item.unavailable {
+                0
+            } else {
+                fs::read_dir(&item.spool_dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .map(|m| m.len())
+                    .sum()
+            };
             out.push(RecoverableMeeting {
                 id: item.meeting_id,
                 title,
                 started_at,
                 spool_path: item.spool_dir.display().to_string(),
                 audio_bytes,
+                unavailable: item.unavailable,
             });
         }
         Ok(out)
@@ -3825,9 +3913,18 @@ impl AppController {
     fn interrupted_meetings(
         &self,
     ) -> ControllerResult<Vec<ow_meeting::recovery::InterruptedMeeting>> {
-        let mut found = scan_profile_meetings(&self.meeting_folders()?, &self.meetings_repo)?;
         // A live spool and a crashed spool both have an "active" manifest.
         // During startup the new ID may not yet be visible on the session.
+        if self.meeting_engine.lifecycle_state() == ow_core::MeetingState::Starting {
+            return Ok(Vec::new());
+        }
+        let active = self.meeting_engine.active_meeting_id();
+        let mut found = scan_profile_meetings(
+            &self.meeting_folders()?,
+            &self.meetings_repo,
+            active.as_deref(),
+        )?;
+        // Capture could have started while we were inspecting other folders.
         if self.meeting_engine.lifecycle_state() == ow_core::MeetingState::Starting {
             return Ok(Vec::new());
         }
@@ -3856,6 +3953,13 @@ impl AppController {
             });
         };
 
+        if target.unavailable {
+            return Ok(ResolveRecoverableMeetingResult {
+                ok: false,
+                message: ow_meeting::recovery::RECONNECT.into(),
+                detail: None,
+            });
+        }
         match action.trim().to_ascii_lowercase().as_str() {
             "discard" => {
                 delete_local_meeting(
@@ -3877,10 +3981,10 @@ impl AppController {
             "recover" => {
                 let asr = self.saved_meeting_worker();
                 let cancel = self.root_speech_cancel.token();
-                let outcome = finalize_recovered_meeting(
+                let outcome = recover_with_optional_speech(
                     &target,
                     Arc::clone(&self.meetings_repo),
-                    &asr,
+                    asr.as_ref(),
                     &cancel,
                 )?;
                 let detail = self.get_meeting_detail(id)?;
@@ -3890,10 +3994,14 @@ impl AppController {
                 );
                 Ok(ResolveRecoverableMeetingResult {
                     ok: true,
-                    message: format!(
-                        "Recovered meeting ({} salvaged segments).",
-                        outcome.recovered_segments
-                    ),
+                    message: if asr.is_some() {
+                        format!(
+                            "Recovered meeting ({} salvaged segments).",
+                            outcome.recovered_segments
+                        )
+                    } else {
+                        "Recovered the recording and existing transcript. Transcribing saved audio requires the full edition of OpenWhisper.".into()
+                    },
                     detail,
                 })
             }
@@ -3922,9 +4030,15 @@ impl AppController {
         consent_approved: bool,
     ) -> ControllerResult<ApplyCleanupRunnerResult> {
         let prov_norm = provider.trim().to_ascii_lowercase();
-        let is_agent = prov_norm == "installed-agent"
-            || prov_norm == "installed_agent"
-            || agent_id.as_deref().is_some_and(|a| !a.trim().is_empty());
+        let is_agent = prov_norm == "installed-agent" || prov_norm == "installed_agent";
+        let agent_id = agent_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        if is_agent != agent_id.is_some() {
+            return Err(ControllerError::InvalidInput(
+                "Select a named CLI agent only when applying an installed agent.".into(),
+            ));
+        }
 
         let dest_label = if is_agent {
             let aid = agent_id
@@ -3956,363 +4070,200 @@ impl AppController {
             });
         }
 
-        let updated = {
-            let mut s = self
-                .settings
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            s.ai.transcript_cleanup_provider = provider.trim().to_owned();
-            s.ai.transcript_cleanup_model = model.trim().to_owned();
-            if is_agent {
-                if let Some(aid) = agent_id.filter(|a| !a.trim().is_empty()) {
-                    s.extra
-                        .insert("cleanup_installed_agent_id".to_owned(), Value::String(aid));
-                    s.extra.insert(
-                        "cleanup_installed_agent_approved".to_owned(),
-                        Value::Bool(true),
-                    );
-                }
-            } else {
-                // Applying a built-in API / local model clears installed-agent approval.
-                s.extra.remove("cleanup_installed_agent_id");
-                s.extra.insert(
-                    "cleanup_installed_agent_approved".to_owned(),
-                    Value::Bool(false),
-                );
+        // Publish the runner and its approval only after the profile write succeeds.
+        self.commit_core_settings(|current| {
+            // Legacy clients use an empty local-llm selection to clear a runner.
+            let clear_runner = prov_norm == "local-llm" && model.trim().is_empty();
+            if !is_agent && prov_norm != ow_core::host_jobs::REMOTE_HOST && !clear_runner {
+                crate::text_endpoints::validate_model(current, &provider, &model)?;
             }
-            if self.persist_settings {
-                save_settings_atomic(&self.paths.settings_file(), &s)?;
-            }
-            self.ui_settings(&s)
-        };
-
-        self.event_emitter.emit(
-            "openwhisper://settings-updated",
-            serde_json::to_value(&updated).unwrap_or(Value::Null),
-        );
+            let mut next = current.clone();
+            next.select_cleanup_runner(&provider, &model, agent_id.as_deref());
+            Ok(next)
+        })?;
         Ok(ApplyCleanupRunnerResult {
             applied: true,
             requires_consent: false,
             destination_label: dest_label,
-            settings: updated,
+            settings: self.get_settings(),
         })
     }
 
-    /// Download a verified update archive, run `ow_platform::updater::prepare_transaction` (extract,
-    /// verify manifest, snapshot data, write journal), and launch the updater helper cleanly.
+    /// Resolve only an offer from the current channel's most recent release check.
     pub fn download_and_apply_update(
         &self,
         download_url: String,
         expected_sha256: String,
         target_version: String,
     ) -> DownloadAndApplyUpdateResult {
-        let url = download_url.trim().to_owned();
+        use ow_platform::updater::delivery::{
+            InstallRequest, InstallTarget, Package, PackageKind, installed_target,
+        };
+        use ow_platform::updater::{
+            ReleaseAsset, ReleaseTrack, is_loopback_feed_url, is_newer_version,
+        };
+        let refused = |message: &str| DownloadAndApplyUpdateResult {
+            started: false,
+            transaction_id: None,
+            message: message.into(),
+        };
+        let current = ow_core::AppInfo::current().version;
+        if self.is_shutting_down() || !self.busy_reasons().is_empty() {
+            return refused("Finish active work and save your edits before updating OpenWhisper.");
+        }
         let sha = expected_sha256.trim().to_ascii_lowercase();
-        let ver = target_version.trim().to_owned();
-
-        if !url.starts_with("https://")
-            && !url.starts_with("http://127.0.0.1")
-            && !url.starts_with("http://localhost")
+        if sha.len() != 64
+            || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || !is_newer_version(&target_version, &current)
         {
-            return DownloadAndApplyUpdateResult {
-                started: false,
-                transaction_id: None,
-                message: "Update download URL must use HTTPS (or loopback feed).".to_owned(),
-            };
+            return refused("Check for a verified newer version before downloading.");
         }
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return DownloadAndApplyUpdateResult {
-                started: false,
-                transaction_id: None,
-                message: "Expected SHA-256 checksum must be a 64-character hex digest.".to_owned(),
-            };
-        }
-        if parse_strict_version(&ver).is_none() {
-            return DownloadAndApplyUpdateResult {
-                started: false,
-                transaction_id: None,
-                message: format!("Invalid target version: {ver}"),
-            };
-        }
-
-        let tx_id = format!("upd-{}", Uuid::new_v4().simple());
-        let tx_id_bg = tx_id.clone();
-        let data_dir = self.paths.data_dir.clone();
-        let cancel = self.root_platform_cancel.clone();
-        let emitter = Arc::clone(&self.event_emitter);
-        let from_version = ow_core::AppInfo::current().version;
-        let custom_launcher = self
+        let track = if self
+            .core_settings_snapshot()
+            .updates
+            .update_beta_track_enabled
+        {
+            ReleaseTrack::Beta
+        } else {
+            ReleaseTrack::Stable
+        };
+        let Some(install_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_owned))
+        else {
+            return refused("Could not determine the installed application folder.");
+        };
+        let launcher = self
             .updater_helper_launcher
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-
-        if custom_launcher.is_none() {
-            let eligible = std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(Path::to_owned))
-                .is_some_and(|dir| {
-                    ow_platform::updater::probe_install(
-                        &ow_platform::updater::WindowsRegistryReader,
-                        DEFAULT_APP_ID,
-                        dir,
-                    )
-                    .eligible_for_native_update()
-                });
-            if !eligible {
-                return DownloadAndApplyUpdateResult {
-                    started: false,
-                    transaction_id: None,
-                    message: "Use the installer or your package manager to update this copy."
-                        .into(),
-                };
+        let package = if launcher.is_some() && is_loopback_feed_url(&download_url) {
+            // A test harness with an injected launcher can verify a synthetic ZIP.
+            // This branch cannot launch an operating-system installer.
+            Package {
+                asset: ReleaseAsset {
+                    name: "fixture.zip".into(),
+                    download_url,
+                    size_bytes: 0,
+                    sha256: Some(sha),
+                    api_url: None,
+                },
+                kind: PackageKind::Archive,
+                version: target_version.clone(),
+                track,
             }
-        }
-
-        emitter.emit(
-            "download:progress",
-            json!({
-                "id": "app-update",
-                "bytesDownloaded": 0u64,
-                "totalBytes": 0u64,
-                "percent": 0u8,
-                "status": "downloading",
-                "message": format!("Downloading OpenWhisper {ver}…"),
-            }),
-        );
-
-        let ver_bg = ver.clone();
-        let _ = std::thread::Builder::new()
-            .name(format!("ow-upd-{tx_id_bg}"))
-            .spawn(move || {
-                let transfer = match ReqwestHttpTransfer::new() {
-                    Ok(t) => t,
-                    Err(err) => {
-                        emitter.emit(
-                            "download:progress",
-                            json!({
-                                "id": "app-update",
-                                "bytesDownloaded": 0u64,
-                                "totalBytes": 0u64,
-                                "percent": 0u8,
-                                "status": "error",
-                                "message": format!("Update downloader error: {err}"),
-                            }),
-                        );
-                        return;
-                    }
-                };
-                let updates_dir = data_dir.join("updates");
-                let _ = fs::create_dir_all(&updates_dir);
-                let archive_path = updates_dir.join(format!("OpenWhisper-{ver_bg}.zip"));
-                let part_path = updates_dir.join(format!("OpenWhisper-{ver_bg}.zip.part"));
-
-                let dl_res: Result<(), String> = (|| {
-                    let mut resp = transfer
-                        .get_range(&url, None)
-                        .map_err(|e| e.to_string())?;
-                    if !(200..300).contains(&resp.status) {
-                        return Err(format!("HTTP status {}", resp.status));
-                    }
-                    let total = resp.content_length.unwrap_or(0);
-                    let mut file = fs::File::create(&part_path).map_err(|e| e.to_string())?;
-                    let mut buf = [0u8; 65_536];
-                    let mut downloaded = 0u64;
-                    loop {
-                        if cancel.is_canceled() {
-                            drop(file);
-                            let _ = fs::remove_file(&part_path);
-                            return Err("Download canceled.".to_owned());
-                        }
-                        let n = std::io::Read::read(&mut resp.body, &mut buf)
-                            .map_err(|e| e.to_string())?;
-                        if n == 0 {
-                            break;
-                        }
-                        std::io::Write::write_all(&mut file, &buf[..n])
-                            .map_err(|e| e.to_string())?;
-                        downloaded = downloaded.saturating_add(n as u64);
-                        let pct = if total > 0 {
-                            ((downloaded as f64 / total as f64) * 100.0)
-                                .round()
-                                .clamp(0.0, 100.0) as u8
-                        } else {
-                            0
-                        };
-                        emitter.emit(
-                            "download:progress",
-                            json!({
-                                "id": "app-update",
-                                "bytesDownloaded": downloaded,
-                                "totalBytes": total,
-                                "percent": pct,
-                                "status": "downloading",
-                                "message": format!("downloading OpenWhisper {ver_bg} ({pct}%)"),
-                            }),
-                        );
-                    }
-                    drop(file);
-
-                    emitter.emit(
-                        "download:progress",
-                        json!({
-                            "id": "app-update",
-                            "bytesDownloaded": downloaded,
-                            "totalBytes": total.max(downloaded),
-                            "percent": 100u8,
-                            "status": "verifying",
-                            "message": format!("verifying OpenWhisper {ver_bg}…"),
-                        }),
-                    );
-                    let actual_sha =
-                        sha256_file_cancelable(&part_path, &cancel).map_err(|e| e.to_string())?;
-                    if actual_sha != sha {
-                        let _ = fs::remove_file(&part_path);
-                        return Err(format!(
-                            "SHA-256 mismatch: expected {sha}, got {actual_sha}"
-                        ));
-                    }
-                    fs::rename(&part_path, &archive_path).map_err(|e| e.to_string())?;
-                    Ok(())
-                })();
-
-                match dl_res {
-                    Ok(_) => {
-                        let install_dir = std::env::current_exe()
-                            .ok()
-                            .and_then(|p| p.parent().map(Path::to_path_buf))
-                            .unwrap_or_else(|| data_dir.clone());
-                        // Unify `app_id` with `bootstrap.rs` via `ow_platform::updater::DEFAULT_APP_ID`.
-                        let ctx = JournalContext {
-                            data_root: data_dir.clone(),
-                            install_dir: install_dir.clone(),
-                            app_id: DEFAULT_APP_ID.to_owned(),
-                        };
-                        let journal = match prepare_transaction(
-                            &ctx,
-                            &tx_id_bg,
-                            &archive_path,
-                            &from_version,
-                            &ver_bg,
-                            std::process::id(),
-                            &cancel,
-                        ) {
-                            Ok(j) => j,
-                            Err(err) => {
-                                emitter.emit(
-                                    "download:progress",
-                                    json!({
-                                        "id": "app-update",
-                                        "bytesDownloaded": 0u64,
-                                        "totalBytes": 0u64,
-                                        "percent": 0u8,
-                                        "status": "error",
-                                        "message": format!("Failed to prepare update transaction: {err}"),
-                                    }),
-                                );
-                                return;
-                            }
-                        };
-
-                        let launch_note = match ctx.paths(&tx_id_bg) {
-                            Ok(paths) => {
-                                if let Some(ref launcher) = custom_launcher {
-                                    launcher(&paths, &journal)
-                                } else {
-                                    ow_platform::updater::launch_prepared_helper(&paths, &tx_id_bg)
-                                        .map(|()| "Quit OpenWhisper within 30 seconds to finish installing the update.".to_owned())
-                                        .map_err(|err| err.to_string())
-                                }
-                            }
-                            Err(err) => Err(err.to_string()),
-                        };
-
-                        match launch_note {
-                            Ok(detail_msg) => {
-                                info!(
-                                    transaction_id = %tx_id_bg,
-                                    version = %ver_bg,
-                                    detail = %detail_msg,
-                                    "Prepared verified update transaction and launched helper"
-                                );
-                                emitter.emit(
-                                    "download:progress",
-                                    json!({
-                                        "id": "app-update",
-                                        "bytesDownloaded": 100u64,
-                                        "totalBytes": 100u64,
-                                        "percent": 100u8,
-                                        "status": "applying",
-                                        "message": format!(
-                                            "OpenWhisper {ver_bg} is ready. {detail_msg}"
-                                        ),
-                                    }),
-                                );
-                            }
-                            Err(err) => {
-                                info!(
-                                    transaction_id = %tx_id_bg,
-                                    version = %ver_bg,
-                                    helper_error = %err,
-                                    "Update verified but helper failed to start"
-                                );
-                                emitter.emit(
-                                    "download:progress",
-                                    json!({
-                                        "id": "app-update",
-                                        "bytesDownloaded": 100u64,
-                                        "totalBytes": 100u64,
-                                        "percent": 100u8,
-                                        "status": "error",
-                                        "message": format!(
-                                            "Could not start the updater for OpenWhisper {ver_bg}. {err}"
-                                        ),
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        emitter.emit(
-                            "download:progress",
-                            json!({
-                                "id": "app-update",
-                                "bytesDownloaded": 0u64,
-                                "totalBytes": 0u64,
-                                "percent": 0u8,
-                                "status": "error",
-                                "message": format!("Update download failed: {err}"),
-                            }),
-                        );
-                    }
-                }
-            });
-
-        DownloadAndApplyUpdateResult {
-            started: true,
-            transaction_id: Some(tx_id),
-            message: format!("Started verified download for OpenWhisper {ver}."),
+        } else {
+            let Some(package) =
+                self.update_delivery
+                    .selected(track, &download_url, &sha, &target_version)
+            else {
+                return refused(
+                    "This package was not offered by the current release. Check for updates again.",
+                );
+            };
+            let valid = matches!(
+                (installed_target(&install_dir), package.kind),
+                (
+                    InstallTarget::NativeWindows,
+                    PackageKind::Archive | PackageKind::Setup
+                ) | (InstallTarget::WindowsSetup, PackageKind::Setup)
+                    | (InstallTarget::AppleSilicon, PackageKind::DiskImage)
+            );
+            if !valid {
+                return refused("The installation changed. Check for updates again.");
+            }
+            package
+        };
+        let id = format!("upd-{}", Uuid::new_v4().simple());
+        let emitter = Arc::clone(&self.event_emitter);
+        let request = InstallRequest {
+            id: id.clone(),
+            package,
+            old_version: current,
+            launcher,
+            context: JournalContext {
+                data_root: self.paths.data_dir.clone(),
+                install_dir,
+                app_id: DEFAULT_APP_ID.into(),
+            },
+            emit: Arc::new(move |progress| emitter.emit("download:progress", json!(progress))),
+        };
+        match self.update_delivery.start(request) {
+            Ok(()) => DownloadAndApplyUpdateResult {
+                started: true,
+                transaction_id: Some(id),
+                message: format!("Downloading OpenWhisper {target_version}…"),
+            },
+            Err(error) => refused(&error),
         }
     }
 
-    /// Synchronize active `SwitchableSpeechBackend` route when settings change.
+    pub fn cancel_app_update(&self, transaction_id: &str) -> bool {
+        self.update_delivery.stop(Some(transaction_id))
+    }
+
+    pub fn app_update_progress(&self) -> Option<ow_platform::updater::delivery::UpdateProgress> {
+        self.update_delivery.progress()
+    }
+
+    /// Read a credential only for the saved speech destination in this snapshot.
+    pub(crate) fn speech_credential(
+        &self,
+        ep: &ow_core::speech_endpoints::SpeechEndpoint,
+    ) -> Option<String> {
+        if ep.api_key_env.is_empty() {
+            return None;
+        }
+        if ep.configurable {
+            let account = ow_core::speech_endpoints::credential_account(ep)?;
+            return self
+                .credential_store
+                .get(AppIdentity::openwhisper().credential_service, &account)
+                .ok()
+                .flatten()
+                .filter(|key| !key.trim().is_empty())
+                .or_else(|| crate::controller::speech_environment_key(&ep.api_key_env));
+        }
+        let owner = if ep.id == "gemini" { "google" } else { &ep.id };
+        self.resolve_provider_api_key(owner, Some(&ep.api_key_env))
+    }
+
+    pub fn list_speech_server_models(&self, id: &str) -> Result<Vec<String>, String> {
+        use ow_engine::cloud::{ReqwestCloudTransport, list_server_models};
+        let s = self.core_settings_snapshot();
+        let (ep, _) = ow_core::speech_endpoints::current(
+            &s.speech,
+            &chrono::Utc::now().date_naive().to_string(),
+        );
+        if !ep.configurable || ep.id != id || s.speech.api_transcription_endpoint != id {
+            return Err("Apply these speech server settings before listing models.".into());
+        }
+        let key = self.speech_credential(&ep);
+        let transport = ReqwestCloudTransport::new().map_err(|err| err.to_string())?;
+        list_server_models(&ep, key.as_deref(), &transport)
+    }
+
     pub(crate) fn sync_speech_route_from_settings(&self, s: &AppSettings) {
         let route =
             crate::speech_router::ActiveSpeechRoute::from_backend_setting(&s.speech.selected_model);
         self.speech_router.set_route(route);
         if route == crate::speech_router::ActiveSpeechRoute::Cloud {
-            let mut cfg = ow_engine::cloud::CloudEndpointConfig {
-                api_key: self.resolve_provider_api_key("openai", Some("OPENAI_API_KEY")),
-                ..ow_engine::cloud::CloudEndpointConfig::default()
-            };
-            if let Some(m) = s.speech.local_asr_models.get(&s.speech.selected_model)
-                && !m.trim().is_empty()
-            {
-                cfg.model = m.clone();
-            }
-            if let Err(err) = self.speech_router.configure_cloud(cfg) {
+            let (ep, model) = ow_core::speech_endpoints::current(
+                &s.speech,
+                &chrono::Utc::now().date_naive().to_string(),
+            );
+            if ep.id != s.speech.api_transcription_endpoint {
                 self.speech_router.set_cloud_backend(None);
-                tracing::warn!("Cloud speech setup failed: {err}");
+                tracing::warn!("The configured speech service is unavailable.");
+            } else {
+                let backend = crate::speech_router::SwitchableSpeechBackend::cloud_backend(
+                    &ep,
+                    model,
+                    self.speech_credential(&ep),
+                    s.speech.transcript_style != "verbatim",
+                );
+                self.speech_router.set_cloud_backend(Some(backend));
             }
         }
         self.servers
@@ -4432,7 +4383,7 @@ impl AppController {
 
     pub(crate) fn finish_upload(
         &self,
-        job: &crate::controller::UiUploadJob,
+        job: &mut crate::controller::UiUploadJob,
         path: Option<&str>,
         transcript: &ow_engine::batch::UploadTranscript,
         profile: Option<&ow_ai::text::profiles::CleanupProfile>,
@@ -4465,6 +4416,7 @@ impl AppController {
         } else {
             None
         };
+        let (cleaned, cleanup) = cleaned.unzip();
         let by_ai = cleaned.is_some();
         let final_text = cleaned.unwrap_or_else(|| prepared.local()).plain;
         let was_cleaned = by_ai || final_text != transcript.raw_text;
@@ -4494,12 +4446,12 @@ impl AppController {
             starred: false,
             archived: false,
             metadata_json: Some(
-                json!({
-                    "file_size": transcript.file_size,
-                    "transcription_time_s": transcript.transcription_time_s,
-                    "cleanup_time_s": cleanup_time_s,
-                })
-                .to_string(),
+                ow_db::history::TranscriptionDetails {
+                    seconds: transcript.transcription_time_s,
+                    file_size: Some(transcript.file_size),
+                    cleanup,
+                }
+                .into_metadata(json!({"cleanup_time_s": cleanup_time_s})),
             ),
         }) {
             Ok(saved) => {
@@ -4514,6 +4466,7 @@ impl AppController {
             }
         };
 
+        job.cleanup_applied = by_ai;
         Ok((final_text, saved_id))
     }
 

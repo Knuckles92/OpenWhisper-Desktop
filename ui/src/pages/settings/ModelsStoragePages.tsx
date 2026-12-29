@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { CalendarMonthPicker, monthKey } from "../../components/CalendarMonthPicker";
 import { ProfileImport } from "../../components/ProfileImport";
+import { CustomSpeechDialog, SpeechModelDiscovery } from "../../components/CustomSpeechDialog";
 import {
-  AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -13,7 +15,6 @@ import {
   RefreshCw,
   RotateCcw,
   Server,
-  Trash2,
 } from "lucide-react";
 import {
   Badge,
@@ -26,6 +27,9 @@ import {
   adoptExistingModels,
   saveBackupArchive,
   inspectBackupArchive,
+  downloadProfiles,
+  openModelsFolder,
+  type DownloadProfile,
   listComponents,
   listSpeechModels,
   revokeRemoteClient,
@@ -45,8 +49,15 @@ import {
   type SpeechBackendId,
 } from "../../lib/ipc";
 import { formatBytes } from "../../lib/format";
+import { componentActions, downloadTarget, isUsableComponent, missingModels, modelDownloads, modelOrders,
+  modelStorage, visibleModels, type ModelOrder, type ModelStatus } from "../../lib/modelDownloads";
+import { LOCAL_ENGINES } from "../../lib/speechEngines";
+import { DownloadDetailsButton, DownloadInspector } from "./DownloadInspector";
+import { DownloadActions } from "./DownloadActions";
+import { DownloadBatch } from "./DownloadBatch";
 import type { SettingsSharedContext } from "./destinations";
 import { HostModelsPage } from "./HostModelsPage";
+import { ClientHostCard } from "./ClientHostCard";
 import { HideNamesTile, HostStorageTile } from "./RemoteSharing";
 
 // ---------------------------------------------------------------------------
@@ -54,11 +65,13 @@ import { HideNamesTile, HostStorageTile } from "./RemoteSharing";
 // ---------------------------------------------------------------------------
 
 export function DownloadsPage({ ctx, target }: { ctx: SettingsSharedContext; target?: string }) {
-  const host = ctx.remoteStatus?.pairedHostName ?? ctx.settings.remotePairedHost;
+  const host = ctx.remoteStatus ? ctx.remoteStatus.pairedHostName : ctx.settings.remotePairedHost;
   const [where, setWhere] = useState<"here" | "host">(
     target === "Manage host models" ? "host" : "here"
   );
-  if (!host) return <LocalDownloads ctx={ctx}/>;
+  const catalog = host && <HostModelsPage key={ctx.remoteStatus?.pairedFingerprint ?? host} host={host} local={ctx.models}/>;
+  if (ctx.clientOnly) return <><ClientHostCard ctx={ctx} page="downloads" />{catalog}</>;
+  if (!host) return <LocalDownloads ctx={ctx} target={target}/>;
   return <>
     <div className="ow-model-location">
       <SegmentedControl fullWidth value={where} onChange={setWhere} options={[
@@ -66,23 +79,66 @@ export function DownloadsPage({ ctx, target }: { ctx: SettingsSharedContext; tar
         {value: "host", label: host},
       ]}/>
     </div>
-    {where === "host" ? <HostModelsPage key={ctx.remoteStatus?.pairedFingerprint ?? host} host={host} local={ctx.models}/> : <LocalDownloads ctx={ctx}/>}
+    {where === "host" ? catalog : <LocalDownloads ctx={ctx} target={target}/>}
   </>;
 }
 
-function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
+function LocalDownloads({ ctx, target }: { ctx: SettingsSharedContext; target?: string }) {
   const { settings, onUpdateSettings, onNotify, components, downloadProgress } = ctx;
   const models = useMemo(() => ctx.models.filter((model) => model.backend !== "openai_api" && model.backend !== "remote"), [ctx.models]);
-  const [tab, setTab] = useState<"models" | "components">("models");
+  const initial = downloadTarget(target);
+  const [tab, setTab] = useState<"models" | "components">(initial.tab);
+  const [inspected, setInspected] = useState<string | undefined>(initial.inspector);
+  const [engine, setEngine] = useState<string>(initial.engine);
+  const [profiles, setProfiles] = useState(new Map<string, DownloadProfile>());
+  const [remove, setRemove] = useState<ComponentInfo>();
+  const [wide, setWide] = useState(false);
+  const split = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = split.current;
+    const pane = el?.parentElement;
+    if (!el || !pane) return;
+    const measure = () => {
+      setWide(el.clientWidth >= 810 && pane.clientHeight >= 370);
+      el.style.setProperty("--inspector-height", (pane.clientHeight - 38) + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [tab]);
+  useEffect(() => {
+    let active = true;
+    void downloadProfiles().then(values => {
+      if (active) setProfiles(new Map(values.map(p => [p.id, p])));
+    }).catch(err => {
+      if (active) onNotify("error", `Could not load download details. ${String(err)}`);
+    });
+    return () => { active = false; };
+  }, [models, settings.selectedBackend, settings.selectedModelId, ctx.runtime?.loadedModelId,
+    ctx.core.meeting_speech_separate, ctx.core.meeting_asr_source, ctx.core.meeting_asr_model, onNotify]);
   const [familyFilter, setFamilyFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [adoptSourceDir, setAdoptSourceDir] = useState("");
   const [adopting, setAdopting] = useState(false);
   const [adoptResult, setAdoptResult] = useState<AdoptModelsResult | null>(null);
+  const [customKey, setCustomKey] = useState<string>();
+  const [status, setStatus] = useState<ModelStatus>("all");
+  const [order, setOrder] = useState<ModelOrder>("recommended");
+  const [checked, setChecked] = useState(() => new Set<string>());
+  const batch = useSyncExternalStore(modelDownloads.subscribe, modelDownloads.snapshot, modelDownloads.snapshot);
+  const envOffline = components.some(c => c.kind === "model" && c.hfOffline);
+  const offline = settings.hfAccessPolicy === "offline" || envOffline;
+  const modelBusy = batch.running || models.some(m => ctx.componentBusy[m.id] ||
+    (!m.installed && !(batch.stopped && batch.items[batch.current]?.id === m.id) &&
+      ["downloading","verifying","extracting"].includes(downloadProgress[m.id]?.status)));
 
-  const installedModels = models.filter((m) => m.installed).length;
+  const { installed: installedModels, bytes } = modelStorage(models);
+  const cacheDir = components.find(c => c.kind === "model" && c.modelsDir)?.modelsDir;
   const runtimeComponents = components.filter((c) => c.kind !== "model");
-  const installedComponents = runtimeComponents.filter((c) => c.status === "installed").length;
+  const installedComponents = runtimeComponents.filter(isUsableComponent).length;
+  const updates = runtimeComponents.filter(c => c.status === "update_available").length;
 
   const families = useMemo(() => {
     const set = new Set<string>();
@@ -92,75 +148,29 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
     return Array.from(set);
   }, [models]);
 
-  const filteredModels = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return models.filter((m) => {
-      if (familyFilter === "installed" && !m.installed) return false;
-      if (familyFilter !== "all" && familyFilter !== "installed" && m.family !== familyFilter) {
-        return false;
-      }
-      if (
-        q &&
-        !`${m.name} ${m.family} ${m.languages} ${m.description}`.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
+  const filteredModels = useMemo(() => visibleModels(models, familyFilter, search, status, order, profiles, engine),
+    [models, familyFilter, search, status, order, profiles, engine]);
+  const current = (tab === "models" ? models : runtimeComponents).find(row => row.id === inspected);
+  const profile = current && profiles.get(current.id);
+  const docked = Boolean(wide && tab === "models" && profile);
+  const inspector = current && profile && <DownloadInspector key={current.id} name={current.name}
+    component={tab === "components"} profile={profile} docked={docked} onClose={() => setInspected(undefined)}/>;
+  const missing = useMemo(() => missingModels(models, components), [models, components]);
+  const selected = missing.filter(m => checked.has(m.id));
+  const visible = missing.filter(m => filteredModels.some(v => v.id === m.id));
+  useEffect(() => {
+    setChecked(previous => {
+      const next = new Set(missing.filter(c => previous.has(c.id)).map(c => c.id));
+      return next.size === previous.size ? previous : next;
     });
-  }, [models, familyFilter, search]);
+  }, [missing]);
 
   const anyStaged = components.some(
     (c) => c.restartRequired || c.status === "staged" || c.status === "pending_removal"
   );
 
-  const renderComponentAction = (comp: ComponentInfo) => {
-    const prog = downloadProgress[comp.id];
-    const isDownloading = Boolean(prog && prog.status === "downloading" && prog.percent < 100);
-    // Preserves a14-staged-component-change: staged or pending_removal rows lock to disabled "Restart needed"
-    const needsRestart = Boolean(
-      comp.restartRequired || comp.status === "staged" || comp.status === "pending_removal"
-    );
-    const isInstalled = comp.status === "installed";
-    const busy = Boolean(ctx.componentBusy[comp.id]);
-
-    if (needsRestart) {
-      return (
-        <button
-          type="button"
-          className="ow-btn ow-btn--neutral ow-btn--sm"
-          disabled
-          title="Restart OpenWhisper to finish applying this staged component change."
-        >
-          <AlertTriangle size={13} />
-          Restart needed
-        </button>
-      );
-    }
-    if (!isInstalled) {
-      return (
-        <button
-          type="button"
-          className="ow-btn ow-btn--primary ow-btn--sm"
-          disabled={busy || isDownloading}
-          onClick={() => ctx.onRequestComponentDownload(comp)}
-        >
-          <Download size={13} />
-          {busy || isDownloading ? "Downloading…" : "Install"}
-        </button>
-      );
-    }
-    return (
-      <button
-        type="button"
-        className="ow-btn ow-btn--danger-outline ow-btn--sm"
-        disabled={busy}
-        onClick={() => void ctx.onRemoveComponent(comp)}
-      >
-        <Trash2 size={13} />
-        Remove
-      </button>
-    );
-  };
+  const renderComponentAction = (comp: ComponentInfo) =>
+    <DownloadActions component={comp} ctx={ctx} modelBusy={modelBusy} onRemove={setRemove}/>;
 
   return (
     <>
@@ -172,18 +182,29 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
         />
       )}
 
-      {settings.hfAccessPolicy === "offline" && (
+      {offline && (
         <StatusBanner
           tone="info"
           title="Offline mode enabled"
-          message="OpenWhisper will not contact Hugging Face to download missing models while offline policy is active."
+          message={envOffline ? "HF_HUB_OFFLINE disables Hugging Face model downloads." :
+            "Automatic and batch downloads are off. Choose Download on a model to review a one-time request."}
         />
       )}
 
+      {tab === "models" && <div className="ow-row ow-row--wrap" style={{gap: 8}}>
+        <span className="ow-muted ow-selectable" style={{fontSize: 12, flex: "1 1 200px", overflowWrap: "anywhere"}}>
+          {models.length ? formatBytes(bytes) + " used by speech models" : "Checking downloaded models…"}
+          {cacheDir && " · " + cacheDir}
+        </span>
+        <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+          onClick={() => void openModelsFolder().catch(err => onNotify("error", String(err)))}>
+          <FolderOpen size={14} /> Open models folder
+        </button>
+      </div>}
       <SegmentedControl
         fullWidth
         value={tab}
-        onChange={setTab}
+        onChange={next => { setTab(next); setInspected(undefined); }}
         options={[
           {
             value: "models",
@@ -191,13 +212,14 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
           },
           {
             value: "components",
-            label: `Components · ${installedComponents} of ${runtimeComponents.length} installed`,
+            label: `Components · ${installedComponents} of ${runtimeComponents.length} installed` +
+              (updates ? ` · ${updates} update${updates === 1 ? "" : "s"}` : ""),
           },
         ]}
       />
 
       {tab === "models" ? (
-        <div className="ow-sd-downloads-split">
+        <div ref={split} className={`ow-sd-downloads-split${docked ? " ow-download-docked" : ""}`}>
           <div className="ow-sd-downloads-rail">
             <div className="ow-sd-downloads-rail__section">Overview</div>
             <button
@@ -205,7 +227,7 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
               className={`ow-sd-downloads-rail__btn ${
                 familyFilter === "all" ? "ow-sd-downloads-rail__btn--active" : ""
               }`}
-              onClick={() => setFamilyFilter("all")}
+              onClick={() => { setFamilyFilter("all"); setEngine(""); }}
             >
               <span>All models</span>
               <span className="ow-muted">{models.length}</span>
@@ -215,7 +237,7 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
               className={`ow-sd-downloads-rail__btn ${
                 familyFilter === "installed" ? "ow-sd-downloads-rail__btn--active" : ""
               }`}
-              onClick={() => setFamilyFilter("installed")}
+              onClick={() => { setFamilyFilter("installed"); setEngine(""); }}
             >
               <span>Installed</span>
               <span className="ow-muted">{installedModels}</span>
@@ -231,7 +253,7 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
                   className={`ow-sd-downloads-rail__btn ${
                     familyFilter === fam ? "ow-sd-downloads-rail__btn--active" : ""
                   }`}
-                  onClick={() => setFamilyFilter(fam)}
+                  onClick={() => { setFamilyFilter(fam); setEngine(""); }}
                 >
                   <span className="ow-row" style={{ gap: "7px" }}>
                     <span
@@ -259,6 +281,19 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+                disabled={batch.running} onClick={() => setCustomKey("")}>Add local model…</button>
+              {customKey !== undefined && <CustomSpeechDialog modelKey={customKey} hfAccessPolicy={offline ? "offline" : settings.hfAccessPolicy}
+                onClose={() => setCustomKey(undefined)}
+                onChange={(items, message) => {
+                  ctx.setModels(items);
+                  setCustomKey(undefined);
+                  setFamilyFilter("all");
+                  setEngine("");
+                  setSearch("");
+                  setStatus("all");
+                  onNotify("success", message);
+                }} />}
               <button
                 type="button"
                 className="ow-btn ow-btn--neutral ow-btn--sm"
@@ -274,30 +309,71 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
               </button>
             </div>
 
+            <SpeechModelDiscovery onChange={(items, message) => {
+              ctx.setModels(items);
+              setFamilyFilter("all");
+              setEngine("");
+              setSearch("");
+              setStatus("all");
+              onNotify("success", message);
+            }} />
+            <div className="ow-row ow-row--wrap" style={{gap:8}}>
+              <select className="ow-select" aria-label="Filter by speech engine" style={{flex:"1 1 150px"}}
+                value={engine} onChange={e => { setEngine(e.target.value); setFamilyFilter("all"); }}>
+                <option value="">All engines</option>
+                {LOCAL_ENGINES.filter(e => e.id === engine || models.some(m => m.backend === e.id))
+                  .map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
+              </select>
+              <select className="ow-select" aria-label="Filter by download status" style={{flex:"1 1 155px"}}
+                value={status} onChange={e => setStatus(e.target.value as ModelStatus)}>
+                <option value="all">All statuses</option>
+                <option value="downloaded">Downloaded</option>
+                <option value="missing">Not downloaded</option>
+              </select>
+              <select className="ow-select" aria-label="Sort model list" style={{flex:"1 1 175px"}}
+                value={order} onChange={e => setOrder(e.target.value as ModelOrder)}>
+                {Object.entries(modelOrders).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+              </select>
+            </div>
+            <DownloadBatch missing={missing} selected={selected} visible={visible} onSelect={setChecked}
+              busy={modelBusy} offline={offline} batch={batch} />
             <div className="ow-list">
+              {!filteredModels.length && <p className="ow-muted">No models match these filters.</p>}
               {filteredModels.map((m) => {
                 const linkedComp = components.find((c) => c.id === m.id);
-                const prog = downloadProgress[m.id];
+                const usage = profiles.get(m.id)?.usage;
+                const custom = m.id.startsWith("custom-");
+                const prog = batch.progress?.id === m.id ? batch.progress : downloadProgress[m.id];
+                const queued = batch.running && batch.items.slice(batch.current + 1).some(item => item.id === m.id);
                 return (
                   <div
                     key={m.id}
-                    className="ow-sd-subcard"
+                    className="ow-sd-subcard ow-download-card"
                     style={{ display: "flex", flexDirection: "column", gap: "6px" }}
                   >
                     <div className="ow-row ow-row--between ow-row--wrap">
                       <div style={{ minWidth: 0, flex: "1 1 240px" }}>
                         <div className="ow-row ow-row--wrap" style={{ gap: "6px" }}>
-                          <strong style={{ fontSize: "13.5px", color: "var(--ow-text-heading)" }}>
-                            {m.name}
-                          </strong>
-                          {m.active && (
+                          {visible.some(c => c.id === m.id) &&
+                            <input type="checkbox" aria-label={`Select ${m.name} for download`} checked={checked.has(m.id)}
+                              disabled={modelBusy || offline}
+                              onChange={e => {
+                                const next = new Set(checked);
+                                if (e.target.checked) next.add(m.id);
+                                else next.delete(m.id);
+                                setChecked(next);
+                              }}/>}
+                          <DownloadDetailsButton id={m.id} name={m.name} selected={inspected === m.id} onOpen={setInspected}/>
+                          {usage && <Badge size="sm" tone="accent">{usage}</Badge>}
+                          {ctx.runtime?.loadedModelId === m.id && (
                             <Badge size="sm" tone="accent">
                               Active
                             </Badge>
                           )}
                           <Badge size="sm" tone={m.installed ? "success" : "neutral"}>
-                            {m.installed ? "Downloaded" : `${m.sizeMb} MB`}
+                            {custom ? (m.installed ? "Local file" : "Missing file") : m.installed ? "Downloaded" : "Not downloaded"}
                           </Badge>
+                          {m.sizeMb > 0 && <small className="ow-muted">{formatBytes(linkedComp?.sizeBytes ?? m.sizeMb * 1024 * 1024)}</small>}
                           {m.streamingSupported && (
                             <Badge size="sm" tone="neutral">
                               Live preview
@@ -308,7 +384,10 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
                           {m.languages} · {m.description}
                         </div>
                       </div>
-                      <div className="ow-row" style={{ gap: "6px" }}>
+                      <div className="ow-row ow-row--wrap" style={{ gap: "6px" }}>
+                        {custom && <button type="button" className="ow-btn ow-btn--sm ow-btn--neutral"
+                          onClick={() => setCustomKey(m.id)}>Edit…</button>}
+                        {!custom && m.installed && linkedComp?.status === "installed" && renderComponentAction(linkedComp)}
                         {m.installed ? (
                           <button
                             type="button"
@@ -323,11 +402,11 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
                           >
                             {m.active ? "Selected" : "Use model"}
                           </button>
-                        ) : (
+                        ) : custom ? null : (
                           <button
                             type="button"
                             className="ow-btn ow-btn--primary ow-btn--sm"
-                            disabled={Boolean(ctx.componentBusy[m.id])}
+                            disabled={modelBusy}
                             onClick={() =>
                               ctx.onRequestComponentDownload(
                                 linkedComp ?? {
@@ -344,7 +423,7 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
                             }
                           >
                             <Download size={13} />
-                            Download
+                            {queued ? "Queued" : "Download"}
                           </button>
                         )}
                       </div>
@@ -368,6 +447,7 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
               })}
             </div>
           </div>
+          {inspector}
         </div>
       ) : (
         <div className="ow-list">
@@ -375,72 +455,73 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
             Optional add-ons and native speech runtimes, downloaded on demand so the installer stays
             small.
           </div>
-          {components.map((comp) => {
+          {runtimeComponents.map((comp) => {
             const prog = downloadProgress[comp.id];
-            const needsRestart = Boolean(
-              comp.restartRequired || comp.status === "staged" || comp.status === "pending_removal"
-            );
+            const controls = componentActions(comp);
+            const phase: Record<string, string> = { downloading:"Downloading…", verifying:"Verifying…", extracting:"Installing…" };
+            const action = phase[prog?.status] || (comp.downloading ? "Preparing…" : "");
             return (
               <div
                 key={comp.id}
-                className="ow-sd-subcard"
+                className="ow-sd-subcard ow-download-card"
                 style={{ display: "flex", flexDirection: "column", gap: "6px" }}
               >
                 <div className="ow-row ow-row--between ow-row--wrap">
                   <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                     <div className="ow-row ow-row--wrap" style={{ gap: "6px" }}>
-                      <strong style={{ fontSize: "13.5px", color: "var(--ow-text-heading)" }}>
-                        {comp.name}
-                      </strong>
+                      <DownloadDetailsButton id={comp.id} name={comp.name} selected={inspected === comp.id} onOpen={setInspected}/>
                       <Badge size="sm" tone="neutral">
                         {comp.kind}
                       </Badge>
                       <Badge
                         size="sm"
-                        tone={
-                          comp.status === "installed"
-                            ? "success"
-                            : comp.status === "staged" || comp.status === "pending_removal"
-                              ? "warning"
-                              : "neutral"
-                        }
+                        tone={action ? "accent" : controls.warning ? "warning" : isUsableComponent(comp) ? "success" : "neutral"}
                       >
-                        {comp.status}
+                        {action || controls.label}
                       </Badge>
-                      {needsRestart && (
-                        <Badge size="sm" tone="warning">
-                          Restart needed
-                        </Badge>
-                      )}
                     </div>
                     <div className="ow-muted" style={{ fontSize: "12px", marginTop: "2px" }}>
-                      v{comp.version} · {formatBytes(comp.sizeBytes)} · {comp.detail}
+                      {comp.status === "external" ? "Existing setup" :
+                        `v${comp.version} · ${formatBytes(comp.sizeBytes)}${controls.install ? " download" : ""}`} · {comp.detail}
                     </div>
                   </div>
-                  {renderComponentAction(comp)}
+                  <div className="ow-row ow-row--wrap" style={{gap:6}}>{renderComponentAction(comp)}</div>
                 </div>
-                {prog && (
+                {prog && (action || prog.status === "error") && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                     <div className="ow-row ow-row--between" style={{ fontSize: "11.5px" }}>
                       <span className="ow-muted">{prog.message || prog.status}</span>
-                      <span className="ow-mono ow-muted">
+                      {prog.totalBytes > 0 && action && <span className="ow-mono ow-muted">
                         {Math.round(prog.percent)}% ({formatBytes(prog.bytesDownloaded)} /{" "}
                         {formatBytes(prog.totalBytes)})
-                      </span>
+                      </span>}
                     </div>
-                    <div className="ow-progress">
+                    {action && (prog.totalBytes > 0 ? <div className="ow-progress">
                       <div
                         className="ow-progress__bar"
                         style={{ width: `${Math.max(0, Math.min(100, prog.percent))}%` }}
                       />
-                    </div>
+                    </div> : <progress aria-label={action} style={{width:"100%"}}/>)}
                   </div>
                 )}
               </div>
             );
           })}
+          {inspector}
         </div>
       )}
+
+      {remove && <Modal open title={remove.kind === "model" ? "Delete model?" : "Remove component?"}
+        onClose={() => setRemove(undefined)} footer={<>
+          <button autoFocus type="button" className="ow-btn ow-btn--neutral" onClick={() => setRemove(undefined)}>Cancel</button>
+          <button type="button" className="ow-btn ow-btn--danger-outline"
+            disabled={ctx.componentBusy[remove.id] || (remove.kind === "model" && (modelBusy || ctx.runtime?.loadedModelId === remove.id))}
+            onClick={() => { setRemove(undefined); void ctx.onRemoveComponent(remove); }}>
+            {remove.kind === "model" ? "Delete" : "Remove"}
+          </button>
+        </>}>
+        <p>Remove the downloaded files for {remove.name} from this computer? You can download them again later.</p>
+      </Modal>}
 
       {/* Adopt existing OpenWhisper models */}
       <SettingTile
@@ -498,16 +579,18 @@ function LocalDownloads({ ctx }: { ctx: SettingsSharedContext }) {
         title="When a model is missing from this computer"
         description="Controls whether OpenWhisper prompts before downloading weights from Hugging Face."
       >
-        <SegmentedControl<HuggingFaceAccessPolicy>
-          fullWidth
-          value={settings.hfAccessPolicy}
-          onChange={(p) => void onUpdateSettings({ hfAccessPolicy: p })}
-          options={[
-            { value: "ask", label: "Ask before downloading" },
-            { value: "always", label: "Always allow downloads" },
-            { value: "offline", label: "Never connect (fully offline)" },
-          ]}
-        />
+        <div id="ow-hf-policy" tabIndex={-1}>
+          <SegmentedControl<HuggingFaceAccessPolicy>
+            fullWidth
+            value={settings.hfAccessPolicy}
+            onChange={(p) => void onUpdateSettings({ hfAccessPolicy: p })}
+            options={[
+              { value: "ask", label: "Ask before downloading" },
+              { value: "always", label: "Always allow downloads" },
+              { value: "offline", label: "Never connect" },
+            ]}
+          />
+        </div>
       </SettingTile>
     </>
   );
@@ -630,7 +713,7 @@ export function StoragePage({ ctx }: { ctx: SettingsSharedContext }) {
         </div>
       </SettingTile>
 
-      <SettingTile
+      {!ctx.clientOnly && <SettingTile
         icon={<Server size={17} className="ow-ic-blue" />}
         title="Host Mode client folders"
         description="Manage what this computer keeps for paired computers."
@@ -643,7 +726,7 @@ export function StoragePage({ ctx }: { ctx: SettingsSharedContext }) {
             Open Host Mode
           </button>
         }
-      />
+      />}
 
       <Modal
         open={pending !== null}
@@ -693,6 +776,7 @@ export function StoragePage({ ctx }: { ctx: SettingsSharedContext }) {
 // ---------------------------------------------------------------------------
 
 export function HostModePage({ ctx }: { ctx: SettingsSharedContext }) {
+  if (ctx.clientOnly) return <ClientHostCard ctx={ctx} page="hosting" />;
   const { remoteStatus, diagnostics, onNotify } = ctx;
   const clients = remoteStatus?.connectedClients ?? [];
 
@@ -723,6 +807,11 @@ export function HostModePage({ ctx }: { ctx: SettingsSharedContext }) {
         </div>
       </div>
 
+      <SettingTile title="Primarily use this computer as a host"
+        description="Open the Host Mode dashboard by default. Sharing is controlled separately in Remote engine."
+        checked={!!ctx.hostMode} onCheckedChange={ctx.onToggleHostMode}
+        trailing={<button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+          onClick={ctx.onOpenHostStats ?? ctx.onOpenStats}>View host stats</button>} />
       <HostStorageTile ctx={ctx} />
       <HideNamesTile ctx={ctx} />
 
@@ -771,7 +860,32 @@ export function HostModePage({ ctx }: { ctx: SettingsSharedContext }) {
 // 25. Backup & Data (`backup`) — 1:1 with Interactive BackupCalendar Month Grid
 // ---------------------------------------------------------------------------
 
-function BackupCalendar({
+function dayNumber(date: Date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+}
+
+/** Local calendar days avoid a one-hour shift at daylight-saving boundaries. */
+export function backupDates(today: Date, latest: Date | null, due: Date | null, schedule: BackupSchedule) {
+  const interval = schedule === "daily" ? 1 : schedule === "weekly" ? 7 : 0;
+  const first = due && dayNumber(due);
+  const counts = new Map<number, number>();
+  if (latest && Number.isFinite(latest.getTime())) counts.set(monthKey(latest), 1);
+  if (first !== null && Number.isFinite(first) && interval > 0) {
+    const end = dayNumber(today) + 366;
+    for (let day = first; day <= end; day += interval) {
+      const date = new Date(day * 86400000);
+      const key = date.getUTCFullYear() * 12 + date.getUTCMonth();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return {
+    counts,
+    planned: (day: Date) => first !== null && interval > 0 && dayNumber(day) >= first &&
+      (dayNumber(day) - first) % interval === 0,
+  };
+}
+
+export function BackupCalendar({
   schedule,
   lastBackupIso,
   nextBackupAt,
@@ -781,14 +895,47 @@ function BackupCalendar({
   nextBackupAt: number | null;
 }) {
   const today = useMemo(() => new Date(), []);
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
-  const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
+  const [selected, setSelected] = useState(today);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const grid = useRef<HTMLDivElement>(null);
+  const viewYear = selected.getFullYear();
+  const viewMonth = selected.getMonth();
 
   const lastBackupDate = useMemo(
     () => (lastBackupIso ? new Date(lastBackupIso) : null),
     [lastBackupIso]
   );
+  const dates = useMemo(() => backupDates(today, lastBackupDate,
+    nextBackupAt === null ? null : new Date(nextBackupAt * 1000), schedule),
+    [today, lastBackupDate, nextBackupAt, schedule]);
+
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    grid.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+  }, [selected]);
+  const choose = (date: Date) => {
+    restoreFocus.current = true;
+    setSelected(new Date(date));
+    setPickerOpen(false);
+  };
+  const chooseMonth = (year: number, month: number) => {
+    const date = new Date(year, month, 1);
+    choose(monthKey(date) === monthKey(selected) ? selected : monthKey(date) === monthKey(today) ? today : date);
+  };
+  function navigate(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey || pickerOpen) return;
+    const key = event.key.toLowerCase();
+    const steps: Record<string, number> = {arrowleft:-1, arrowright:1, arrowup:-7, arrowdown:7};
+    if (steps[key]) choose(new Date(viewYear, viewMonth, selected.getDate() + steps[key]));
+    else if (key === "pageup" || key === "pagedown") chooseMonth(viewYear, viewMonth + (key === "pageup" ? -1 : 1));
+    else if (key === "t" || key === "home") choose(today);
+    else if (key === "m") setPickerOpen(true);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
 
   const monthLabel = new Date(viewYear, viewMonth, 1).toLocaleDateString(undefined, {
     month: "long",
@@ -807,8 +954,6 @@ function BackupCalendar({
       isLatest: boolean;
       isPlanned: boolean;
     }> = [];
-    const next = nextBackupAt === null ? null : new Date(nextBackupAt * 1000);
-    next?.setHours(0, 0, 0, 0);
 
     for (let i = 0; i < 42; i++) {
       const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
@@ -819,8 +964,7 @@ function BackupCalendar({
           d.getMonth() === lastBackupDate.getMonth() &&
           d.getDate() === lastBackupDate.getDate()
       );
-      const isPlanned = !isLatest && next !== null && d >= next &&
-        (schedule === "daily" || (schedule === "weekly" && d.getDay() === next.getDay()));
+      const isPlanned = dates.planned(d);
       list.push({
         date: d,
         key,
@@ -830,22 +974,30 @@ function BackupCalendar({
       });
     }
     return list;
-  }, [viewYear, viewMonth, schedule, lastBackupDate, nextBackupAt]);
+  }, [viewYear, viewMonth, lastBackupDate, dates]);
 
-  const selectedCell = cells.find((c) => c.key === selectedDayKey) ?? cells.find((c) => c.isLatest);
+  const selectedCell = cells.find(c => dayNumber(c.date) === dayNumber(selected));
+  const detail = (cell: typeof cells[number]) =>
+    [cell.isLatest && "Latest backup saved", cell.isPlanned && "Automatic backup planned"]
+      .filter(Boolean).join(" · ") || "No backup shown for this date";
 
   return (
-    <div className="ow-sd-cal">
+    <div className="ow-sd-cal" role="group" aria-label="Backup calendar" onKeyDown={navigate}>
       <div className="ow-sd-cal__head">
-        <span className="ow-sd-cal__month">{monthLabel}</span>
+        <div className="ow-cal-month-wrap">
+          <button type="button" className="ow-sd-cal__month ow-cal-month-trigger"
+            title="Choose a month or year (M)" aria-haspopup="dialog" aria-expanded={pickerOpen}
+            onClick={() => setPickerOpen(value => !value)}>
+            {monthLabel}<ChevronDown size={15} />
+          </button>
+          {pickerOpen && <CalendarMonthPicker year={viewYear} month={viewMonth} counts={dates.counts}
+            onClose={() => setPickerOpen(false)} onChoose={chooseMonth} />}
+        </div>
         <div className="ow-row" style={{ gap: "4px" }}>
           <button
             type="button"
             className="ow-btn ow-btn--neutral ow-btn--sm"
-            onClick={() => {
-              setViewYear(today.getFullYear());
-              setViewMonth(today.getMonth());
-            }}
+            title="Go to today (T)" onClick={() => choose(today)}
           >
             Today
           </button>
@@ -853,11 +1005,7 @@ function BackupCalendar({
             type="button"
             className="ow-btn ow-btn--neutral ow-btn--icon"
             aria-label="Previous month"
-            onClick={() => {
-              const d = new Date(viewYear, viewMonth - 1, 1);
-              setViewYear(d.getFullYear());
-              setViewMonth(d.getMonth());
-            }}
+            onClick={() => chooseMonth(viewYear, viewMonth - 1)}
           >
             <ChevronLeft size={14} />
           </button>
@@ -865,11 +1013,7 @@ function BackupCalendar({
             type="button"
             className="ow-btn ow-btn--neutral ow-btn--icon"
             aria-label="Next month"
-            onClick={() => {
-              const d = new Date(viewYear, viewMonth + 1, 1);
-              setViewYear(d.getFullYear());
-              setViewMonth(d.getMonth());
-            }}
+            onClick={() => chooseMonth(viewYear, viewMonth + 1)}
           >
             <ChevronRight size={14} />
           </button>
@@ -882,7 +1026,7 @@ function BackupCalendar({
         ))}
       </div>
 
-      <div className="ow-sd-cal__grid">
+      <div className="ow-sd-cal__grid" ref={grid}>
         {cells.map((cell) => (
           <button
             key={cell.key}
@@ -892,20 +1036,19 @@ function BackupCalendar({
               !cell.inMonth ? "ow-sd-cal__cell--muted" : "",
               cell.isPlanned ? "ow-sd-cal__cell--planned" : "",
               cell.isLatest ? "ow-sd-cal__cell--latest" : "",
-              selectedDayKey === cell.key ? "ow-sd-cal__cell--selected" : "",
+              selectedCell === cell ? "ow-sd-cal__cell--selected" : "",
             ]
               .filter(Boolean)
               .join(" ")}
-            onClick={() => setSelectedDayKey(cell.key)}
+            aria-pressed={selectedCell === cell}
+            tabIndex={selectedCell === cell ? 0 : -1}
+            aria-label={cell.date.toLocaleDateString(undefined, {dateStyle:"long"})}
+            title={cell.date.toLocaleDateString(undefined, {dateStyle:"full"}) + " · " + detail(cell)}
+            onClick={() => choose(cell.date)}
           >
             <span>{cell.date.getDate()}</span>
             {(cell.isLatest || cell.isPlanned) && (
-              <span
-                className="ow-sd-cal__dot"
-                style={{
-                  background: cell.isLatest ? "var(--ow-success)" : "var(--ow-accent-soft)",
-                }}
-              />
+              <span className="ow-sd-cal__dot" />
             )}
           </button>
         ))}
@@ -930,13 +1073,9 @@ function BackupCalendar({
       </div>
 
       {selectedCell && (
-        <div className="ow-muted" style={{ fontSize: "11.5px" }}>
+        <div className="ow-muted" aria-label="Selected backup date" role="status" style={{ fontSize: "11.5px" }}>
           {selectedCell.date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} —{" "}
-          {selectedCell.isLatest
-            ? "Latest backup saved"
-            : selectedCell.isPlanned
-              ? `Planned ${schedule} backup`
-              : "No backup scheduled"}
+          {detail(selectedCell)}
         </div>
       )}
     </div>

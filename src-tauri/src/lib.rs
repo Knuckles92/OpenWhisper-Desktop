@@ -30,14 +30,18 @@ pub mod meeting_setup;
 mod omarchy;
 pub mod overlay;
 pub mod phase8_dtos;
+mod reader_window;
 pub mod remote_ai;
 mod remote_models;
 pub mod runtime_discovery;
+mod scratchpad;
 pub mod servers;
 pub mod snap_windows;
 mod speakers;
 pub mod speech_router;
 pub mod startup;
+mod stats_window;
+mod text_endpoints;
 pub mod tray;
 pub mod windows;
 
@@ -129,6 +133,25 @@ fn enqueue_invite(handle: &tauri::AppHandle, invite: InviteLink) {
     }
 }
 
+fn bundled_ui_ready(index: Option<&[u8]>, has_asset: impl Fn(&str) -> bool) -> bool {
+    let Some(html) = index.and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+        return false;
+    };
+    let mut script = false;
+    let mut style = false;
+    for key in html
+        .split('"')
+        .filter(|value| value.starts_with("/assets/"))
+    {
+        if !has_asset(key) {
+            return false;
+        }
+        script |= key.ends_with(".js");
+        style |= key.ends_with(".css");
+    }
+    script && style && html.contains("id=\"root\"")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut startup = StartupProfiler::default();
@@ -136,28 +159,21 @@ pub fn run() {
     // Native release check must finish before any bootstrap, profile access,
     // hotkey registration or window construction.
     let context = tauri::generate_context!();
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-bundled-ui")) {
+    let args: Vec<String> = std::env::args().collect();
+    let verify_only = args.get(1).is_some_and(|arg| arg == "--verify-bundled-ui");
+    // Both Setup and the update helper must reject a desktop without its
+    // embedded UI before opening the profile or writing a health token.
+    if verify_only || args.iter().any(|arg| arg == "--update-health") {
         let assets = context.assets();
-        let valid = assets.get(&"index.html".into()).is_some_and(|html| {
-            let html = String::from_utf8_lossy(&html);
-            let mut script = false;
-            let mut style = false;
-            for key in html
-                .split('"')
-                .filter(|value| value.starts_with("/assets/"))
-            {
-                if !assets
-                    .get(&key.into())
-                    .is_some_and(|bytes| !bytes.is_empty())
-                {
-                    return false;
-                }
-                script |= key.ends_with(".js");
-                style |= key.ends_with(".css");
-            }
-            script && style && html.contains("id=\"root\"")
+        let index = assets.get(&"index.html".into());
+        let valid = bundled_ui_ready(index.as_deref(), |key| {
+            assets
+                .get(&key.into())
+                .is_some_and(|bytes| !bytes.is_empty())
         });
-        std::process::exit(i32::from(!valid));
+        if verify_only || !valid {
+            std::process::exit(i32::from(!valid));
+        }
     }
     startup.mark("assets_ready");
     let error_log = logging::init();
@@ -165,7 +181,6 @@ pub fn run() {
 
     // Handle `--update-health --transaction-id <id> --health-token <token>` before GUI bootstrap
     // (`a16-health-database`).
-    let args: Vec<String> = std::env::args().collect();
     if let Some(exit_code) = maybe_run_update_health(&args, None, None, None) {
         std::process::exit(exit_code);
     }
@@ -178,6 +193,32 @@ pub fn run() {
         eprintln!("OpenWhisper could not open this invite. {err}");
         std::process::exit(2);
     });
+    // The updater's headless health probe above is allowed during an install.
+    // Normal launches keep Inno's application marker for the desktop lifetime.
+    #[cfg(windows)]
+    let _installation = if bootstrap::is_packaged_install(None) {
+        match bootstrap::dispatch_windows_recovery(initial.as_ref()) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => {
+                let message = format!("OpenWhisper could not start update recovery. {err}");
+                warn!("{message}");
+                ow_platform::updater::windows_reporter::show_update_error(&message);
+                return;
+            }
+        }
+        match ow_platform::updater::windows_gate::desktop() {
+            Ok(handles) => Some(handles),
+            Err(err) => {
+                let message = format!("OpenWhisper cannot start during installation. {err}");
+                warn!("{message}");
+                ow_platform::updater::windows_reporter::show_update_error(&message);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let bootstrap_ctx = match run_bootstrap_with_invite(
         BootstrapOptions::default(),
         initial.as_ref(),
@@ -204,6 +245,10 @@ pub fn run() {
     let mut context = context;
     let launch = startup::Startup::begin(&mut context, &bootstrap_ctx.settings);
     // Secondary launches and standalone checks never open a second writer.
+    let installed = ow_platform::updater::CodeIdentityTracker::new();
+    if let Ok(exe) = std::env::current_exe() {
+        installed.remember_launch(&exe);
+    }
     let diagnostics = Diagnostics::start(bootstrap_ctx.paths.log_dir.clone());
     let _ = error_log.set(diagnostics.clone());
     let inbox = InviteInbox::default();
@@ -213,7 +258,12 @@ pub fn run() {
     launch.loading();
     let app = tauri::Builder::default()
         .manage(inbox)
+        .manage(installed)
+        .manage(reader_window::ReaderWindows::default())
         .manage(Arc::new(log_review::LogDialogs::default()))
+        .manage(Arc::new(
+            ow_meeting::export::collection::ExportJobs::default(),
+        ))
         .setup(move |app| {
             launch.creating_interface();
             // Tauri creates the configured windows immediately before setup.
@@ -226,6 +276,7 @@ pub fn run() {
             );
             startup.mark("application_controller_created");
             app.manage(Arc::clone(&controller));
+            app.manage(scratchpad::Inbox::default());
             app.manage(std::sync::Mutex::new(windows::MainWindowLayout::default()));
 
             // Wire single-instance wake IPC so secondary launches surface & focus the main window
@@ -287,6 +338,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if reader_window::handle_window_event(window.app_handle(), window.label(), event) {
+                return;
+            }
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                windows::schedule_geometry_save(window.app_handle(), window.label());
+            }
+            if window.label() == windows::SCRATCHPAD_WINDOW_LABEL
+                && matches!(event, WindowEvent::CloseRequested { .. })
+            {
+                windows::save_window_geometry(window.app_handle(), window.label());
+                if let Some(ctrl) = window.try_state::<Arc<AppController>>()
+                    && let Err(error) = ctrl.scratchpad.flush(None)
+                    && let WindowEvent::CloseRequested { api, .. } = event
+                {
+                    api.prevent_close();
+                    let _ = window.emit_to(window.label(), "scratchpad:error", error.to_string());
+                }
+            }
             if window.label() != MAIN_WINDOW_LABEL {
                 return;
             }
@@ -335,6 +404,7 @@ pub fn run() {
             ipc::get_desktop_state,
             ipc::get_app_info,
             ipc::get_settings,
+            ipc::get_desktop_palette,
             ipc::get_overlay_state,
             ipc::overlay_painted,
             ipc::resize_overlay,
@@ -359,6 +429,8 @@ pub fn run() {
             ipc::pick_folder,
             ipc::get_host_storage,
             ipc::get_host_folders,
+            ipc::open_host_folder,
+            ipc::clean_host_temporary_files,
             ipc::recover_host_records,
             ipc::set_host_folder,
             ipc::get_plugins,
@@ -367,9 +439,11 @@ pub fn run() {
             ipc::change_plugin,
             ipc::disable_plugins,
             ipc::get_remote_jobs,
+            ipc::test_meeting_connection,
             ipc::remote_engine_request,
             ipc::remote_model_request,
             ipc::get_host_stats,
+            ipc::get_host_telemetry,
             ipc::get_usage,
             ipc::reset_usage,
             ipc::reset_host_stats,
@@ -403,26 +477,55 @@ pub fn run() {
             ipc::copy_last_raw_dictation,
             ipc::list_audio_devices,
             ipc::list_speech_models,
+            ipc::open_models_folder,
+            ipc::speech_endpoint_choices,
+            ipc::list_speech_server_models,
+            ipc::pick_speech_model_file,
+            ipc::discover_speech_models,
+            ipc::list_hub_speech_models,
+            ipc::download_hub_speech_model,
+            ipc::cancel_hub_speech_download,
+            ipc::dismiss_speech_models,
+            ipc::inspect_custom_speech_model,
+            ipc::list_custom_speech_models,
+            ipc::register_custom_speech_model,
+            ipc::forget_custom_speech_model,
             ipc::get_runtime_status,
             ipc::reload_runtime,
             ipc::retry_recording,
+            ipc::retranscribe_recording,
             ipc::query_history,
             ipc::search_history,
             ipc::get_history_entry,
             ipc::update_history_entry,
             ipc::retitle_history_entry,
             ipc::annotate_history_entry,
+            ipc::record_annotation,
+            ipc::open_record_reference,
             ipc::delete_history_entry,
+            ipc::clear_local_history,
+            ipc::recording_retry_queue,
+            ipc::keep_failed_recording,
+            ipc::open_recordings_folder,
             ipc::export_history,
+            ipc::save_history_export,
             ipc::save_scratchpad_entry,
+            scratchpad::read_scratchpad,
+            scratchpad::edit_scratchpad,
+            scratchpad::take_scratchpad_input,
+            scratchpad::transform_scratchpad,
             ipc::get_stats_summary,
             ipc::list_dictionary,
+            ipc::keep_dictionary_corrections,
+            ipc::undo_dictionary_correction,
+            ipc::dictionary_spelling_rules,
             ipc::upsert_dictionary_entry,
             ipc::upsert_dictionary,
             ipc::set_dictionary_starred,
             ipc::delete_dictionary_entry,
             ipc::delete_dictionary,
             ipc::list_snippets,
+            ipc::snippet_hints,
             ipc::upsert_snippet_entry,
             ipc::upsert_snippet,
             ipc::delete_snippet_entry,
@@ -431,9 +534,13 @@ pub fn run() {
             ipc::upsert_app_style,
             ipc::delete_app_style,
             ipc::list_cleanup_rules,
+            ipc::dictate_cleanup_rule,
+            ipc::stop_cleanup_rule,
+            ipc::polish_cleanup_rule,
             ipc::upsert_cleanup_rule,
             ipc::delete_cleanup_rule,
             ipc::recording_meeting_id,
+            ipc::get_mode_recordings,
             ipc::list_meetings,
             ipc::get_meeting_detail,
             ipc::annotate_meeting,
@@ -444,8 +551,11 @@ pub fn run() {
             ipc::close_meeting_setup,
             ipc::start_meeting,
             ipc::stop_meeting,
+            ipc::skip_meeting_finalization,
             ipc::end_meeting,
             ipc::list_walkthroughs,
+            ipc::walkthrough_annotation,
+            ipc::open_walkthrough_reference,
             ipc::get_walkthrough_detail,
             ipc::get_walkthrough_preview,
             ipc::get_walkthrough_writeup_screenshots,
@@ -456,6 +566,7 @@ pub fn run() {
             ipc::stop_walkthrough,
             ipc::finish_walkthrough,
             ipc::update_walkthrough,
+            ipc::set_walkthrough_review_dirty,
             ipc::export_walkthrough,
             ipc::get_walkthrough_ready,
             ipc::resize_walkthrough_ready,
@@ -485,6 +596,7 @@ pub fn run() {
             ipc::get_remote_status,
             ipc::get_remote_tailnet_status,
             ipc::open_tailscale_download,
+            ipc::open_full_edition_download,
             ipc::scan_remote_hosts,
             ipc::get_diagnostics,
             ipc::show_window,
@@ -494,6 +606,11 @@ pub fn run() {
             ipc::window_toggle_maximize,
             ipc::window_is_maximized,
             ipc::window_close,
+            ipc::updated_app_needs_restart,
+            ipc::sync_tray,
+            ipc::mac_access,
+            ipc::mac_access_trusted,
+            ipc::restart_updated_app,
             ipc::window_hide_to_tray,
             ipc::window_start_dragging,
             ipc::window_set_layout_mode,
@@ -502,11 +619,22 @@ pub fn run() {
             ipc::set_api_key,
             ipc::delete_api_key,
             ipc::verify_api_key,
+            ipc::fast_judge_options,
+            ipc::verify_fast_judge,
+            ipc::list_text_endpoints,
+            ipc::save_text_endpoint,
+            ipc::delete_text_endpoint,
+            ipc::detect_local_text_servers,
+            ipc::list_cleanup_providers,
+            ipc::list_cleanup_models,
             ipc::list_components,
+            ipc::download_profiles,
+            ipc::open_download_link,
             ipc::get_speaker_setup,
             ipc::install_speaker_model,
             ipc::download_component,
             ipc::remove_component,
+            ipc::cancel_component_download,
             ipc::adopt_existing_models,
             ipc::dismiss_gpu_crash_offer,
             ipc::audio_playback_play,
@@ -516,6 +644,8 @@ pub fn run() {
             ipc::audio_playback_state,
             ipc::respond_consent,
             ipc::get_server_statuses,
+            ipc::mcp_connections,
+            ipc::clear_mcp_subscriptions,
             ipc::preview_mcp_setup,
             ipc::copy_mcp_setup,
             ipc::get_meeting_agent_access,
@@ -547,6 +677,7 @@ pub fn run() {
             ipc::delete_automation_action,
             ipc::test_automation_action,
             ipc::get_hooks,
+            ipc::hook_needs_https,
             ipc::save_hook,
             ipc::delete_hook,
             ipc::test_hook,
@@ -564,6 +695,7 @@ pub fn run() {
             ipc::list_peer_history,
             ipc::list_paired_records,
             ipc::get_paired_meeting,
+            ipc::checkout_paired_meeting,
             ipc::play_paired_record,
             ipc::delete_paired_record,
             ipc::transfer_remote_records,
@@ -601,8 +733,15 @@ pub fn run() {
             ipc::set_meeting_insights_enabled,
             ipc::update_meeting,
             ipc::delete_meeting,
+            ipc::clear_past_meetings,
             ipc::export_past_meetings,
+            ipc::export_meeting_collection,
+            ipc::cancel_meeting_export,
             ipc::export_meeting,
+            reader_window::open_reader_window,
+            reader_window::read_reader_window,
+            stats_window::open_stats_window,
+            stats_window::navigate_from_stats,
             ipc::save_reader_document,
             ipc::generate_meeting_report,
             ipc::rerun_meeting_step,
@@ -611,8 +750,12 @@ pub fn run() {
             ipc::resolve_recoverable_meeting,
             ipc::list_installed_agents,
             ipc::meeting_agent_levels,
+            ipc::cleanup_thinking_levels,
             ipc::apply_cleanup_runner,
             ipc::download_and_apply_update,
+            ipc::cancel_app_update,
+            ipc::update_release_page,
+            ipc::app_update_progress,
         ])
         .build(context)
         .expect("error while building OpenWhisper Tauri application");
@@ -658,4 +801,23 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundled_ui_ready;
+
+    #[test]
+    fn bundled_ui_readiness_requires_a_root_and_every_referenced_asset() {
+        let html = br#"<script src="/assets/app.js"></script><link href="/assets/app.css"><div id="root"></div>"#;
+        assert!(bundled_ui_ready(Some(html), |_| true));
+        assert!(!bundled_ui_ready(None, |_| true));
+        assert!(!bundled_ui_ready(Some(html), |key| key != "/assets/app.js"));
+        assert!(!bundled_ui_ready(Some(html), |key| key != "/assets/app.css"));
+        assert!(!bundled_ui_ready(Some(br#"<div id="root"></div>"#), |_| {
+            true
+        }));
+        let no_root = br#"<script src="/assets/app.js"></script><link href="/assets/app.css">"#;
+        assert!(!bundled_ui_ready(Some(no_root), |_| true));
+    }
 }

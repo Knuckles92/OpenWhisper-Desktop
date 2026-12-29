@@ -26,10 +26,12 @@ const permissions = [
 
 const trustLabel = "Pair my Tailscale computers without a code";
 
-export function RemoteHostPanel({ctx,target,tailnet}: {
-  ctx: SettingsSharedContext;
+export function RemoteHostPanel({ctx,target,tailnet,guided = false}: {
+  ctx: Pick<SettingsSharedContext, "core" | "remoteStatus" | "setRemoteStatus" | "onNotify"
+    | "serverStatuses" | "setServerStatuses" | "onPatchCore" | "onNavigate">;
   target: string;
   tailnet?: RemoteTailnetStatus;
+  guided?: boolean;
 }) {
   const onTailnet = tailnet?.state === "running" && !!tailnet.address;
   const owner = onTailnet ? tailnet.owner : null;
@@ -56,7 +58,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
   const address = ctx.serverStatuses?.remoteHost.url?.replace(/^tls:\/\//, "") || `port ${status?.hostBindPort ?? core.remote_host_port}`;
   const engine = status?.sharedEngine;
   const mcp = status?.mcpGrant;
-  const invalidPort = !/^\d+$/.test(port) || +port < 1 || +port > 65535;
+  const invalidPort = !/^\d+$/.test(port) || +port < 1024 || +port > 65535;
 
   useEffect(() => setPort(String(core.remote_host_port)), [core.remote_host_port]);
   useEffect(() => {
@@ -117,7 +119,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
           <strong className="ow-mono">{code.replace(/\s/g,"").replace(/^(\d{3})/, "$1 ")}</strong>
           <small>{seconds > 0 ? `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")} left` : "Code expired"}</small>
         </div>
-        <InviteTile ctx={ctx}/>
+        {!guided && <InviteTile ctx={ctx}/>}
       </div>}
       {approval && <div className="ow-host-code">
         <strong>{approval.clientName} wants to pair</strong>
@@ -151,6 +153,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
       {rename && <ComputerName ctx={ctx} name={rename.name} clientId={rename.id} close={() => setRename(undefined)} />}
     </section>
 
+    {guided && <InviteTile ctx={ctx}/>}
     <section className="ow-route-card ow-share-services">
       <header><strong>What they can use, besides speech</strong></header>
       <div className="ow-service-grid">
@@ -206,7 +209,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
           <label>Port <input className="ow-input" style={{width:100}} inputMode="numeric" value={port}
             disabled={running} onChange={e=>setPort(e.target.value)} /></label>
           <button className="ow-btn ow-btn--neutral ow-btn--sm" disabled={running || invalidPort || +port === core.remote_host_port}>Save port</button>
-          {invalidPort && <small role="alert">Enter a port between 1 and 65535.</small>}
+          {invalidPort && <small role="alert">Enter a port between 1024 and 65535.</small>}
         </form>
         {running && <div className="ow-row ow-row--wrap">
           <span className="ow-selectable">{address}</span>

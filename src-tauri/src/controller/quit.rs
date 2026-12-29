@@ -8,6 +8,13 @@ use std::sync::atomic::Ordering;
 const WORK_CHANGED: &str = "Work changed while you were deciding. Choose Quit again to review it.";
 
 impl AppController {
+    pub fn set_walkthrough_review_dirty(&self, dirty: bool) {
+        self.activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .update(|activity| activity.unsaved_walkthrough = dirty);
+    }
+
     pub(super) fn quit_review(&self) -> QuitReview {
         let uploads = self
             .upload_jobs
@@ -40,6 +47,12 @@ impl AppController {
         if self.is_shutting_down() {
             return Ok(false);
         }
+        if self
+            .walkthrough_writing()
+            .is_some_and(|job| job.section.is_some())
+        {
+            return Err("A Walkthrough is being transcribed. Stop transcription to keep the draft, then quit.".into());
+        }
         let before = self.quit_review();
         if !before.reasons.is_empty() {
             let approved = self
@@ -49,7 +62,11 @@ impl AppController {
                     kind: "quit_busy".into(),
                     title: "Quit OpenWhisper?".into(),
                     destination: before.reasons.join(", "),
-                    detail: "Quitting now will stop this work before it finishes.".into(),
+                    detail: match (before.unsaved_walkthrough, before.reasons.len()) {
+                        (true, 1) => "Quitting now will discard your unsaved Walkthrough edits.",
+                        (true, _) => "Quitting now will stop this work and discard your unsaved Walkthrough edits.",
+                        _ => "Quitting now will stop this work before it finishes.",
+                    }.into(),
                     allow_label: "Quit anyway".into(),
                     deny_label: "Keep working".into(),
                 })
@@ -78,6 +95,9 @@ impl AppController {
             .try_lock()
             .map_err(|_| "A Walkthrough is being saved. Try quitting again once it finishes.")?;
         let now = self.quit_review();
+        self.scratchpad
+            .flush(None)
+            .map_err(|e| format!("Could not save Scratchpad. {e}"))?;
         if (!now.reasons.is_empty() && now != before)
             || !self.model_jobs.reserve_shutdown(before.component_revision)
         {

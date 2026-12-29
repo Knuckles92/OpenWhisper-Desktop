@@ -42,8 +42,8 @@ export function mergeCopies<T extends Card>(local: T[], remote: T[], list: Paire
 
 export async function openMeeting(item: Pick<MeetingSummary, "id" | "storedOn" | "alsoOn">): Promise<MeetingDetail | null> {
   if (item.storedOn) {
-    const { detail, hasAudio } = await getPairedMeeting(item.storedOn.scope, item.id);
-    return { ...detail, storedOn: { ...item.storedOn, hasAudio } };
+    const { detail, hasAudio, hasScreenshots, editableId } = await getPairedMeeting(item.storedOn.scope, item.id);
+    return { ...detail, storedOn: { ...item.storedOn, hasAudio, hasScreenshots, editableId } };
   }
   const local = await getMeetingDetail(item.id);
   return local && { ...local, alsoOn: item.alsoOn };

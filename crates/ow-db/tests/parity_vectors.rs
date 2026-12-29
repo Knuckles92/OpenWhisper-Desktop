@@ -576,6 +576,7 @@ fn backup_member_paths_and_settings_sanitizer_golden_vectors() {
         "api_text_filters": true,
         "api_agent_prompts": true,
         "meeting_server_bind": "lan",
+        "meeting_web_ui_enabled": true,
         "meeting_context_folder_enabled": true,
         "meeting_context_folder_path": r"C:\Users\dana\Vault",
         "meeting_cloud_consent_given": true,
@@ -612,6 +613,7 @@ fn backup_member_paths_and_settings_sanitizer_golden_vectors() {
     assert_eq!(sanitized["remote_records_location"], json!("local"));
     assert_eq!(sanitized["mcp_enabled"], json!(false));
     assert_eq!(sanitized["meeting_server_bind"], json!("localhost"));
+    assert_eq!(sanitized["meeting_web_ui_enabled"], json!(false));
     assert_eq!(sanitized["meeting_context_folder_enabled"], json!(false));
     assert_eq!(sanitized["meeting_context_folder_path"], json!(""));
     assert_eq!(sanitized["meeting_cloud_consent_given"], json!(false));

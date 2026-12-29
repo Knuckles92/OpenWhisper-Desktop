@@ -47,6 +47,30 @@ impl Drop for WriteUp<'_> {
 }
 
 impl WriteUp<'_> {
+    pub(super) fn report_section(&self, index: usize, total: usize, cleaning: bool) -> bool {
+        let writer = &self.controller.walkthrough_writer;
+        let _change = writer
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = {
+            let mut active = writer
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some((job, _)) = active.as_mut() else {
+                return false;
+            };
+            if !job.section(index, total, cleaning) {
+                return false;
+            }
+            job.state().clone()
+        };
+        self.controller
+            .emit_ui_event("walkthrough:writing", json!(state));
+        true
+    }
+
     pub(super) fn run(
         &self,
         id: &str,
@@ -129,6 +153,16 @@ impl AppController {
         operation: String,
         automatic: bool,
     ) -> ControllerResult<WriteUp<'_>> {
+        self.begin_walkthrough_job(id, operation, automatic, None)
+    }
+
+    pub(super) fn begin_walkthrough_job(
+        &self,
+        id: &str,
+        operation: String,
+        automatic: bool,
+        sections: Option<usize>,
+    ) -> ControllerResult<WriteUp<'_>> {
         let writer = &self.walkthrough_writer;
         let _change = writer
             .changes
@@ -148,7 +182,10 @@ impl AppController {
                 "A walkthrough write-up is already running.".into(),
             ));
         }
-        let job = WriteUpOperation::new(id.to_owned(), operation, automatic);
+        let mut job = WriteUpOperation::new(id.to_owned(), operation, automatic);
+        if let Some(total) = sections {
+            job.section(1, total, false);
+        }
         let state = job.state().clone();
         let cancel = CancelToken::new();
         *active = Some((job, cancel.clone()));
@@ -156,7 +193,9 @@ impl AppController {
         self.activity_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .update(|work| work.write_up_running = true);
+            // Transcription still owns the publication lock. Quit must wait
+            // for a saved draft, so only an AI write-up offers Quit anyway.
+            .update(|work| work.write_up_running = sections.is_none());
         self.emit_ui_event("walkthrough:writing", json!(state));
         Ok(WriteUp {
             controller: self,

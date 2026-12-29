@@ -159,7 +159,27 @@ pub fn save(repo: &MeetingsRepository, row: &Meeting, edit: &ReaderEdit) -> Meet
     document["seq"] = json!(state.seq.saturating_add(1));
     document["title"] = json!(state.title);
     if !speakers.is_empty() {
-        document["participants"] = json!(state.participants);
+        // Python keys participants by ID. Preserve its shape, dates and
+        // unmodeled fields, including the provenance of untouched names.
+        if let Some(people) = document["participants"].as_object_mut() {
+            for speaker in &speakers {
+                let key = &speaker.speaker_key;
+                let person = people.entry(key.clone()).or_insert_with(|| json!({}));
+                if !person.is_object() {
+                    return Err(MeetingError::Validation(
+                        "Invalid participant in the saved meeting.".into(),
+                    ));
+                }
+                person["id"] = json!(key);
+                person["display_name"] = json!(speaker.display_name);
+                person["kind"] = json!(speaker.role);
+                person["is_provisional"] = json!(speaker.is_provisional);
+                person["name_source"] = json!("human");
+                person["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+            }
+        } else {
+            document["participants"] = json!(state.participants);
+        }
     }
     if changes.iter().any(|line| line.text.is_some()) {
         document["scoped_corrections"] = json!(state.scoped_corrections);

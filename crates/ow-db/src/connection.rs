@@ -12,7 +12,8 @@ use tracing::{debug, info, warn};
 
 use crate::error::{DbError, DbResult};
 use crate::migrations::{
-    AppliedMigration, current_schema_version, list_applied_migrations, run_migrations,
+    AppliedMigration, LATEST_SCHEMA_VERSION, current_schema_version, list_applied_migrations,
+    run_migrations,
 };
 
 /// Default busy timeout matching OpenWhisper's 30-second SQLite timeout.
@@ -130,6 +131,35 @@ impl Database {
     /// Open or create a file-backed SQLite database, configure pragmas, and run migrations.
     pub fn open(path: impl AsRef<Path>) -> DbResult<Self> {
         Self::open_with_config(path, DatabaseConfig::default())
+    }
+
+    /// A standalone history reader must never create a database, migrate a
+    /// live profile or change its journal mode. The desktop owns those steps.
+    pub fn open_read_only(path: &Path) -> DbResult<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "query_only", true)?;
+        Self::ensure_native(&conn)?;
+        if current_schema_version(&conn)? != LATEST_SCHEMA_VERSION {
+            return Err(DbError::Validation(
+                "Database schema is incompatible. Open it with this version of OpenWhisper first."
+                    .into(),
+            ));
+        }
+        conn.execute_batch(
+            "SELECT * FROM transcription_history LIMIT 0;
+             SELECT * FROM meetings LIMIT 0;
+             SELECT * FROM meeting_segments LIMIT 0;",
+        )?;
+        Ok(Self {
+            inner: Arc::new(DatabaseInner {
+                path: Some(path.to_owned()),
+                conn: Mutex::new(Some(conn)),
+            }),
+        })
     }
 
     /// Open or create a file-backed SQLite database with custom configuration.

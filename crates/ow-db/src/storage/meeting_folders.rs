@@ -88,6 +88,22 @@ impl Owners {
     pub(super) fn local_id(&self, path: &Path) -> Option<&str> {
         self.by_path.get(&self.key(path))?.as_deref()
     }
+
+    /// Match a previously approved root without opening any paths supplied by
+    /// the database. A detached drive cannot be enumerated. Ownership, the
+    /// exact parent and the recording name must all agree.
+    pub(super) fn assignments(&self, root: &Path) -> impl Iterator<Item = (&String, &PathBuf)> {
+        let approved = self.aliases.get(&comparable(root));
+        self.by_id.iter().filter(move |(id, dir)| {
+            approved.is_some()
+                && dir.parent().and_then(|p| self.aliases.get(&comparable(p))) == approved
+                && self.local_id(dir) == Some(id.as_str())
+                && dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| meeting_folder_name(id, n))
+        })
+    }
 }
 
 /// Explicitly kept recordings are remembered in a profile-local file, outside
@@ -188,26 +204,35 @@ impl MeetingFolders {
     /// a move. Store individual assignments, not permission to scan a whole disk.
     pub fn remember_current(&mut self) -> DbResult<()> {
         let root = &self.roots[0];
-        if self.roots.len() == 1 || is_symlink_or_reparse(root) || !root.is_dir() {
+        if self.roots.len() == 1 || is_symlink_or_reparse(root) {
             return Ok(());
         }
         let mut changed = false;
-        for entry in std::fs::read_dir(root)? {
-            let entry = entry?;
-            let dir = entry.path();
-            if let Some(id) = self.owners.local_id(&dir)
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| meeting_folder_name(id, name))
-                && entry.file_type()?.is_dir()
-                && !is_symlink_or_reparse(&dir)
-            {
-                // Keep the original database spelling, including a resolved
-                // parent on macOS. The old root will no longer be in aliases.
-                self.retained
-                    .insert(id.to_owned(), self.owners.by_id[id].clone());
+        if !root.try_exists()? {
+            // The user chose to leave recordings behind and can still save
+            // future meetings elsewhere while the old drive is disconnected.
+            for (id, dir) in self.owners.assignments(root) {
+                self.retained.insert(id.clone(), dir.clone());
                 changed = true;
+            }
+        } else {
+            for entry in std::fs::read_dir(root)? {
+                let entry = entry?;
+                let dir = entry.path();
+                if let Some(id) = self.owners.local_id(&dir)
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| meeting_folder_name(id, name))
+                    && entry.file_type()?.is_dir()
+                    && !is_symlink_or_reparse(&dir)
+                {
+                    // Keep the original database spelling, including a resolved
+                    // parent on macOS. The old root will no longer be in aliases.
+                    self.retained
+                        .insert(id.to_owned(), self.owners.by_id[id].clone());
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -227,6 +252,31 @@ impl MeetingFolders {
             .map(|(_, dir)| dir)
     }
 
+    /// Missing individual recordings at an accessible location do not mean
+    /// the drive is disconnected. Never scan siblings of a retained folder.
+    pub fn disconnected(&self) -> BTreeMap<String, PathBuf> {
+        let mut missing = BTreeMap::new();
+        for root in &self.roots {
+            if matches!(root.try_exists(), Ok(false)) {
+                for (id, dir) in self.owners.assignments(root) {
+                    if self.allows(id, dir) {
+                        missing.insert(id.clone(), dir.clone());
+                    }
+                }
+            }
+        }
+        for (id, dir) in &self.retained {
+            if self.allows(id, dir)
+                && dir
+                    .parent()
+                    .is_some_and(|root| matches!(root.try_exists(), Ok(false)))
+            {
+                missing.insert(id.clone(), dir.clone());
+            }
+        }
+        missing
+    }
+
     /// Count only the local folders eligible to move from this location.
     pub fn owns_current(&self, dir: &Path) -> bool {
         dir.parent() == Some(self.roots[0].as_path())
@@ -234,6 +284,12 @@ impl MeetingFolders {
             && self.owners.local_id(dir).is_some()
             && !is_symlink_or_reparse(dir)
             && dir.is_dir()
+    }
+
+    /// Includes paused, interrupted, paired and ambiguous assignments, even
+    /// when a Python session only uses the first twelve bytes of its ID.
+    pub fn has_assignment(&self, dir: &Path) -> bool {
+        self.owners.by_path.contains_key(&self.owners.key(dir))
     }
 
     pub fn allows(&self, id: &str, dir: &Path) -> bool {

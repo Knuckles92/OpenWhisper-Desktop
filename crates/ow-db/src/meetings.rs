@@ -13,6 +13,7 @@ use crate::error::{DbError, DbResult};
 use crate::fts::{escape_fts5_query, format_utc, parse_utc, validate_title};
 
 mod recovery;
+mod semantic;
 pub use recovery::PythonChunk;
 
 // =============================================================================
@@ -328,13 +329,52 @@ impl Default for MeetingSearchOptions {
 // Repository implementation
 // =============================================================================
 
-/// Data for a Past Meetings card. No transcript or state document is sent
-/// to the desktop until the user opens a meeting.
+/// Data for a Past Meetings card. The desktop gets a short preview, never a
+/// full transcript or a state document during search.
 pub struct MeetingOverview {
     pub meeting: Meeting,
     pub speakers: usize,
     pub words: i64,
     pub has_insights: bool,
+    pub preview_text: String,
+    pub content_match: bool,
+}
+
+fn contains_visible_text(value: &serde_json::Value, needle: &str) -> bool {
+    match value {
+        serde_json::Value::String(s) => s.to_lowercase().contains(needle),
+        serde_json::Value::Array(items) => items.iter().any(|v| contains_visible_text(v, needle)),
+        serde_json::Value::Object(map) => {
+            if value["status"] == "removed"
+                || matches!(
+                    value["data"]["kind"].as_str(),
+                    Some("term_correction" | "occurrence_correction")
+                )
+            {
+                return false;
+            }
+            map.values().any(|v| contains_visible_text(v, needle))
+        }
+        _ => false,
+    }
+}
+
+fn meeting_content_match(meeting: &Meeting, state: &serde_json::Value, needle: &str) -> bool {
+    [&meeting.status, &meeting.summary, &meeting.notes]
+        .iter()
+        .any(|s| s.to_lowercase().contains(needle))
+        || [
+            "topic",
+            "rolling_summary",
+            "meeting_brief",
+            "brief",
+            "cards",
+            "custom_reports",
+            "questions",
+            "participants",
+        ]
+        .iter()
+        .any(|key| contains_visible_text(&state[*key], needle))
 }
 
 /// Repository for meetings, speakers, segments, insights, cards, questions, and FTS5 search.
@@ -697,35 +737,92 @@ impl MeetingsRepository {
         limit: usize,
         origin: crate::OriginFilter<'_>,
     ) -> DbResult<Vec<MeetingOverview>> {
+        self.desktop_overviews_page(limit, 0, origin)
+    }
+
+    pub fn desktop_overviews_page(
+        &self,
+        limit: usize,
+        offset: usize,
+        origin: crate::OriginFilter<'_>,
+    ) -> DbResult<Vec<MeetingOverview>> {
+        self.desktop_overviews_search(limit, offset, origin, "")
+    }
+
+    /// The sidebar also matches references, annotations and localized dates
+    /// outside SQLite. Return a match bit so those filters can share a page.
+    pub fn desktop_overviews_search(
+        &self,
+        limit: usize,
+        offset: usize,
+        origin: crate::OriginFilter<'_>,
+        search: &str,
+    ) -> DbResult<Vec<MeetingOverview>> {
+        let needle = search.trim().to_lowercase();
         self.db.with_conn(|conn| {
             let mut args = Vec::new();
             let scope = origin.predicate(conn, "meetings", "m", &mut args)?
                 .map(|p| format!("WHERE {p}")).unwrap_or_default();
             args.push(SqlValue::Integer(limit.min(500) as i64));
+            args.push(SqlValue::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
             let sql = format!(
                 "SELECT id,title,status,started_at,ended_at,paused_total_ms,
                     notes,summary,asr_model,agent_provider,agent_model,spool_dir,NULL,tags_json,metadata_json,created_at,updated_at,
                     (SELECT count(*) FROM meeting_speakers WHERE meeting_id=m.id),
-                    EXISTS(SELECT 1 FROM meeting_insights WHERE meeting_id=m.id)
-                 FROM meetings m {scope} ORDER BY started_at DESC,id DESC LIMIT ?");
+                    EXISTS(SELECT 1 FROM meeting_insights WHERE meeting_id=m.id),m.state_json
+                 FROM meetings m {scope} ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?");
             let mut stmt = conn.prepare(&sql)?;
-            let mut lines = conn.prepare("SELECT text FROM meeting_segments WHERE meeting_id=?1")?;
+            let mut lines = conn.prepare("SELECT id,text FROM meeting_segments WHERE meeting_id=?1 ORDER BY start_ms,seq,id")?;
             let mut cards = stmt.query(params_from_iter(args.iter()))?;
             let mut out = Vec::new();
             while let Some(card) = cards.next()? {
                 let meeting = row_to_meeting(card)?;
+                let raw = card.get_ref(19)?.as_str().unwrap_or_default();
+                let state: serde_json::Value = if !needle.is_empty() || raw.contains("_correction") {
+                    serde_json::from_str(raw).unwrap_or_default()
+                } else {
+                    serde_json::Value::Null
+                };
+                let rules = ow_core::term_corrections::TranscriptCorrections::from_state(&state);
+                let mut content_match = !needle.is_empty() && meeting_content_match(&meeting, &state, &needle);
+                let mut preview = String::new();
                 let mut rows = lines.query([&meeting.id])?;
                 let mut words = 0;
                 while let Some(row) = rows.next()? {
-                    if let rusqlite::types::ValueRef::Text(bytes) = row.get_ref(0)? {
-                        words += std::str::from_utf8(bytes).unwrap_or_default().split_whitespace().count() as i64;
+                    let text = row.get_ref(1)?.as_str().unwrap_or_default();
+                    if text.trim().is_empty() { continue; }
+                    words += text.split_whitespace().count() as i64;
+                    if !content_match && !needle.is_empty() {
+                        content_match = text.to_lowercase().contains(&needle);
                     }
+                    if preview.is_empty() || (!content_match && !needle.is_empty()) {
+                        let mut displayed = text.to_owned();
+                        rules.project(row.get_ref(0)?.as_str().unwrap_or_default(), &mut displayed);
+                        if !content_match && !needle.is_empty() {
+                            content_match = displayed.to_lowercase().contains(&needle);
+                        }
+                        if preview.is_empty() {
+                            preview = displayed.trim().to_owned();
+                        }
+                    }
+                }
+                if preview.is_empty() && !raw.is_empty() {
+                    let snapshot: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+                    let topic = &snapshot["topic"];
+                    preview = topic["current"].as_str().or_else(|| topic.as_str()).unwrap_or_default().trim().to_owned();
+                }
+                let mut preview_text: String = preview.chars().take(100).collect();
+                if preview_text.len() < preview.len() {
+                    preview_text.truncate(preview_text.trim_end().len());
+                    preview_text.push('…');
                 }
                 out.push(MeetingOverview {
                     meeting,
                     speakers: card.get(17)?,
                     words,
                     has_insights: card.get(18)?,
+                    preview_text,
+                    content_match,
                 });
             }
             Ok(out)
@@ -1229,6 +1326,9 @@ impl MeetingsRepository {
     /// in FTS5 indexes.
     pub fn delete(&self, id: &str) -> DbResult<bool> {
         self.db.with_tx(|tx| {
+            // Stats outlive the meeting. Count it before removing the
+            // transcript, even if the Stats window has never been opened.
+            crate::usage::count_meetings(tx, Some(id))?;
             tx.execute(
                 "DELETE FROM record_annotations WHERE record_kind = 'meeting' AND record_id = ?1",
                 params![id],
@@ -1464,12 +1564,28 @@ impl MeetingsRepository {
 
     /// Record the agent that actually took over, without overwriting edits to the meeting.
     pub fn set_note_taker(&self, id: &str, provider: &str, model: &str) -> DbResult<()> {
+        self.set_note_taker_endpoint(id, provider, model, None)
+    }
+
+    /// Update the agent and non-secret connection atomically, including removing
+    /// a prior server snapshot on a switch to an installed agent or MCP.
+    pub fn set_note_taker_endpoint(
+        &self,
+        id: &str,
+        provider: &str,
+        model: &str,
+        endpoint: Option<String>,
+    ) -> DbResult<()> {
         self.db.with_conn(|conn| {
-            let mut sql =
-                "UPDATE meetings SET agent_provider=?, agent_model=? WHERE id=?".to_owned();
+            let mut sql = "UPDATE meetings SET agent_provider=?1, agent_model=?2,
+                metadata_json = CASE
+                    WHEN ?3 IS NOT NULL THEN json_set(COALESCE(metadata_json,'{}'), '$.agent_endpoint_json', ?3)
+                    WHEN metadata_json IS NOT NULL THEN json_remove(metadata_json, '$.agent_endpoint_json')
+                END WHERE id=?4".to_owned();
             let mut args = vec![
                 SqlValue::Text(provider.into()),
                 SqlValue::Text(model.into()),
+                endpoint.map_or(SqlValue::Null, SqlValue::Text),
                 SqlValue::Text(id.into()),
             ];
             if let Some(condition) =
@@ -1540,13 +1656,18 @@ impl MeetingsRepository {
         meeting_id: &str,
         id: &str,
     ) -> DbResult<Option<(MeetingSegment, Option<String>)>> {
+        let rules = self.transcript_corrections(meeting_id)?;
         self.db.with_conn(|conn| Ok(conn.query_row(
             "SELECT s.id,s.meeting_id,s.seq,s.channel,s.start_ms,s.end_ms,s.text,
                     s.speaker_id,s.speaker_label,s.speaker_pinned,s.confidence,s.created_at,p.speaker_key
              FROM meeting_segments s LEFT JOIN meeting_speakers p
                ON p.id=s.speaker_id AND p.meeting_id=s.meeting_id
              WHERE s.meeting_id=?1 AND s.id=?2", [meeting_id,id],
-            |row| Ok((row_to_segment(row)?,row.get(12)?))
+            |row| {
+                let mut segment = row_to_segment(row)?;
+                rules.project(&segment.id, &mut segment.text);
+                Ok((segment,row.get(12)?))
+            }
         ).optional()?))
     }
 
@@ -1558,6 +1679,7 @@ impl MeetingsRepository {
         after: Option<(i64, String)>,
         limit: usize,
     ) -> DbResult<Vec<(MeetingSegment, Option<String>)>> {
+        let rules = self.transcript_corrections(meeting_id)?;
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT s.id,s.meeting_id,s.seq,s.channel,s.start_ms,s.end_ms,s.text,
@@ -1569,12 +1691,55 @@ impl MeetingsRepository {
             )?;
             let (start, id) = after.unwrap_or((i64::MIN, String::new()));
             let rows = stmt.query_map(params![meeting_id, start, id, limit.min(1001) as i64],
-                |row| Ok((row_to_segment(row)?,row.get(12)?)))?;
+                |row| {
+                    let mut segment = row_to_segment(row)?;
+                    rules.project(&segment.id, &mut segment.text);
+                    Ok((segment,row.get(12)?))
+                })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 
-    /// List all transcript segments for a meeting in chronological order.
+    /// Fetch only correction metadata for the reader, avoiding large report
+    /// bodies and unrelated dashboard cards on each transcript page.
+    fn transcript_corrections(
+        &self,
+        id: &str,
+    ) -> DbResult<ow_core::term_corrections::TranscriptCorrections> {
+        let raw: Option<String> = self.db.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT CASE WHEN json_valid(state_json) THEN json_object(
+                  'term_corrections',json_extract(state_json,'$.term_corrections'),
+                  'cards',json_object('user_notes',json_extract(state_json,'$.cards.user_notes'))
+              ) END FROM meetings WHERE id=?1",
+                    [id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        })?;
+        let Some(raw) = raw else {
+            return Ok(Default::default());
+        };
+        Ok(
+            ow_core::term_corrections::TranscriptCorrections::from_state(&serde_json::from_str(
+                &raw,
+            )?),
+        )
+    }
+
+    /// Text as displayed. Editing, import and re-decode use the untouched rows.
+    pub fn displayed_segments(&self, id: &str) -> DbResult<Vec<MeetingSegment>> {
+        let mut rows = self.list_segments(id)?;
+        let rules = self.transcript_corrections(id)?;
+        for row in &mut rows {
+            rules.project(&row.id, &mut row.text);
+        }
+        Ok(rows)
+    }
+
+    /// List all raw transcript segments for a meeting in chronological order.
     pub fn list_segments(&self, meeting_id: &str) -> DbResult<Vec<MeetingSegment>> {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
@@ -2345,7 +2510,7 @@ impl MeetingsRepository {
                      FROM meeting_cards_fts \
                      JOIN meeting_cards c ON c.rowid = meeting_cards_fts.rowid \
                      JOIN meetings m ON m.id = c.meeting_id \
-                     WHERE meeting_cards_fts MATCH ?",
+                     WHERE meeting_cards_fts MATCH ? AND c.status != 'removed'",
                 );
                 let mut params = vec![SqlValue::Text(escaped)];
                 append_meeting_scope(&mut sql, &mut params, "m.id", options);

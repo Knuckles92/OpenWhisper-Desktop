@@ -20,6 +20,15 @@ const DEFAULT_FILTER: &str = "warn,openwhisper_app_lib=info,ow_ai=info,ow_audio=
     ow_automation=info,ow_core=info,ow_db=info,ow_engine=info,ow_meeting=info,ow_platform=info,\
     ow_remote=info,ow_walkthrough=info";
 
+fn application_filter(level: &str) -> String {
+    match level.trim().to_ascii_uppercase().as_str() {
+        "DEBUG" => DEFAULT_FILTER.replace("=info", "=debug"),
+        "WARNING" | "WARN" => "warn".into(),
+        "ERROR" | "CRITICAL" => "error".into(),
+        _ => DEFAULT_FILTER.into(),
+    }
+}
+
 #[must_use]
 pub fn log_file(paths: &AppPaths) -> PathBuf {
     paths.log_dir.join("openwhisper.log")
@@ -32,8 +41,10 @@ pub fn init() -> Arc<OnceLock<Diagnostics>> {
     let file = RotatingLog::open(&log_file(&paths), LOG_MAX_BYTES)
         .inspect_err(|err| eprintln!("Cannot open the log file: {err}"))
         .ok();
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        let level = std::env::var("OPENWHISPER_LOG_LEVEL").unwrap_or_default();
+        EnvFilter::new(application_filter(&level))
+    });
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
@@ -131,6 +142,16 @@ pub fn open_folder(folder: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use ow_platform::logs::{LogFilter, read_logs};
+
+    #[test]
+    fn log_verbosity_accepts_python_levels_without_enabling_dependency_debug_logs() {
+        assert_eq!(application_filter("debug").split(',').next(), Some("warn"));
+        assert!(application_filter("DEBUG").contains("ow_engine=debug"));
+        assert_eq!(application_filter(" warning "), "warn");
+        assert_eq!(application_filter("error"), "error");
+        assert_eq!(application_filter("INFO"), DEFAULT_FILTER);
+        assert_eq!(application_filter("invalid,reqwest=trace"), DEFAULT_FILTER);
+    }
 
     #[test]
     fn diagnostic_errors_contain_metadata_only() {

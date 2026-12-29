@@ -154,6 +154,7 @@ pub enum McpSetupKind {
     Claude,
     Cursor,
     Chatgpt,
+    Curl,
     Token,
 }
 
@@ -171,7 +172,7 @@ impl McpSetupKind {
     ) -> Result<String, &'static str> {
         // Generated tokens are URL safe. A custom token may contain shell
         // metacharacters. Never interpolate those into a terminal command.
-        if self == Self::Claude
+        if matches!(self, Self::Claude | Self::Curl)
             && !token
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b))
@@ -187,7 +188,38 @@ impl McpSetupKind {
             Self::Claude => claude_command(url, Some(token)),
             Self::Cursor => client_config(url, Some(token)),
             Self::Chatgpt => chatgpt_config(url, Some(token)),
+            Self::Curl => curl_events_example(url, Some(token)),
             Self::Token => token.to_owned(),
+        }
+    }
+}
+
+/// Status is safe to send to the local settings page. The generated channel
+/// configuration points at the running build and never includes a credential.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpConnections {
+    pub programs: usize,
+    pub channels: usize,
+    pub subscriptions: usize,
+    pub channel_config: String,
+    pub channel_command: String,
+}
+
+impl McpConnections {
+    pub fn current(
+        bus: &crate::hooks::event_bus::EventBus,
+        events: &super::events::McpEventsManager,
+        executable: &Path,
+        profile: Option<&Path>,
+    ) -> Self {
+        use crate::hooks::event_bus::{LABEL_CLAUDE_CHANNEL, LABEL_SSE};
+        Self {
+            programs: bus.subscriber_count(Some(LABEL_SSE)),
+            channels: bus.subscriber_count(Some(LABEL_CLAUDE_CHANNEL)),
+            subscriptions: events.subscription_count(),
+            channel_config: claude_channel_config(executable, profile),
+            channel_command: claude_channel_command(),
         }
     }
 }

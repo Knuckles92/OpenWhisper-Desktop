@@ -1,20 +1,17 @@
 //! Switchable [`SpeechBackend`] router dynamically dispatching between:
-//! - Local in-process backend (`ParakeetBackend` or injected test fake)
+//! - Local native worker (`ParakeetBackend` or injected test fake)
 //! - Remote paired host backend (`ow_remote::RemoteSpeechBackend`)
 //! - Cloud OpenAI-compatible HTTP backend (`ow_engine::cloud::OpenAiCompatibleBackend`)
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use ow_engine::backend::{
     BackendCapabilities, ModelLoadConfig, ProgressCallback, RuntimeInfo, SpeechBackend,
     TranscribeOptions,
 };
-use ow_engine::cloud::{
-    CloudEndpointConfig, CloudTransport, HttpRequest, HttpResponse, OpenAiCompatibleBackend,
-};
-use ow_engine::{CancellationToken, EngineError, Transcript};
+use ow_engine::cloud::{CloudEndpointConfig, DeferredCloudTransport, OpenAiCompatibleBackend};
+use ow_engine::{EngineError, Transcript};
 use ow_remote::RemoteSpeechBackend;
 use ow_remote::pairing::ClientPairing;
 
@@ -37,72 +34,11 @@ impl ActiveSpeechRoute {
     }
 }
 
-/// Blocking [`CloudTransport`] backed by `reqwest::blocking::Client` (rustls).
-pub struct ReqwestCloudTransport {
-    client: reqwest::blocking::Client,
-}
-
-impl ReqwestCloudTransport {
-    pub fn new() -> Result<Self, EngineError> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(90))
-            .build()
-            .map_err(|e| {
-                EngineError::Inference(format!("failed to initialize HTTP client: {e}"))
-            })?;
-        Ok(Self { client })
-    }
-}
-
-impl CloudTransport for ReqwestCloudTransport {
-    fn send(
-        &self,
-        request: &HttpRequest,
-        cancel: &CancellationToken,
-    ) -> Result<HttpResponse, EngineError> {
-        if cancel.is_canceled() {
-            return Err(EngineError::Canceled);
-        }
-        let method = reqwest::Method::from_bytes(request.method.as_bytes())
-            .map_err(|e| EngineError::InvalidInput(format!("invalid HTTP method: {e}")))?;
-        let mut builder = self
-            .client
-            .request(method, &request.url)
-            .timeout(Duration::from_secs_f64(request.timeout_s.max(5.0)))
-            .body(request.body.clone());
-        for (k, v) in &request.headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        let resp = builder.send().map_err(|e| {
-            EngineError::Inference(format!("cloud transcription request failed: {e}"))
-        })?;
-        if cancel.is_canceled() {
-            return Err(EngineError::Canceled);
-        }
-        let status = resp.status().as_u16();
-        let headers = resp
-            .headers()
-            .iter()
-            .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
-            .collect();
-        let body = resp
-            .bytes()
-            .map_err(|e| {
-                EngineError::Inference(format!("failed reading cloud response body: {e}"))
-            })?
-            .to_vec();
-        Ok(HttpResponse {
-            status,
-            headers,
-            body,
-        })
-    }
-}
-
 /// Thread-safe switchable [`SpeechBackend`] wrapper owned by `AppController` and shared with
 /// `SpeechScheduler` and `MeetingAsrWorker`.
 pub struct SwitchableSpeechBackend {
     local: Arc<dyn SpeechBackend>,
+    settings: Option<Arc<RwLock<ow_core::AppSettings>>>,
     remote: Arc<RemoteSpeechBackend>,
     cloud: RwLock<Option<Arc<dyn SpeechBackend>>>,
     route: RwLock<ActiveSpeechRoute>,
@@ -119,7 +55,34 @@ impl SwitchableSpeechBackend {
             cloud: RwLock::new(None),
             route: RwLock::new(ActiveSpeechRoute::Local),
             route_generation: AtomicU64::new(0),
+            settings: None,
         }
+    }
+
+    pub fn with_settings(mut self, settings: Arc<RwLock<ow_core::AppSettings>>) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    fn gate_silence(&self, backend: &Arc<dyn SpeechBackend>) -> bool {
+        if !Arc::ptr_eq(backend, &self.local) {
+            return false;
+        }
+        let Some(key) = backend.runtime_info().model_key else {
+            return false;
+        };
+        if key.starts_with("custom-")
+            && let Some(settings) = self.settings.as_ref()
+            && let Some(model) = ow_core::custom_speech::find(
+                &settings
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                &key,
+            )
+        {
+            return model.vad_gate.unwrap_or(model.backend == "qwen_asr");
+        }
+        ow_core::catalog::find_speech_model(&key).is_some_and(|m| m.backend == "qwen_asr")
     }
 
     #[must_use]
@@ -182,16 +145,33 @@ impl SwitchableSpeechBackend {
         self.remote.set_pairing(None);
     }
 
-    /// Configure (or replace) the cloud OpenAI-compatible speech backend.
-    pub fn configure_cloud(&self, config: CloudEndpointConfig) -> Result<(), EngineError> {
-        let transport = ReqwestCloudTransport::new()?;
-        let backend: Arc<dyn SpeechBackend> =
-            Arc::new(OpenAiCompatibleBackend::new(transport, config));
-        *self
-            .cloud
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(backend);
-        Ok(())
+    /// Create an independent backend from one snapshot of the approved endpoint.
+    pub(crate) fn cloud_backend(
+        ep: &ow_core::speech_endpoints::SpeechEndpoint,
+        model: String,
+        api_key: Option<String>,
+        clean_transcript: bool,
+    ) -> Arc<dyn SpeechBackend> {
+        let transport = DeferredCloudTransport::default();
+        let protocol = ow_engine::cloud::CloudSpeechProtocol::for_destination(&ep.id, &model);
+        let config = CloudEndpointConfig {
+            name: ep.name.clone(),
+            base_url: ep
+                .base_url
+                .clone()
+                .unwrap_or_else(|| ow_engine::cloud::DEFAULT_OPENAI_BASE_URL.into()),
+            response_format: ow_engine::cloud::response_format_for_endpoint(ep.is_openai(), &model),
+            api_key,
+            model,
+            timeout_s: ep.timeout_s() as f64,
+            auto_language: ep.auto_language.clone(),
+            clean_transcript,
+        };
+        Arc::new(
+            OpenAiCompatibleBackend::new(transport, config)
+                .with_protocol(protocol)
+                .with_optional_key(ep.configurable && ep.api_key_env.is_empty()),
+        )
     }
 
     /// Inject a custom cloud backend (used in deterministic unit/E2E tests).
@@ -227,8 +207,12 @@ impl SpeechBackend for SwitchableSpeechBackend {
         options: &TranscribeOptions,
         progress_cb: Option<ProgressCallback>,
     ) -> Result<Transcript, EngineError> {
-        self.resolve_active()?
-            .transcribe(pcm_16k, options, progress_cb)
+        let backend = self.resolve_active()?;
+        if self.gate_silence(&backend) && !ow_audio::vad::contains_speech(pcm_16k) {
+            options.cancel.check()?;
+            return Ok(Transcript::default());
+        }
+        backend.transcribe(pcm_16k, options, progress_cb)
     }
 
     fn preview(

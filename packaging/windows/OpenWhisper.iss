@@ -111,9 +111,22 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Name: "startupicon"; Description: "Start {#AppName} when I sign in"; GroupDescription: "Startup:"; Flags: unchecked
 Name: "addtopath"; Description: "Add {#CliExeName} to your user &PATH"; GroupDescription: "Command-line interface:"; Flags: unchecked
 
-; Only replace staged files. Other installations may share a parent directory.
+; Keep this list synchronized with stage-windows.ps1 and RuntimeName.
+; Health and byte verification run after the last file, before registry changes.
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\{#CliExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\{#UpdaterExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\edition.json"; DestDir: "{app}"; Flags: ignoreversion
+#if FileExists(AddBackslash(SourceDir) + "WebView2Loader.dll")
+  #define IncludeLoader
+Source: "{#SourceDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+#endif
+#if FileExists(AddBackslash(SourceDir) + "THIRD-PARTY-NOTICES.txt")
+  #define IncludeNotices
+Source: "{#SourceDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+#endif
+Source: "{#SourceDir}\.openwhisper-update.json"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: VerifyInstalledRuntime
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -123,26 +136,26 @@ Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: startu
 
 [Registry]
 ; Preserve other installed handlers, including the Python edition.
-Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: ""; ValueData: "URL:OpenWhisper Protocol"; Check: CanRegisterScheme
-Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Check: CanRegisterScheme
-Root: HKCU; Subkey: "Software\Classes\openwhisper\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Check: CanRegisterScheme
-Root: HKCU; Subkey: "Software\Classes\openwhisper\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Check: CanRegisterScheme
-Root: HKCU; Subkey: "Software\Classes\.openwhisper-invite"; ValueType: string; ValueName: ""; ValueData: "OpenWhisperRust.Invite"; Flags: createvalueifdoesntexist
-Root: HKCU; Subkey: "Software\Classes\.openwhisper-invite\OpenWithProgids"; ValueType: string; ValueName: "OpenWhisperRust.Invite"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite"; ValueType: string; ValueName: ""; ValueData: "OpenWhisper invitation"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: ""; ValueData: "URL:OpenWhisper Protocol"; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\openwhisper\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\openwhisper\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\.openwhisper-invite"; ValueType: string; ValueName: ""; ValueData: "OpenWhisperRust.Invite"; Flags: createvalueifdoesntexist; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\.openwhisper-invite\OpenWithProgids"; ValueType: string; ValueName: "OpenWhisperRust.Invite"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite"; ValueType: string; ValueName: ""; ValueData: "OpenWhisper invitation"; Flags: uninsdeletekey; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; BeforeInstall: RequireVerifiedRuntime
 
 ; Clean up files that may have been added or swapped in by native in-app updates
 ; and therefore were not logged by the original setup run.
 [UninstallDelete]
-Type: files; Name: "{app}\openwhisper*.exe"
-Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\{#AppExeName}"
+Type: files; Name: "{app}\{#CliExeName}"
+Type: files; Name: "{app}\{#UpdaterExeName}"
+Type: files; Name: "{app}\WebView2Loader.dll"
+Type: files; Name: "{app}\edition.json"
 Type: files; Name: "{app}\.openwhisper-update.json"
 Type: files; Name: "{app}\.openwhisper-update-complete"
 Type: files; Name: "{app}\THIRD-PARTY-NOTICES.txt"
-Type: filesandordirs; Name: "{app}\licenses"
-Type: filesandordirs; Name: "{app}\resources"
-Type: filesandordirs; Name: "{localappdata}\{#DataDirName}\updates"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
@@ -307,20 +320,29 @@ begin
     RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Rebuilt);
 end;
 
+#include "SetupRollback.iss"
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if FileExists(ExpandConstant('{app}\{#AppExeName}')) and
-     not FileExists(ExpandConstant('{app}\{#UpdaterExeName}')) then
-  begin
-    Result := 'This folder already contains OpenWhisper. Choose a separate folder for OpenWhisper Rust.';
-    Exit;
-  end;
   { Re-check named app and updater mutexes right before touching files. }
   if CheckForMutexes('{#AppMutexNames}') then
   begin
     Result := 'Close {#AppName} and wait for any running update to finish, then try again.';
     Exit;
+  end;
+  { Recovery owns the old runtime and its matching data snapshot. Never
+    overwrite or execute a command read from the user's RunOnce key. }
+  if RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
+      'OpenWhisperUpdateRecovery_{' + '{#AppGuid}' + '}') then
+  begin
+    Result := 'A previous update is waiting for recovery. Sign out and back in to finish it, then run Setup again.';
+    Exit;
+  end;
+  try
+    PrepareRuntime();
+  except
+    Result := GetExceptionMessage();
   end;
 end;
 
@@ -328,6 +350,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    CommitRuntime();
     if WizardIsTaskSelected('addtopath') then
       AddDirToUserPath(ExpandConstant('{app}'));
   end;

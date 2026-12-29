@@ -5,13 +5,18 @@
 //! `repair.py`, `stored.py`).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
+use ow_core::term_corrections::{TranscriptCorrections, correction_pair, guidance_author};
 use ow_db::meetings::{SegmentAssignment, SegmentEdit, TranscriptChange};
 
+mod python;
 pub mod reader;
 pub(crate) mod redecode;
+mod review;
+mod spotlight;
 use ow_db::{
     Meeting, MeetingsRepository, NewMeeting, NewMeetingSegment, UpsertMeetingCard, UpsertSpeaker,
 };
@@ -34,13 +39,14 @@ pub const CARD_KEYS: &[&str] = &[
 ];
 
 /// Confidence threshold at or above which an agent answer resolves an inbox question.
-pub const RESOLVE_CONFIDENCE: f64 = 0.75;
+pub const RESOLVE_CONFIDENCE: f64 = 0.8;
 /// Confidence threshold at or above which an agent answer is stored as a greyed suggestion.
-pub const SUGGEST_CONFIDENCE: f64 = 0.45;
+pub const SUGGEST_CONFIDENCE: f64 = 0.4;
 /// Maximum items allowed per card.
-pub const MAX_ITEMS_PER_CARD: usize = 200;
-/// Maximum open/stored inbox questions per meeting.
-pub const MAX_QUESTIONS: usize = 100;
+pub const MAX_ITEMS_PER_CARD: usize = 500;
+/// The agent leaves enough space for questions from people in the meeting.
+pub const MAX_OPEN_QUESTIONS: usize = 7;
+pub const MAX_OPEN_QUESTIONS_HUMAN: usize = 50;
 /// Maximum title length (matches `ow_db` / OpenWhisper validation).
 pub const MAX_TITLE_LEN: usize = 200;
 /// Maximum meeting-wide term correction rules.
@@ -165,6 +171,11 @@ pub struct InboxQuestion {
     pub status: String,
     #[serde(default)]
     pub answer_text: Option<String>,
+    /// "audio" for a spoken answer, "user" for an explicit human reply.
+    #[serde(default)]
+    pub answer_source: Option<String>,
+    #[serde(default)]
+    pub thread: Vec<Value>,
     #[serde(default)]
     pub suggested_answer: Option<String>,
     #[serde(default)]
@@ -189,12 +200,16 @@ pub struct FinalizationStepState {
 }
 
 /// Finalization status embedded inside `MeetingState`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinalizationDocument {
     /// `"idle"`, `"running"`, `"complete"`, `"incomplete"`, `"failed"`.
     pub status: String,
     pub headline: String,
     pub detail: String,
+    #[serde(default)]
+    pub can_skip: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_stats: Option<crate::finalization::MeetingSummaryStats>,
     #[serde(default)]
     pub steps: Vec<FinalizationStepState>,
     #[serde(default)]
@@ -207,6 +222,8 @@ impl Default for FinalizationDocument {
             status: "idle".to_owned(),
             headline: String::new(),
             detail: String::new(),
+            can_skip: false,
+            summary_stats: None,
             steps: Vec::new(),
             updated_at: Utc::now().to_rfc3339(),
         }
@@ -270,6 +287,14 @@ pub struct HighlightPulse {
 /// Citation check annotation for a card item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CitationCheckRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_fingerprint: String,
     pub item_id: String,
     pub supported: bool,
     pub score: f64,
@@ -283,6 +308,14 @@ pub struct CitationCheckRecord {
 pub struct InsightReviewItem {
     pub id: String,
     pub item_id: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub note_id: Option<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
     pub prompt: String,
     /// `"open"`, `"accepted"`, `"skipped"`, `"resolved"`.
     pub status: String,
@@ -379,6 +412,12 @@ pub struct MeetingState {
     pub runtime: Map<String, Value>,
 }
 
+/// Read a persisted local snapshot. Native records stay on the typed serde
+/// path. Legacy imports retain Python's original JSON until an edit is saved.
+pub fn parse_saved_state(raw: &str) -> serde_json::Result<MeetingState> {
+    serde_json::from_str(raw).or_else(|original| python::parse(raw).ok_or(original))
+}
+
 fn default_title() -> String {
     "Untitled meeting".to_owned()
 }
@@ -396,6 +435,57 @@ fn default_cards() -> BTreeMap<String, Vec<CardItem>> {
 }
 
 impl MeetingState {
+    pub(crate) fn guidance(&self) -> impl Iterator<Item = &CardItem> {
+        self.cards
+            .get("user_notes")
+            .into_iter()
+            .flatten()
+            .filter(|note| {
+                note.status != "removed"
+                    && guidance_author(&note.author_type, note.author_id.as_deref(), &note.data)
+                    && matches!(
+                        note.data["kind"].as_str(),
+                        Some("occurrence_correction" | "term_correction" | "agent_insight")
+                    )
+            })
+    }
+
+    fn correction_notes(&self) -> impl Iterator<Item = &CardItem> {
+        self.guidance()
+            .filter(|note| note.data["kind"] != "agent_insight")
+    }
+
+    fn vocabulary(&self) -> Vec<String> {
+        let legacy = self
+            .term_corrections
+            .iter()
+            .map(|r| (r.heard.as_str(), r.replacement.as_str()));
+        let current = self
+            .correction_notes()
+            .filter(|note| note.data["kind"] == "term_correction")
+            .filter_map(|note| correction_pair(&note.data));
+        bounded_vocabulary(legacy.chain(current), 12, 160)
+    }
+
+    fn corrections(&self) -> TranscriptCorrections {
+        let notes: Vec<_> = self.correction_notes().collect();
+        if notes.is_empty() && self.term_corrections.is_empty() {
+            return TranscriptCorrections::default();
+        }
+        TranscriptCorrections::from_state(&json!({
+            "term_corrections": self.term_corrections,
+            "cards": { "user_notes": notes }
+        }))
+    }
+
+    pub(crate) fn project(&self, mut rows: Vec<StoredSegment>) -> Vec<StoredSegment> {
+        let corrections = self.corrections();
+        for row in &mut rows {
+            corrections.project(&row.id, &mut row.text);
+        }
+        rows
+    }
+
     /// Construct a fresh meeting state document with all canonical cards initialized.
     #[must_use]
     pub fn new(meeting_id: impl Into<String>, title: impl Into<String>) -> Self {
@@ -469,6 +559,18 @@ impl MeetingState {
             .is_some_and(|items| !items.is_empty())
     }
 
+    /// A clarification continues to apply when its question is reopened, until replaced.
+    /// Superseded questions are excluded when a Python snapshot is imported.
+    pub fn clarifications(&self) -> impl Iterator<Item = &str> {
+        self.review
+            .items
+            .iter()
+            .filter(|q| q.status != "skipped")
+            .filter_map(|q| q.note.as_deref())
+            .map(str::trim)
+            .filter(|note| !note.is_empty())
+    }
+
     /// Returns true if the meeting needs user attention (incomplete/failed finalization or open review items).
     #[must_use]
     pub fn needs_attention(&self) -> bool {
@@ -486,16 +588,40 @@ pub struct OpResult {
     pub reason: Option<String>,
     #[serde(default)]
     pub effect: Option<Value>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub current_revision: Option<u64>,
 }
 
 impl OpResult {
     #[must_use]
     pub fn ok(op: impl Into<String>, effect: Option<Value>) -> Self {
+        let target_id = effect.as_ref().and_then(|effect| {
+            [
+                "item",
+                "removed",
+                "question",
+                "participant",
+                "segment",
+                "report",
+                "rule",
+            ]
+            .iter()
+            .find_map(|&key| effect[key]["id"].as_str())
+            .or_else(|| effect["removed_id"].as_str())
+            .map(str::to_owned)
+        });
         Self {
             ok: true,
             op: op.into(),
             reason: None,
             effect,
+            target_id,
+            seq: None,
+            current_revision: None,
         }
     }
 
@@ -506,6 +632,17 @@ impl OpResult {
             op: op.into(),
             reason: Some(reason.into()),
             effect: None,
+            target_id: None,
+            seq: None,
+            current_revision: None,
+        }
+    }
+
+    fn conflict(op: &str, item: &CardItem) -> Self {
+        Self {
+            target_id: Some(item.id.clone()),
+            current_revision: Some(item.revision),
+            ..Self::rejected(op, "revision_conflict")
         }
     }
 }
@@ -584,13 +721,14 @@ pub fn item_text_too_similar(
     let inter = set_a.intersection(&set_b).count() as f64;
     let union = set_a.union(&set_b).count() as f64;
     let min_len = set_a.len().min(set_b.len()) as f64;
-    (inter / union) >= jaccard_threshold || (inter / min_len) >= containment_threshold
+    (inter / union) >= jaccard_threshold
+        || (min_len >= 4.0 && (inter / min_len) >= containment_threshold)
 }
 
 /// Compute the serialized JSON length of `value` using Python `json.dumps` ASCII-escaping
 /// rules (`\uXXXX` for non-ASCII BMP, `\uXXXX\uXXXX` surrogate pair for astral chars,
 /// `", "` and `": "` separators) so `check_data_size` matches `meeting.state.patches.py`.
-fn python_json_ascii_len(value: &Value) -> usize {
+pub(crate) fn python_json_ascii_len(value: &Value) -> usize {
     match value {
         Value::Null => 4,
         Value::Bool(true) => 4,
@@ -700,25 +838,6 @@ pub fn live_note_ids(state: &MeetingState) -> Vec<String> {
         .collect();
     ids.sort();
     ids
-}
-
-/// Compute OpenWhisper's canonical FNV-1a 64-bit segment text fingerprint (`fnv1a64:<16 hex>`).
-#[must_use]
-pub fn segment_fingerprint(text: &str) -> String {
-    let mut value: u64 = 0xCBF2_9CE4_8422_2325;
-    for &byte in text.as_bytes() {
-        value = (value ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
-    }
-    format!("fnv1a64:{value:016x}")
-}
-
-/// Returns `true` when `fp` matches `fnv1a64:` followed by exactly 16 lowercase hex digits.
-#[must_use]
-pub fn valid_segment_fingerprint(fp: &str) -> bool {
-    let Some(hex) = fp.strip_prefix("fnv1a64:") else {
-        return false;
-    };
-    hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn normalize_text_for_dedupe(text: &str) -> String {
@@ -853,6 +972,44 @@ fn apply_tracked_op(
     op_val: &Value,
     before_edit: &mut impl FnMut(usize, &StoredSegment),
 ) -> OpResult {
+    let result = mutate(state, segments, actor_type, actor_id, op_val, before_edit);
+    if result.ok && !state.citation_checks.is_empty() {
+        let affected = result
+            .effect
+            .as_ref()
+            .and_then(|e| e.get("item").or_else(|| e.get("removed")));
+        if affected.is_some_and(|i| i["card"] == "user_notes")
+            || matches!(
+                result.op.as_str(),
+                "add_term_correction" | "remove_term_correction"
+            )
+        {
+            for check in state.citation_checks.values_mut() {
+                check.invalidated = true;
+            }
+        } else if result.op == "reassign_segment_speaker"
+            && let Some(id) = op_val["segment_id"].as_str()
+        {
+            for item in state.cards.values().flatten() {
+                if item.evidence.iter().any(|e| e == id)
+                    && let Some(check) = state.citation_checks.get_mut(&item.id)
+                {
+                    check.invalidated = true;
+                }
+            }
+        }
+    }
+    result
+}
+
+fn mutate(
+    state: &mut MeetingState,
+    segments: &mut [StoredSegment],
+    actor_type: ActorType,
+    actor_id: Option<&str>,
+    op_val: &Value,
+    before_edit: &mut impl FnMut(usize, &StoredSegment),
+) -> OpResult {
     let Some(op) = op_val.as_object() else {
         return OpResult::rejected("unknown", "op_not_object");
     };
@@ -891,7 +1048,7 @@ fn apply_tracked_op(
                 },
                 None => return OpResult::rejected(op_name, "empty_text"),
             };
-            let data = match op.get("data") {
+            let mut data = match op.get("data") {
                 None | Some(Value::Null) => json!({}),
                 Some(v @ Value::Object(_)) => {
                     if !check_data_size(v) {
@@ -903,39 +1060,74 @@ fn apply_tracked_op(
             };
             if card == "timeline" {
                 if let Some(raw_start) = data.get("start_s") {
-                    if parse_non_negative_f64(raw_start).is_none() {
+                    let Some(start) = parse_non_negative_f64(raw_start) else {
                         return OpResult::rejected(op_name, "timeline_invalid_start_s");
-                    }
-                } else if actor_type == ActorType::Agent {
+                    };
+                    data["start_s"] = json!(start);
+                } else if matches!(actor_type, ActorType::Agent | ActorType::System) {
                     return OpResult::rejected(op_name, "timeline_missing_start_s");
                 }
             }
             if card == "user_notes"
-                && let Some(data_obj) = data.as_object()
+                && let Some(data_obj) = data.as_object_mut()
                 && data_obj.get("kind").and_then(Value::as_str) == Some("occurrence_correction")
             {
                 if actor_type == ActorType::System {
                     return OpResult::rejected(op_name, "host_required");
                 }
+                let Some(line) = segments.iter().find(|s| evidence.first() == Some(&s.id)) else {
+                    return OpResult::rejected(op_name, "unknown_evidence");
+                };
+                if let Some(start) = data_obj.get("display_start").and_then(Value::as_u64) {
+                    let selected = data_obj
+                        .get("selected_text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if selected.chars().count() > 120 {
+                        return OpResult::rejected(op_name, "invalid_occurrence_correction");
+                    }
+                    let Some((index, fingerprint)) = state.corrections().anchor(
+                        &line.id,
+                        &line.text,
+                        selected,
+                        start,
+                        data_obj
+                            .get("display_fingerprint")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                    ) else {
+                        return OpResult::rejected(
+                            op_name,
+                            "Select an unchanged word or phrase in the transcript.",
+                        );
+                    };
+                    data_obj.insert("occurrence_index".into(), json!(index));
+                    data_obj.insert("base_fingerprint".into(), json!(fingerprint));
+                }
                 if let Err(reason) = validate_occurrence_correction_data(data_obj, &evidence) {
                     return OpResult::rejected(op_name, reason);
                 }
             }
-            let items = state.cards.entry(card.to_owned()).or_default();
-            if items.len() >= MAX_ITEMS_PER_CARD {
+            if state.cards[card].len() >= MAX_ITEMS_PER_CARD {
                 return OpResult::rejected(op_name, "card_limit_reached");
             }
-            let norm = normalize_text_for_dedupe(&text);
             if actor_type == ActorType::Agent {
-                let is_dup = items.iter().any(|existing| {
-                    if existing.status == "removed" {
+                let is_dup = state.cards.iter().any(|(other, items)| {
+                    if other == "user_notes"
+                        || (other != card && (other == "live_notes" || card == "live_notes"))
+                    {
                         return false;
                     }
-                    if card == "live_notes" {
-                        normalize_text_for_dedupe(&existing.text) == norm
+                    let (jaccard, containment) = if other == card {
+                        (0.60, 0.75)
                     } else {
-                        item_text_too_similar(&existing.text, &text, 0.6, 0.75)
-                    }
+                        (0.75, 0.90)
+                    };
+                    items.iter().any(|existing| {
+                        existing.status != "removed"
+                            && item_text_too_similar(&existing.text, &text, jaccard, containment)
+                    })
                 });
                 if is_dup {
                     return OpResult::rejected(op_name, "duplicate_item");
@@ -948,7 +1140,7 @@ fn apply_tracked_op(
                 .map(str::to_owned)
                 .unwrap_or_else(|| new_prefixed_id("it"));
             let status = if matches!(actor_type, ActorType::Host | ActorType::Guest) {
-                "confirmed"
+                "edited"
             } else {
                 "proposed"
             };
@@ -967,16 +1159,17 @@ fn apply_tracked_op(
                 created_at: now.clone(),
                 updated_at: now,
             };
-            items.push(item.clone());
+            state
+                .cards
+                .entry(card.to_owned())
+                .or_default()
+                .push(item.clone());
             OpResult::ok(op_name, Some(json!({ "item": item })))
         }
         "update_item" => {
             let Some(id) = op.get("id").and_then(Value::as_str) else {
                 return OpResult::rejected(op_name, "missing_id");
             };
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
             if let Some(raw_set) = op.get("set")
                 && !raw_set.is_object()
             {
@@ -1030,10 +1223,19 @@ fn apply_tracked_op(
                     if actor_type == ActorType::Agent && item.is_protected() {
                         return OpResult::rejected(op_name, "item_locked_by_human");
                     }
-                    if let Some(expected) = base_rev
-                        && item.revision != expected
+                    if (actor_type == ActorType::Agent || base_rev.is_some())
+                        && base_rev != Some(item.revision)
                     {
-                        return OpResult::rejected(op_name, "revision_conflict");
+                        return OpResult::conflict(op_name, item);
+                    }
+                    if new_text.is_none() && new_data.is_none() && restore_status.is_none() {
+                        return OpResult::rejected(op_name, "empty_update");
+                    }
+                    if actor_type == ActorType::Agent
+                        && evidence.is_empty()
+                        && item.evidence.is_empty()
+                    {
+                        return OpResult::rejected(op_name, "missing_evidence");
                     }
                     if let Some(t) = new_text {
                         item.text = t;
@@ -1057,6 +1259,9 @@ fn apply_tracked_op(
                     if let Some(st) = restore_status {
                         item.status = st.to_owned();
                         item.confirmed = st == "confirmed";
+                    } else if matches!(actor_type, ActorType::Host | ActorType::Guest) {
+                        item.status = "edited".to_owned();
+                        item.confirmed = false;
                     }
                     if !evidence.is_empty() {
                         if force {
@@ -1074,6 +1279,7 @@ fn apply_tracked_op(
                     }
                     item.revision += 1;
                     item.updated_at = now;
+                    state.citation_checks.remove(id);
                     return OpResult::ok(op_name, Some(json!({ "item": item })));
                 }
             }
@@ -1083,9 +1289,6 @@ fn apply_tracked_op(
             let Some(id) = op.get("id").and_then(Value::as_str) else {
                 return OpResult::rejected(op_name, "missing_id");
             };
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
             let base_rev = op.get("base_revision").and_then(Value::as_u64);
             for (card_key, items) in &mut state.cards {
                 if let Some(pos) = items.iter().position(|i| i.id == id) {
@@ -1097,10 +1300,10 @@ fn apply_tracked_op(
                     {
                         return OpResult::rejected(op_name, "item_locked_by_human");
                     }
-                    if let Some(expected) = base_rev
-                        && items[pos].revision != expected
+                    if (actor_type == ActorType::Agent || base_rev.is_some())
+                        && base_rev != Some(items[pos].revision)
                     {
-                        return OpResult::rejected(op_name, "revision_conflict");
+                        return OpResult::conflict(op_name, &items[pos]);
                     }
                     let removed = items.remove(pos);
                     state.citation_checks.remove(&removed.id);
@@ -1155,6 +1358,14 @@ fn apply_tracked_op(
                 None => return OpResult::rejected(op_name, "empty_text"),
             };
             state.topic = text;
+            if let Some(history) = state
+                .runtime
+                .entry("topic_history")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+            {
+                history.push(json!({"text": state.topic, "ts": now, "evidence": evidence, "actor_type": actor_type}));
+            }
             OpResult::ok(op_name, Some(json!({ "topic": state.topic })))
         }
         "set_rolling_summary" => {
@@ -1262,13 +1473,16 @@ fn apply_tracked_op(
                 }
                 Some(_) => return OpResult::rejected(op_name, "invalid_participant_kind"),
             };
-            if actor_type == ActorType::Agent && kind == "me" {
-                return OpResult::rejected(op_name, "agent_cannot_create_me");
+            if actor_type != ActorType::System && kind != "others_cluster" {
+                return OpResult::rejected(op_name, "invalid_kind");
             }
-            let is_provisional = op
-                .get("is_provisional")
-                .and_then(Value::as_bool)
-                .unwrap_or(kind == "others_cluster");
+            // Only the recorder can create a channel identity. An agent
+            // cannot promote its own guess into a human-confirmed name.
+            let is_provisional = match actor_type {
+                ActorType::Agent => true,
+                ActorType::System => op.get("is_provisional") == Some(&Value::Bool(true)),
+                _ => false,
+            };
             if let Some(raw_id) = op.get("id")
                 && !raw_id.is_null()
                 && !raw_id.is_string()
@@ -1278,11 +1492,14 @@ fn apply_tracked_op(
             if let Some(pid) = op.get("id").and_then(Value::as_str)
                 && let Some(existing) = state.participants.iter_mut().find(|p| p.id == pid)
             {
-                if actor_type == ActorType::Agent && !existing.is_provisional {
+                if actor_type == ActorType::Agent
+                    && (!existing.is_provisional || existing.kind != "others_cluster")
+                {
                     return OpResult::rejected(op_name, "participant_locked_by_human");
                 }
                 existing.display_name = display_name.clone();
                 existing.is_provisional = is_provisional;
+                existing.suggested_name = None;
                 for (index, seg) in segments.iter_mut().enumerate() {
                     if seg.speaker_participant_id.as_deref() == Some(pid)
                         && seg.speaker_label.as_ref() != Some(&display_name)
@@ -1292,6 +1509,9 @@ fn apply_tracked_op(
                     }
                 }
                 return OpResult::ok(op_name, Some(json!({ "participant": existing })));
+            }
+            if actor_type == ActorType::Agent && op.get("id").is_some_and(|id| !id.is_null()) {
+                return OpResult::rejected(op_name, "participant_not_found");
             }
             if state.participants.len() >= 200 {
                 return OpResult::rejected(op_name, "participant_limit_reached");
@@ -1312,9 +1532,13 @@ fn apply_tracked_op(
             state.participants.push(participant.clone());
             OpResult::ok(op_name, Some(json!({ "participant": participant })))
         }
-        "rename_participant" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
+        "rename_participant" | "suggest_participant_name" => {
+            let suggestion = op_name == "suggest_participant_name";
+            if actor_type == ActorType::Guest || (actor_type == ActorType::Agent && !suggestion) {
                 return OpResult::rejected(op_name, "host_required");
+            }
+            if actor_type == ActorType::Agent && evidence.is_empty() {
+                return OpResult::rejected(op_name, "missing_evidence");
             }
             let Some(pid) = op
                 .get("participant_id")
@@ -1333,10 +1557,14 @@ fn apply_tracked_op(
             let Some(existing) = state.participants.iter_mut().find(|p| p.id == pid) else {
                 return OpResult::rejected(op_name, "participant_not_found");
             };
+            if suggestion && (!existing.is_provisional || existing.kind != "others_cluster") {
+                return OpResult::rejected(op_name, "participant_locked_by_human");
+            }
             existing.display_name = display_name.clone();
-            existing.is_provisional = op.get("_name_source").and_then(Value::as_str)
-                == Some("default")
-                && actor_type == ActorType::System;
+            existing.suggested_name = suggestion.then(|| display_name.clone());
+            existing.is_provisional = suggestion
+                || (op.get("_name_source").and_then(Value::as_str) == Some("default")
+                    && actor_type == ActorType::System);
             for (index, seg) in segments.iter_mut().enumerate() {
                 if seg.speaker_participant_id.as_deref() == Some(pid)
                     && seg.speaker_label.as_ref() != Some(&display_name)
@@ -1346,36 +1574,6 @@ fn apply_tracked_op(
                 }
             }
             OpResult::ok(op_name, Some(json!({ "participant": existing })))
-        }
-        "suggest_participant_name" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let Some(pid) = op
-                .get("participant_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_participant_id");
-            };
-            let name = match op.get("display_name") {
-                Some(v) => match check_text(v, MAX_PARTICIPANT_NAME_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_display_name"),
-                },
-                None => return OpResult::rejected(op_name, "empty_display_name"),
-            };
-            let Some(p) = state.participants.iter_mut().find(|p| p.id == pid) else {
-                return OpResult::rejected(op_name, "participant_not_found");
-            };
-            if actor_type == ActorType::Agent && !p.is_provisional {
-                return OpResult::rejected(op_name, "participant_locked_by_human");
-            }
-            p.suggested_name = Some(name);
-            OpResult::ok(op_name, Some(json!({ "participant": p })))
         }
         "ask_question" => {
             if actor_type == ActorType::Agent && evidence.is_empty() {
@@ -1388,8 +1586,19 @@ fn apply_tracked_op(
                 },
                 None => return OpResult::rejected(op_name, "empty_question"),
             };
-            if state.questions.len() >= MAX_QUESTIONS {
-                return OpResult::rejected(op_name, "question_limit_reached");
+            let cap = match actor_type {
+                ActorType::Agent => MAX_OPEN_QUESTIONS,
+                ActorType::Host | ActorType::Guest => MAX_OPEN_QUESTIONS_HUMAN,
+                ActorType::System => usize::MAX,
+            };
+            if state
+                .questions
+                .iter()
+                .filter(|q| q.status == "open")
+                .count()
+                >= cap
+            {
+                return OpResult::rejected(op_name, "question_limit");
             }
             let norm = normalize_text_for_dedupe(&text);
             if state
@@ -1404,6 +1613,8 @@ fn apply_tracked_op(
                 text,
                 status: "open".to_owned(),
                 answer_text: None,
+                answer_source: None,
+                thread: Vec::new(),
                 suggested_answer: None,
                 confidence: None,
                 evidence,
@@ -1463,20 +1674,26 @@ fn apply_tracked_op(
             if actor_type == ActorType::Agent && confidence < RESOLVE_CONFIDENCE {
                 q.suggested_answer = Some(answer);
                 q.confidence = Some(confidence);
-                if !evidence.is_empty() {
-                    q.evidence = evidence;
-                }
                 return OpResult::ok(op_name, Some(json!({ "question": q, "suggested": true })));
             }
             q.status = "resolved".to_owned();
             q.answer_text = Some(answer);
+            q.suggested_answer = None;
+            let source = if actor_type == ActorType::Host {
+                "user"
+            } else {
+                "audio"
+            };
+            q.answer_source = Some(source.into());
             q.confidence = Some(confidence);
             q.resolved_at = Some(now);
             q.resolved_by = actor_id
                 .map(str::to_owned)
                 .or_else(|| Some(actor_type.as_str().to_owned()));
-            if !evidence.is_empty() {
-                q.evidence = evidence;
+            for id in evidence {
+                if !q.evidence.contains(&id) {
+                    q.evidence.push(id);
+                }
             }
             OpResult::ok(op_name, Some(json!({ "question": q })))
         }
@@ -1502,7 +1719,12 @@ fn apply_tracked_op(
                 return OpResult::rejected(op_name, "question_not_found");
             };
             q.status = "resolved".to_owned();
+            q.thread.push(json!({
+                "text": answer, "author_type": actor_type.as_str(), "author_id": actor_id, "ts": now
+            }));
             q.answer_text = Some(answer);
+            q.suggested_answer = None;
+            q.answer_source = Some("user".into());
             q.confidence = Some(1.0);
             q.resolved_at = Some(now);
             q.resolved_by = actor_id
@@ -1529,6 +1751,8 @@ fn apply_tracked_op(
             }
             q.status = "open".to_owned();
             q.answer_text = None;
+            q.answer_source = None;
+            q.confidence = None;
             q.resolved_at = None;
             q.resolved_by = None;
             OpResult::ok(op_name, Some(json!({ "question": q })))
@@ -1562,6 +1786,19 @@ fn apply_tracked_op(
             let Some(seg_id) = op.get("segment_id").and_then(Value::as_str) else {
                 return OpResult::rejected(op_name, "missing_segment_id");
             };
+            // The agent sees projected text. Writing a one-off human edit back
+            // into raw speech would prevent removing that edit later.
+            if actor_type == ActorType::Agent
+                && state.correction_notes().any(|note| {
+                    note.data["kind"] == "occurrence_correction"
+                        && note.evidence.iter().any(|id| id == seg_id)
+                })
+            {
+                return OpResult {
+                    target_id: Some(seg_id.into()),
+                    ..OpResult::rejected(op_name, "human_scoped_correction")
+                };
+            }
             if actor_type == ActorType::Agent && !evidence.iter().any(|ev| ev == seg_id) {
                 return OpResult::rejected(op_name, "missing_evidence");
             }
@@ -1641,16 +1878,15 @@ fn apply_tracked_op(
             if seg_id.trim().is_empty() {
                 return OpResult::rejected(op_name, "missing_segment_id");
             }
-            let Some(pid) = op.get("participant_id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_participant_id");
-            };
-            let Some(participant_name) = state
-                .participants
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| p.display_name.clone())
-            else {
-                return OpResult::rejected(op_name, "participant_not_found");
+            let speaker = match op.get("participant_id") {
+                Some(Value::Null) if actor_type == ActorType::Host => None,
+                Some(Value::String(id)) => {
+                    let Some(person) = state.participants.iter().find(|p| &p.id == id) else {
+                        return OpResult::rejected(op_name, "participant_not_found");
+                    };
+                    Some(person)
+                }
+                _ => return OpResult::rejected(op_name, "missing_participant_id"),
             };
             let Some((index, seg)) = segments
                 .iter_mut()
@@ -1665,8 +1901,8 @@ fn apply_tracked_op(
                 return OpResult::rejected(op_name, "segment_speaker_pinned");
             }
             before_edit(index, seg);
-            seg.speaker_participant_id = Some(pid.to_owned());
-            seg.speaker_label = Some(participant_name);
+            seg.speaker_participant_id = speaker.map(|p| p.id.clone());
+            seg.speaker_label = speaker.map(|p| p.display_name.clone());
             if actor_type == ActorType::Host {
                 seg.speaker_pinned = true;
                 seg.speaker_source = "human".to_owned();
@@ -1680,8 +1916,8 @@ fn apply_tracked_op(
             OpResult::ok(op_name, Some(json!({ "segment": seg })))
         }
         "add_term_correction" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
+            if !matches!(actor_type, ActorType::Host | ActorType::System) {
+                return OpResult::rejected(op_name, "host_required");
             }
             let heard = op
                 .get("heard")
@@ -1909,12 +2145,42 @@ fn apply_tracked_op(
             else {
                 return OpResult::rejected(op_name, "missing_item_id");
             };
-            let supported = op
-                .get("supported")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let score = op.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+            let check = op.get("check").unwrap_or(op_val);
+            let revision = op_val["revision"]
+                .as_u64()
+                .or_else(|| check["revision"].as_u64());
+            let digest = check["source_fingerprint"].as_str().unwrap_or_default();
+            if let Some(revision) = revision {
+                let Some(item) = state.find_item(item_id) else {
+                    return OpResult::rejected(op_name, "item_not_found");
+                };
+                if item.revision != revision {
+                    return OpResult::rejected(op_name, "revision_conflict");
+                }
+                // Re-read projected sources under the same lock that publishes the result.
+                // This catches both speaker changes and term corrections during inference.
+                if !digest.is_empty() {
+                    use crate::intel::citations::{evidence, fingerprint};
+                    if fingerprint(&evidence(state, segments, item)) != digest {
+                        return OpResult::rejected(op_name, "citation_sources_changed");
+                    }
+                }
+            }
+            let status = check["status"].as_str().unwrap_or_default();
+            let supported = if status.is_empty() {
+                check["supported"].as_bool().unwrap_or(false)
+            } else {
+                status == "supported"
+            };
+            let score = check["confidence"]
+                .as_f64()
+                .or_else(|| check["score"].as_f64())
+                .unwrap_or_default();
             let rec = CitationCheckRecord {
+                status: status.into(),
+                revision,
+                source_fingerprint: digest.to_owned(),
+                model: check["model"].as_str().unwrap_or_default().into(),
                 item_id: item_id.to_owned(),
                 supported,
                 score,
@@ -1971,6 +2237,9 @@ fn apply_tracked_op(
             let feedback = op.get("feedback").cloned().unwrap_or_else(|| json!({}));
             state.voice_feedback = Some(feedback.clone());
             OpResult::ok(op_name, Some(json!({ "voice_feedback": feedback })))
+        }
+        "review_answer" | "review_skip" | "review_reopen" => {
+            review::apply(state, actor_type, actor_id, op_val, op_name)
         }
         "update_review" => {
             if !matches!(actor_type, ActorType::Host | ActorType::System) {
@@ -2054,120 +2323,9 @@ pub fn repair_meeting_state(
     repairs
 }
 
-/// One-occurrence segment correction rule verified by `base_fingerprint` (`meeting.corrections.py`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OccurrenceRule {
-    pub selected_text: String,
-    pub replacement: String,
-    pub occurrence_index: usize,
-    pub base_fingerprint: String,
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
-}
-
-fn has_valid_term_boundaries(text: &str, start: usize, end: usize, term: &str) -> bool {
-    let starts_word = term.chars().next().is_some_and(is_word_char);
-    let ends_word = term.chars().last().is_some_and(is_word_char);
-    if starts_word
-        && let Some(prev) = text[..start].chars().next_back()
-        && is_word_char(prev)
-    {
-        return false;
-    }
-    if ends_word
-        && let Some(next) = text[end..].chars().next()
-        && is_word_char(next)
-    {
-        return false;
-    }
-    true
-}
-
-/// Single-pass, longest-match-first, case-insensitive term replacement with smart word boundaries
-/// (`meeting.corrections.py` `correct_text`):
-/// - Does NOT chain replacements (`a -> b`, `b -> c` on `"a b"` yields `"b c"`, not `"c c"`).
-/// - Prefers longer terms (`"open whisper"` over `"whisper"`).
-/// - Applies word boundaries ONLY on ends of a term that are word characters, so non-word terms
-///   like `"c++"` and `"(fast)"` match cleanly while `"entropic"` skips `"entropically"` / `"un_entropic"`.
-#[must_use]
-pub fn correct_text_simultaneous(text: &str, rules: &[(String, String)]) -> String {
-    if text.is_empty() || rules.is_empty() {
-        return text.to_owned();
-    }
-    // Deduplicate case-insensitively (last rule wins per Python dict semantics), drop blanks.
-    let mut ordered: Vec<(String, String)> = Vec::new();
-    for (heard, repl) in rules {
-        let h = heard.trim();
-        let r = repl.trim();
-        if h.is_empty() || r.is_empty() {
-            continue;
-        }
-        let key = h.to_lowercase();
-        if let Some(pos) = ordered.iter().position(|(k, _)| *k == key) {
-            ordered[pos].1 = r.to_owned();
-        } else {
-            ordered.push((key, r.to_owned()));
-        }
-    }
-    if ordered.is_empty() {
-        return text.to_owned();
-    }
-    // Sort by descending character length so multi-word phrases win over substrings.
-    ordered.sort_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
-
-    let mut compiled: Vec<(regex::Regex, String, String)> = Vec::with_capacity(ordered.len());
-    for (term, repl) in ordered {
-        let pat = format!("(?i){}", regex::escape(&term));
-        if let Ok(re) = regex::Regex::new(&pat) {
-            compiled.push((re, term, repl));
-        }
-    }
-    if compiled.is_empty() {
-        return text.to_owned();
-    }
-
-    // Build combined alternation to scan left-to-right in one pass.
-    let combined_pat = format!(
-        "(?i){}",
-        compiled
-            .iter()
-            .map(|(_, term, _)| regex::escape(term))
-            .collect::<Vec<_>>()
-            .join("|")
-    );
-    let Ok(combined) = regex::Regex::new(&combined_pat) else {
-        return text.to_owned();
-    };
-
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    let mut search_from = 0usize;
-    while search_from < text.len() {
-        let Some(m) = combined.find_at(text, search_from) else {
-            break;
-        };
-        let matched = &text[m.start()..m.end()];
-        // Find the first (longest) rule that matches this exact slice and passes boundary checks.
-        let found = compiled.iter().find(|(_, term, _)| {
-            matched.to_lowercase() == *term
-                && has_valid_term_boundaries(text, m.start(), m.end(), term)
-        });
-        if let Some((_, _, repl)) = found {
-            out.push_str(&text[cursor..m.start()]);
-            out.push_str(repl);
-            cursor = m.end();
-            search_from = m.end();
-        } else {
-            // Advance by one Unicode char from match start so an overlapping valid match isn't missed.
-            let step = text[m.start()..].chars().next().map_or(1, char::len_utf8);
-            search_from = m.start() + step;
-        }
-    }
-    out.push_str(&text[cursor..]);
-    out
-}
+pub use ow_core::term_corrections::{
+    OccurrenceRule, correct_text_simultaneous, segment_fingerprint, valid_segment_fingerprint,
+};
 
 /// Apply active meeting-wide term correction rules to text (single-pass, longest-first,
 /// smart word boundaries, case-insensitive).
@@ -2191,68 +2349,7 @@ pub fn correct_segment_text(
     rules: &[TermCorrectionRule],
     scoped_rules: &[OccurrenceRule],
 ) -> String {
-    let base = apply_term_corrections(text, rules);
-    if base.is_empty() || scoped_rules.is_empty() {
-        return base;
-    }
-    let fp = segment_fingerprint(&base);
-
-    // Collect non-overlapping spans verified against `fp` (last rule for an identical span wins).
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for rule in scoped_rules {
-        if rule.base_fingerprint != fp {
-            continue;
-        }
-        let term = rule.selected_text.trim();
-        let repl = rule.replacement.trim();
-        if term.is_empty() || repl.is_empty() {
-            continue;
-        }
-        let Ok(re) = regex::Regex::new(&format!("(?i){}", regex::escape(term))) else {
-            continue;
-        };
-        let mut occ = 0usize;
-        let mut search = 0usize;
-        let mut target_span: Option<(usize, usize)> = None;
-        while search < base.len() {
-            let Some(m) = re.find_at(&base, search) else {
-                break;
-            };
-            if has_valid_term_boundaries(&base, m.start(), m.end(), term) {
-                if occ == rule.occurrence_index {
-                    target_span = Some((m.start(), m.end()));
-                    break;
-                }
-                occ += 1;
-                search = m.end();
-            } else {
-                let step = base[m.start()..].chars().next().map_or(1, char::len_utf8);
-                search = m.start() + step;
-            }
-        }
-        let Some((s, e)) = target_span else {
-            continue;
-        };
-        if let Some(pos) = edits.iter().position(|(es, ee, _)| *es == s && *ee == e) {
-            edits[pos].2 = repl.to_owned();
-        } else if !edits.iter().any(|(es, ee, _)| s < *ee && e > *es) {
-            edits.push((s, e, repl.to_owned()));
-        }
-    }
-
-    if edits.is_empty() {
-        return base;
-    }
-    edits.sort_by_key(|(s, _, _)| *s);
-    let mut out = String::with_capacity(base.len());
-    let mut cursor = 0usize;
-    for (s, e, repl) in edits {
-        out.push_str(&base[cursor..s]);
-        out.push_str(&repl);
-        cursor = e;
-    }
-    out.push_str(&base[cursor..]);
-    out
+    ow_core::term_corrections::apply_occurrences(apply_term_corrections(text, rules), scoped_rules)
 }
 
 /// Extract unique corrected vocabulary terms bounded by `max_terms` and `max_chars`
@@ -2263,16 +2360,43 @@ pub fn vocabulary_terms(
     max_terms: usize,
     max_chars: usize,
 ) -> Vec<String> {
+    bounded_vocabulary(
+        rules
+            .iter()
+            .map(|rule| (rule.heard.as_str(), rule.replacement.as_str())),
+        max_terms,
+        max_chars,
+    )
+}
+
+fn bounded_vocabulary<'a>(
+    rules: impl Iterator<Item = (&'a str, &'a str)>,
+    max_terms: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    // Python dict ordering keeps the first position when changing a spelling.
+    let mut positions = std::collections::HashMap::new();
+    let mut active = Vec::new();
+    for (heard, replacement) in rules {
+        let spelling = replacement.trim();
+        if heard.trim().is_empty() || spelling.is_empty() {
+            continue;
+        }
+        let position = *positions
+            .entry(heard.trim().to_lowercase())
+            .or_insert(active.len());
+        if position == active.len() {
+            active.push(spelling);
+        } else {
+            active[position] = spelling;
+        }
+    }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut used_chars = 0usize;
-    for rule in rules {
+    for repl in active {
         if out.len() >= max_terms {
             break;
-        }
-        let repl = rule.replacement.trim();
-        if repl.is_empty() {
-            continue;
         }
         let key = repl.to_lowercase();
         if !seen.insert(key) {
@@ -2296,7 +2420,7 @@ pub fn vocabulary_hint(rules: &[TermCorrectionRule]) -> String {
     if terms.is_empty() {
         String::new()
     } else {
-        terms.join(", ")
+        format!("{}.", terms.join(", "))
     }
 }
 
@@ -2448,6 +2572,8 @@ impl StoreInner {
 /// and optional write-through persistence to `ow_db::MeetingsRepository`.
 pub struct MeetingStateStore {
     committed: Option<SegmentListener>,
+    events: Option<MeetingEventListener>,
+    guidance_pending: AtomicBool,
     inner: Mutex<StoreInner>,
     repo: Option<Arc<MeetingsRepository>>,
     patch_tx: broadcast::Sender<StatePatchEvent>,
@@ -2467,6 +2593,69 @@ pub(crate) struct TranscriptBatch {
 
 /// Meeting ID, current state and the newly committed batch, in commit order.
 pub type SegmentListener = Arc<dyn Fn(&str, &str, &[StoredSegment]) + Send + Sync>;
+pub type MeetingEventListener = Arc<dyn Fn(ow_core::AppEvent) + Send + Sync>;
+
+// One notification per committed batch. The last explicit correction or brief
+// takes priority over an ordinary card edit in the same batch.
+fn human_guidance(meeting_id: &str, results: &[OpResult]) -> Option<ow_core::AppEvent> {
+    let mut selected = None;
+    for result in results.iter().filter(|r| r.ok) {
+        let Some(effect) = &result.effect else {
+            continue;
+        };
+        let (kind, entity, item_id, text) = if let Some(text) = effect["meeting_brief"].as_str() {
+            ("intent", "intent", None, text)
+        } else if let Some(item) = effect.get("item").or_else(|| effect.get("removed")) {
+            let Some(card) = item["card"].as_str() else {
+                continue;
+            };
+            if card != "user_notes" && selected.is_some() {
+                continue;
+            }
+            (
+                result.op.as_str(),
+                card,
+                item["id"].as_str(),
+                item["text"].as_str().unwrap_or_default(),
+            )
+        } else {
+            continue;
+        };
+        selected = Some(ow_core::AppEvent::MeetingHumanGuidance {
+            meeting_id: meeting_id.to_owned(),
+            kind: kind.to_owned(),
+            entity: entity.to_owned(),
+            item_id: item_id.map(str::to_owned),
+            text: text.to_owned(),
+        });
+    }
+    selected
+}
+
+fn undo_guidance(current: &MeetingState, restored: &MeetingState) -> Option<ow_core::AppEvent> {
+    let effect = if current.meeting_brief != restored.meeting_brief {
+        json!({"meeting_brief":restored.meeting_brief})
+    } else {
+        // Undo can either restore a note or take back an addition.
+        let before = current
+            .cards
+            .get("user_notes")
+            .map_or(&[][..], Vec::as_slice);
+        let after = restored
+            .cards
+            .get("user_notes")
+            .map_or(&[][..], Vec::as_slice);
+        if before == after {
+            return None;
+        }
+        let note = after
+            .iter()
+            .find(|item| !before.contains(item))
+            .or_else(|| before.iter().find(|item| !after.contains(item)))?;
+        json!({"item":note})
+    };
+    human_guidance(&restored.meeting_id, &[OpResult::ok("undo", Some(effect))])
+}
 
 /// The engine's own key for each saved speaker.
 pub fn speaker_keys(
@@ -2557,6 +2746,36 @@ impl MeetingStateStore {
             patch_tx,
             transcript_tx: broadcast::channel(64).0,
             committed: None,
+            events: None,
+            guidance_pending: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn with_event_listener(mut self, listener: Option<MeetingEventListener>) -> Self {
+        self.events = listener;
+        self
+    }
+
+    pub(crate) fn has_guidance(&self) -> bool {
+        self.guidance_pending.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_guidance(&self) {
+        self.guidance_pending.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_guidance(&self) -> bool {
+        self.guidance_pending.swap(false, Ordering::AcqRel)
+    }
+
+    fn notify_guidance(&self, event: ow_core::AppEvent) {
+        if let ow_core::AppEvent::MeetingHumanGuidance { entity, .. } = &event
+            && matches!(entity.as_str(), "intent" | "user_notes")
+        {
+            self.guidance_pending.store(true, Ordering::Release);
+        }
+        if let Some(listener) = &self.events {
+            listener(event);
         }
     }
 
@@ -2591,6 +2810,8 @@ impl MeetingStateStore {
             patch_tx,
             transcript_tx: broadcast::channel(64).0,
             committed: None,
+            events: None,
+            guidance_pending: AtomicBool::new(false),
         })
     }
 
@@ -2614,7 +2835,7 @@ impl MeetingStateStore {
         let mut state = row
             .state_json
             .as_deref()
-            .and_then(|raw| serde_json::from_str::<MeetingState>(raw).ok())
+            .and_then(|raw| parse_saved_state(raw).ok())
             .unwrap_or_else(|| MeetingState::new(&row.id, &row.title));
         Self::sync_row_fields(&mut state, &row);
 
@@ -2701,7 +2922,7 @@ impl MeetingStateStore {
         let start = guard.segments.len().saturating_sub(limit);
         (
             guard.state.clone(),
-            guard.segments[start..].to_vec(),
+            guard.state.project(guard.segments[start..].to_vec()),
             self.transcript_tx.subscribe(),
         )
     }
@@ -2716,6 +2937,48 @@ impl MeetingStateStore {
             .clone()
     }
 
+    pub(crate) fn vocabulary(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state
+            .vocabulary()
+    }
+
+    pub(crate) fn preview_text(&self, raw: &str) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state
+            .corrections()
+            .base(raw)
+    }
+
+    /// Count the actual final transcript and visible dashboard items. The
+    /// persisted recording clock excludes pauses and post-meeting processing.
+    #[must_use]
+    pub fn summary_stats(&self) -> crate::finalization::MeetingSummaryStats {
+        let (id, mut stats) = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                inner.state.meeting_id.clone(),
+                crate::finalization::summary_stats(&inner.state, &inner.segments),
+            )
+        };
+        if let Some(repo) = &self.repo
+            && let Ok(Some(row)) = repo.get(&id)
+            && let Some(end) = row.ended_at
+        {
+            stats.duration_s = ((end - row.started_at).num_milliseconds() - row.paused_total_ms)
+                .max(0) as f64
+                / 1000.0;
+        }
+        stats
+    }
+
     pub(crate) fn participant_names(&self) -> std::collections::HashMap<String, String> {
         self.inner
             .lock()
@@ -2727,9 +2990,29 @@ impl MeetingStateStore {
             .collect()
     }
 
+    pub(crate) fn citation_candidate(&self, id: &str) -> Option<(CardItem, Value)> {
+        use crate::intel::citations::{evidence, needs_check};
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let item = guard.state.find_item(id)?;
+        needs_check(&guard.state, item)
+            .then(|| (item.clone(), evidence(&guard.state, &guard.segments, item)))
+    }
+
     /// Snapshot all stored transcript segments in chronological order.
     #[must_use]
     pub fn segments(&self) -> Vec<StoredSegment> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.state.project(guard.segments.clone())
+    }
+
+    /// JSON export is the only consumer of both pre-correction and displayed text.
+    pub(crate) fn raw_segments(&self) -> Vec<StoredSegment> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2767,7 +3050,7 @@ impl MeetingStateStore {
             rows.truncate(count);
         }
         rows.sort_unstable_by(compare);
-        rows.into_iter().cloned().collect()
+        guard.state.project(rows.into_iter().cloned().collect())
     }
 
     /// Fetch the last `n` transcript segments.
@@ -2778,19 +3061,21 @@ impl MeetingStateStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let len = guard.segments.len();
-        guard.segments[len.saturating_sub(n)..].to_vec()
+        guard
+            .state
+            .project(guard.segments[len.saturating_sub(n)..].to_vec())
     }
 
     /// Lookup one transcript segment by ID.
     #[must_use]
     pub fn get_segment(&self, segment_id: &str) -> Option<StoredSegment> {
-        self.inner
+        let guard = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .segments
-            .iter()
-            .find(|s| s.id == segment_id)
-            .cloned()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut row = guard.segments.iter().find(|s| s.id == segment_id)?.clone();
+        guard.state.corrections().project(&row.id, &mut row.text);
+        Some(row)
     }
 
     /// Append a batch of committed transcript segments and mirror to `ow-db`.
@@ -2806,7 +3091,6 @@ impl MeetingStateStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut next_seq = guard.segments.iter().map(|s| s.seq).max().unwrap_or(0);
-        let rules = guard.state.term_corrections.clone();
         let mut added = Vec::with_capacity(new_segments.len());
         for mut seg in new_segments {
             next_seq += 1;
@@ -2814,9 +3098,6 @@ impl MeetingStateStore {
                 seg.id = new_prefixed_id("sg");
             }
             seg.seq = next_seq;
-            if !rules.is_empty() {
-                seg.text = apply_term_corrections(&seg.text, &rules);
-            }
             added.push(seg);
         }
 
@@ -2825,6 +3106,7 @@ impl MeetingStateStore {
             repo.add_segments_batch(segment_inputs(&guard.state.meeting_id, &added))?;
         }
         guard.segments.extend_from_slice(&added);
+        let added = guard.state.project(added);
         if !added.is_empty() && self.transcript_tx.receiver_count() > 0 {
             let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
                 kind: "segments",
@@ -2841,6 +3123,44 @@ impl MeetingStateStore {
         Ok(added)
     }
 
+    /// A human correction can affect old rows on every open dashboard.
+    /// Send only changed rows, with their original IDs and positions.
+    fn publish_corrections(
+        &self,
+        before: &MeetingState,
+        after: &MeetingState,
+        rows: &[StoredSegment],
+    ) {
+        if self.transcript_tx.receiver_count() == 0
+            || (before.term_corrections == after.term_corrections
+                && before.correction_notes().eq(after.correction_notes()))
+        {
+            return;
+        }
+        let old = before.corrections();
+        let new = after.corrections();
+        let mut items = Vec::new();
+        for row in rows {
+            let mut prior = row.text.clone();
+            old.project(&row.id, &mut prior);
+            let mut text = row.text.clone();
+            new.project(&row.id, &mut text);
+            if prior != text {
+                items.push(StoredSegment {
+                    text,
+                    ..row.clone()
+                });
+            }
+        }
+        if !items.is_empty() {
+            let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
+                kind: "segments",
+                items,
+                removed_ids: None,
+            }));
+        }
+    }
+
     // Report generation may wait minutes for consent or a writer. Another store
     // can edit the archived meeting in the meantime. Run the normal validation
     // on the current saved document and commit only the report list.
@@ -2853,7 +3173,7 @@ impl MeetingStateStore {
     ) -> ow_db::DbResult<(MeetingState, OpResult)> {
         let (before, after, result) = repo.edit_custom_reports(&guard.state.meeting_id, |row| {
             let mut state = match row.state_json.as_deref() {
-                Some(raw) => serde_json::from_str::<MeetingState>(raw)?,
+                Some(raw) => parse_saved_state(raw)?,
                 None => MeetingState::new(&row.id, &row.title),
             };
             if state.seq == guard.state.seq {
@@ -2887,7 +3207,7 @@ impl MeetingStateStore {
         actor_id: Option<&str>,
         ops: &[Value],
     ) -> Vec<OpResult> {
-        let (results, patch_event) = {
+        let (results, patch_event, guidance) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -2938,6 +3258,9 @@ impl MeetingStateStore {
             if results.iter().any(|r| r.ok) {
                 guard.state.seq += 1;
                 let seq = guard.state.seq;
+                for result in results.iter_mut().filter(|r| r.ok) {
+                    result.seq = Some(seq);
+                }
                 let dirty_speakers =
                     diff_participants(&before_state.participants, &guard.state.participants);
                 let dirty_cards = diff_cards(&before_state.cards, &guard.state.cards);
@@ -2984,6 +3307,20 @@ impl MeetingStateStore {
                         return results;
                     }
                 }
+                self.publish_corrections(&before_state, &guard.state, &guard.segments);
+                if !before_segments.is_empty() {
+                    let rules = guard.state.corrections();
+                    for result in &mut results {
+                        if let Some(effect) = result.effect.as_mut()
+                            && let Some(row) = effect.get_mut("segment")
+                            && let Some(id) = row["id"].as_str()
+                            && let Some(mut text) = row["text"].as_str().map(str::to_owned)
+                        {
+                            rules.project(id, &mut text);
+                            row["text"] = Value::String(text);
+                        }
+                    }
+                }
                 // Keep only the lines touched by this batch. Undo must not
                 // remove speech that arrived after the edit.
                 guard
@@ -3011,21 +3348,36 @@ impl MeetingStateStore {
                     state: guard.state.clone(),
                     timestamp: now,
                 });
-                (results, event)
+                let guidance = if matches!(actor_type, ActorType::Host | ActorType::Guest)
+                    || (actor_type == ActorType::System
+                        && actor_id == Some("voice_command")
+                        && results.iter().any(|r| {
+                            r.effect
+                                .as_ref()
+                                .is_some_and(|e| e["item"]["card"] == "user_notes")
+                        })) {
+                    human_guidance(&guard.state.meeting_id, &results)
+                } else {
+                    None
+                };
+                (results, event, guidance)
             } else {
-                (results, None)
+                (results, None, None)
             }
         };
 
         if let Some(event) = patch_event {
             let _ = self.patch_tx.send(event);
         }
+        if let Some(event) = guidance {
+            self.notify_guidance(event);
+        }
         results
     }
 
     /// Host-only undo to before `seq`.
     pub fn undo(&self, seq: u64, actor_id: Option<&str>) -> OpResult {
-        let (res, patch_event) = {
+        let (res, patch_event, guidance) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -3057,11 +3409,23 @@ impl MeetingStateStore {
                     updates.push((index, original.clone()));
                 }
             }
-            if !self.write_through(&restored, &edits) {
+            if !self.write_through(&guard.state, &restored, &edits) {
                 return OpResult::rejected("undo", "persistence_failed");
             }
             guard.undo_stack.remove(&seq);
+            let guidance = undo_guidance(&guard.state, &restored);
+            self.publish_corrections(&guard.state, &restored, &guard.segments);
             guard.state = restored;
+            if !updates.is_empty() && self.transcript_tx.receiver_count() > 0 {
+                let items = guard
+                    .state
+                    .project(updates.iter().map(|(_, row)| row.clone()).collect());
+                let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
+                    kind: "segments",
+                    items,
+                    removed_ids: None,
+                }));
+            }
             for (index, original) in updates {
                 guard.segments[index] = original;
             }
@@ -3087,10 +3451,13 @@ impl MeetingStateStore {
                 state: snapshot.clone(),
                 timestamp: now,
             });
-            (res, event)
+            (res, event, guidance)
         };
         if let Some(event) = patch_event {
             let _ = self.patch_tx.send(event);
+        }
+        if let Some(event) = guidance {
+            self.notify_guidance(event);
         }
         res
     }
@@ -3214,12 +3581,16 @@ impl MeetingStateStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let known: HashSet<String> = guard.segments.iter().map(|s| s.id.clone()).collect();
-        let count = repair_meeting_state(&mut guard.state, &known);
+        let mut repaired = guard.state.clone();
+        let count = repair_meeting_state(&mut repaired, &known);
         if count > 0 {
-            guard.state.seq += 1;
+            repaired.seq += 1;
+            if !self.write_through(&guard.state, &repaired, &[]) {
+                return 0;
+            }
+            guard.state = repaired;
             guard.cards_json_cache = None;
             guard.card_item_json_cache.clear();
-            self.write_through(&guard.state, &[]);
         }
         count
     }
@@ -3321,12 +3692,13 @@ impl MeetingStateStore {
     }
 
     /// Flush the current state snapshot, participants, and cards to `ow-db`.
-    fn write_through(&self, state: &MeetingState, edits: &[SegmentEdit]) -> bool {
-        let all_cards: Vec<(String, CardItem)> = state
-            .cards
-            .iter()
-            .flat_map(|(k, items)| items.iter().map(|i| (k.clone(), i.clone())))
-            .collect();
+    fn write_through(
+        &self,
+        previous: &MeetingState,
+        state: &MeetingState,
+        edits: &[SegmentEdit],
+    ) -> bool {
+        let dirty_cards = diff_cards(&previous.cards, &state.cards);
         let meta = (
             state.meeting_id.clone(),
             Some(state.title.clone()),
@@ -3339,7 +3711,7 @@ impl MeetingStateStore {
         self.write_through_prepared(
             meta,
             &state.participants,
-            &all_cards,
+            &dirty_cards,
             TranscriptChange::Edit(edits),
         )
     }
@@ -3376,18 +3748,25 @@ fn diff_cards(
         if prev_items == Some(items) {
             continue;
         }
-        let prev_by_id: std::collections::HashMap<&str, &CardItem> = prev_items
+        let mut prev_by_id: std::collections::BTreeMap<&str, &CardItem> = prev_items
             .into_iter()
             .flatten()
             .map(|p| (p.id.as_str(), p))
             .collect();
         for item in items {
             let unchanged = prev_by_id
-                .get(item.id.as_str())
-                .is_some_and(|p| p.revision == item.revision && *p == item);
+                .remove(item.id.as_str())
+                .is_some_and(|p| p == item);
             if !unchanged {
                 dirty.push((card_key.clone(), item.clone()));
             }
+        }
+        // The JSON document omits deleted cards. Keep the indexed card
+        // table in sync for both ordinary removals and undone additions.
+        for old in prev_by_id.into_values() {
+            let mut removed = old.clone();
+            removed.status = "removed".to_owned();
+            dirty.push((card_key.clone(), removed));
         }
     }
     dirty
@@ -3441,8 +3820,9 @@ pub fn saved_notes(meeting: &Meeting) -> (String, String) {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Saved {
-        topic: String,
+        topic: Value,
         meeting_brief: String,
+        intent: Value,
         cards: Cards,
     }
     #[derive(Default, Deserialize)]
@@ -3464,8 +3844,11 @@ pub fn saved_notes(meeting: &Meeting) -> (String, String) {
         .and_then(|raw| serde_json::from_str::<Saved>(raw).ok())
         .unwrap_or_default();
     let mut lines = Vec::new();
-    if !state.meeting_brief.trim().is_empty() {
-        lines.push(format!("### Meeting Brief\n{}", state.meeting_brief));
+    let brief = state.intent["text"]
+        .as_str()
+        .unwrap_or(&state.meeting_brief);
+    if !brief.trim().is_empty() {
+        lines.push(format!("### Meeting Brief\n{brief}"));
     }
     for note in state.cards.user_notes {
         if note.status == "removed" || note.text.trim().is_empty() {
@@ -3478,27 +3861,19 @@ pub fn saved_notes(meeting: &Meeting) -> (String, String) {
             .unwrap_or_default();
         lines.push(format!("- {stamp}{}", note.text));
     }
-    (editable_notes(meeting, &state.topic), lines.join("\n"))
+    let topic = state
+        .topic
+        .as_str()
+        .or_else(|| state.topic["current"].as_str())
+        .unwrap_or_default();
+    (editable_notes(meeting, topic), lines.join("\n"))
 }
 
 /// Check the saved processing result without allocating every card, participant
 /// and note in a meeting each time the desktop displays a list of meetings.
 #[must_use]
 pub fn saved_finalization_status(meeting: &Meeting) -> Option<String> {
-    #[derive(Deserialize)]
-    struct SavedState {
-        finalization: SavedResult,
-    }
-    #[derive(Deserialize)]
-    struct SavedResult {
-        status: String,
-    }
-
-    meeting
-        .state_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<SavedState>(s).ok())
-        .map(|s| s.finalization.status)
+    python::saved_status(meeting.state_json.as_deref()?, &meeting.status)
 }
 
 /// Read the saved checklist when opening a single meeting. Older rows
@@ -3509,11 +3884,11 @@ pub fn saved_finalization(meeting: &Meeting) -> Option<FinalizationDocument> {
     struct SavedState {
         finalization: FinalizationDocument,
     }
-    meeting
-        .state_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<SavedState>(s).ok())
+    let raw = meeting.state_json.as_deref()?;
+    serde_json::from_str::<SavedState>(raw)
+        .ok()
         .map(|s| s.finalization)
+        .or_else(|| python::saved_finalization(raw, &meeting.status))
         .filter(|doc| doc.status != "idle")
 }
 
@@ -3523,7 +3898,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
     let parsed_state = meeting
         .state_json
         .as_deref()
-        .and_then(|s| serde_json::from_str::<MeetingState>(s).ok());
+        .and_then(|s| parse_saved_state(s).ok());
     let live = matches!(meeting.status.as_str(), "active" | "paused" | "ending");
     let duration = meeting.ended_at.or_else(|| live.then(Utc::now)).map(|end| {
         ((end - meeting.started_at).num_milliseconds() - meeting.paused_total_ms).max(0) as f64
@@ -3549,8 +3924,16 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
             .iter()
             .any(|step| step.status == "failed")
     });
+    let deferred =
+        state.is_some_and(|s| s.runtime.get("finalization_deferred") == Some(&Value::Bool(true)));
     let pill = match finalization_status {
         _ if live => None,
+        _ if deferred
+            && (failed_step
+                || matches!(finalization_status, "incomplete" | "failed" | "unavailable")) =>
+        {
+            Some(("Saved for later", "warning"))
+        }
         "incomplete" | "failed" => Some(("Incomplete", "warning")),
         "unavailable" => Some(("Unavailable", "warning")),
         "complete" | "completed" if failed_step => Some(("Incomplete", "warning")),
@@ -3568,7 +3951,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
         "duration_s":duration,
         "paused_total_s":meeting.paused_total_ms as f64/1000.,
         "cloud_enabled":state.is_some_and(|s|s.cloud_enabled),
-        "finalization_deferred":false,
+        "finalization_deferred":deferred,
         "id": meeting.id,
         "title": meeting.title,
         "status": meeting.status,
@@ -3578,7 +3961,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
         "topic": topic,
         "has_decisions": count("decisions") > 0,
         "has_actions": count("action_items") > 0,
-        "needs_attention": pill.is_some_and(|(_,tone)|tone=="warning"),
+        "needs_attention": pill.is_some_and(|(_,tone)|tone=="warning") || state.is_some_and(|s|s.review.items.iter().any(|q|q.status=="open")),
         "finalization_status": finalization_status,
         "asr_model": meeting.asr_model,
     });

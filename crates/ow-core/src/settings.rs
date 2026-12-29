@@ -49,7 +49,10 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "mcp_manage_annotations",
     "mcp_retitle_meetings",
     "mcp_retitle_transcriptions",
+    "mcp_writable_settings",
     "command_mode_insert_without_selection",
+    "confirm_history_entry_delete",
+    "confirm_meeting_delete",
     "app_context_enabled",
     "app_context_read_text",
     "app_context_excluded_apps",
@@ -75,10 +78,12 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "meeting_live_thinking",
     "meeting_final_thinking",
     "meeting_asr_model",
+    "meeting_language",
     "meeting_asr_source",
     "meeting_context_folder_enabled",
     "meeting_context_folder_path",
     "meeting_insight_review",
+    "meeting_insight_review_consent",
     "meeting_quick_record",
     "meeting_speaker_id_backend",
     "meeting_speech_separate",
@@ -110,6 +115,7 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "typesafe_topic_shift_enabled",
     "typesafe_voice_commands_enabled",
     "voice_routing_enabled",
+    "voice_routing_confirm_on_dictation",
     "walkthrough_title",
     "walkthrough_page_size",
     "walkthrough_show_details",
@@ -121,6 +127,7 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "walkthrough_auto_mode",
     "walkthrough_snap_mode",
     "snap_to_edges",
+    "snap_box_infill",
     "snap_redact_style",
     "walkthrough_minimize_to_tray",
     "walkthrough_write_up_notes",
@@ -454,6 +461,7 @@ pub struct SpeechSettings {
     pub api_transcription_endpoint: String,
     pub api_transcription_servers: Option<BTreeMap<String, Value>>,
     pub local_asr_models: BTreeMap<String, String>,
+    pub custom_speech_models: Vec<Value>,
     pub local_asr_devices: BTreeMap<String, String>,
     pub local_asr_language: String,
     pub dictation_languages: Vec<String>,
@@ -461,6 +469,7 @@ pub struct SpeechSettings {
     /// `clean` leaves out filler words and repetitions, on models that offer it; `verbatim` does not.
     pub transcript_style: String,
     pub hf_access_policy: HfAccessPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hf_hub_offline: Option<Value>,
     /// Selected NeMo runtime build (`""`, `"cpu"`, `"cuda"`).
     #[serde(alias = "fv_speech_runtime")]
@@ -478,6 +487,7 @@ impl Default for SpeechSettings {
             api_transcription_endpoint: "openai".to_owned(),
             api_transcription_servers: None,
             local_asr_models: BTreeMap::new(),
+            custom_speech_models: Vec::new(),
             local_asr_devices: BTreeMap::new(),
             local_asr_language: "en".to_owned(),
             dictation_languages: Vec::new(),
@@ -511,6 +521,8 @@ pub struct PasteFocusSettings {
     pub app_context_read_text: bool,
     pub app_context_excluded_apps: Vec<String>,
     pub macos_accessibility_intro_seen: bool,
+    pub macos_accessibility_granted: Option<bool>,
+    pub macos_signing_notice_seen: bool,
     pub command_mode_insert_without_selection: bool,
 }
 
@@ -524,6 +536,8 @@ impl Default for PasteFocusSettings {
             app_context_read_text: false,
             app_context_excluded_apps: Vec::new(),
             macos_accessibility_intro_seen: false,
+            macos_accessibility_granted: None,
+            macos_signing_notice_seen: false,
             command_mode_insert_without_selection: true,
         }
     }
@@ -534,6 +548,8 @@ impl Default for PasteFocusSettings {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub ui_theme: UiTheme,
+    /// Rust writes defaults to disk, so a reset needs a separate presence bit.
+    pub ui_theme_inherited: bool,
     pub ui_font_scale: u16,
     pub recording_overlay_look: RecordingOverlayLook,
     pub recording_overlay_dot: bool,
@@ -547,6 +563,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             ui_theme: UiTheme::Dark,
+            ui_theme_inherited: true,
             ui_font_scale: 100,
             recording_overlay_look: RecordingOverlayLook::Bars,
             recording_overlay_dot: true,
@@ -650,6 +667,7 @@ pub struct MeetingSettings {
     pub meeting_llm_provider: String,
     pub meeting_llm_model: String,
     pub meeting_agent_core: String,
+    pub meeting_builtin_agent_last: String,
     pub meeting_backup_agent: String,
     pub meeting_agent_models: BTreeMap<String, Value>,
     pub meeting_model_memory: BTreeMap<String, Value>,
@@ -672,6 +690,7 @@ pub struct MeetingSettings {
     /// `shared` leaves them in.
     pub meeting_quick_record: String,
     pub meeting_context_folder_path: String,
+    pub meeting_web_ui_enabled: bool,
     pub meeting_server_bind: MeetingServerBind,
     pub meeting_server_port: u16,
     #[serde(alias = "fv_meeting_remote_fingerprint")]
@@ -697,6 +716,25 @@ pub struct MeetingSettings {
     pub typesafe_voice_command_names: Option<Vec<String>>,
 }
 
+impl MeetingSettings {
+    /// Python saves the previous built-in provider when the user switches to
+    /// an MCP assistant. Resolve it only for an explicit built-in selection.
+    #[must_use]
+    pub fn builtin_note_taker(&self) -> Option<&str> {
+        let core = match self.meeting_agent_core.as_str() {
+            "none" | "external_mcp" => self.meeting_builtin_agent_last.as_str(),
+            active => active,
+        };
+        match core {
+            "direct" => Some("pi"),
+            "pi" | "opencode" | "claude_code" | "codex" | "opencode_cli" | "remote_host" => {
+                Some(core)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Default for MeetingSettings {
     fn default() -> Self {
         Self {
@@ -709,6 +747,7 @@ impl Default for MeetingSettings {
             meeting_llm_provider: "openrouter".to_owned(),
             meeting_llm_model: "openrouter/free".to_owned(),
             meeting_agent_core: "pi".to_owned(),
+            meeting_builtin_agent_last: String::new(),
             meeting_backup_agent: String::new(),
             meeting_agent_models: BTreeMap::new(),
             meeting_model_memory: BTreeMap::new(),
@@ -729,6 +768,7 @@ impl Default for MeetingSettings {
             meeting_context_folder_enabled: false,
             meeting_quick_record: "private".to_owned(),
             meeting_context_folder_path: String::new(),
+            meeting_web_ui_enabled: false,
             meeting_server_bind: MeetingServerBind::Localhost,
             meeting_server_port: 0,
             meeting_remote_fingerprint: String::new(),
@@ -844,7 +884,11 @@ pub struct AutomationSettings {
     pub api_control_app: bool,
     pub actions: Vec<Value>,
     pub voice_routing_enabled: bool,
+    /// A legacy preference, never permission to send a dictation to the judge.
     pub voice_routing_on_dictation: bool,
+    /// Offer a one-time confirmation on this desktop when a dictation begins
+    /// with an action name. The confirmation itself is never persisted.
+    pub voice_routing_confirm_on_dictation: bool,
     pub automation_webhooks: Vec<Value>,
     pub automation_programs: Vec<Value>,
     pub automation_filters: Vec<Value>,
@@ -879,6 +923,7 @@ impl Default for AutomationSettings {
             actions: Vec::new(),
             voice_routing_enabled: false,
             voice_routing_on_dictation: false,
+            voice_routing_confirm_on_dictation: false,
             automation_webhooks: Vec::new(),
             automation_programs: Vec::new(),
             automation_filters: Vec::new(),
@@ -1049,6 +1094,61 @@ pub enum MeetingModeNotice {
 const LINUX_PREVIEW_VERSION: u16 = 1;
 
 impl AppSettings {
+    /// Rust writes defaults to disk, so remember an explicit selection
+    /// separately from the initially populated OpenRouter fields.
+    #[must_use]
+    pub fn cleanup_agent_offer_pending(&self) -> bool {
+        self.ai.transcript_cleanup_enabled
+            && !self.ai.cleanup_agent_offer_answered
+            && self.ai.transcript_cleanup_provider == "openrouter"
+            && self.ai.transcript_cleanup_model == "openrouter/free"
+            && !self.ai.cleanup_model_memory.contains_key("openrouter")
+    }
+
+    /// Commit an approved runner selection. Each CLI gets independent model
+    /// memory, and returning to the built-in picker restores the last endpoint.
+    pub fn select_cleanup_runner(&mut self, provider: &str, model: &str, agent_id: Option<&str>) {
+        let previous = self.ai.transcript_cleanup_provider.trim();
+        let previous_key = if matches!(previous, "installed-agent" | "installed_agent") {
+            self.extra
+                .get("cleanup_installed_agent_id")
+                .and_then(Value::as_str)
+        } else {
+            self.ai.cleanup_endpoint_provider = previous.to_owned();
+            Some(previous)
+        };
+        if let Some(key) = previous_key.filter(|key| !key.is_empty()) {
+            self.ai.cleanup_model_memory.insert(
+                key.to_owned(),
+                Value::String(self.ai.transcript_cleanup_model.clone()),
+            );
+        }
+
+        let provider = provider.trim();
+        let model = model.trim();
+        let key = if let Some(id) = agent_id {
+            self.extra.insert(
+                "cleanup_installed_agent_id".into(),
+                Value::String(id.to_owned()),
+            );
+            id
+        } else {
+            self.extra.remove("cleanup_installed_agent_id");
+            self.ai.cleanup_endpoint_provider = provider.to_owned();
+            provider
+        };
+        self.extra.insert(
+            "cleanup_installed_agent_approved".into(),
+            Value::Bool(agent_id.is_some()),
+        );
+        self.ai
+            .cleanup_model_memory
+            .insert(key.to_owned(), Value::String(model.to_owned()));
+        self.ai.transcript_cleanup_provider = provider.to_owned();
+        self.ai.transcript_cleanup_model = model.to_owned();
+        self.ai.cleanup_agent_offer_answered = true;
+    }
+
     #[must_use]
     pub fn meeting_mode_notice(
         &self,
@@ -1071,7 +1171,8 @@ impl AppSettings {
     pub fn acknowledge_meeting_mode(&mut self, notice: MeetingModeNotice) {
         match notice {
             MeetingModeNotice::LinuxPreview => {
-                self.meetings.meeting_linux_preview_ack_version = LINUX_PREVIEW_VERSION
+                self.meetings.meeting_linux_preview_ack_version = LINUX_PREVIEW_VERSION;
+                self.meetings.meeting_mode_intro_seen = true;
             }
             MeetingModeNotice::Unsupported => self.meetings.meeting_unsupported_platform_ack = true,
         }
@@ -1089,10 +1190,44 @@ impl AppSettings {
 
     /// Parse settings from JSON and apply in-place migrations for legacy values.
     pub fn from_json_str(json: &str) -> CoreResult<Self> {
-        let mut settings: Self = match serde_json::from_str(json) {
+        let mut raw: Value = serde_json::from_str(json)?;
+        if let Some(all) = raw.as_object_mut() {
+            let explicit = all
+                .get("ui_theme")
+                .is_some_and(|v| UiTheme::deserialize(v).is_ok());
+            if explicit {
+                all.entry("ui_theme_inherited")
+                    .or_insert(Value::Bool(false));
+            } else {
+                all.remove("ui_theme_inherited");
+            }
+        }
+        if let Some(all) = raw.as_object_mut()
+            && let Some(legacy) = all.remove("hf_hub_offline")
+            && !matches!(
+                all.get("hf_access_policy").and_then(Value::as_str),
+                Some("ask" | "always" | "never")
+            )
+        {
+            // The old setting is untyped. Match the reference's truth test so
+            // old offline profiles do not accidentally start offering downloads.
+            let offline = match legacy {
+                Value::Null => false,
+                Value::Bool(value) => value,
+                Value::Number(n) => n.as_f64() != Some(0.0),
+                Value::Array(items) => !items.is_empty(),
+                Value::Object(items) => !items.is_empty(),
+                Value::String(text) => !text.is_empty(),
+            };
+            all.insert(
+                "hf_access_policy".into(),
+                Value::from(if offline { "never" } else { "ask" }),
+            );
+        }
+        let mut settings: Self = match serde_json::from_value(raw.clone()) {
             Ok(settings) => settings,
             // One value from another version must not cost the user all the others.
-            Err(err) => Self::without_unreadable(serde_json::from_str(json)?).ok_or(err)?,
+            Err(err) => Self::without_unreadable(raw).ok_or(err)?,
         };
         settings.migrate_in_place();
         Ok(settings)
@@ -1134,6 +1269,8 @@ impl AppSettings {
             }
             _ => {}
         }
+
+        self.migrate_meeting_model();
 
         // Legacy meeting_agent_core "direct" -> "pi" (both run the native in-process loop)
         if self.meetings.meeting_agent_core == "direct" {
@@ -1184,15 +1321,12 @@ impl AppSettings {
             ));
         }
 
-        // Normalize meeting language to stripped lowercase
-        let norm_lang = self.meetings.meeting_language.trim().to_ascii_lowercase();
+        // Never forward an unknown imported preference to a speech provider.
+        let norm_lang = crate::catalog::find_language(&self.meetings.meeting_language)
+            .map_or(crate::catalog::AUTO_LANGUAGE_CODE, |entry| entry.code);
         if norm_lang != self.meetings.meeting_language {
-            self.meetings.meeting_language = if norm_lang.is_empty() {
-                "auto".to_owned()
-            } else {
-                norm_lang
-            };
-            notes.push("normalized meeting_language casing".to_owned());
+            self.meetings.meeting_language = norm_lang.to_owned();
+            notes.push("normalized meeting_language".to_owned());
         }
 
         // Trim and cap batch custom instructions at 2000 chars (keys.inc line 75)
@@ -1246,9 +1380,48 @@ impl AppSettings {
                     "cannot be changed from Settings",
                 ));
             }
-            all.insert(key.clone(), value.clone());
+            if key == "mcp_writable_settings" {
+                // Merge only the changed grants. A stale settings window may
+                // not restore a write permission just revoked in another one.
+                let grants = crate::mcp_preferences::patch_grants(self, value)
+                    .map_err(|message| CoreError::validation(key, message))?;
+                all.insert(key.clone(), grants);
+            } else {
+                all.insert(key.clone(), value.clone());
+            }
         }
         let mut next: Self = serde_json::from_value(merged)?;
+        if patch.contains_key("meeting_agent_core")
+            && matches!(
+                next.meetings.meeting_agent_core.as_str(),
+                "none" | "external_mcp"
+            )
+            && let Some(previous) = self.meetings.builtin_note_taker()
+        {
+            next.meetings.meeting_builtin_agent_last = previous.to_owned();
+        }
+        next.validate_review_choice(patch)?;
+        // Python accepts older low ports on disk, but its Settings control only
+        // offers unprivileged ports. Preserve the original on unrelated edits.
+        if patch.contains_key("remote_host_port") && next.remote.remote_host_port < 1024 {
+            return Err(CoreError::validation(
+                "remote_host_port",
+                "Enter a port between 1024 and 65535.",
+            ));
+        }
+        if patch.contains_key("meeting_language") {
+            let language = crate::catalog::find_language(&next.meetings.meeting_language)
+                .ok_or_else(|| {
+                    CoreError::validation(
+                        "meeting_language",
+                        "Choose a supported meeting language.",
+                    )
+                })?;
+            next.meetings.meeting_language = language.code.to_owned();
+        }
+        if patch.contains_key("meeting_asr_model") {
+            next.sync_meeting_whisper_choice();
+        }
         if patch.contains_key("meeting_asr_source") || patch.contains_key("meeting_speech_separate")
         {
             next.pin_meeting_host();
@@ -1422,9 +1595,15 @@ impl AppSettings {
     /// Per `docs/port/ARCHITECTURE.md` (amendment 16), turns off automation, MCP, and
     /// remote network opt-ins, and drops machine-specific pairings and local folder paths.
     pub fn sanitize_for_restore(&mut self) {
+        self.meetings.meeting_web_ui_enabled = false;
+        self.meetings.meeting_server_bind = MeetingServerBind::Localhost;
+        self.meetings.meeting_insight_review = false;
+        self.meetings.meeting_insight_review_consent.clear();
         self.automation.mcp_enabled = false;
         self.automation.mcp_tailscale_enabled = false;
         self.automation.mcp_events_enabled = false;
+        self.automation.mcp_settings_access = false;
+        self.automation.mcp_writable_settings.clear();
         self.automation.api_run_actions = false;
         self.automation.api_control_recording = false;
         self.automation.api_text_filters = false;
@@ -1436,6 +1615,7 @@ impl AppSettings {
         self.automation.api_control_walkthroughs = false;
         self.automation.api_manage_cleanup_rules = false;
         self.automation.api_control_app = false;
+        self.automation.voice_routing_confirm_on_dictation = false;
         // Plugins stay installed, but the user turns each on again here.
         for plugin in &mut self.automation.automation_plugins {
             plugin["approved_sha256"] = Value::String(String::new());
@@ -1510,6 +1690,63 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn legacy_offline_preference_respects_an_explicit_new_policy() {
+        for (raw, expected) in [
+            (json!({"hf_hub_offline":true}), HfAccessPolicy::Never),
+            (json!({"hf_hub_offline":false}), HfAccessPolicy::Ask),
+            (
+                json!({"hf_hub_offline":true, "hf_access_policy":"invalid"}),
+                HfAccessPolicy::Never,
+            ),
+            (
+                json!({"hf_hub_offline":true, "hf_access_policy":"always"}),
+                HfAccessPolicy::Always,
+            ),
+        ] {
+            let migrated = AppSettings::from_json_str(&raw.to_string()).unwrap();
+            assert_eq!(migrated.speech.hf_access_policy, expected);
+            assert!(
+                serde_json::to_value(migrated)
+                    .unwrap()
+                    .get("hf_hub_offline")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_offer_requires_unselected_enabled_defaults() {
+        let mut settings = AppSettings::default();
+        assert!(!settings.cleanup_agent_offer_pending());
+        settings.ai.transcript_cleanup_enabled = true;
+        assert!(settings.cleanup_agent_offer_pending());
+        settings.ai.cleanup_agent_offer_answered = true;
+        assert!(!settings.cleanup_agent_offer_pending());
+        settings.ai.cleanup_agent_offer_answered = false;
+        settings.select_cleanup_runner("openrouter", "openrouter/free", None);
+        assert!(!settings.cleanup_agent_offer_pending());
+    }
+
+    #[test]
+    fn approved_cleanup_runners_keep_separate_models_and_restore_last_endpoint() {
+        let mut settings = AppSettings::default();
+        settings.ai.transcript_cleanup_provider = "openai".into();
+        settings.ai.transcript_cleanup_model = "previous".into();
+        settings.select_cleanup_runner("installed-agent", "first", Some("codex"));
+        settings.select_cleanup_runner("installed-agent", "second", Some("claude_code"));
+        assert_eq!(settings.ai.cleanup_endpoint_provider, "openai");
+        assert_eq!(settings.ai.cleanup_model_memory["openai"], "previous");
+        assert_eq!(settings.ai.cleanup_model_memory["codex"], "first");
+        assert_eq!(settings.extra["cleanup_installed_agent_id"], "claude_code");
+        settings.select_cleanup_runner("local-llm", "qwen", None);
+        assert_eq!(settings.ai.cleanup_model_memory["claude_code"], "second");
+        assert_eq!(settings.ai.cleanup_model_memory["local-llm"], "qwen");
+        assert_eq!(settings.ai.cleanup_endpoint_provider, "local-llm");
+        assert!(!settings.extra.contains_key("cleanup_installed_agent_id"));
+        assert_eq!(settings.extra["cleanup_installed_agent_approved"], false);
+    }
+
+    #[test]
     fn saved_modes_keep_legacy_ids_and_platform_acknowledgements_separate() {
         let mut s = AppSettings::default();
         for (raw, id) in [
@@ -1556,6 +1793,26 @@ mod tests {
     }
 
     #[test]
+    fn host_port_edits_follow_the_picker_while_previous_low_ports_still_load() {
+        let old = AppSettings::from_json_str(r#"{"remote_host_port":443}"#).unwrap();
+        old.validate().unwrap();
+        assert_eq!(
+            old.with_ui_patch(json!({"typesafe_enabled": true}).as_object().unwrap())
+                .unwrap()
+                .remote
+                .remote_host_port,
+            443
+        );
+        for (port, accepted) in [(1023, false), (1024, true), (65535, true), (65536, false)] {
+            assert_eq!(
+                old.with_ui_patch(json!({"remote_host_port":port}).as_object().unwrap())
+                    .is_ok(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
     fn ui_patch_validates_and_keeps_every_other_key() {
         let settings = AppSettings::from_json_str(r#"{"future_key": 7}"#).expect("parse");
         let patch = |v: Value| match v {
@@ -1567,6 +1824,7 @@ mod tests {
                 "typesafe_enabled": true,
                 "walkthrough_page_size": "a4",
                 "walkthrough_capture_delay": 3,
+                "snap_box_infill":true,
                 "snap_redact_style": "pixelate",
                 "walkthrough_minimize_to_tray": true,
                 "walkthrough_write_up_notes": true
@@ -1579,6 +1837,7 @@ mod tests {
         );
         assert_eq!(next.extra["future_key"], 7);
         assert_eq!(next.walkthroughs.walkthrough_capture_delay, 3);
+        assert!(next.walkthroughs.snap_box_infill);
         assert_eq!(
             next.walkthroughs.snap_redact_style,
             SnapRedactStyle::Pixelate
@@ -1734,6 +1993,8 @@ mod tests {
     #[test]
     fn sanitize_for_restore_clears_network_opt_ins_and_pairings() {
         let mut settings = AppSettings::default();
+        settings.meetings.meeting_web_ui_enabled = true;
+        settings.meetings.meeting_server_bind = MeetingServerBind::Lan;
         settings.automation.mcp_enabled = true;
         settings.remote.remote_host_enabled = true;
         settings
@@ -1743,14 +2004,21 @@ mod tests {
         settings.meetings.meeting_context_folder_enabled = true;
         settings.meetings.meeting_context_folder_path = r"C:\Secrets".to_owned();
         settings.privacy.meeting_cloud_consent_given = true;
+        settings.automation.voice_routing_confirm_on_dictation = true;
 
         settings.sanitize_for_restore();
+        assert!(!settings.meetings.meeting_web_ui_enabled);
+        assert_eq!(
+            settings.meetings.meeting_server_bind,
+            MeetingServerBind::Localhost
+        );
         assert!(!settings.automation.mcp_enabled);
         assert!(!settings.remote.remote_host_enabled);
         assert!(settings.remote.remote_host_devices.is_empty());
         assert!(!settings.meetings.meeting_context_folder_enabled);
         assert!(settings.meetings.meeting_context_folder_path.is_empty());
         assert!(!settings.privacy.meeting_cloud_consent_given);
+        assert!(!settings.automation.voice_routing_confirm_on_dictation);
     }
 
     #[test]

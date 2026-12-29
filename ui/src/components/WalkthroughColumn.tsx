@@ -215,7 +215,7 @@ export function WalkthroughColumn({
       <GripHorizontal size={19}/>
       <h2>Walkthrough</h2>
       <div className="ow-live-status">
-        <i className={writing ? "is-writing" : paused ? "is-paused" : ""}/>{writing ? "Saved" : paused ? "Paused" : "Recording"}{" "}
+        <i className={writing ? "is-writing" : paused ? "is-paused" : ""}/>{writing?.job?.section ? "Processing" : writing ? "Saved" : paused ? "Paused" : "Recording"}{" "}
         <Elapsed paused={paused} seconds={detail.durationSec}/> · {shots.length} {shots.length === 1 ? "shot" : "shots"}
       </div>
     </header>

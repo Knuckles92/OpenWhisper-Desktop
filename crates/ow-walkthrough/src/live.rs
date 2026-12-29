@@ -490,11 +490,17 @@ impl Board {
             }
             Action::Undo if !self.auto => {
                 if let Some(item) = self.ink.pop() {
+                    if item.1.tool == Tool::Step {
+                        self.steps[item.0] = item.1.step;
+                    }
                     self.redo.push(item);
                 }
             }
             Action::Redo if !self.auto => {
                 if let Some(item) = self.redo.pop() {
+                    if item.1.tool == Tool::Step {
+                        self.steps[item.0] = item.1.step + 1;
+                    }
                     self.ink.push(item);
                 }
             }
@@ -541,7 +547,8 @@ impl Board {
                     return Ok(());
                 }
                 if (tool == Tool::Text && text.trim().is_empty())
-                    || (!matches!(tool, Tool::Step | Tool::Text) && points.len() < 2)
+                    || (!matches!(tool, Tool::Step | Tool::Text | Tool::Pen | Tool::Highlight)
+                        && points.len() < 2)
                 {
                     return Ok(());
                 }

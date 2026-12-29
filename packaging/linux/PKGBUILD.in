@@ -2,10 +2,13 @@
 # Template rendered into a concrete PKGBUILD for Arch Linux (.pkg.tar.zst).
 # Placeholders: @VERSION@, @PKGREL@, @ARCH@, @SOURCE_TARBALL@, @SHA256SUM@
 
-pkgname=openwhisper
+pkgname=@PACKAGE@
+conflicts=('@CONFLICT@')
+replaces=('@CONFLICT@')
+if [[ "$pkgname" == openwhisper-client ]]; then provides=('openwhisper'); fi
 pkgver=@VERSION@
 pkgrel=@PKGREL@
-pkgdesc='Private, local-first speech-to-text desktop application (Rust + Tauri v2)'
+pkgdesc='@DESCRIPTION@ (Rust + Tauri v2)'
 arch=('@ARCH@')
 url='https://openwhisper.app'
 license=('MIT')
@@ -54,6 +57,8 @@ package() {
         "$pkgdir/usr/lib/openwhisper/openwhisper"
     install -Dm755 "$stage_dir/lib/openwhisper/openwhisper-cli" \
         "$pkgdir/usr/lib/openwhisper/openwhisper-cli"
+    install -Dm644 "$stage_dir/lib/openwhisper/edition.json" \
+        "$pkgdir/usr/lib/openwhisper/edition.json"
     if [[ -f "$stage_dir/lib/openwhisper/openwhisper-updater" ]]; then
         install -Dm755 "$stage_dir/lib/openwhisper/openwhisper-updater" \
             "$pkgdir/usr/lib/openwhisper/openwhisper-updater"

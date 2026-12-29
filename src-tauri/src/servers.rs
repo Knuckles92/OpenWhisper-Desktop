@@ -75,6 +75,7 @@ pub struct RemoteHostEndpointStatus {
 #[serde(rename_all = "camelCase")]
 pub struct MeetingDashboardEndpointStatus {
     pub running: bool,
+    pub auto_start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,17 +162,38 @@ pub(crate) fn paired_client(device: PairedDevice, online: bool) -> RemoteConnect
 struct LocalMcp {
     server: AxumServerHandle,
     token: String,
+    leases: FilterLeaseRegistry,
+}
+
+impl LocalMcp {
+    async fn stop(self) {
+        self.leases.close_listener();
+        self.server.stop_graceful().await;
+    }
 }
 
 struct DashboardHandle {
     server: DashboardServer,
     fallback_tokens: TokenPair,
+    bind: MeetingServerBind,
+    requested_port: u16,
 }
 
 struct DesktopMeetingControls(Weak<AppController>);
 
 #[async_trait::async_trait]
 impl DashboardControls for DesktopMeetingControls {
+    fn local_judge(&self, review: bool) -> Option<Arc<dyn ow_ai::judge::FastJudge>> {
+        self.0.upgrade()?.build_archive_judge(review)
+    }
+
+    fn read_sources(
+        &self,
+        id: &str,
+    ) -> Option<Arc<dyn ow_meeting::agent::tools::ReadSourceProvider>> {
+        Some(self.0.upgrade()?.build_meeting_read_sources(id))
+    }
+
     fn delete_saved(&self, id: &str) -> Result<bool, String> {
         self.0
             .upgrade()
@@ -213,9 +235,9 @@ impl DashboardControls for DesktopMeetingControls {
     }
 
     fn insights_destination(&self) -> Option<ow_meeting::consent::ConsentDestination> {
-        self.0
-            .upgrade()
-            .map(|app| app.configured_meeting_insights_destination())
+        let settings = self.0.upgrade()?.core_settings_snapshot();
+        settings.meetings.builtin_note_taker()?;
+        Some(crate::meeting_runtime::notes_destination(&settings))
     }
 }
 
@@ -224,7 +246,7 @@ pub struct BackgroundServers {
     // Injected before any listeners start. A test host must never be visible on the LAN.
     sharing_ip: Ipv4Addr,
     history_api: Mutex<Option<AxumServerHandle>>,
-    mcp_server: Mutex<Option<LocalMcp>>,
+    mcp_server: Arc<Mutex<Option<LocalMcp>>>,
     mcp_change: tokio::sync::Mutex<()>,
     remote_host: Mutex<Option<RemoteHostServer>>,
     pub(crate) engine_updates: HostEngineUpdates,
@@ -277,7 +299,7 @@ impl BackgroundServers {
         Self {
             sharing_ip,
             history_api: Mutex::new(None),
-            mcp_server: Mutex::new(None),
+            mcp_server: Arc::default(),
             mcp_change: tokio::sync::Mutex::new(()),
             remote_host: Mutex::new(None),
             engine_updates: HostEngineUpdates::default(),
@@ -495,12 +517,14 @@ impl BackgroundServers {
                         .unwrap_or_else(|| format!("{base}/m/{}", h.fallback_tokens.guest));
                     MeetingDashboardEndpointStatus {
                         running: true,
+                        auto_start: settings.meetings.meeting_web_ui_enabled,
                         host_url: Some(host_url),
                         guest_url: Some(guest_url),
                     }
                 }
                 None => MeetingDashboardEndpointStatus {
                     running: false,
+                    auto_start: settings.meetings.meeting_web_ui_enabled,
                     host_url: None,
                     guest_url: None,
                 },
@@ -586,6 +610,23 @@ impl BackgroundServers {
         let expires_at =
             (Utc::now() + chrono::Duration::seconds(ttl.as_secs() as i64)).to_rfc3339();
         Ok((code, expires_at))
+    }
+
+    /// A failed invite must not leave an undisclosed pairing code active.
+    /// Hold the same lock as generation so a later request keeps its own code.
+    pub(crate) fn revoke_failed_invite(&self, code: &str) {
+        let host = self
+            .remote_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(host) = host.as_ref()
+            && host
+                .code_pairing()
+                .status()
+                .is_some_and(|active| active.code == code)
+        {
+            host.code_pairing().close();
+        }
     }
 
     /// Return currently active host 6-digit pairing code and approximate expiry ISO timestamp.
@@ -753,21 +794,34 @@ impl BackgroundServers {
                 }
             }
             "meeting_dashboard" | "meetingdashboard" => {
-                if enabled {
-                    let links = self.ensure_meeting_dashboard(controller).await?;
-                    Ok(SetServerEnabledResult {
-                        running: true,
-                        url: Some(links.host_url),
-                        message: Some("Meeting Dashboard server started.".to_owned()),
-                    })
+                let url = if enabled {
+                    Some(self.ensure_meeting_dashboard(controller).await?.host_url)
                 } else {
                     self.stop_meeting_dashboard().await;
-                    Ok(SetServerEnabledResult {
-                        running: false,
-                        url: None,
-                        message: Some("Meeting Dashboard server stopped.".to_owned()),
-                    })
+                    None
+                };
+                if let Err(err) = controller.commit_core_settings(|current| {
+                    let mut settings = current.clone();
+                    settings.meetings.meeting_web_ui_enabled = enabled;
+                    Ok(settings)
+                }) {
+                    if enabled {
+                        self.stop_meeting_dashboard().await;
+                    }
+                    return Err(format!("Could not save browser sharing preference: {err}"));
                 }
+                Ok(SetServerEnabledResult {
+                    running: enabled,
+                    url,
+                    message: Some(
+                        if enabled {
+                            "Dashboard started. Browser sharing is on for future meetings."
+                        } else {
+                            "Dashboard stopped. Browser sharing is off for future meetings."
+                        }
+                        .to_owned(),
+                    ),
+                })
             }
             other => Err(format!("Unknown server identifier: {other}")),
         }
@@ -845,6 +899,18 @@ impl BackgroundServers {
             } else {
                 configured
             })
+    }
+
+    pub(crate) fn mcp_running_probe(&self) -> impl Fn() -> bool + Clone + Send + Sync + 'static {
+        let listener = Arc::downgrade(&self.mcp_server);
+        move || {
+            listener.upgrade().is_some_and(|slot| {
+                slot.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|local| !local.server.join.is_finished())
+            })
+        }
     }
 
     fn mcp_status(&self, settings: &AppSettings) -> ServerEndpointStatus {
@@ -971,7 +1037,7 @@ impl BackgroundServers {
                 return Ok(format!("http://{}", active.server.addr));
             }
         }
-        let token = self.resolve_api_token(controller);
+        let token = self.resolve_mcp_token(controller);
         let auth = AuthConfig::loopback(token.clone()).map_err(|e| e.to_string())?;
         // As in OpenWhisper, live tools are listed. Reading live state is on; everything that
         // changes something needs its switch in Settings > API & MCP.
@@ -991,12 +1057,13 @@ impl BackgroundServers {
         // Push events are off until the user turns them on; hooks and this server share them.
         let mcp_events = Some(Arc::clone(&controller.hook_engines().mcp_events));
         let mcp = Arc::new(McpServer::new(registry, Arc::clone(&control), mcp_events));
+        let leases = controller.hook_engines().leases.for_listener();
 
         let state = Arc::new(ApiState {
             config,
             db: controller.database().clone(),
             bus: controller.event_bus().clone(),
-            leases: controller.hook_engines().leases.clone(),
+            leases: leases.clone(),
             control,
             mcp: Some(mcp),
         });
@@ -1012,6 +1079,7 @@ impl BackgroundServers {
         if let Some(prev) = guard.replace(LocalMcp {
             server: handle,
             token,
+            leases,
         }) {
             prev.server.stop_now();
         }
@@ -1025,12 +1093,15 @@ impl BackgroundServers {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(handle) = existing {
-            handle.server.stop_graceful().await;
+            handle.stop().await;
             info!("Stopped loopback Live / MCP server");
         }
     }
 
     async fn start_remote_host(&self, controller: &Arc<AppController>) -> Result<String, String> {
+        if controller.client_only() {
+            return Err("Sharing this computer requires the full edition of OpenWhisper.".into());
+        }
         {
             let guard = self
                 .remote_host
@@ -1266,12 +1337,23 @@ impl BackgroundServers {
         &self,
         controller: &Arc<AppController>,
     ) -> Result<MeetingDashboardLinks, String> {
+        let settings = controller.core_settings_snapshot();
+        let bind = settings.meetings.meeting_server_bind;
+        let port = self
+            .port_overrides
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .meeting_dashboard_port
+            .unwrap_or(settings.meetings.meeting_server_port);
         {
             let guard = self
                 .meeting_dashboard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(ref h) = *guard {
+            if let Some(ref h) = *guard
+                && h.bind == bind
+                && h.requested_port == port
+            {
                 let base = h.server.base_url();
                 let host_url = h
                     .server
@@ -1288,17 +1370,13 @@ impl BackgroundServers {
             }
         }
 
-        let settings = controller.core_settings_snapshot();
-        let bind_ip = match settings.meetings.meeting_server_bind {
+        // A previous archive listener may still be using the LAN interface
+        // or the selected port. Retire it before changing the bind address.
+        self.stop_meeting_dashboard().await;
+        let bind_ip = match bind {
             MeetingServerBind::Lan => self.sharing_ip.to_string(),
             MeetingServerBind::Localhost => "127.0.0.1".to_owned(),
         };
-        let port = self
-            .port_overrides
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .meeting_dashboard_port
-            .unwrap_or(settings.meetings.meeting_server_port);
 
         let fallback_tokens = TokenPair {
             host: format!("host-{}", Uuid::new_v4().simple()),
@@ -1307,7 +1385,6 @@ impl BackgroundServers {
 
         let engine = Arc::clone(controller.meeting_engine());
         let hub = Arc::new(WsHub::new(Arc::clone(&engine), ""));
-        let intel = controller.build_dashboard_intelligence_wiring();
         let state = Arc::new(DashboardState {
             controls: Some(Arc::new(DesktopMeetingControls(Arc::downgrade(controller)))),
             engine: Arc::clone(&engine),
@@ -1319,11 +1396,13 @@ impl BackgroundServers {
             dist_dir: None, // Serves EMBEDDED_DASHBOARD_HTML on GET /m/{token}!
             base_url: Mutex::new(String::new()),
             settings,
-            insights_destination: intel.insights_destination,
-            fast_judge: intel.fast_judge,
-            report_runner: intel.report_runner,
-            rerun_core_factory: intel.rerun_core_factory,
-            read_sources: intel.read_sources,
+            rerun_core_factory: controller.build_dashboard_rerun_factory(),
+            // DesktopMeetingControls resolves these per request. The static
+            // hooks are only for standalone dashboards without a controller.
+            insights_destination: None,
+            fast_judge: None,
+            report_runner: None,
+            read_sources: None,
             fallback_tokens: Some(fallback_tokens.clone()),
         });
 
@@ -1350,6 +1429,8 @@ impl BackgroundServers {
             guard.replace(DashboardHandle {
                 server,
                 fallback_tokens,
+                bind,
+                requested_port: port,
             })
         };
         if let Some(old) = prev {
@@ -1362,7 +1443,7 @@ impl BackgroundServers {
         })
     }
 
-    async fn stop_meeting_dashboard(&self) {
+    pub(crate) async fn stop_meeting_dashboard(&self) {
         let existing = self
             .meeting_dashboard
             .lock()
@@ -1424,7 +1505,7 @@ impl BackgroundServers {
                 h.stop_graceful().await;
             }
             if let Some(h) = mcp_server {
-                h.server.stop_graceful().await;
+                h.stop().await;
             }
             if let Some(resp) = discovery_responder {
                 let _ = tokio::time::timeout(Duration::from_secs(2), resp.stop()).await;
@@ -1438,6 +1519,35 @@ impl BackgroundServers {
         };
 
         let _ = crate::controller::run_future_sync(stop_fut);
+    }
+
+    fn resolve_mcp_token(&self, controller: &AppController) -> String {
+        // Keep Python's channel token and the standalone History token untouched.
+        // A locked credential store falls back to a private, temporary session.
+        const KEY: &str = "OPENWHISPER_RUST_MCP_TOKEN";
+        let store = controller.credential_store();
+        let service = AppIdentity::openwhisper().credential_service;
+        if let Ok(token) = std::env::var("OPENWHISPER_API_TOKEN")
+            && token.len() >= 32
+        {
+            return token;
+        }
+        match store.get(service, KEY) {
+            Ok(Some(value)) => return value,
+            Ok(None) => {}
+            Err(_) => return self.session_api_token.clone(),
+        }
+        if let Ok(Some(value)) = store.get(service, "OPENWHISPER_API_TOKEN")
+            && value.len() >= 32
+        {
+            return value;
+        }
+        if store.set(service, KEY, &self.session_api_token).is_err() {
+            tracing::warn!(
+                "Credential storage is unavailable. MCP access is limited to this session."
+            );
+        }
+        self.session_api_token.clone()
     }
 
     fn resolve_api_token(&self, controller: &AppController) -> String {
@@ -1492,6 +1602,21 @@ struct ControllerAppControl {
 }
 
 impl ControllerAppControl {
+    fn require_action(ctrl: &AppController, id: &str) -> Result<(), AppControlError> {
+        use ow_automation::permissions::Permission;
+        let settings = ctrl.core_settings_snapshot();
+        crate::mcp_app_tools::allow(&settings, Permission::RunActions)?;
+        let action = ctrl
+            .list_automation_actions()
+            .into_iter()
+            .find(|a| a.id == id && a.enabled)
+            .ok_or_else(|| AppControlError::NotFound("That action was not found.".into()))?;
+        if !ow_automation::actions::runtime::program_words_allowed(&action.to_action(), &settings) {
+            crate::mcp_app_tools::allow(&settings, Permission::AgentPrompts)?;
+        }
+        Ok(())
+    }
+
     fn new(controller: Weak<AppController>) -> Self {
         Self { controller }
     }
@@ -1507,13 +1632,21 @@ impl AppControlPort for ControllerAppControl {
     fn live_state(&self) -> Result<LiveState, AppControlError> {
         let ctrl = self.upgrade()?;
         let state = ctrl.get_dictation_state();
+        let (job_id, action_id) = ctrl.recording_identifiers();
         Ok(LiveState {
             recording: state == DictationState::Recording,
             busy: !matches!(state, DictationState::Idle),
             meeting: ctrl.meeting_engine().is_active(),
-            mode: (state != DictationState::Idle).then(|| "dictation".to_owned()),
-            action_id: None,
-            job_id: None,
+            mode: (state != DictationState::Idle).then(|| {
+                if action_id.is_some() {
+                    "action"
+                } else {
+                    "dictation"
+                }
+                .to_owned()
+            }),
+            action_id,
+            job_id,
             version: ow_core::AppInfo::current().version,
         })
     }
@@ -1536,14 +1669,11 @@ impl AppControlPort for ControllerAppControl {
         &self,
         action_id: &str,
         text: &str,
-        _source: JobSource,
+        source: JobSource,
     ) -> Result<String, AppControlError> {
         let ctrl = self.upgrade()?;
-        crate::mcp_app_tools::allow(
-            &ctrl.core_settings_snapshot(),
-            ow_automation::permissions::Permission::RunActions,
-        )?;
-        ctrl.run_program_action(action_id, text)
+        Self::require_action(&ctrl, action_id)?;
+        ctrl.run_program_action(action_id, text, source)
             .map_err(|err| AppControlError::Refused(err.to_string()))
     }
 
@@ -1558,26 +1688,52 @@ impl AppControlPort for ControllerAppControl {
     fn start_dictation(
         &self,
         action_id: Option<&str>,
-        _source: JobSource,
+        source: JobSource,
     ) -> Result<String, AppControlError> {
+        use ow_automation::api::control::DictationTarget;
+        self.start_targeted_dictation(
+            action_id.map_or(DictationTarget::Plain, DictationTarget::Action),
+            source,
+        )
+    }
+
+    fn start_targeted_dictation(
+        &self,
+        target: ow_automation::api::control::DictationTarget<'_>,
+        source: JobSource,
+    ) -> Result<String, AppControlError> {
+        use ow_automation::api::control::DictationTarget;
         let ctrl = self.upgrade()?;
-        match action_id {
-            Some(id) => {
+        if ctrl.meeting_engine().is_active() {
+            return Err(AppControlError::Busy(
+                "Meeting Mode is active. End the meeting first.".into(),
+            ));
+        }
+        match target {
+            DictationTarget::Action(id) => {
+                Self::require_action(&ctrl, id)?;
+                ctrl.start_action_dictation_from(id, source)
+            }
+            DictationTarget::Plain => ctrl.start_dictation_from(source),
+            DictationTarget::Profile(id) => ctrl.start_profile_dictation_from(id, source),
+            DictationTarget::Route => {
                 crate::mcp_app_tools::allow(
                     &ctrl.core_settings_snapshot(),
                     ow_automation::permissions::Permission::RunActions,
                 )?;
-                if !ctrl.list_automation_actions().iter().any(|a| a.id == id) {
-                    return Err(AppControlError::NotFound(
-                        "That action was not found.".to_owned(),
-                    ));
-                }
-                ctrl.start_action_dictation(id.to_owned())
+                ctrl.start_route_by_voice_from(source)
             }
-            None => ctrl.start_dictation(),
         }
-        .map_err(|e| AppControlError::Busy(e.to_string()))?;
-        Ok(format!("job-{}", Uuid::new_v4()))
+        .map_err(|e| match e {
+            crate::controller::ControllerError::NotFound(message) => {
+                AppControlError::NotFound(message)
+            }
+            crate::controller::ControllerError::Busy(message) => AppControlError::Busy(message),
+            other => AppControlError::Refused(other.to_string()),
+        })?;
+        ctrl.recording_identifiers()
+            .0
+            .ok_or_else(|| AppControlError::Refused("The recording has already ended.".into()))
     }
 
     fn stop_dictation(&self) -> Result<(), AppControlError> {
@@ -1614,17 +1770,29 @@ impl AppControlPort for ControllerAppControl {
     fn get_settings(&self) -> AppSettings {
         self.controller
             .upgrade()
-            .map(|c| c.core_settings_snapshot())
+            .map(|c| {
+                let mut settings = c.core_settings_snapshot();
+                settings.automation.mcp_enabled = c.servers().mcp_running_probe()();
+                settings.appearance.ui_theme =
+                    ow_platform::desktop_theme::effective(&settings.appearance);
+                settings
+            })
             .unwrap_or_default()
     }
 
     fn update_settings(
         &self,
-        changes: BTreeMap<String, Value>,
-    ) -> Result<AppSettings, AppControlError> {
+        changes: &BTreeMap<String, Value>,
+    ) -> Result<(AppSettings, AppSettings), AppControlError> {
         let ctrl = self.upgrade()?;
-        ctrl.apply_raw_settings_changes(changes)
-            .map_err(|e| AppControlError::Refused(e.to_string()))
+        let (mut before, mut after) = ctrl
+            .apply_raw_settings_changes(changes)
+            .map_err(|e| AppControlError::Refused(e.to_string()))?;
+        for snapshot in [&mut before, &mut after] {
+            snapshot.appearance.ui_theme =
+                ow_platform::desktop_theme::effective(&snapshot.appearance);
+        }
+        Ok((before, after))
     }
 }
 
@@ -1696,8 +1864,8 @@ impl AppControlPort for PeerMcpAppControl {
 
     fn update_settings(
         &self,
-        _changes: BTreeMap<String, Value>,
-    ) -> Result<AppSettings, AppControlError> {
+        _changes: &BTreeMap<String, Value>,
+    ) -> Result<(AppSettings, AppSettings), AppControlError> {
         Err(AppControlError::Refused(
             "Paired MCP sessions are read-only.".to_owned(),
         ))

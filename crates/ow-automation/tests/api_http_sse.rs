@@ -105,6 +105,202 @@ async fn send_req(
 }
 
 #[tokio::test]
+async fn rest_and_mcp_return_the_same_public_saved_meeting_snapshot() {
+    use ow_automation::mcp::{McpSessionPolicy, McpToolRegistry};
+
+    let (state, _) = make_state(false, true);
+    let repo = MeetingsRepository::new(state.db.clone());
+    let registry = McpToolRegistry::new(
+        state.db.clone(),
+        state.control.clone(),
+        state.bus.clone(),
+        McpSessionPolicy::full_local(),
+    );
+    let router = build_router(state);
+    let person = json!({"id":"p1","display_name":"Dani","suggested_name":"private"});
+    for (index, participants) in [json!({"p1":person}), json!([person])]
+        .into_iter()
+        .enumerate()
+    {
+        let m = repo.create(NewMeeting {
+            title: "Roadmap".into(),
+            state_json: Some(json!({
+                "seq": 19, "rolling_summary":"Approved", "rolling_summary_evidence":["s1"],
+                "participants":participants,
+                "cards": {
+                    "action_items":[
+                        {"id":"a1","pinned":true,"evidence":["s2"],"text":"Publish",
+                         "data":{"deadline":" next Thursday ","due_date":"tomorrow",
+                                 "owner_participant_id":"p1","debug":"private"}},
+                        {"id":"a2","status":"removed","text":"private"}
+                    ],
+                    "agent_scratch":[{"id":"a3","text":"private"}]
+                },
+                "questions":[
+                    {"id":"q1","status":"resolved","answer_text":"Go","resolved_by":"private"},
+                    {"id":"q2","status":"dismissed","answer":"private"}
+                ],
+                "custom_reports":[{"id":"r1","title":"Plan","markdown":"Ship","sources":["private"]}]
+            }).to_string()),
+            ..Default::default()
+        }).unwrap();
+        let reference = format!("M-{:03}", index + 1);
+        let (status, _, body) = send_req(
+            router.clone(),
+            Method::GET,
+            &format!("/v1/meetings/{reference}/insights"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let doc: Value = serde_json::from_slice(&body).unwrap();
+        let call = registry
+            .call("get_meeting_insights", &json!({"meeting_id":m.id}))
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(doc, call);
+        assert_eq!(doc["ref"], reference);
+        assert_eq!(doc["snapshot_available"], true);
+        assert_eq!(doc["state_seq"], 19);
+        assert_eq!(doc["rolling_summary"], "Approved");
+        assert_eq!(doc["rolling_summary_evidence"], json!(["s1"]));
+        assert_eq!(doc["participants"][0]["display_name"], "Dani");
+        assert_eq!(doc["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["cards"][0]["data"]["due_date"], "next Thursday");
+        assert_eq!(doc["cards"][0]["data"]["owner_participant_id"], "p1");
+        assert!(doc["cards"][0]["data"].get("deadline").is_none());
+        assert_eq!(doc["questions"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["questions"][0]["answer"], "Go");
+        assert_eq!(doc["custom_reports"][0]["markdown"], "Ship");
+        assert!(!doc.to_string().contains("private"));
+    }
+    repo.create(NewMeeting {
+        title: "Damaged".into(),
+        state_json: Some(r#"{"cards":{"key_points":[{}]}}"#.into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let (status, _, body) = send_req(
+        router,
+        Method::GET,
+        "/v1/meetings/M-003/insights",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let doc: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(doc["error"]["code"], "snapshot_unavailable");
+}
+
+#[tokio::test]
+async fn desktop_routes_are_local_live_only_and_use_their_own_permissions() {
+    let (state, control) = make_state(true, true);
+    let router = build_router(state);
+    let (saved, _) = make_state(false, true);
+    let saved = build_router(saved);
+    let spec = |r| async move {
+        let (_, _, body) = send_req(r, Method::GET, "/openapi.json", &[], None).await;
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    let live = spec(router.clone()).await;
+    let history = spec(saved.clone()).await;
+    let mut count = 0;
+    for (path, methods) in live["paths"].as_object().unwrap() {
+        let meeting_route = path.starts_with("/v1/meetings/") && !path.contains("{meeting_id}");
+        if !meeting_route && !path.starts_with("/v1/walkthroughs") && path != "/v1/window" {
+            continue;
+        }
+        count += 1;
+        let post = methods.get("post").is_some();
+        let op = &methods[if post { "post" } else { "get" }]["operationId"];
+        let tool = ow_automation::mcp::app_tools::find_app_tool(op.as_str().unwrap()).unwrap();
+        assert_eq!(tool.is_write(), post, "{path}");
+        assert!(history["paths"].get(path).is_none(), "{path}");
+        let uri = path.replace("{ref}", "W-001");
+        let method = if post { Method::POST } else { Method::GET };
+        let (status, _, _) = send_req(
+            router.clone(),
+            method.clone(),
+            &uri,
+            &[("authorization", "")],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, _, body) = send_req(router.clone(), method.clone(), &uri, &[], None).await;
+        // Only the three read-only meeting queries reach the fake desktop, which
+        // has no meeting runtime. Every other route needs its own permission.
+        let read = !post && path.starts_with("/v1/meetings/");
+        assert_eq!(
+            status,
+            if read {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::FORBIDDEN
+            },
+            "{path}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let (status, _, _) = send_req(saved.clone(), method, &uri, &[], None).await;
+        assert!(
+            matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{path}"
+        );
+    }
+    assert_eq!(count, 26);
+    control.mutate_settings(|s| s.automation.api_control_meetings = true);
+    for (method, uri, body) in [
+        (
+            Method::GET,
+            "/v1/meetings/intelligence/context?limit=301",
+            None,
+        ),
+        (
+            Method::GET,
+            "/v1/meetings/intelligence/context?after_start_s=NaN",
+            None,
+        ),
+        (
+            Method::POST,
+            "/v1/meetings/start",
+            Some(json!({"web_ui":"true"})),
+        ),
+        (
+            Method::POST,
+            "/v1/meetings/live/undo",
+            Some(json!({"event_seq":0})),
+        ),
+    ] {
+        let (status, _, _) = send_req(router.clone(), method, uri, &[], body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+    }
+    let (status, _, _) = send_req(
+        router.clone(),
+        Method::POST,
+        "/v1/meetings/start",
+        &[],
+        Some(json!({"title": "x".repeat(16*1024)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let (status, _, _) = send_req(
+        router,
+        Method::POST,
+        "/v1/meetings/intelligence/patch",
+        &[],
+        Some(json!({"ops": [{}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn auth_host_origin_and_security_headers() {
     let (state, _) = make_state(true, true);
     let router = build_router(state);

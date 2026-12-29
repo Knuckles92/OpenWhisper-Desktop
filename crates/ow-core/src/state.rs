@@ -287,6 +287,8 @@ pub struct ActivitySnapshot {
     pub recording: bool,
     pub transcribing: bool,
     pub walkthrough_job: bool,
+    #[serde(default)]
+    pub unsaved_walkthrough: bool,
     pub write_up_running: bool,
     pub library_change: bool,
     pub rule_dictation_busy: bool,
@@ -298,6 +300,9 @@ impl ActivitySnapshot {
     /// Reason dictation cannot start now, or `None` when allowed.
     #[must_use]
     pub const fn refuse_dictation(&self) -> Option<&'static str> {
+        if self.rule_dictation_busy {
+            return Some("Finish dictating the cleanup rule first.");
+        }
         if self.backup_in_progress {
             return Some("Wait for backup or restore preparation to finish");
         }
@@ -387,6 +392,9 @@ impl ActivitySnapshot {
         if self.recording {
             reasons.push("a recording");
         }
+        if self.rule_dictation_busy {
+            reasons.push("a cleanup rule recording");
+        }
         if self.meeting_active {
             reasons.push("a meeting");
         }
@@ -395,6 +403,9 @@ impl ActivitySnapshot {
         }
         if self.component_installing {
             reasons.push("a component install");
+        }
+        if self.unsaved_walkthrough {
+            reasons.push("unsaved Walkthrough edits");
         }
         reasons
     }
@@ -416,6 +427,7 @@ pub struct QuitReview {
     walkthrough: Option<String>,
     pub component_revision: Option<u64>,
     pub reasons: Vec<&'static str>,
+    pub unsaved_walkthrough: bool,
 }
 
 impl ActivityState {
@@ -472,6 +484,7 @@ impl ActivityState {
             walkthrough,
             component_revision,
             reasons,
+            unsaved_walkthrough: work.unsaved_walkthrough,
         }
     }
 

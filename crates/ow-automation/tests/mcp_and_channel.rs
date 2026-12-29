@@ -105,6 +105,151 @@ async fn send_rpc(server: &McpServer, msg: Value, ctx: &McpTransportContext) -> 
     server.handle_raw_json(&raw, ctx).await
 }
 
+#[test]
+fn saved_search_matches_original_and_corrected_evidence_newest_first() {
+    let db = Database::in_memory().unwrap();
+    let ctrl = Arc::new(FakeAppControl::new(AppSettings::default()));
+    let tools = McpToolRegistry::new(
+        db.clone(),
+        ctrl,
+        EventBus::new(16, 0),
+        McpSessionPolicy::full_local(),
+    );
+    let meetings = MeetingsRepository::new(db.clone());
+    let meeting = meetings.create(NewMeeting {
+        title:"Pilot review".into(),
+        started_at: Some("2026-05-12T00:00:00Z".parse().unwrap()),
+        state_json:Some(json!({
+            "seq":33,
+            "term_corrections":[{"heard":"sail","replacement":"sale"}],
+            "scoped_corrections":[{"segment_id":"sg_1","original_text":"sail Wednesday","reverted":false}]
+        }).to_string()), ..Default::default()
+    }).unwrap();
+    meetings
+        .add_segment(NewMeetingSegment {
+            id: Some("sg_1".into()),
+            meeting_id: meeting.id.clone(),
+            text: "sail Thursday".into(),
+            start_ms: 1400,
+            end_ms: 2600,
+            ..Default::default()
+        })
+        .unwrap();
+    HistoryRepository::new(db)
+        .insert(NewHistoryEntry {
+            created_at: Some("2026-05-11T00:00:00Z".parse().unwrap()),
+            raw_text: "50% off Thursday sale".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let search = |args| {
+        tools
+            .call("search_history", &args)
+            .unwrap()
+            .structured
+            .unwrap()["items"]
+            .clone()
+    };
+    let hits = search(json!({"q":"sale"}));
+    assert_eq!(hits[0]["kind"], "segment");
+    assert_eq!(hits[0]["matched_field"], "corrected_text");
+    assert_eq!(hits[0]["is_corrected"], true);
+    assert_eq!(hits[0]["state_seq"], 33);
+    assert_eq!(hits[0]["ref"], "M-001");
+    assert_eq!(hits[0]["excerpt"], "sale Thursday");
+    assert_eq!(hits[1]["kind"], "transcription");
+    assert_eq!(search(json!({"q":"Wednesday"}))[0]["matched_field"], "text");
+    assert_eq!(search(json!({"q":"M-001"}))[0]["matched_field"], "ref");
+    assert_eq!(search(json!({"q":"%"})).as_array().unwrap().len(), 1);
+    assert_eq!(
+        search(json!({"q":"sale", "before":"2026-05-12T00:00:00Z"}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let saved = tools
+        .call(
+            "get_meeting_segment",
+            &json!({"meeting_id":"M-001","segment_id":"sg_1"}),
+        )
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(saved["text"], "sail Wednesday");
+    assert_eq!(saved["corrected_text"], "sale Thursday");
+}
+
+#[test]
+fn mcp_history_cursors_are_bounded_to_the_query_and_preserve_references() {
+    let db = Database::in_memory().unwrap();
+    let ctrl = Arc::new(FakeAppControl::new(AppSettings::default()));
+    let tools = McpToolRegistry::new(
+        db.clone(),
+        ctrl,
+        EventBus::new(16, 0),
+        McpSessionPolicy::full_local(),
+    );
+    let history = HistoryRepository::new(db.clone());
+    let meetings = MeetingsRepository::new(db);
+    for index in 1..=3 {
+        history
+            .insert(NewHistoryEntry {
+                raw_text: format!("Project {index}"),
+                ..Default::default()
+            })
+            .unwrap();
+        let meeting = meetings
+            .create(NewMeeting {
+                title: format!("Planning {index}"),
+                state_json: Some(json!({"topic":format!("Milestone {index}")}).to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        for seq in 1..=3 {
+            meetings
+                .add_segment(NewMeetingSegment {
+                    meeting_id: meeting.id.clone(),
+                    text: format!("Line {seq}"),
+                    seq,
+                    start_ms: seq * 1000,
+                    end_ms: seq * 1000 + 800,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+    }
+    let call = |name, args: Value| tools.call(name, &args).unwrap().structured.unwrap();
+    for (name, mut args, key) in [
+        ("list_transcriptions", json!({}), "id"),
+        ("search_history", json!({"q":"Project"}), "record_id"),
+        ("list_meetings", json!({"q":"milestone"}), "id"),
+        ("list_meeting_segments", json!({"meeting_id":"M-001"}), "id"),
+    ] {
+        args["limit"] = json!(1);
+        let one = call(name, args.clone());
+        let cursor = one["next_cursor"].as_str().unwrap();
+        let first = &one["items"][0][key];
+        assert!(first.is_string(), "{name} {one}");
+        args["cursor"] = json!(cursor);
+        args["limit"] = json!(2);
+        let two = call(name, args.clone());
+        let rows = two["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{name}");
+        assert!(!rows.iter().any(|item| &item[key] == first), "{name}");
+        assert!(two["next_cursor"].is_null());
+        args[if name == "list_meeting_segments" {
+            "meeting_id"
+        } else {
+            "q"
+        }] = json!("M-002");
+        assert!(tools.call(name, &args).unwrap().is_error, "{name}");
+    }
+    let found = call("list_meetings", json!({"q":"M-002"}));
+    assert_eq!(found["items"][0]["ref"], "M-002");
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn mcp_protocol_negotiation_stdio_and_http_transport() {
     let (server, db, bus, control, _) = make_mcp_server(McpSessionPolicy::saved_only(), true);
@@ -231,6 +376,40 @@ async fn mcp_protocol_negotiation_stdio_and_http_transport() {
         mcp: Some(server),
     });
     let router = build_router(state);
+
+    let skill = |path: &str, authenticated: bool| {
+        let mut request = Request::builder()
+            .uri(path)
+            .header("host", "127.0.0.1:8767");
+        if authenticated {
+            request = request.header("authorization", format!("Bearer {TEST_TOKEN}"));
+        }
+        router.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    assert_eq!(skill("/v1/skills", false).await.unwrap().status(), 401);
+    let response = skill("/v1/skills", true).await.unwrap();
+    let index: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let download = index["skills"][0]["download_path"].as_str().unwrap();
+    assert_eq!(skill(download, false).await.unwrap().status(), 401);
+    let archive = skill(download, true).await.unwrap();
+    assert_eq!(archive.headers()["content-type"], "application/zip");
+    assert!(
+        archive
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .starts_with(b"PK")
+    );
+    assert_eq!(
+        skill("/v1/skills/missing.zip", true)
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
 
     let http_req = Request::builder()
         .method(Method::POST)

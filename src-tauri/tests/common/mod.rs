@@ -32,6 +32,7 @@ pub struct TestHarness {
     pub llm: Arc<MockLlmClient>,
     pub clipboard: Arc<FakeClipboard>,
     pub agents: Arc<ow_automation::actions::FakeAgentDispatcher>,
+    pub links: Arc<ow_automation::actions::FakeLinkOpener>,
     pub keys: Arc<FakeSyntheticKeys>,
     pub consent_gate: Arc<ScriptedConsentGate>,
     pub emitter: Arc<RecordingEventEmitter>,
@@ -79,8 +80,9 @@ pub fn with_runtime(
         channels: 1,
     };
     let backend = unloaded.then(|| {
-        Arc::new(ow_engine::backend::ParakeetBackend::new())
-            as Arc<dyn ow_engine::backend::SpeechBackend>
+        Arc::new(ow_engine::backend::ParakeetBackend::isolated(
+            env!("CARGO_BIN_EXE_openwhisper").into(),
+        )) as Arc<dyn ow_engine::backend::SpeechBackend>
     });
     with_input(consent_decisions, persist_settings, source, backend)
 }
@@ -156,6 +158,26 @@ pub fn with_action_prompts(
     settings: AppSettings,
     prompt: bool,
 ) -> TestHarness {
+    with_test_report(
+        temp,
+        consent_decisions,
+        persist_settings,
+        audio,
+        backend,
+        (settings, BootstrapReport::default()),
+        prompt,
+    )
+}
+
+pub fn with_test_report(
+    temp: TempDir,
+    consent_decisions: Vec<ConsentDecision>,
+    persist_settings: bool,
+    audio: Arc<FakeAudioBackend>,
+    backend: Option<Arc<dyn ow_engine::backend::SpeechBackend>>,
+    (settings, bootstrap_report): (AppSettings, BootstrapReport),
+    prompt: bool,
+) -> TestHarness {
     let paths = make_test_paths(temp.path());
     let database = if paths.database_file().is_file() {
         Database::open(paths.database_file()).expect("restored sqlite")
@@ -166,6 +188,7 @@ pub fn with_action_prompts(
     let speech = Arc::new(FakeSpeechBackend::ready());
     let clipboard = Arc::new(FakeClipboard::new());
     let agents = Arc::new(ow_automation::actions::FakeAgentDispatcher::new());
+    let links = Arc::new(ow_automation::actions::FakeLinkOpener::new());
     let keys = Arc::new(FakeSyntheticKeys::new());
     let focus = Arc::new(FakeFocusContext::new(None));
     let creds = Arc::new(MemoryCredentialStore::new());
@@ -204,14 +227,14 @@ pub fn with_action_prompts(
         meeting_consent_gate: consent_gate.clone(),
         desktop_consent_gate: gate.clone(),
         action_secrets: None,
-        action_links: None,
+        action_links: Some(links.clone()),
         action_clipboard: None,
         action_agents: Some(agents.clone()),
         action_consent: gate
             .map(|g| g as Arc<dyn ow_automation::actions::consent::ActionConsentGate>),
         component_store,
         single_instance_guard: None,
-        bootstrap_report: BootstrapReport::default(),
+        bootstrap_report,
         event_emitter: emitter.clone(),
         persist_settings,
     });
@@ -228,6 +251,7 @@ pub fn with_action_prompts(
         llm: llm_client,
         clipboard,
         agents,
+        links,
         keys,
         playback,
         consent_gate,

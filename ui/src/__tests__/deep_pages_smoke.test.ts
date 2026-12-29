@@ -2,7 +2,8 @@ import React from "react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ThemeProvider } from "../theme";
-import { DEFAULT_SETTINGS, type UpdateCheckResult } from "../lib/ipc";
+import { DEFAULT_CORE_SETTINGS, DEFAULT_SETTINGS, type UpdateCheckResult } from "../lib/ipc";
+import { DeveloperPage } from "../pages/settings/AppSystemPages";
 import { CompactRecordView } from "../components/CompactRecordView";
 import {
   SnapCanvas,
@@ -107,20 +108,34 @@ describe("Deep Pages SSR smoke tests (QuickRecordTab, WalkthroughTab, MeetingMod
     expect(html).toContain('value="both"');
   });
 
+  it("reflects the saved re-transcription guard on the Developer page", () => {
+    for (const enabled of [false, true]) {
+      const ctx = {
+        settings: DEFAULT_SETTINGS, diagnostics: null, onUpdateSettings: noopAsync, onPatchCore: noopAsync,
+        core: { ...DEFAULT_CORE_SETTINGS, meeting_redecode_coverage_guard: enabled },
+      };
+      const html = renderWithTheme(React.createElement(DeveloperPage, { ctx }));
+      expect(html).toContain(`aria-checked="${enabled}" aria-label="Keep the live transcript if re-transcription is much shorter"`);
+    }
+  });
+
   it("renders MeetingModeTab cleanly", () => {
-    const html = renderWithTheme(
+    const renderMeeting = (developerMode: boolean) => renderWithTheme(
       React.createElement(MeetingModeTab, {
         pendingMeeting: null,
         setupRequested: false,
         onSetupShown: noop,
         onMeetingShown: noop,
-        settings: DEFAULT_SETTINGS,
+        settings: { ...DEFAULT_SETTINGS, developerMode },
         onUpdateSettings: noopAsync,
         onOpenSettings: noop,
         onOpenMeetingReader: noop,
         onNotify: noop,
       })
     );
+    const html = renderMeeting(false);
+    expect(html).not.toContain("Load demo meeting");
+    expect(renderMeeting(true)).toContain("Load demo meeting");
     expect(html).toContain("Just me");
     expect(html).toContain("Share in browser");
     expect(html).toContain("My own agent");

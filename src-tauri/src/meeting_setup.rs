@@ -175,10 +175,11 @@ impl AppController {
     }
 
     fn meeting_files(&self, s: &AppSettings, remote_speakers: Option<bool>) -> SetupModels {
-        let speakers = matches!(
-            s.effective_meeting_speaker_id_backend(),
-            MeetingSpeakerIdBackend::Local
-        )
+        let speakers = (!self.client_only()
+            && matches!(
+                s.effective_meeting_speaker_id_backend(),
+                MeetingSpeakerIdBackend::Local
+            ))
         .then(|| self.speaker_setup());
         let loaded = self.speech_router.local_backend().runtime_info();
         let active = (loaded.state == ReadyState::Ready)
@@ -192,6 +193,12 @@ impl AppController {
             remote_speakers,
             ready: false,
         };
+        if self.client_only() && !s.meeting_on_host() {
+            result.remote = true;
+            result.speech_error =
+                Some("Choose a paired computer for meetings in Remote engine.".into());
+            return result;
+        }
         match catalog::meeting_speech_plan(s, active) {
             Err(error) => result.speech_error = Some(error),
             Ok(MeetingSpeechPlan::Loaded) => {
@@ -209,8 +216,11 @@ impl AppController {
             }
             Ok(MeetingSpeechPlan::Local { model, runtime }) => {
                 let components = self.list_components();
-                let desc = catalog::find_speech_model(model).expect("catalog plan");
-                result.speech = desc.label.into();
+                let desc = ow_core::custom_speech::descriptor(s, &model).expect("catalog plan");
+                let custom = ow_core::custom_speech::find(s, &model);
+                result.speech = custom
+                    .as_ref()
+                    .map_or_else(|| desc.label.to_owned(), |m| m.label.clone());
                 let device = catalog::selected_device_for_backend(s, desc.backend);
                 let installed = if catalog::uses_transcribe_cpp(desc.backend) {
                     ow_engine::runtime::find_transcribe_library(
@@ -225,7 +235,16 @@ impl AppController {
                     )
                     .is_some()
                 };
-                for id in [model, runtime] {
+                for id in [model.as_str(), runtime] {
+                    if id == model
+                        && let Some(m) = &custom
+                    {
+                        if !std::path::Path::new(&m.path).is_file() {
+                            result.speech_error =
+                                Some(format!("The file for {} is missing.", m.label));
+                        }
+                        continue;
+                    }
                     if id == runtime && installed {
                         continue;
                     }
@@ -258,24 +277,44 @@ impl AppController {
         result
     }
 
+    /// Settings uses the same short-lived, pinned speech check as Meeting Setup.
+    /// No capture session, model change or audio consent is needed for a handshake.
+    pub async fn test_meeting_connection(self: &Arc<Self>) -> Result<String, String> {
+        let settings = self.core_settings_snapshot();
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.check_paired_speech(&settings))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
     fn check_paired_speech(&self, settings: &AppSettings) -> Result<String, String> {
         let changed =
             "Select the paired computer again in Remote engine before starting a meeting.";
+        if !settings.meeting_on_host() {
+            return Err(changed.into());
+        }
         let (pairing, token) = self.load_active_remote_pairing_and_token().ok_or(changed)?;
         if pairing.fingerprint != settings.meetings.meeting_remote_fingerprint {
             return Err(changed.into());
         }
-        let name = pairing.host_name.clone();
+        let device = pairing.device_id.clone();
         let link =
             MeetingConnection::open_with_options(pairing, token, self.remote_options.clone())
                 .map_err(|e| e.to_string())?;
         let info = link.runtime_info();
-        if self.core_settings_snapshot().paired_fingerprint() != settings.paired_fingerprint() {
+        let latest = self.core_settings_snapshot();
+        if !latest.meeting_on_host()
+            || latest.paired_fingerprint() != settings.paired_fingerprint()
+            || latest
+                .remote
+                .remote_engine_client
+                .as_ref()
+                .and_then(|p| p.get("device_id"))
+                .and_then(serde_json::Value::as_str)
+                != Some(&device)
+        {
             return Err(changed.into());
         }
-        Ok(format!(
-            "{} on {name}",
-            info.model_label.or(info.model_key).unwrap_or_default()
-        ))
+        Ok(info.device_info)
     }
 }
