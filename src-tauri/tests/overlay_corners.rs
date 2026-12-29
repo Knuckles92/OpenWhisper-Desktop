@@ -84,6 +84,9 @@ struct Stage {
 impl Stage {
     /// Capture only the overlay and the plain test window behind it.
     fn check(&mut self, name: &str) {
+        let screen = self.overlay.current_monitor().unwrap().unwrap();
+        let main = self.overlay.primary_monitor().unwrap().unwrap();
+        assert_ne!(screen.position(), main.position());
         let origin = self.overlay.inner_position().unwrap();
         let size = self.overlay.inner_size().unwrap();
         let area = CaptureRect::new(
@@ -160,9 +163,15 @@ fn exercise(main: &WebviewWindow, emitter: &TauriEventEmitter) {
     main.hide().unwrap();
     let overlay = app.get_webview_window("overlay").unwrap();
     overlay.set_content_protected(false).unwrap();
-    let work = main.primary_monitor().unwrap().unwrap();
-    let work = work.work_area().position;
-    let at = tauri::PhysicalPosition::new(work.x + 60, work.y + 60);
+    // Stay off the main monitor, where someone may be working.
+    let primary = main.primary_monitor().unwrap().unwrap();
+    let monitors = main.available_monitors().unwrap();
+    let second = monitors
+        .iter()
+        .find(|m| m.position() != primary.position())
+        .expect("This check only runs on a second monitor");
+    let work = second.work_area();
+    let at = tauri::PhysicalPosition::new(work.position.x + 60, work.position.y + 60);
     let backdrop = WebviewWindowBuilder::new(
         app,
         "backdrop",
@@ -183,7 +192,10 @@ fn exercise(main: &WebviewWindow, emitter: &TauriEventEmitter) {
         .set_position(tauri::PhysicalPosition::new(at.x - 40, at.y - 40))
         .unwrap();
     backdrop
-        .set_size(tauri::PhysicalSize::new(900, 1000))
+        .set_size(tauri::PhysicalSize::new(
+            work.size.width.min(700),
+            work.size.height.min(700),
+        ))
         .unwrap();
     backdrop.show().unwrap();
     let folder = std::env::var_os("OW_CORNER_FRAMES").map(PathBuf::from);
@@ -197,9 +209,18 @@ fn exercise(main: &WebviewWindow, emitter: &TauriEventEmitter) {
         folder,
         failures: vec![],
     };
+    // A hidden overlay opens at the pointer, which may be on the main monitor.
+    // One that is already showing keeps its place.
+    overlay.set_position(at).unwrap();
+    let handle = overlay.hwnd().unwrap().0 as isize;
+    ow_platform::windows_ext::set_overlay_visible(handle, true).unwrap();
+    assert!(overlay.is_visible().unwrap());
+    assert_eq!(
+        overlay.current_monitor().unwrap().unwrap().position(),
+        second.position()
+    );
     // Let the first navigation finish, so later handoffs are quick.
     emitter.emit("overlay:state", json!({"state":"Recording","look":"bars"}));
-    overlay.set_position(at).unwrap();
     wait(400);
     until("first handoff", || !native_visible(&overlay));
 
