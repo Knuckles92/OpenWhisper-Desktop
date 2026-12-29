@@ -497,6 +497,20 @@ impl SpeechScheduler {
         }
     }
 
+    /// A canceled job can still be decoding after its owner drops the lease.
+    #[must_use]
+    pub fn has_active_work(&self) -> bool {
+        let inner = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.active_lease.is_some()
+            || inner.running.is_some()
+            || inner.has_queued_jobs()
+            || inner.reloading
+    }
+
     /// Returns `(lane, holder)` if an exclusive [`EngineLease`] is currently held.
     #[must_use]
     pub fn active_lease_info(&self) -> Option<(SpeechLane, String)> {
@@ -913,6 +927,7 @@ mod tests {
         let lease = scheduler
             .try_acquire_lease(SpeechLane::Meeting, "meeting-1", ClaimGates::default())
             .expect("initial lease succeeds");
+        assert!(scheduler.has_active_work());
 
         // Competing claim is refused with SlotHeld.
         assert_eq!(
@@ -942,6 +957,7 @@ mod tests {
         // After drop, slot is immediately claimable again.
         drop(lease);
         assert!(scheduler.active_lease_info().is_none());
+        assert!(!scheduler.has_active_work());
         let lease2 = scheduler
             .try_acquire_lease(SpeechLane::Dictation, "rec-2", ClaimGates::default())
             .expect("slot free after RAII drop");
@@ -987,6 +1003,7 @@ mod tests {
             progress_cb: None,
         });
         gate_started.wait();
+        let busy_without_lease = scheduler.has_active_work();
 
         // Queue in reverse priority order: Preview, FileUpload, Meeting, Dictation.
         let preview_old = scheduler.submit(SpeechJob {
@@ -1045,6 +1062,7 @@ mod tests {
 
         // Unblock worker and wait for all remaining jobs.
         gate_release.wait();
+        assert!(busy_without_lease);
         assert_eq!(blocker.wait().expect("blocker").text, "blocker");
         assert_eq!(dictation.wait().expect("dictation").text, "dictation");
         assert_eq!(meeting.wait().expect("meeting").text, "meeting");

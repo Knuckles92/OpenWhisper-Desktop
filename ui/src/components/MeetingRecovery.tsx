@@ -117,7 +117,8 @@ export function MeetingRecoveryDialog({ recovery, notify, onChanged }: {
     }
   }
 
-  if (discard) return <Modal open title="Discard interrupted meeting?" onClose={close}
+  // React otherwise reuses the Close button, so autoFocus never runs.
+  if (discard) return <Modal key={discard.id} open title="Discard interrupted meeting?" onClose={close}
     footer={<>
       <button type="button" autoFocus className="ow-btn ow-btn--neutral" onClick={close}>Keep meeting</button>
       <button type="button" className="ow-btn ow-btn--danger"

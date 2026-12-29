@@ -20,7 +20,6 @@ import {
 } from "../components";
 import {
   DEFAULT_SETTINGS,
-  importOpenWhisperData,
   isTauriRuntime,
   listAudioDevices,
   listSpeechModels,
@@ -35,6 +34,7 @@ import {
   type SpeechModelInfo,
 } from "../lib/ipc";
 import { isLocalBackend } from "../lib/speechEngines";
+import { ProfileImport } from "../components/ProfileImport";
 import "./settings/settingsDialog.css";
 
 import { SETUP_COMPLETED_STORAGE_KEY } from "../lib/storageKeys";
@@ -106,9 +106,6 @@ export function SetupWizard({
 
   // Optional import disclosure on Welcome
   const [showImport, setShowImport] = useState(false);
-  const [importPath, setImportPath] = useState("%LOCALAPPDATA%\\OpenWhisper");
-  const [importBusy, setImportBusy] = useState(false);
-  const [importSummary, setImportSummary] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -419,39 +416,7 @@ export function SetupWizard({
                 </button>
                 {showImport && (
                   <div className="ow-sd-subcard" style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <div className="ow-row" style={{ gap: "8px" }}>
-                      <input
-                        className="ow-input ow-mono"
-                        value={importPath}
-                        onChange={(e) => setImportPath(e.target.value)}
-                        placeholder="%LOCALAPPDATA%\OpenWhisper"
-                      />
-                      <button
-                        type="button"
-                        className="ow-btn ow-btn--neutral ow-btn--sm"
-                        disabled={importBusy || !importPath.trim()}
-                        onClick={async () => {
-                          setImportBusy(true);
-                          try {
-                            const res = await importOpenWhisperData(importPath);
-                            const msg = `Imported ${res.importedEntries} transcripts & ${res.importedDictionary} dictionary words`;
-                            setImportSummary(msg);
-                            emitNotify(onNotify, "success", msg);
-                          } catch (err) {
-                            emitNotify(onNotify, "error", `Import failed: ${String(err)}`);
-                          } finally {
-                            setImportBusy(false);
-                          }
-                        }}
-                      >
-                        {importBusy ? "Importing…" : "Import"}
-                      </button>
-                    </div>
-                    {importSummary && (
-                      <div style={{ fontSize: "12px", color: "var(--ow-success-text)" }}>
-                        {importSummary}
-                      </div>
-                    )}
+                    <ProfileImport notify={(kind, text) => emitNotify(onNotify, kind, text)} />
                   </div>
                 )}
               </div>

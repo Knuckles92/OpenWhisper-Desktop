@@ -12,6 +12,9 @@ use crate::connection::Database;
 use crate::error::{DbError, DbResult};
 use crate::fts::{escape_fts5_query, format_utc, parse_utc, validate_title};
 
+mod recovery;
+pub use recovery::PythonChunk;
+
 // =============================================================================
 // Domain structs
 // =============================================================================
@@ -1250,6 +1253,7 @@ impl MeetingsRepository {
                 "DELETE FROM meeting_speakers WHERE meeting_id = ?1",
                 params![id],
             )?;
+            recovery::delete_python_capture(tx, id)?;
             let affected = tx.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
             Ok(affected > 0)
         })
@@ -1478,6 +1482,28 @@ impl MeetingsRepository {
                     kind: "meeting",
                     id: id.into(),
                 });
+            }
+            Ok(())
+        })
+    }
+
+    /// Change both status copies together. A stale pause request cannot revive
+    /// a finished meeting or overwrite a newer transition.
+    pub fn set_live_paused(&self, id: &str, paused: bool, seq: u64) -> DbResult<()> {
+        let (before, after) = if paused {
+            ("active", "paused")
+        } else {
+            ("paused", "active")
+        };
+        self.db.with_tx(|tx| {
+            let changed = tx.execute(
+                "UPDATE meetings SET status = ?1, updated_at = ?2,
+                    state_json = json_set(state_json, '$.status', ?1, '$.seq', ?3)
+                 WHERE id = ?4 AND status = ?5 AND ended_at IS NULL AND json_type(state_json) = 'object'",
+                params![after, format_utc(Utc::now()), seq, id, before],
+            )?;
+            if changed != 1 {
+                return Err(DbError::Validation("The live meeting changed.".into()));
             }
             Ok(())
         })

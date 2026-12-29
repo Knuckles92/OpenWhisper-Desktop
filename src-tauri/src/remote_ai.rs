@@ -11,7 +11,7 @@ use ow_ai::llm::client::TextLlmClient;
 use ow_ai::llm::errors::KeyCheckResult;
 use ow_ai::llm::profiles::TextLlmProfile;
 use ow_ai::llm::protocol::{GenerateRequest, StreamEvent, StreamOptions, TextResult};
-use ow_automation::actions::runtime::AgentDispatcher;
+use ow_automation::actions::runtime::{AgentDispatcher, PairedAgent};
 use ow_automation::actions::{Action, ActionOutcome, ActionOutput};
 use ow_automation::hooks::webhooks::BoxFuture;
 use ow_core::AppSettings;
@@ -270,45 +270,108 @@ pub(crate) struct RoutedAgents {
 }
 
 impl AgentDispatcher for RoutedAgents {
+    fn paired_agent(&self) -> Result<PairedAgent, String> {
+        let approved = self
+            .remote
+            .current_pairing()
+            .map_err(|err| err.to_string())?;
+        let label = if approved.host_name.trim().is_empty() {
+            &approved.host
+        } else {
+            &approved.host_name
+        };
+        Ok(PairedAgent {
+            computer: label.split_whitespace().collect::<Vec<_>>().join(" "),
+            dispatcher: Arc::new(HostAction(self.remote.for_pairing(approved))),
+        })
+    }
+
     fn dispatch<'a>(
         &'a self,
         action: &'a Action,
         prompt: &'a str,
         selection: Option<&'a str>,
     ) -> BoxFuture<'a, ActionOutcome> {
-        if action.param_str("agent") != REMOTE_HOST {
-            return self.own.dispatch(action, prompt, selection);
+        if action.param_str("agent") == REMOTE_HOST {
+            return Box::pin(async { stopped_ask("Approve the paired computer first.".into()) });
         }
+        self.own.dispatch(action, prompt, selection)
+    }
+}
+
+struct HostAction(RemoteAi);
+
+fn stopped_ask(message: String) -> ActionOutcome {
+    ActionOutcome {
+        ok: false,
+        message,
+        output: None,
+        output_target: ActionOutput::None,
+        copied_fallback: false,
+        stopped: true,
+    }
+}
+
+impl AgentDispatcher for HostAction {
+    fn dispatch<'a>(
+        &'a self,
+        action: &'a Action,
+        prompt: &'a str,
+        selection: Option<&'a str>,
+    ) -> BoxFuture<'a, ActionOutcome> {
         Box::pin(async move {
+            if action.param_str("agent") != REMOTE_HOST || action.param_str("mode") != "ask" {
+                return stopped_ask("Paired host actions only support Quick answer mode.".into());
+            }
+            if let Err(err) = self.0.current_pairing() {
+                return stopped_ask(err.to_string());
+            }
             let words = crate::adapters::prompt_with_selection(prompt, selection);
-            let reply = self
-                .remote
+            let result = self
+                .0
                 .ask(
                     "",
                     &words,
                     &action.param_str("model"),
                     Duration::from_secs(120),
                 )
-                .await
-                .unwrap_or_else(|err| json!({ "message": err.to_string() }));
-            let ok = reply["ok"] == true;
-            let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
-            ActionOutcome {
-                ok,
-                message: match text("message") {
-                    said if !said.is_empty() || ok => said,
-                    _ => "The paired computer didn't answer.".to_owned(),
-                },
-                output: Some(text("output")).filter(|o| ok && !o.trim().is_empty()),
-                output_target: if ok {
-                    action.output_target()
-                } else {
-                    ActionOutput::None
-                },
-                copied_fallback: false,
-                stopped: reply["stopped"] == true,
-            }
+                .await;
+            host_action_reply(action, result)
         })
+    }
+}
+
+fn host_action_reply(action: &Action, result: Result<Value, RemoteError>) -> ActionOutcome {
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(RemoteError::Request {
+            code: Some(code),
+            message,
+            ..
+        }) if code == "canceled" => {
+            return stopped_ask(message);
+        }
+        Err(err) => json!({ "message": err.to_string() }),
+    };
+    let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
+    if reply["stopped"] == true {
+        return stopped_ask(text("message"));
+    }
+    let ok = reply["ok"] == true;
+    ActionOutcome {
+        ok,
+        message: match text("message") {
+            said if !said.is_empty() || ok => said,
+            _ => "The paired computer didn't answer.".to_owned(),
+        },
+        output: Some(text("output")).filter(|o| ok && !o.trim().is_empty()),
+        output_target: if ok {
+            action.output_target()
+        } else {
+            ActionOutput::None
+        },
+        copied_fallback: false,
+        stopped: false,
     }
 }
 
@@ -588,6 +651,108 @@ pub fn pairing_of(controller: &AppController) -> PairingSource {
 mod tests {
     use super::*;
     use ow_platform::credentials::MemoryCredentialStore;
+
+    fn ask_action() -> Action {
+        serde_json::from_value(json!({
+            "id":"ask", "kind":"agent", "name":"Ask the host",
+            "params":{"agent":"remote_host","mode":"ask","output":"clipboard"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn stopped_host_answers_discard_late_text_and_disable_fallback_copies() {
+        for result in [
+            Ok(json!({"ok":true, "stopped":true, "output":"late text"})),
+            Err(ow_remote::ai_host::refused("canceled", "Canceled")),
+        ] {
+            let out = host_action_reply(&ask_action(), result);
+            assert!(!out.ok && out.stopped);
+            assert_eq!(out.output, None);
+            assert_eq!(out.output_target, ActionOutput::None);
+        }
+    }
+
+    #[tokio::test]
+    async fn paired_actions_cancel_open_approvals_and_reject_replaced_pairings() {
+        use crate::consent::DesktopConsentGate;
+        use crate::controller::RecordingEventEmitter;
+        use ow_automation::actions::{
+            ActionExecutionContext, ActionRuntime, FakeAgentDispatcher, FakeClipboardSink,
+            FakeLinkOpener, runtime::ActionRun,
+        };
+        use ow_automation::hooks::{
+            EventBus, FakeProgramLauncher, InMemorySecretStore, MockHttpTransport,
+        };
+
+        let pairing = Arc::new(RwLock::new(
+            load_client_pairing(&json!({"remote_engine_client":{
+                "host":"127.0.0.1", "port":1, "host_name":"Studio", "via":"code",
+                "fingerprint":"AB".repeat(32), "device_id":"laptop", "paired_at":"first"
+            }}))
+            .unwrap(),
+        ));
+        let current = pairing.clone();
+        let local = Arc::new(FakeAgentDispatcher::new());
+        let agents = Arc::new(RoutedAgents {
+            own: local.clone(),
+            remote: Arc::new(RemoteAi::new(Arc::new(move || {
+                Some((current.read().unwrap().clone(), "fake-token".into()))
+            }))),
+        });
+        let emitter = Arc::new(RecordingEventEmitter::new());
+        let gate = Arc::new(DesktopConsentGate::new(emitter.clone()));
+        let clipboard = Arc::new(FakeClipboardSink::new());
+        let runtime = ActionRuntime::new(
+            Arc::new(MockHttpTransport::new()),
+            Arc::new(FakeProgramLauncher::new()),
+            Arc::new(InMemorySecretStore::new()),
+            Arc::new(FakeLinkOpener::new()),
+            clipboard.clone(),
+            agents,
+            gate.clone(),
+            EventBus::new(16, 0),
+        );
+        let ctx = ActionExecutionContext::user_dictated("paired", "private words");
+        let settings = AppSettings::default();
+        let ask = ask_action();
+        for case in ["cancel", "replace", "shutdown"] {
+            let run = ActionRun::default();
+            let mut task = Box::pin(runtime.execute_controlled(&ask, &ctx, &settings, None, &run));
+            tokio::select! {
+                biased;
+                _ = &mut task => panic!("must await approval"),
+                () = std::future::ready(()) => {}
+            }
+            let events = emitter.events();
+            let (kind, prompt) = events.last().unwrap();
+            assert_eq!(kind, "consent:request");
+            assert_eq!(prompt["destination"], "Paired host · Studio");
+            assert_eq!(prompt["detail"], "private words");
+            let id = prompt["requestId"].as_str().unwrap();
+            if case == "replace" {
+                pairing.write().unwrap().paired_at = "later".into();
+                assert!(gate.respond(id, true));
+                let out = task.await;
+                assert!(out.stopped && out.message.contains("paired computer changed"));
+            } else {
+                if case == "shutdown" {
+                    gate.cancel_all();
+                } else {
+                    assert!(run.cancel());
+                }
+                assert!(task.await.stopped);
+                let events = emitter.events();
+                let (kind, closed) = events.last().unwrap();
+                assert_eq!(kind, "consent:closed");
+                assert_eq!(closed["requestId"], id);
+            }
+            assert_eq!(gate.pending_count(), 0);
+            assert!(!gate.respond(id, true));
+            assert!(local.recorded_prompts().is_empty());
+            assert!(clipboard.copied_texts().is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn meeting_links_use_the_pairing_shown_at_approval_even_if_replaced_before_setup() {

@@ -65,7 +65,26 @@ Check settings after reopening the app. A control that changes only the visible 
   their additional fields. Existing Rust entries win a duplicate ID. The HTTP and MCP action lists
   use the public view, which omits destination URLs, program paths, arguments and working folders.
 
+### Quitting while work is running
+
+Using a disposable profile, start a dictation. Choose **File > Exit** or use
+Ctrl+Q (Cmd+Q on macOS). Press Enter. **Keep working** should leave the
+recording intact. Repeat with Escape over Settings and check Settings stays
+open. Stop the recording and start another while the first prompt is open.
+An old approval must not stop a new recording. Test approval with disposable
+audio only. Check that Close still hides the window when close-to-tray is on.
+
+Use `cargo test --locked -p openwhisper-app --test quit` for fake-device
+coverage, including an unavailable confirmation bridge and the interval when
+a Walkthrough has stopped recording and its document is still being saved.
+
 ## Walkthrough review, documents and clipboard
+
+Export a guide and a write-up with Cyrillic, Chinese, Greek and Arabic in the
+title, notes, caption and code. Render page one and inspect the shapes as well
+as copying the original text. Check the last page for missing or repeated
+steps. The [PDF test instructions](../tools/parity/README.md#walkthrough-pdf-text)
+produce both examples without a screen recording.
 
 - New guides use Python's timestamped folders, numbered PNGs, audio.wav and walkthrough.json.
   Finish publishes Markdown, PDF and Word together. Omitted screenshots keep their narration.
@@ -175,6 +194,32 @@ Check settings after reopening the app. A control that changes only the visible 
 
 ## Keyboard shortcuts and Actions
 
+- On X11, use the [private X server](../tools/parity/README.md#linux-desktop-controls)
+  first. Verify Num * and Num - independently with Num Lock and Caps Lock.
+  In Hold mode, release Ctrl before the main key. Try both side buttons over
+  another window and check that the window still receives the clicks. Change
+  the binding and start shortcut capture while holding a key. Stop the listener
+  mid-hold and check that recording ends once and focused shortcuts return.
+- On Hyprland, start with an isolated bus using the [test guide](../tools/parity/README.md#linux-desktop-controls).
+  Check an actual compositor only on a dedicated test desktop. Assign recording to
+  a keypad key and verify that the corresponding punctuation key still types.
+  Try a key owned by another application. It should remain unchanged. Reload
+  Hyprland and verify a single press and release per shortcut. On exit, check
+  that OpenWhisper relinquishes its keys and clears the status preview.
+- With global registration unavailable, try the same binding in the Linux main
+  window and Scratchpad. Hold the key, switch to another window and release.
+  The recording must finish once. Recording a new shortcut in Settings should
+  leave dictation idle.
+- Check the default desktop process launcher with the [hook and plugin tests](../tools/parity/README.md#background-programs-and-imported-meetings).
+  A saved hook that times out must stop its running helper. Check that an approved
+  filter plugin starts in the user's home directory with only its allowed variables.
+  An unapproved copy must leave the dictation unchanged.
+- In Actions, select an installed agent and choose **Set it up**. Set a shortcut,
+  leave and reopen the page. Verify the chosen agent, shortcut and working folder.
+  Use **Try it** only with a test account. Stop the trial and check for a late
+  launch or duplicate answer. Use **Customize** to verify the full editor still
+  has explicit Save and Cancel controls.
+
 - Windows reserves keypad Record and Cancel independently and also listens through
   the keyboard hook. Both delivery paths share a debouncer per action. With the
   default shortcuts, `Num *` starts or stops recording and `Num -` discards an active
@@ -235,6 +280,15 @@ Check settings after reopening the app. A control that changes only the visible 
   voice only runs on its own shortcut. The link opener accepts HTTP(S) and the Claude and
   Codex chat links. A webhook must be saved before its signing key can be copied or renewed.
 
+### Quick answers on a paired computer
+
+In **Settings > Actions**, choose **Paired host** and check that **Quick answer**
+is selected. The confirmation should identify the computer receiving the request.
+Declining keeps the request local. Replace the pairing while the pending request
+is running, then cancel. Only the original host should receive that cancellation.
+Check that a late response does not appear on the Scratchpad. Repeat with a
+missing local coding agent and verify the local action fails without a remote request.
+
 ## Live dictation
 
 - With app awareness on and a matching automatic profile, choose Plain dictation.
@@ -274,12 +328,23 @@ Check settings after reopening the app. A control that changes only the visible 
 
 ## Finding a remote engine
 
+Start with a saved Python pairing and a temporarily inaccessible credential
+store. Check that the host remains named. Unlock the credential store and
+choose **Reconnect**. Check a refreshed token takes precedence over the old
+one. After **Forget**, another retry must not revive the cleared credential.
+The fake credential and route tests stop before opening a network connection.
+
 - Settings → Dictation → Remote engine and the pairing dialog search the LAN and
   Tailscale concurrently. Search again refreshes the list without loading history
   or meetings. The LAN search sends three queries over 1.2 seconds on UDP 47821,
   including directed broadcasts for local interfaces. A reply can advertise a
   different TCP port. Check every address is an explicit fallback for private LANs
   that block broadcasts.
+- Delay the host's Tailscale response past the direct discovery timeout. Confirm
+  the host still appears, then refresh after account verification completes.
+  Connect two clients. Change only the language or style on the host and verify
+  idle clients reconnect. During model loading and rollback, check the second
+  client gets a busy reply before any speech reaches the decoder.
 - Tailscale discovery checks online desktop peers for an OpenWhisper response.
   Results from different routes are combined by certificate fingerprint. Connecting
   without a code requires a fresh check of account ownership, host opt-in and the
@@ -330,6 +395,13 @@ Check settings after reopening the app. A control that changes only the visible 
   Walkthrough metadata to the Rust export. Its second meeting upload
   reuses the WAV already stored by Rust. A separate Rust test covers
   resuming an interrupted upload and rejecting a damaged replacement.
+
+Check a partial upload when a device or shared quota is reached. A refused retry
+must preserve the partial copy. Raise the limit and resume from its last offset.
+Verify free space in both staging and the destination, including a previous
+destination for a record updated after a folder change. The fake disk tests in
+`cargo test --locked -p ow-remote --test record_locations` exercise low space
+without filling a drive.
 
 ### Creating backups and changing the schedule
 
@@ -476,6 +548,42 @@ Check settings after reopening the app. A control that changes only the visible 
   meetings, WAV decoding, duplicate IDs, foreign records and deletion.
   The browser check exercises the copies with synthetic records, including
   review and confirmation at 650 px wide with 130% text.
+
+## Interrupted and paused meetings
+
+1. Use disposable recordings. Start with two interrupted meetings. On Quick
+   Record, use **Recover** to see both. Choose **Discard** and press Enter on
+   the default **Keep meeting** button. Both recordings must remain available.
+   Close the list and reopen it from the banner.
+2. Make the final save fail. Retry after restoring write access. The original
+   stop time and available audio must survive. Verify the incomplete recording
+   warning when only partial audio is available.
+3. Pause, switch tabs, then reopen Meeting Mode. The clock must stay stopped.
+   If the audio device or database rejects Resume, check that audio, captions,
+   the saved status and the displayed clock all remain paused. Retry successfully.
+   End the meeting and check that a late Resume cannot reopen capture.
+4. Run the [Python writer test](../tools/parity/README.md#python-peers). Check the
+   two one-second sections meet at 1.5 seconds and the source PCM is unchanged.
+   With a copied profile, also check paused meetings, chunks missing from the
+   database and transcripts with manual edits. Reopen after recovery to detect
+   duplicated turns. Discard a second copy and verify the source is untouched.
+5. Repeat the [import tests](../tools/parity/README.md#background-programs-and-imported-meetings)
+   with short Windows paths or a profile beneath a symlinked parent. The selected
+   and resolved path should both work. Two meetings claiming one folder must
+   block discard. A different profile with the same meeting ID must be rejected.
+6. In Guided Setup or **Settings > Backup & restore**, choose the old profile.
+   Select **Review import**. Custom locations suggested by Python should start
+   unchecked. Change the source and check that the old choices disappear.
+   Choose the meeting folder, prepare the import and restart. Compare counts
+   and audio with the original. Only the Rust copy should change on discard.
+   The CLI equivalents are `openwhisper-cli import <source_dir>` with one or
+   more absolute paths in `--meetings-dir`, `--recordings-dir` and `--captures-dir`.
+   Use a disposable `--data-dir`. The `--apply` option applies the replacement immediately.
+7. Move a recording to a folder that already has an unrelated item with the
+   same name. Switch back to the default location and leave the recording in
+   place. Restart, make a backup including recordings, then restore into a fresh
+   profile. Verify the audio and chunks play from the restored folder. The
+   unrelated item and permission to read the old location must stay behind.
 
 ## Meeting screenshots and reader
 

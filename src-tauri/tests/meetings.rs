@@ -80,6 +80,40 @@ fn meeting_png() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn meeting_storage_tracks_a_live_capture_and_its_screenshots_across_a_move() {
+    let (c, h) = app();
+    let main = tempfile::tempdir().unwrap();
+    c.set_save_folder("main", main.path().to_str().unwrap(), false)
+        .unwrap();
+    let custom = tempfile::tempdir().unwrap();
+    c.set_save_folder("meetings", custom.path().to_str().unwrap(), false)
+        .unwrap();
+    h.speech.set_responder(|_, _| Ok(heard("Above the clouds")));
+    let id = c.start_meeting("Clouds".into(), false).await.unwrap().id;
+    let source = custom.path().join(&id);
+    assert!(source.join("manifest.json").is_file());
+    let target = c.begin_meeting_screenshot(&id).unwrap();
+    let png = meeting_png();
+    let shot = c.keep_meeting_screenshot(&target, &png).unwrap();
+    assert!(c.set_save_folder("meetings", "", true).is_err());
+    assert!(c.list_recoverable_meetings().unwrap().is_empty());
+    speak(&h, 0.0);
+    c.stop_meeting(&id).await.unwrap();
+    let inherited = main.path().join("meetings");
+    std::fs::create_dir_all(inherited.join(&id)).unwrap();
+    let report = c.set_save_folder("meetings", "", true).unwrap();
+    assert_eq!(report.moved.meetings, 1);
+    assert!(!source.exists());
+    let destination = inherited.join(format!("{id}-2"));
+    assert_eq!(c.meeting_audio_folder(&id).unwrap(), destination);
+    assert!(c.get_meeting_detail(&id).unwrap().unwrap().has_audio);
+    assert_eq!(c.read_meeting_screenshot(&id, &shot.id).unwrap(), png);
+    assert!(c.delete_meeting(&id).unwrap());
+    assert!(!destination.exists());
+    assert!(inherited.join(&id).is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn meeting_screenshots_keep_capture_time_and_follow_the_private_recording() {
     let (c, _h) = app();
     let id = c

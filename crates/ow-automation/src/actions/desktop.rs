@@ -38,11 +38,15 @@ impl DesktopAction {
         if self.kind != "agent" {
             return None;
         }
-        Some(if super::INSTALLED_AGENTS.contains(&self.target.as_str()) {
-            format!("Agent · {}", super::agent_display_name(&self.target))
-        } else {
-            "Agent".to_owned()
-        })
+        Some(
+            if super::INSTALLED_AGENTS.contains(&self.target.as_str())
+                || self.target == ow_core::host_jobs::REMOTE_HOST
+            {
+                format!("Agent · {}", super::agent_display_name(&self.target))
+            } else {
+                "Agent".to_owned()
+            },
+        )
     }
 
     fn from_saved(action: Action) -> Self {

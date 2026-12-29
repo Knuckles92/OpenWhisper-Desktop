@@ -1,0 +1,28 @@
+.ow-profile-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.ow-profile-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ow-profile-import-row > :is(input, label) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.ow-profile-import small { display: block; margin-top: 3px; }
+.ow-profile-import summary { cursor: pointer; color: var(--ow-accent); }
+.ow-profile-import details .ow-profile-import-row { margin: 8px 0; }
+.ow-profile-import [role="alert"] { color: var(--ow-danger-text); }
+.ow-profile-import ul { max-height: 9rem; overflow: auto; }

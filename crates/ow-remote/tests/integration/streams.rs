@@ -251,7 +251,19 @@ async fn offline_only_model_keeps_window_previews_without_advertising_a_stream()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_dictation_reclaims_its_host_after_an_explicit_reload_refusal() {
     let engine = loaded_fake_backend("recovered");
-    let host = start_test_host("Studio", engine.clone(), None, None).await;
+    let identity = HostIdentity::generate("OpenWhisper", "Studio").unwrap();
+    let config = RemoteHostConfig::new("127.0.0.1:0".parse().unwrap(), "Studio", identity);
+    let updates = config.engine_updates.clone();
+    let startup = updates.begin_reload();
+    let host = RemoteHostServer::start(config, engine.clone())
+        .await
+        .unwrap();
+    let discovery = host.discovery_engine_source();
+    assert_eq!(host.desktop_update_status()["engine_ready"], false);
+    assert_eq!(discovery()["available"], false);
+    assert!(host.prepare_update().get("reason").is_some());
+    drop(startup);
+    assert_eq!(host.desktop_update_status()["engine_ready"], true);
     let (pair, token) = pair_client_with_code(&host).await;
     let remote = Arc::new(RemoteSpeechBackend::new(pair, token));
     let before = remote.connect().unwrap().generation;
@@ -265,7 +277,9 @@ async fn saved_dictation_reclaims_its_host_after_an_explicit_reload_refusal() {
             .prepare_decode(&options.cancel, true, |_| {})
             .unwrap()
     );
-    host.set_engine_settled(false);
+    let switching = updates.begin_reload();
+    let rollback = updates.begin_reload();
+    drop(switching);
     let samples = || vec![0.2; 1600];
     let refusal = remote.transcribe(&samples(), &options, None).unwrap_err();
     assert!(matches!(refusal, EngineError::RemoteReloading(_)));
@@ -278,7 +292,8 @@ async fn saved_dictation_reclaims_its_host_after_an_explicit_reload_refusal() {
     })
     .await
     .unwrap();
-    host.set_engine_settled(true);
+    drop(rollback);
+    assert_eq!(discovery()["available"], true);
     let result = recording
         .recover_refused_dictation(refusal, &options, samples, |_| {})
         .unwrap();

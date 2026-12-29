@@ -780,7 +780,7 @@ export function SettingsDialog({
             <footer className="ow-sd-footer">
               <span className="ow-sd-footer__hint">
                 {destination === "snippets" ? "Use Save snippet to keep edits"
-                  : destination === "actions" ? "Use Save action to keep edits"
+                  : destination === "actions" ? "Use Save action in the editor"
                   : destination === "cleanup_profiles" ? "Finished profiles save when you leave"
                   : "Changes save automatically"}
               </span>

@@ -13,6 +13,52 @@ export interface ConsentPromptModalProps {
   onNotify?: (message: string) => void;
 }
 
+export function QuitConfirmation({ request, submitting, onDecision }: {
+  request: ConsentRequestEvent;
+  submitting: boolean;
+  onDecision: (approved: boolean) => void;
+}) {
+  useEffect(() => {
+    // Escape dismisses only the quit decision, keeping the underlying draft open.
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!submitting) onDecision(false);
+    };
+    window.addEventListener("keydown", cancel, true);
+    return () => window.removeEventListener("keydown", cancel, true);
+  }, [submitting, onDecision]);
+
+  return (
+    <Modal
+      open
+      title={request.title}
+      onClose={() => onDecision(false)}
+      footer={
+        <>
+          <button type="button" autoFocus className="ow-btn ow-btn--neutral"
+            disabled={submitting} onClick={() => onDecision(false)}>
+            {request.denyLabel}
+          </button>
+          <button type="button" className="ow-btn ow-btn--danger"
+            disabled={submitting} onClick={() => onDecision(true)}>
+            {request.allowLabel}
+          </button>
+        </>
+      }
+    >
+      <div className="ow-quit-review">
+        <StatusBanner
+          tone="warning"
+          title={`OpenWhisper is busy with ${request.destination}.`}
+          message={request.detail}
+        />
+      </div>
+    </Modal>
+  );
+}
+
 function formatConsentKind(kind: string): string {
   const normalized = kind.trim().toLowerCase();
   if (normalized === "remote_meeting_audio") return "Live meeting audio";
@@ -64,19 +110,27 @@ export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
     if (!current || submitting) return;
     setSubmitting(true);
     try {
-      await respondConsent(current.requestId, approved);
-      onNotify?.(
+      const result = await respondConsent(current.requestId, approved);
+      if (!result.ok) {
+        onNotify?.("This confirmation is no longer active.");
+      } else if (current.kind !== "quit_busy") onNotify?.(
         approved
           ? `Approved: ${current.title}`
           : `Declined: ${current.title}`
       );
     } catch (err) {
       onNotify?.(`Consent response error: ${String(err)}`);
+      if (current.kind === "quit_busy") return;
     } finally {
-      setQueue((prev) => prev.filter((item) => item.requestId !== current.requestId));
       setSubmitting(false);
     }
+    setQueue((prev) => prev.filter((item) => item.requestId !== current.requestId));
   };
+
+  if (current?.kind === "quit_busy") {
+    return <QuitConfirmation key={current.requestId} request={current}
+      submitting={submitting} onDecision={(approved) => void handleDecision(approved)} />;
+  }
 
   return (
     <Modal

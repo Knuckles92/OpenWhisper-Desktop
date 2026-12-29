@@ -6,11 +6,28 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
-import { openTailscaleDownload, getRemoteTailnetStatus, acceptRemoteInvite, changePlugin, moveRemoteJob, moveRemoteRoutes, renameRemoteComputer, cancelRemotePairCode } from "../lib/ipc";
+import { openTailscaleDownload, getRemoteTailnetStatus, acceptRemoteInvite, changePlugin, moveRemoteJob, moveRemoteRoutes, renameRemoteComputer, cancelRemotePairCode, windowClose } from "../lib/ipc";
 import ipcSource from "../lib/ipc.ts?raw";
 import desktopSource from "../../../src-tauri/src/lib.rs?raw";
 
 describe("desktop commands", () => {
+  it("keeps Close and Quit distinct and propagates IPC failures without a fallback exit", async () => {
+    const close = vi.fn();
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {}, close });
+    try {
+      invokeMock.mockClear().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+      await windowClose();
+      await expect(windowClose(true)).rejects.toThrow("offline");
+      expect(invokeMock.mock.calls).toEqual([
+        ["window_close", { force: false }],
+        ["window_close", { force: true }],
+      ]);
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("only calls commands the desktop app registers", () => {
     const called = [...ipcSource.matchAll(/invoke(?:<[^(]*>)?\(\s*"([a-z0-9_]+)"/g)];
     const handlers = desktopSource.match(/tauri::generate_handler!\[([\s\S]*?)\]/)?.[1] ?? "";

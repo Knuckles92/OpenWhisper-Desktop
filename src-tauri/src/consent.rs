@@ -68,7 +68,9 @@ impl Drop for PendingPrompt<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(self.id);
-        if abandoned.is_some() {
+        // Shutdown drains the sender map before the task may be polled again.
+        // Close from the guard so even a racing request is closed after emission.
+        if abandoned.is_some() || *self.gate.shutdown_rx.borrow() {
             self.gate
                 .emitter
                 .emit("consent:closed", json!({"requestId": self.id}));
@@ -175,6 +177,7 @@ impl DesktopConsentGate {
         let mut shutdown_rx = self.shutdown_rx.clone();
         tokio::select! {
             res = rx => match res {
+                Ok(_) if *self.shutdown_rx.borrow() => Err("OpenWhisper is shutting down.".to_owned()),
                 Ok(approved) => Ok(approved),
                 Err(_) => Err("Consent request canceled.".to_owned()),
             },

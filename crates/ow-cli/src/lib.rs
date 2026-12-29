@@ -53,6 +53,7 @@ Commands & flags:
   backup apply [--data-dir <dir>]
       Create, inspect, validate, stage, or apply portable .owbackup/.fvbackup archives.
   import <source_dir> [--data-dir <dir>] [--apply] [--legacy-fiorivoce]
+         [--recordings-dir <dir>] [--meetings-dir <dir>] [--captures-dir <dir>]
       Stage or apply a one-way data import from an OpenWhisper/FioriVoce data directory.
   updater <args...>
       Run native updater helper commands (--write-manifest, --pack-archive,

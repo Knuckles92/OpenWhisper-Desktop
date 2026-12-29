@@ -20,6 +20,62 @@ use std::time::{Duration, Instant};
 
 use crate::error::{PlatformError, PlatformResult};
 
+/// Best-effort local PID check for a recent meeting heartbeat. A protected
+/// process is live. An inconclusive query must not authorize recovery.
+#[must_use]
+#[allow(unsafe_code)]
+pub fn pid_is_alive(pid: u32) -> Option<bool> {
+    if pid == 0 {
+        return Some(false);
+    }
+    #[cfg(unix)]
+    {
+        let pid = libc::pid_t::try_from(pid).ok()?;
+        // SAFETY: A positive PID and signal zero check existence and permission
+        // without sending a signal or targeting a process group.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return Some(true);
+        }
+        match std::io::Error::last_os_error().raw_os_error()? {
+            libc::ESRCH => Some(false),
+            libc::EPERM => Some(true),
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::{
+                CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError,
+                STILL_ACTIVE,
+            },
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        };
+        // SAFETY: The handle permits read-only queries and is not inherited.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: This is the calling thread's last Windows API error.
+            return match unsafe { GetLastError() } {
+                ERROR_INVALID_PARAMETER => Some(false),
+                ERROR_ACCESS_DENIED => Some(true),
+                _ => None,
+            };
+        }
+        let mut code = 0;
+        // SAFETY: The output is valid and we close exactly the handle opened above.
+        let ok = unsafe { GetExitCodeProcess(handle, &raw mut code) };
+        // SAFETY: We own this non-null handle and will not use it again.
+        unsafe { CloseHandle(handle) };
+        (ok != 0).then_some(code == STILL_ACTIVE as u32)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
 /// Cooperative cancellation token shared across process, download, adoption, and updater tasks.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
@@ -1389,6 +1445,13 @@ mod win32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pid_probe_recognizes_current_process_and_rejects_pid_zero() {
+        assert_eq!(super::pid_is_alive(std::process::id()), Some(true));
+        assert_eq!(super::pid_is_alive(0), Some(false));
+        #[cfg(unix)]
+        assert_eq!(super::pid_is_alive(u32::MAX), None);
+    }
     use super::*;
 
     #[test]

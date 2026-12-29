@@ -7,6 +7,15 @@ use crate::state::{DictationState, MeetingState};
 /// Result alias for `ow-core` operations.
 pub type CoreResult<T> = Result<T, CoreError>;
 
+/// A slow OS handoff may still complete. Only a definite failure allows another attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum LinkOpenError {
+    #[error("{0}")]
+    Failed(String),
+    #[error("{0}")]
+    NoAnswer(String),
+}
+
 /// Shared domain error type returned across core crate boundaries.
 #[derive(Debug, Error)]
 pub enum CoreError {

@@ -388,8 +388,8 @@ export function App() {
 
   const handleQuit = useCallback(() => {
     if (isTauriRuntime()) {
-      void flushTab().then(() => windowClose(true)).catch(() => {
-        window.close();
+      void flushTab().then(() => windowClose(true)).catch((err) => {
+        notify("error", `Could not quit OpenWhisper. ${String(err)}`);
       });
     } else {
       notify("info", "Quit requested (Ctrl+Q)");
@@ -551,7 +551,7 @@ export function App() {
       }
       if (key === "q" && !e.shiftKey) {
         e.preventDefault();
-        handleQuit();
+        if (!e.repeat) handleQuit();
         return;
       }
       if (key === "h" && !e.shiftKey) {

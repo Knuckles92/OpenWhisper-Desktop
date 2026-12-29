@@ -929,6 +929,19 @@
   width: min(720px, 100%);
 }
 
+.ow-modal-backdrop:has(.ow-quit-review) { z-index: 12010; }
+body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
+
+/* The compact recorder is only 250 logical pixels tall. */
+@media (max-height: 360px) {
+  .ow-modal-backdrop:has(.ow-quit-review) { padding: 6px; }
+  .ow-modal:has(.ow-quit-review) { max-height: calc(100vh - 12px); }
+  .ow-modal:has(.ow-quit-review) :is(.ow-modal__header, .ow-modal__body, .ow-modal__footer) {
+    padding: 6px 10px;
+  }
+  .ow-modal:has(.ow-quit-review) .ow-modal__footer { flex-wrap: wrap; }
+}
+
 .ow-modal__header {
   display: flex;
   align-items: flex-start;

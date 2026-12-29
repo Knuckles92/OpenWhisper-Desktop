@@ -227,6 +227,10 @@ fn complete_meeting(record: &Value, folder: &Path, fresh: &Path) -> Result<(), R
 }
 
 impl RecordKindAdapter for FileRecordKind {
+    fn destination(&self, owner: &str, id: &str) -> Result<Option<PathBuf>, RemoteError> {
+        (self.folders)().destination(owner, self.kind, id).map(Some)
+    }
+
     fn import_record(
         &self,
         record_id: &str,

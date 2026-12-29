@@ -26,6 +26,8 @@ pub mod logging;
 pub mod mcp_app_tools;
 pub mod meeting_runtime;
 pub mod meeting_setup;
+#[cfg(target_os = "linux")]
+mod omarchy;
 pub mod overlay;
 pub mod phase8_dtos;
 pub mod remote_ai;
@@ -66,7 +68,6 @@ use crate::windows::{MAIN_WINDOW_LABEL, show_main_window};
 /// never traps the user by hiding the main window with no tray icon available.
 struct TrayAvailability(AtomicBool);
 
-static WINDOW_CLOSE_BUSY_WARNED: AtomicBool = AtomicBool::new(false);
 static LAST_MAIN_WINDOW_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 
 /// Run the `--health-check` updater readiness gate if requested on the command line
@@ -219,7 +220,10 @@ pub fn run() {
             // This is native visibility, independent of WebView2 loading React.
             windows::measure_main_window(app.handle(), &mut startup, &diagnostics);
             let emitter = Arc::new(TauriEventEmitter::new(app.handle().clone()));
-            let controller = Arc::new(AppController::production(bootstrap_ctx, emitter).with_diagnostics(diagnostics.clone()));
+            let controller = Arc::new(
+                AppController::production(bootstrap_ctx, emitter)
+                    .with_diagnostics(diagnostics.clone()),
+            );
             startup.mark("application_controller_created");
             app.manage(Arc::clone(&controller));
             app.manage(std::sync::Mutex::new(windows::MainWindowLayout::default()));
@@ -252,6 +256,17 @@ pub fn run() {
             launch.starting_services();
             // Start production global hotkey loop and background speech runtime/model discovery
             // + GPU crash-offer check (only in live desktop launch, never in headless tests).
+            #[cfg(target_os = "linux")]
+            {
+                // Setup runs on GTK's main thread. Connect before the dispatcher
+                // starts so an unavailable global hook still has a receiver.
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
+                    && let Ok(native) = window.gtk_window()
+                {
+                    controller.hotkey_backend().listen_in_window(&native);
+                }
+                omarchy::install(app.handle(), &controller);
+            }
             controller.hotkey_runtime().start(Arc::clone(&controller));
             controller.start_background_runtime_tasks();
             controller.start_call_watch();
@@ -276,6 +291,12 @@ pub fn run() {
                 return;
             }
             match event {
+                #[cfg(target_os = "linux")]
+                WindowEvent::Focused(active) => {
+                    if let Some(desktop) = window.app_handle().try_state::<omarchy::Desktop>() {
+                        desktop.focus(*active);
+                    }
+                }
                 WindowEvent::Resized(_) => {
                     if let Ok(maximized) = window.is_maximized() {
                         let prev = LAST_MAIN_WINDOW_MAXIMIZED.swap(maximized, Ordering::AcqRel);
@@ -300,26 +321,9 @@ pub fn run() {
                             api.prevent_close();
                             startup::user_visibility(window.app_handle());
                             let _ = window.hide();
-                        } else {
-                            let busy = ctrl.busy_reasons();
-                            if !busy.is_empty()
-                                && !ctrl.is_shutting_down()
-                                && !WINDOW_CLOSE_BUSY_WARNED.swap(true, Ordering::AcqRel)
-                            {
-                                api.prevent_close();
-                                let msg = format!(
-                                    "Active work in progress ({}). Close the window again to force quit.",
-                                    busy.join(", ")
-                                );
-                                warn!("{msg}");
-                                ctrl.emit_ui_event(
-                                    "toast",
-                                    json!({ "message": msg, "tone": "warning" }),
-                                );
-                                return;
-                            }
-                            WINDOW_CLOSE_BUSY_WARNED.store(false, Ordering::Release);
-                            let _ = ctrl.shutdown();
+                        } else if !ctrl.is_shutting_down() {
+                            api.prevent_close();
+                            windows::request_native_quit(window.app_handle());
                         }
                     }
                 }
@@ -475,6 +479,7 @@ pub fn run() {
             ipc::inspect_backup,
             ipc::stage_restore,
             ipc::stage_backup_restore,
+            ipc::inspect_openwhisper_import,
             ipc::import_openwhisper_data,
             ipc::check_for_updates,
             ipc::get_remote_status,
@@ -633,7 +638,20 @@ pub fn run() {
                 }
             }
         }
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } if app_handle
+            .try_state::<Arc<AppController>>()
+            .is_some_and(|ctrl| !ctrl.is_shutting_down()) =>
+        {
+            api.prevent_exit();
+            windows::request_native_quit(app_handle);
+        }
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+            #[cfg(target_os = "linux")]
+            if let Some(desktop) = app_handle.try_state::<omarchy::Desktop>() {
+                desktop.close();
+            }
             if let Some(ctrl) = app_handle.try_state::<Arc<AppController>>() {
                 let _ = ctrl.shutdown();
             }

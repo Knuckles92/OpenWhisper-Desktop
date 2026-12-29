@@ -1235,6 +1235,42 @@ fn scheduled_backup_due_checks_and_retention_pruning_keep_newest_n() {
 // =============================================================================
 
 #[test]
+fn desktop_maintenance_excludes_backups_and_local_and_paired_work_until_release() {
+    use std::time::Instant;
+    let gate = BackupLockGate::new();
+    let until = Arc::new(Instant::now() + std::time::Duration::from_secs(60));
+    let backup = gate.try_acquire_backup(BackupOperation::Backup).unwrap();
+    assert!(!gate.try_reserve_maintenance(&until));
+    drop(backup);
+    let active = gate.try_acquire_activity(GateActivity::Dictation).unwrap();
+    assert!(!gate.try_reserve_maintenance(&until));
+    drop(active);
+    assert!(!gate.try_reserve_maintenance(&Arc::new(Instant::now())));
+    assert!(gate.try_reserve_maintenance(&until));
+    assert!(gate.maintenance_active());
+    assert!(!gate.is_idle());
+    assert!(!gate.try_reserve_maintenance(&until));
+    for activity in [
+        GateActivity::Dictation,
+        GateActivity::Meeting,
+        GateActivity::RemoteClientTransfer,
+        GateActivity::RemoteHostTransfer,
+    ] {
+        assert!(matches!(
+            gate.try_acquire_activity(activity),
+            Err(BackupError::Busy(_))
+        ));
+    }
+    assert!(matches!(
+        gate.try_acquire_backup(BackupOperation::Restore),
+        Err(BackupError::Busy(_))
+    ));
+    drop(until);
+    assert!(gate.is_idle());
+    assert!(gate.try_acquire_activity(GateActivity::Meeting).is_ok());
+}
+
+#[test]
 fn backup_lock_gate_coordinates_dictations_meetings_and_remote_transfers() {
     let gate = BackupLockGate::new();
     assert!(gate.is_idle());

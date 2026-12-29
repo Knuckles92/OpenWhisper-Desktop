@@ -31,7 +31,9 @@ use ow_meeting::web::ws::WsHub;
 use ow_remote::RemoteError;
 use ow_remote::ai_host::HostAi;
 use ow_remote::discovery::{DiscoveryHostInfo, DiscoveryResponder};
-use ow_remote::host::{RemoteHostConfig, RemoteHostRuntimeController, RemoteHostServer};
+use ow_remote::host::{
+    HostEngineUpdates, RemoteHostConfig, RemoteHostRuntimeController, RemoteHostServer,
+};
 use ow_remote::invite::InviteLink;
 use ow_remote::invite_server::{DEFAULT_INVITE_PORT, HostCardSource, INVITE_TTL, InviteServer};
 use ow_remote::mcp_session::McpListenerPort;
@@ -170,6 +172,14 @@ struct DesktopMeetingControls(Weak<AppController>);
 
 #[async_trait::async_trait]
 impl DashboardControls for DesktopMeetingControls {
+    fn delete_saved(&self, id: &str) -> Result<bool, String> {
+        self.0
+            .upgrade()
+            .ok_or("Desktop app closed.")?
+            .delete_meeting(id)
+            .map_err(|e| e.to_string())
+    }
+
     async fn control(&self, id: &str, control: DashboardControl) -> Result<(), String> {
         let app = self.0.upgrade().ok_or("Desktop app closed.")?;
         match control {
@@ -217,6 +227,7 @@ pub struct BackgroundServers {
     mcp_server: Mutex<Option<LocalMcp>>,
     mcp_change: tokio::sync::Mutex<()>,
     remote_host: Mutex<Option<RemoteHostServer>>,
+    pub(crate) engine_updates: HostEngineUpdates,
     pub(crate) tailnet: Arc<ow_remote::tailscale::Tailnet>,
     host_devices: OnceLock<Arc<DeviceRegistry>>,
     approval_watcher: Mutex<Option<JoinHandle<()>>>,
@@ -269,6 +280,7 @@ impl BackgroundServers {
             mcp_server: Mutex::new(None),
             mcp_change: tokio::sync::Mutex::new(()),
             remote_host: Mutex::new(None),
+            engine_updates: HostEngineUpdates::default(),
             tailnet: Arc::default(),
             host_devices: OnceLock::new(),
             approval_watcher: Mutex::new(None),
@@ -503,15 +515,33 @@ impl BackgroundServers {
         }
     }
 
-    pub fn remote_engine_changed(&self) {
-        if let Some(host) = self
+    pub(crate) fn with_remote_host<T>(
+        &self,
+        read: impl FnOnce(Option<&RemoteHostServer>) -> T,
+    ) -> T {
+        let host = self
             .remote_host
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            host.engine_changed();
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(host.as_ref())
+    }
+
+    pub fn remote_engine_changed(&self) {
+        self.with_remote_host(|host| {
+            if let Some(host) = host {
+                host.engine_changed();
+            }
+        });
+    }
+
+    /// Paired computers cache these defaults in their authenticated ready frame.
+    pub(crate) fn remote_defaults_changed(&self) {
+        self.with_remote_host(|host| {
+            if let Some(host) = host {
+                host.bump_engine_identity();
+                host.engine_changed();
+            }
+        });
     }
 
     /// Extract remote host runtime details for `get_remote_status()`.
@@ -1050,6 +1080,7 @@ impl BackgroundServers {
         let sharing_ip = self.sharing_ip;
         let bind_addr = SocketAddr::from((sharing_ip, port));
         let mut config = RemoteHostConfig::new(bind_addr, effective_name.clone(), identity);
+        config.engine_updates = self.engine_updates.clone();
         config.registry = self.host_devices(controller);
         config.address_source = Some(Arc::new(move || remote_host_addresses(sharing_ip)));
         config.tailscale = Some(self.tailnet.clone());

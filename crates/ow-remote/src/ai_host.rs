@@ -328,7 +328,7 @@ pub struct HostAi {
     lane: Semaphore,
     jobs: Arc<Mutex<HashMap<String, Job>>>,
     /// Quick answers in progress: who asked, and what stops them.
-    asks: Mutex<HashMap<String, (String, Arc<tokio::sync::Notify>)>>,
+    asks: ActiveAsks,
 }
 
 impl HostAi {
@@ -547,21 +547,35 @@ impl HostAi {
             timeout: seconds(&request["timeout_s"], 120.0, 1.0, 300.0)?,
         };
         let stop = Arc::new(tokio::sync::Notify::new());
+        let key = (device.id.clone(), ask_id.clone());
+        {
+            let mut asks = self
+                .asks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let std::collections::hash_map::Entry::Vacant(entry) = asks.entry(key.clone()) else {
+                return Err(invalid("This question is already running."));
+            };
+            entry.insert(stop.clone());
+        }
         let _listed = ListedAsk {
             asks: &self.asks,
-            id: ask_id.clone(),
+            key,
         };
-        self.asks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(ask_id.clone(), (device.id.clone(), Arc::clone(&stop)));
         let started = Instant::now();
         let answer = tokio::select! {
-            answer = self.provider.ask(job) => answer?,
+            biased;
             () = stop.notified() => AskAnswer {
                 message: "Canceled".to_owned(),
                 stopped: true,
                 ..AskAnswer::default()
+            },
+            result = tokio::time::timeout(job.timeout, self.provider.ask(job)) => match result {
+                Ok(answer) => answer?,
+                Err(_) => AskAnswer {
+                    message: "The coding agent took too long to answer.".to_owned(),
+                    ..AskAnswer::default()
+                },
             },
         };
         Ok(json!({
@@ -581,8 +595,8 @@ impl HostAi {
             .asks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mine = asks.get(&id).filter(|(owner, _)| *owner == device.id);
-        if let Some((_, stop)) = mine {
+        let mine = asks.get(&(device.id.clone(), id.clone()));
+        if let Some(stop) = mine {
             stop.notify_one();
         }
         Ok(json!({ "ask_id": id, "canceled": mine.is_some() }))
@@ -953,10 +967,12 @@ impl Job {
     }
 }
 
+type ActiveAsks = Mutex<HashMap<(String, String), Arc<tokio::sync::Notify>>>;
+
 /// Takes a quick answer off the list however it ends.
 struct ListedAsk<'a> {
-    asks: &'a Mutex<HashMap<String, (String, Arc<tokio::sync::Notify>)>>,
-    id: String,
+    asks: &'a ActiveAsks,
+    key: (String, String),
 }
 
 impl Drop for ListedAsk<'_> {
@@ -964,7 +980,7 @@ impl Drop for ListedAsk<'_> {
         self.asks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.id);
+            .remove(&self.key);
     }
 }
 

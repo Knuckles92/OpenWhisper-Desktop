@@ -217,6 +217,108 @@ fn storage_folder_collisions_safety_checks_and_rollback() {
 }
 
 #[test]
+fn multilingual_walkthrough_pdfs_preserve_searchable_text_on_each_page() {
+    let folder = tempdir().unwrap();
+    let title = "Настройки · 設定";
+    let body = "Отправить отчёт и закрыть окно";
+    let cjk = "選擇檔案並按下儲存";
+    let arabic = "مرحبا بالعالم";
+    let code = "echo Καλημέρα";
+    let repeated = (1..=75)
+        .map(|n| format!("Шаг {n}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let shot = folder.path().join("capture.png");
+    make_png_file(&shot, 72, 32, Color::rgb(25, 140, 215));
+    let mut first = Section::new(body, Some(shot), Some(2.0));
+    first.caption = Some("Пример".into());
+    let wt = Walkthrough {
+        started_at: sample_time(),
+        duration_s: 30.0,
+        number: None,
+        title: Some(title.into()),
+        sections: vec![
+            first,
+            Section::new(format!("{cjk}\n\n{arabic}\n\n{repeated}"), None, None),
+        ],
+    };
+    let format = DocumentFormat {
+        step_numbers: true,
+        ..DocumentFormat::default()
+    };
+    let raw = render_pdf_bytes(&wt, WalkthroughPageSize::Letter, &format).unwrap();
+    let md = format!(
+        "# {title}\n\n{body}\n\n{cjk}\n\n{arabic}\n\n![Пример](capture.png)\n\n```\n{code}\n```\n\n{repeated}"
+    );
+    let generated = render_markdown_pdf_bytes(
+        &md,
+        folder.path(),
+        title,
+        WalkthroughPageSize::A4,
+        &Look::default(),
+    )
+    .unwrap();
+    for (name, (pdf, report), extra) in [
+        ("walkthrough.pdf", raw, "Step 1 — Пример"),
+        ("write-up.pdf", generated, code),
+    ] {
+        assert_eq!(report.embedded_images, 1);
+        assert!(report.page_count > 1);
+        assert_valid_pdf_structure(&pdf, report.page_count, 1);
+        let source = String::from_utf8_lossy(&pdf);
+        assert!(source.contains("/Subtype /Type3"));
+        assert!(source.contains("/ToUnicode "));
+        assert!(source.contains("> <041E>")); // Cyrillic capital O
+        assert!(source.contains("> <9078>")); // 選
+        for line in [title, body, cjk, arabic, extra, "Шаг 1", "Шаг 75"] {
+            let span = format!(
+                "/ActualText {} >> BDC",
+                ow_walkthrough::encode_pdf_metadata_string(line)
+            );
+            assert_eq!(source.matches(&span).count(), 1, "{name}: {line}");
+        }
+        // Repetition adds short references to shared outlines, never entire
+        // system fonts or a bitmap of each line.
+        assert!(pdf.len() < 250_000, "{name}: {} bytes", pdf.len());
+        if let Some(path) = std::env::var_os("OW_WALKTHROUGH_PDF_FIXTURES") {
+            fs::create_dir_all(&path).unwrap();
+            fs::write(Path::new(&path).join(name), pdf).unwrap();
+        }
+    }
+}
+
+#[test]
+fn multilingual_walkthrough_pdf_wraps_without_losing_unspaced_characters() {
+    let folder = tempdir().unwrap();
+    let mut characters: String = (0x4e00..0x4e80).filter_map(char::from_u32).collect();
+    characters.push('🙂');
+    let (pdf, report) = render_markdown_pdf_bytes(
+        &characters,
+        folder.path(),
+        "Guide",
+        WalkthroughPageSize::A4,
+        &Look::default(),
+    )
+    .unwrap();
+    assert_valid_pdf_structure(&pdf, report.page_count, 0);
+    let source = String::from_utf8_lossy(&pdf);
+    assert!(source.contains("/U1 ")); // second font after 100 distinct characters
+    assert!(source.contains("> <D83DDE42>")); // supplementary character in ToUnicode
+    let lines: Vec<_> = source
+        .lines()
+        .filter_map(|s| {
+            s.strip_prefix("/Span << /ActualText <FEFF")?
+                .strip_suffix("> >> BDC")
+        })
+        .collect();
+    assert!(lines.len() > 1);
+    assert_eq!(
+        format!("<FEFF{}>", lines.concat()),
+        ow_walkthrough::encode_pdf_metadata_string(&characters)
+    );
+}
+
+#[test]
 fn markdown_pdf_and_docx_export_with_special_xml_chars_and_pagination() {
     let tmp = tempdir().unwrap();
     let folder = tmp.path().join("2026-10-20_14-32-05");
@@ -304,6 +406,7 @@ fn markdown_pdf_and_docx_export_with_special_xml_chars_and_pagination() {
     assert_eq!(report.embedded_images, 3);
     assert_eq!((report.page_width_pt, report.page_height_pt), (612, 792));
     assert_valid_pdf_structure(&pdf_bytes, report.page_count, 3);
+    assert!(!String::from_utf8_lossy(&pdf_bytes).contains("/Subtype /Type3"));
 
     // A4 page size check
     let (a4_bytes, a4_report) = render_pdf_bytes(&wt, WalkthroughPageSize::A4, &format).unwrap();

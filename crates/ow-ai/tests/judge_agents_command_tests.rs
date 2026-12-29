@@ -31,6 +31,124 @@ use ow_core::{BatchRelation, JobSource, ReasoningEffort};
 use serde_json::json;
 
 #[tokio::test]
+async fn paired_questions_prefer_a_usable_local_agent_and_never_relay() {
+    use ow_ai::agents::{default_question_agent, question_candidates};
+    let runner = FakeAgentRunner::new();
+    assert_eq!(default_question_agent(&runner, "remote_host").await, None);
+    assert_eq!(
+        question_candidates("codex")
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        ["codex", "claude_code", "opencode_cli"]
+    );
+    for id in ["claude_code", "codex", "opencode_cli"] {
+        runner.register_agent(InstalledAgent {
+            id: id.into(),
+            path: PathBuf::from(id),
+            version: "1.0".into(),
+            account: String::new(),
+            signed_in: Some(id != "opencode_cli"),
+            problem: String::new(),
+        });
+    }
+    assert_eq!(
+        default_question_agent(&runner, "codex").await,
+        Some("codex")
+    );
+    assert_eq!(
+        default_question_agent(&runner, "remote_host").await,
+        Some("claude_code")
+    );
+    assert_eq!(
+        default_question_agent(&runner, "opencode_cli").await,
+        Some("claude_code")
+    );
+}
+
+#[tokio::test]
+async fn quick_answers_cancel_delegated_work_on_drop_and_timeout() {
+    use ow_ai::agents::{AgentModel, PassRequest, quick_answer};
+    #[derive(Default)]
+    struct Waiting(std::sync::Mutex<Option<PassRequest>>);
+    #[async_trait::async_trait]
+    impl InstalledAgentRunner for Waiting {
+        async fn probe(&self, _: &str) -> Option<InstalledAgent> {
+            None
+        }
+        async fn list_models(&self, _: &str) -> Vec<AgentModel> {
+            vec![]
+        }
+        async fn run_pass(&self, request: PassRequest) -> PassOutcome {
+            *self.0.lock().unwrap() = Some(request);
+            std::future::pending().await
+        }
+    }
+    let runner = Waiting::default();
+    let ask = |timeout| {
+        quick_answer(
+            &runner,
+            "codex",
+            "private words".into(),
+            "provider/model-1".into(),
+            timeout,
+        )
+    };
+    let mut pending = Box::pin(ask(Duration::from_secs(120)));
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("the question should wait"),
+        () = std::future::ready(()) => {}
+    }
+    let request = runner.0.lock().unwrap().take().unwrap();
+    assert_eq!(request.model, "provider/model-1");
+    assert_eq!(request.user_prompt, "private words");
+    assert_eq!(request.timeout_s, 120.0);
+    assert!(request.tools.is_empty());
+    assert!(request.system_prompt.contains("can't use tools or files"));
+    assert!(!request.cancel.is_cancelled());
+    drop(pending);
+    assert!(request.cancel.is_cancelled());
+    let timed_out = ask(Duration::from_millis(10)).await;
+    assert!(!timed_out.ok && !timed_out.canceled);
+    assert!(timed_out.error.contains("didn't answer in time"));
+    assert!(
+        runner
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .cancel
+            .is_cancelled()
+    );
+}
+
+#[tokio::test]
+async fn quick_answers_validate_questions_and_discard_stopped_text() {
+    use ow_ai::agents::quick_answer;
+    let runner = FakeAgentRunner::new();
+    let timeout = Duration::from_secs(120);
+    for (agent, text, model) in [
+        ("remote_host", "ask", ""),
+        ("codex", " ", ""),
+        ("codex", "ask", "unusable model"),
+    ] {
+        let out = quick_answer(&runner, agent, text.into(), model.into(), timeout).await;
+        assert!(!out.ok);
+    }
+    assert!(runner.recorded_requests().is_empty());
+    runner.push_outcome(PassOutcome {
+        ok: true,
+        canceled: true,
+        text: "late reply".into(),
+        error: "Canceled".into(),
+        usage: json!({}),
+    });
+    let out = quick_answer(&runner, "codex", "ask".into(), String::new(), timeout).await;
+    assert!(!out.ok && out.canceled && out.text.is_empty());
+}
+
+#[tokio::test]
 async fn fast_judge_typesafe_text_model_and_local_meeting_privacy_enforcement() {
     // 1. TypeSafeJudge (cloud) answers noul + choice and reports is_local() == false
     let transport = Arc::new(MockHttpTransport::new());
@@ -152,6 +270,78 @@ async fn fast_judge_typesafe_text_model_and_local_meeting_privacy_enforcement() 
 }
 
 #[tokio::test]
+async fn discovery_checks_version_and_sign_in_with_independent_deadlines() {
+    use ow_ai::agents::ProcessProbe;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Probe {
+        version: &'static str,
+        sign_in: Option<&'static str>,
+        checked: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl ProcessProbe for Probe {
+        async fn run(
+            &self,
+            _: &std::path::Path,
+            args: &[String],
+            timeout: Duration,
+        ) -> ProbeOutput {
+            let stdout = if args == ["--version"] {
+                assert_eq!(timeout, Duration::from_secs(6));
+                self.version
+            } else {
+                let command = self.sign_in.expect("unexpected sign-in probe");
+                assert_eq!(args, [command, "status"]);
+                assert_eq!(timeout, Duration::from_secs(10));
+                assert!(!self.checked.swap(true, Ordering::SeqCst));
+                if command == "auth" {
+                    r#"{"loggedIn": true}"#
+                } else {
+                    "Logged in using ChatGPT"
+                }
+            };
+            ProbeOutput {
+                exit_code: Some(0),
+                stdout: stdout.into(),
+                stderr: String::new(),
+            }
+        }
+    }
+
+    for (id, old, minimum, auth) in [
+        ("claude_code", "1.9.99", "2.0.0", Some("auth")),
+        ("codex", "0.119.99", "0.120.0", Some("login")),
+        ("opencode_cli", "1.99.99", "2.0.0", None),
+    ] {
+        for version in [old, minimum] {
+            let supported = version == minimum;
+            let sign_in = if supported { auth } else { None };
+            let probe = Arc::new(Probe {
+                version,
+                sign_in,
+                checked: AtomicBool::new(false),
+            });
+            let discovery = AgentDiscovery::with_candidates(
+                probe.clone(),
+                BTreeMap::from([(id.to_owned(), vec![PathBuf::from("/fake/agent")])]),
+            );
+            let terminal = discovery.find_agent(id).await.unwrap();
+            assert_eq!(terminal.signed_in, None);
+            assert!(!probe.checked.load(Ordering::SeqCst));
+            let result = discovery.probe_agent(id).await.unwrap();
+            assert_eq!(result.usable(), supported);
+            assert_eq!(result.signed_in, sign_in.map(|_| true));
+            assert_eq!(probe.checked.load(Ordering::SeqCst), sign_in.is_some());
+            if !supported {
+                assert!(result.problem.contains(&format!("{minimum} or newer.")));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn installed_agents_discovery_acp_and_explicit_cleanup_consent() {
     // Version & sign-in parsing
     let v = parse_version("claude 2.1.45 (Claude Code)");
@@ -195,7 +385,7 @@ async fn installed_agents_discovery_acp_and_explicit_cleanup_consent() {
     );
     probe.register(
         "/new/claude",
-        vec!["auth".to_owned(), "status".to_owned(), "--json".to_owned()],
+        vec!["auth".to_owned(), "status".to_owned()],
         ProbeOutput {
             exit_code: Some(0),
             stdout: r#"{"loggedIn":true,"subscriptionType":"Pro"}"#.to_owned(),

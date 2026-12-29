@@ -212,6 +212,12 @@ fn validated_files(record: &Value, staged: &Path, previous: Option<&Path>) -> Re
 }
 
 impl RecordKindAdapter for WalkthroughRecords {
+    fn destination(&self, owner: &str, id: &str) -> Result<Option<PathBuf>> {
+        (self.folders)()
+            .destination(owner, Kind::Walkthrough, id)
+            .map(Some)
+    }
+
     fn import_record(
         &self,
         id: &str,

@@ -27,6 +27,8 @@ struct FakeAi {
     running: Arc<AtomicUsize>,
     write_up: Mutex<Option<(WriteUpJob, usize)>>,
     writer_started: tokio::sync::Notify,
+    ask_started: tokio::sync::Notify,
+    answer_ready: tokio::sync::Notify,
 }
 
 struct Counted(Arc<AtomicUsize>);
@@ -87,6 +89,11 @@ impl HostAiProvider for FakeAi {
         })
     }
     async fn ask(&self, job: AskJob) -> Result<AskAnswer, RemoteError> {
+        let _running = self.count();
+        if job.text == "wait" {
+            self.ask_started.notify_one();
+            self.answer_ready.notified().await;
+        }
         Ok(AskAnswer {
             ok: true,
             output: format!("You asked: {}", job.text),
@@ -197,6 +204,9 @@ async fn a_host_cleans_judges_and_answers_for_a_paired_computer() {
     assert_eq!(judged.unwrap()["answers"]["urgent"], 0.75);
     let asked = p.client.ask("", "Why?", "", SOON).await.unwrap();
     assert_eq!(asked["output"], "You asked: Why?");
+    let id = asked["ask_id"].as_str().unwrap();
+    assert_eq!(id.len(), 16);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
     let work = p.stats.0.lock().unwrap().clone();
     assert_eq!(
         work.iter().map(|w| w.kind).collect::<Vec<_>>(),
@@ -398,15 +408,24 @@ async fn attachment_upload_stops_on_cancellation_or_a_different_pairing() {
     replacement.host.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn cancel_stops_the_original_writer_even_after_unsharing_and_changing_hosts() {
-    let p = paired().await;
-    let replacement = paired().await;
-    let dir = tempfile::tempdir().unwrap();
-    let current = Arc::new(Mutex::new(p.pairing.clone()));
-    let selected = Arc::clone(&current);
+struct SavedHost {
+    current: Arc<Mutex<(ow_remote::ClientPairing, String)>>,
+    settings: Arc<std::sync::RwLock<ow_core::AppSettings>>,
+}
+
+impl SavedHost {
+    fn replace(&self, replacement: &(ow_remote::ClientPairing, String)) {
+        self.settings.write().unwrap().remote.remote_engine_client =
+            Some(serde_json::from_value(json!(replacement.0)).unwrap());
+        *self.current.lock().unwrap() = replacement.clone();
+    }
+}
+
+fn routed_client(pairing: (ow_remote::ClientPairing, String)) -> (RemoteAi, SavedHost) {
     let mut profile = ow_core::AppSettings::default();
-    profile.remote.remote_engine_client = Some(serde_json::from_value(json!(p.pairing.0)).unwrap());
+    profile.remote.remote_engine_client = Some(serde_json::from_value(json!(pairing.0)).unwrap());
+    let current = Arc::new(Mutex::new(pairing));
+    let selected = Arc::clone(&current);
     let settings = Arc::new(std::sync::RwLock::new(profile));
     let routes = ow_remote::HostRoutes::new(Arc::clone(&settings), |_| Ok(()), Vec::new);
     let client = RemoteAi::with_options(
@@ -416,6 +435,15 @@ async fn cancel_stops_the_original_writer_even_after_unsharing_and_changing_host
             ..Default::default()
         },
     );
+    (client, SavedHost { current, settings })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_the_original_writer_even_after_unsharing_and_changing_hosts() {
+    let p = paired().await;
+    let replacement = paired().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (client, saved) = routed_client(p.pairing.clone());
     let cancel = async {
         p.ai.writer_started.notified().await;
         // A model switch retires the idle socket. Cleanup must establish a
@@ -426,9 +454,7 @@ async fn cancel_stops_the_original_writer_even_after_unsharing_and_changing_host
             tokio::task::yield_now().await;
         }
         p.ai.off.store(true, Ordering::SeqCst);
-        settings.write().unwrap().remote.remote_engine_client =
-            Some(serde_json::from_value(json!(replacement.pairing.0)).unwrap());
-        *current.lock().unwrap() = replacement.pairing.clone();
+        saved.replace(&replacement.pairing);
     };
     let result = tokio::time::timeout(
         SOON,
@@ -456,10 +482,150 @@ async fn cancel_stops_the_original_writer_even_after_unsharing_and_changing_host
     .expect("the canceled provider or its screenshots survived");
     assert!(replacement.host.connected_device_ids().is_empty());
     assert_eq!(
-        settings.read().unwrap().paired_fingerprint(),
+        saved.settings.read().unwrap().paired_fingerprint(),
         Some(replacement.pairing.0.fingerprint.as_str())
     );
     p.host.stop().await;
+    replacement.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn questions_cannot_outlive_the_approved_pairing() {
+    let p = paired().await;
+    let replacement = paired().await;
+    let (client, saved) = routed_client(p.pairing.clone());
+    let bound = client.for_pairing(client.current_pairing().unwrap());
+    let switch = async {
+        p.ai.ask_started.notified().await;
+        saved.replace(&replacement.pairing);
+        p.ai.answer_ready.notify_one();
+    };
+    let (reply, ()) = tokio::time::timeout(SOON, async {
+        tokio::join!(bound.ask("", "wait", "", SOON), switch)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(reply, Err(RemoteError::InvalidInput(_))));
+    assert!(bound.current_pairing().is_err());
+    assert!(bound.ask("", "another", "", SOON).await.is_err());
+    assert!(replacement.host.connected_device_ids().is_empty());
+    assert!(replacement.stats.0.lock().unwrap().is_empty());
+    p.host.stop().await;
+    replacement.host.stop().await;
+}
+
+/// Exercise the original host dispatcher and its cancellation table. Only the
+/// agent itself is a fake. Suppress disconnect propagation so closing the
+/// first socket cannot accidentally pass this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires OW_QT_PYTHON and OW_QT_SOURCE"]
+async fn python_host_receives_cancel_for_original_question_after_pairing_changes() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let mut peer = Command::new(std::env::var_os("OW_QT_PYTHON").expect("set OW_QT_PYTHON"))
+        .current_dir(root.path())
+        .env("OPENWHISPER_DATA_DIR", root.path())
+        .env("HOME", root.path())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env(
+            "PYTHONPATH",
+            std::env::var_os("OW_QT_SOURCE").expect("set OW_QT_SOURCE"),
+        )
+        .arg("-c")
+        .arg(
+            r#"
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from services.remote_asr.ai_host import HostAIServices
+from services.remote_asr.host import DeviceRegistry, SpeechHost
+from services.remote_asr.tls import ensure_host_identity
+from tests.fakes.remote import FakeEngine, ListStore
+ids = []
+def ask(agent, text, *, model, timeout_s, cancel):
+    if text == "wait":
+        assert timeout_s == 120
+        Path("started").touch()
+        assert cancel.wait(12)
+        Path("stopped").touch()
+        return SimpleNamespace(ok=False, stopped=True)
+    assert timeout_s == 1
+    return SimpleNamespace(ok=True, output="answer")
+ai = HostAIServices(settings_loader=lambda: {"remote_host_agent_ask":True}, agent_ask_runner=ask)
+def handle(op, header, payload, device, disconnect):
+    if op == "agent_ask":
+        body = json.loads(payload)
+        ask_id = body["ask_id"]
+        assert len(ask_id) == 16 and ask_id not in ids
+        ids.append(ask_id)
+        result = ai.handle(op, header, payload, device)
+        if body["text"] == "legacy":
+            result.pop("ask_id")
+        elif body["text"] == "stale":
+            result["ask_id"] = ids[0]
+        return result
+    assert op == "agent_ask_cancel" and not payload
+    result = ai.handle(op, header, payload, device)
+    if result["canceled"] and header["ask_id"] == ids[-1]:
+        Path("canceled").touch()
+    return result
+engine, store = FakeEngine(), ListStore()
+host = SpeechHost(engine_provider=lambda:engine, registry=DeviceRegistry(store.load,store.save),
+                  identity=ensure_host_identity('host'), host_name='Python',
+                  addresses=lambda:['127.0.0.1'], ai_handler=handle, ai_capabilities=ai.advertised)
+try:
+    port = host.start(port=0, bind='127.0.0.1', discovery_port=0)
+    print(json.dumps({'port':port, 'code':host.open_pairing()}), flush=True)
+    sys.stdin.readline()
+finally:
+    host.stop()
+    ai.shutdown()
+"#,
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut greeting = String::new();
+    BufReader::new(peer.stdout.take().unwrap())
+        .read_line(&mut greeting)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&greeting).unwrap();
+    let port = ready["port"].as_u64().unwrap() as u16;
+    let original = RemoteClient::default()
+        .pair_with_code("127.0.0.1", port, ready["code"].as_str().unwrap(), "Laptop")
+        .await
+        .unwrap();
+    let token = original.token.clone();
+    let (client, saved) = routed_client((original.into_client_pairing("127.0.0.1", port), token));
+    let bound = client.for_pairing(client.current_pairing().unwrap());
+    let legacy = bound.ask("", "legacy", "", Duration::ZERO).await.unwrap();
+    assert_eq!(legacy["output"], "answer");
+    let stale = bound.ask("", "stale", "", Duration::ZERO).await;
+    assert!(matches!(stale, Err(RemoteError::Protocol(_))));
+    let replacement = paired().await;
+    let question =
+        tokio::spawn(async move { bound.ask("", "wait", "", Duration::from_secs(120)).await });
+    let wait_for = async |name: &str| {
+        tokio::time::timeout(SOON, async {
+            while !root.path().join(name).exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for("started").await;
+    saved.replace(&replacement.pairing);
+    question.abort();
+    assert!(question.await.unwrap_err().is_cancelled());
+    drop(client);
+    wait_for("canceled").await;
+    wait_for("stopped").await;
+    assert!(replacement.host.connected_device_ids().is_empty());
+    drop(peer.stdin.take());
+    assert!(peer.wait().unwrap().success());
     replacement.host.stop().await;
 }
 
@@ -635,9 +801,8 @@ async fn meeting_passes_report_what_they_do_and_say_why_they_fail() {
     p.host.stop().await;
 }
 
-#[tokio::test]
-async fn one_computer_cannot_see_or_send_another_ones_files() {
-    let device = |id: &str| ow_remote::PairedDevice {
+fn device(id: &str) -> ow_remote::PairedDevice {
+    ow_remote::PairedDevice {
         id: id.into(),
         name: id.into(),
         token_sha256: String::new(),
@@ -646,7 +811,75 @@ async fn one_computer_cannot_see_or_send_another_ones_files() {
         via: String::new(),
         paired_name: None,
         record_owner_ids: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn ask_cancellation_is_scoped_to_the_device_even_after_unsharing() {
+    let ai = Arc::new(FakeAi::default());
+    let host = Arc::new(HostAi::new(ai.clone(), "Studio"));
+    let question = json!({"text":"wait", "ask_id":"shared-id"});
+    let start = |id: &'static str| {
+        let host = host.clone();
+        let request = question.clone();
+        tokio::spawn(async move {
+            host.handle("agent_ask", &request, &[], &device(id))
+                .await
+                .unwrap()
+        })
     };
+    let first = start("one");
+    tokio::time::timeout(SOON, ai.ask_started.notified())
+        .await
+        .unwrap();
+    let second = start("two");
+    tokio::time::timeout(SOON, ai.ask_started.notified())
+        .await
+        .unwrap();
+    assert!(
+        host.handle("agent_ask", &question, &[], &device("one"))
+            .await
+            .is_err()
+    );
+    ai.off.store(true, Ordering::SeqCst);
+    let key = json!({"ask_id":"shared-id"});
+    let cancel = async |id: &str| {
+        host.handle("agent_ask_cancel", &key, &[], &device(id))
+            .await
+            .unwrap()["canceled"]
+            .clone()
+    };
+    assert_eq!(cancel("other").await, false);
+    for (id, task, left) in [("one", first, 1), ("two", second, 0)] {
+        assert_eq!(cancel(id).await, true);
+        let answer = tokio::time::timeout(SOON, task).await.unwrap().unwrap();
+        assert_eq!(answer["stopped"], true);
+        assert_eq!(answer["ask_id"], key["ask_id"]);
+        assert_eq!(ai.running.load(Ordering::SeqCst), left);
+        assert_eq!(cancel(id).await, false);
+    }
+}
+
+#[tokio::test]
+async fn host_enforces_the_question_deadline_for_a_stalled_provider() {
+    let ai = Arc::new(FakeAi::default());
+    let host = HostAi::new(ai.clone(), "Studio");
+    let request = json!({"text":"wait", "timeout_s":1});
+    let reply = tokio::time::timeout(
+        SOON,
+        host.handle("agent_ask", &request, &[], &device("one")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["message"].as_str().unwrap().contains("too long"));
+    assert_eq!(ai.running.load(Ordering::SeqCst), 0);
+    assert!(!host.busy());
+}
+
+#[tokio::test]
+async fn one_computer_cannot_see_or_send_another_ones_files() {
     let host = HostAi::new(Arc::new(FakeAi::default()), "Studio");
     let start = |shots: Value| json!({ "markdown": "words", "stage_only": true, "shots": shots });
     let sha = "a".repeat(64);

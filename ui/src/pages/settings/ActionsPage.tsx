@@ -22,7 +22,14 @@ const kinds = {
 const agents = [
   ["claude_code", "Claude Code", "CC"], ["codex", "Codex", "Cx"], ["opencode_cli", "OpenCode", "OC"],
 ] as const;
-const agentName = (id?: string) => agents.find(([key]) => key === id)?.[1] ?? "Coding agent";
+const agentName = (id?: string) => id === "remote_host"
+  ? "Paired host" : agents.find(([key]) => key === id)?.[1] ?? "Coding agent";
+
+function pairedAgentParams(params: ActionParams): ActionParams {
+  if (params.agent !== "remote_host") return params;
+  return { ...params, mode: "ask", surface: "auto",
+    output: !params.output || params.output === "none" ? "scratchpad" : params.output };
+}
 const agentSample = "Say hello in one short sentence.";
 const availableAgent = (found: InstalledAgentInfo[], id: string) =>
   found.some((a) => (a.id === id || a.id === id + "-cli") && a.available);
@@ -33,7 +40,7 @@ export function preferredAgent(found: InstalledAgentInfo[], previous: string) {
 }
 
 export function changeAgentFields(a: SavedAction, changes: ActionParams): SavedAction {
-  const params = { ...a.params, ...changes };
+  const params = pairedAgentParams({ ...a.params, ...changes });
   if (params.agent === "opencode_cli" && params.surface === "app") params.surface = "auto";
   const next = { ...a, params };
   if (a.id === "agent" && params.agent !== a.params.agent) {
@@ -54,7 +61,7 @@ export function presetDraft(preset: ActionPreset, actions: SavedAction[], agent:
   const label = agentName(selected);
   return {
     id: identified ? "agent" : "", name, kind: preset.kind, enabled: true,
-    shaping: preset.shaping, params: preset.kind === "agent" ? { ...preset.params, agent: selected } : preset.params,
+    shaping: preset.shaping, params: preset.kind === "agent" ? pairedAgentParams({ ...preset.params, agent: selected }) : preset.params,
     description: identified ? "Coding tasks for " + label : "", hotkey: "",
     spoken_names: identified && !used.has(label.toLowerCase()) ? [label] : [],
   };
@@ -113,7 +120,8 @@ function Shortcut({ id, label, value, change, error, capture }: {
   </div>;
 }
 
-function AgentChoices({ selected, found, choose }: {
+function AgentChoices({ selected, found, choose, host }: {
+  host?: string;
   selected: string; found: InstalledAgentInfo[] | null; choose: (id: string) => void;
 }) {
   return <div className="ow-action-agents">
@@ -123,10 +131,20 @@ function AgentChoices({ selected, found, choose }: {
         <b>{mark}</b><span>{name}<small>{!found ? "Checking…" : available ? "Found" : "Not found"}</small></span>
       </button>;
     })}
+    {(host || selected === "remote_host") && <button aria-pressed={selected === "remote_host"}
+      disabled={!host} onClick={() => choose("remote_host")}>
+      <b><Server size={15} /></b><span>Paired host<small>{host || "Pair a computer first"}</small></span>
+    </button>}
   </div>;
 }
 
-function AgentFields({ a, found, awareness, params, chooseFolder, inline }: {
+function pairedHost(ctx: SettingsSharedContext) {
+  const status = ctx.remoteStatus;
+  return status?.pairedHostName?.trim() || status?.pairedHostAddress || undefined;
+}
+
+function AgentFields({ a, found, awareness, params, chooseFolder, inline, host }: {
+  host?: string;
   a: SavedAction; found: InstalledAgentInfo[] | null; awareness: boolean;
   params: (p: ActionParams) => void; chooseFolder: () => void; inline?: boolean;
 }) {
@@ -138,10 +156,13 @@ function AgentFields({ a, found, awareness, params, chooseFolder, inline }: {
       } }
     : { value: p[key] ?? "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => params({ [key]: e.target.value }) };
   return <>
-      <AgentChoices selected={p.agent ?? ""} found={found} choose={(agent) => params({ agent })} />
+      <AgentChoices selected={p.agent ?? ""} host={host} found={found} choose={(agent) => params({ agent })} />
+      {p.agent === "remote_host" && <small>{host
+        ? "Quick answers send your request to " + host + " for processing after approval."
+        : "Pair a computer in Remote engine to use this action."}</small>}
       <strong>When you finish speaking</strong>
       <SegmentedControl ariaLabel="Agent mode" value={p.mode ?? "handoff"} options={[
-        { value: "handoff", label: "Open a session" }, { value: "ask", label: "Quick answer" },
+        { value: "handoff", label: "Open a session", disabled: p.agent === "remote_host" }, { value: "ask", label: "Quick answer" },
       ]} onChange={(mode) => params({ mode })} />
       {p.mode === "ask" ? <div className="ow-action-fields">
         <label>Answer goes to<select className="ow-select" value={p.output ?? "scratchpad"}
@@ -288,7 +309,7 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
           value={p.timeout_s || ""} onChange={(e) => params({ timeout_s: Number(e.target.value) })} /></label>
       </div>
     </>}
-    {a.kind === "agent" && <AgentFields a={a} found={found} awareness={ctx.core.app_context_enabled}
+    {a.kind === "agent" && <AgentFields a={a} found={found} host={pairedHost(ctx)} awareness={ctx.core.app_context_enabled}
       params={(changes) => set((current) => changeAgentFields(current, changes))} chooseFolder={() => choose(false)} />}
     <strong>Your words</strong>
     <SegmentedControl ariaLabel="Your words" value={mode} options={[
@@ -442,7 +463,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
         <Switch checked={special.enabled} label={special.name + " on"} onChange={(v) => toggle(special, v)} />
       </div>
       <div className="ow-action-inline" inert={saving || !!trial}>
-        <AgentFields inline a={special} found={found} awareness={ctx.core.app_context_enabled}
+        <AgentFields inline a={special} found={found} host={pairedHost(ctx)} awareness={ctx.core.app_context_enabled}
           key={JSON.stringify([special.params.folder, special.params.model, error])}
           params={(changes) => void saveAgent(changeAgentFields(special, changes))}
           chooseFolder={() => void pickFolder().then((folder) => {
@@ -467,12 +488,15 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
         <strong>Agent hotkey</strong>
         <small>Press a shortcut, say what you need, and your coding agent takes it from there.</small>
       </div></div>
-      <AgentChoices selected={agent} found={found} choose={setAgent} />
+      <AgentChoices selected={agent} found={found} host={pairedHost(ctx)} choose={setAgent} />
+      {agent === "remote_host" && <small>Quick answers only. You’ll be asked before sending your words to the paired computer.</small>}
       <div className="ow-row ow-row--wrap">
-        <button className={normal} disabled={!preset || !agent || full || !found}
+        <button className={normal} disabled={!preset || !agent || full || !found || (agent === "remote_host" && !pairedHost(ctx))}
           onClick={() => preset && void saveAgent(presetDraft(preset, data.actions, agent))}>Set it up</button>
         <button className="ow-sd-link" disabled={!found} onClick={scan}>Look again</button>
-        {found && !agent && <small>Install Claude Code, Codex or OpenCode to get started.</small>}
+        {found && !agent && <small>{pairedHost(ctx)
+          ? "Select the paired host for quick answers or install a local agent."
+          : "Install Claude Code, Codex or OpenCode to get started."}</small>}
       </div>
     </div>)}
     <div className="ow-row ow-row--between ow-row--wrap">

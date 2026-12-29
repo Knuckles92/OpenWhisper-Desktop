@@ -32,7 +32,7 @@ const MAX_RUNS: usize = 200;
 const SHOWN_RUNS: usize = 20;
 const CANCELED: &str = "Canceled";
 /// All a plugin gets from the environment. API keys in the user's shell stay out of it.
-const KEPT_ENV: [&str; 15] = [
+const KEPT_ENV: &[&str] = &[
     "HOME",
     "PATH",
     "LANG",
@@ -41,6 +41,10 @@ const KEPT_ENV: [&str; 15] = [
     "TMPDIR",
     "TEMP",
     "SYSTEMROOT",
+    // Windows resolves common cache paths through %SystemDrive%. Without it
+    // those paths can become literal subfolders in the working directory.
+    #[cfg(windows)]
+    "SYSTEMDRIVE",
     "WINDIR",
     "USERPROFILE",
     "APPDATA",

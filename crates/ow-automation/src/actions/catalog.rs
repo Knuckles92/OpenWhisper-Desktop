@@ -35,6 +35,7 @@ pub const REFUSED_LINK_SCHEMES: &[&str] =
 
 /// Supported installed coding agent identifiers.
 pub const INSTALLED_AGENTS: &[&str] = &["claude_code", "codex", "opencode_cli"];
+pub(crate) const HOST_ASK_ONLY: &str = "Paired host actions only support Quick answer mode.";
 
 /// Human display name for an installed coding agent ID.
 #[must_use]
@@ -43,6 +44,7 @@ pub fn agent_display_name(agent_id: &str) -> &'static str {
         "claude_code" => "Claude Code",
         "codex" => "Codex",
         "opencode_cli" => "OpenCode",
+        ow_core::host_jobs::REMOTE_HOST => "Paired host",
         _ => "coding agent",
     }
 }
@@ -914,12 +916,16 @@ fn validate_action_params(action: &Action) -> AutomationResult<()> {
         }
         ActionKind::InstalledAgent => {
             let agent = action.param_str("agent");
-            if !INSTALLED_AGENTS.contains(&agent.as_str()) {
+            let mode = action.param_str("mode");
+            if agent == ow_core::host_jobs::REMOTE_HOST {
+                if mode != "ask" {
+                    return Err(AutomationError::validation(HOST_ASK_ONLY));
+                }
+            } else if !INSTALLED_AGENTS.contains(&agent.as_str()) {
                 return Err(AutomationError::validation(
-                    "Choose Claude Code, Codex or OpenCode.",
+                    "Choose Claude Code, Codex, OpenCode or a paired host.",
                 ));
             }
-            let mode = action.param_str("mode");
             if !matches!(mode.as_str(), "handoff" | "ask") {
                 return Err(AutomationError::validation(
                     "Choose whether to open a session or ask for an answer.",

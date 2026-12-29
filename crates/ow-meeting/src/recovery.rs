@@ -18,6 +18,8 @@ use crate::error::{MeetingError, MeetingResult};
 use crate::playback::plain;
 use crate::state::{MeetingState, MeetingStateStore, StoredSegment};
 
+mod python;
+
 /// One interrupted meeting discovered on startup inside `spool_root`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InterruptedMeeting {
@@ -32,6 +34,8 @@ pub struct InterruptedMeeting {
     /// `a25-remote-meeting-consent`, automatic recovery NEVER retransmits stored audio
     /// to a remote host — it stays strictly on this computer.
     pub remote_asr_used: bool,
+    #[serde(skip)]
+    python: bool,
 }
 
 /// Outcome of headless recovery finalization for an interrupted meeting.
@@ -44,8 +48,40 @@ pub struct RecoveryOutcome {
     pub kept_local_only: bool,
 }
 
+/// The active folder, the original profile folder and individual recordings
+/// deliberately left behind may each contain interrupted meetings.
+pub fn scan_profile_meetings(
+    folders: &ow_db::storage::MeetingFolders,
+    repo: &MeetingsRepository,
+) -> MeetingResult<Vec<InterruptedMeeting>> {
+    let mut found = std::collections::BTreeMap::new();
+    for root in folders.roots() {
+        for item in scan_interrupted_meetings(root)? {
+            if folders.allows(&item.meeting_id, &item.spool_dir) {
+                found.entry(item.meeting_id.clone()).or_insert(item);
+            }
+        }
+    }
+    for dir in folders.retained() {
+        if let Some(item) = inspect_spool(dir.clone())
+            && folders.allows(&item.meeting_id, dir)
+        {
+            found.entry(item.meeting_id.clone()).or_insert(item);
+        }
+    }
+    for item in python::scan(folders, repo)? {
+        found.insert(item.meeting_id.clone(), item);
+    }
+    Ok(found.into_values().collect())
+}
+
 /// Scan `spool_root` for meetings whose process crashed before finalization completed.
 pub fn scan_interrupted_meetings(spool_root: &Path) -> MeetingResult<Vec<InterruptedMeeting>> {
+    if spool_root.symlink_metadata().is_ok() && !plain(spool_root, true) {
+        return Err(MeetingError::Capture(
+            "The meeting recordings folder is unavailable.".into(),
+        ));
+    }
     let entries = match std::fs::read_dir(spool_root) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -53,70 +89,120 @@ pub fn scan_interrupted_meetings(spool_root: &Path) -> MeetingResult<Vec<Interru
     };
     let mut found = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        let dir = entry.path();
-        if !plain(&dir, true) || dir.join(".deleted").exists() {
-            continue;
+        if let Some(item) = inspect_spool(entry?.path()) {
+            found.push(item);
         }
-        let manifest_path = dir.join("manifest.json");
-        let meeting_id = dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_owned();
-        if meeting_id.is_empty() {
-            continue;
-        }
-
-        let manifest = if manifest_path.exists() {
-            std::fs::read_to_string(&manifest_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<SpoolManifest>(&raw).ok())
-        } else {
-            None
-        };
-
-        let is_interrupted = match &manifest {
-            Some(m) => m.status == "active" && m.meeting_id == meeting_id,
-            None => {
-                // Orphan spool folder with raw PCM tails or chunk WAVs and no manifest.
-                has_non_empty(&dir.join("session_mic.pcm"))
-                    || has_non_empty(&dir.join("session_loopback.pcm"))
-                    || count_orphan_chunk_wavs(&dir) > 0
-            }
-        };
-        if !is_interrupted {
-            continue;
-        }
-
-        let has_mic = has_non_empty(&dir.join("session_mic.pcm"))
-            || has_non_empty(&dir.join("session_mic.wav"));
-        let has_lb = has_non_empty(&dir.join("session_loopback.pcm"))
-            || has_non_empty(&dir.join("session_loopback.wav"));
-        let uncommitted = manifest.as_ref().map_or_else(
-            || count_orphan_chunk_wavs(&dir),
-            |m| m.chunks.iter().filter(|c| !c.committed).count(),
-        );
-
-        found.push(InterruptedMeeting {
-            meeting_id,
-            title: manifest
-                .as_ref()
-                .map(|m| m.title.clone())
-                .unwrap_or_else(|| "Recovered meeting".to_owned()),
-            spool_dir: dir,
-            started_at: manifest
-                .as_ref()
-                .map(|m| m.started_at.clone())
-                .unwrap_or_else(|| Utc::now().to_rfc3339()),
-            has_mic_audio: has_mic,
-            has_loopback_audio: has_lb,
-            uncommitted_chunks: uncommitted,
-            remote_asr_used: manifest.as_ref().is_some_and(|m| m.remote_asr_used),
-        });
     }
     found.sort_by(|a, b| a.meeting_id.cmp(&b.meeting_id));
     Ok(found)
+}
+
+fn inspect_spool(dir: PathBuf) -> Option<InterruptedMeeting> {
+    if !plain(&dir, true) || dir.join(".deleted").exists() {
+        return None;
+    }
+    let manifest_path = dir.join("manifest.json");
+    let meeting_id = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_owned();
+    if !ow_core::host_records::valid_record_id(&meeting_id) {
+        return None;
+    }
+
+    let manifest = if plain(&manifest_path, false) {
+        std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SpoolManifest>(&raw).ok())
+    } else {
+        None
+    };
+
+    let is_interrupted = match &manifest {
+        Some(m) => {
+            m.status == "active" && ow_db::storage::meeting_folder_name(&m.meeting_id, &meeting_id)
+        }
+        None => {
+            // Orphan spool folder with raw PCM tails or chunk WAVs and no manifest.
+            has_non_empty(&dir.join("session_mic.pcm"))
+                || has_non_empty(&dir.join("session_loopback.pcm"))
+                || count_orphan_chunk_wavs(&dir) > 0
+        }
+    };
+    if !is_interrupted {
+        return None;
+    }
+
+    let has_mic =
+        has_non_empty(&dir.join("session_mic.pcm")) || has_non_empty(&dir.join("session_mic.wav"));
+    let has_lb = has_non_empty(&dir.join("session_loopback.pcm"))
+        || has_non_empty(&dir.join("session_loopback.wav"));
+    let uncommitted = manifest.as_ref().map_or_else(
+        || count_orphan_chunk_wavs(&dir),
+        |m| m.chunks.iter().filter(|c| !c.committed).count(),
+    );
+
+    Some(InterruptedMeeting {
+        meeting_id: manifest
+            .as_ref()
+            .map_or(meeting_id, |m| m.meeting_id.clone()),
+        title: manifest
+            .as_ref()
+            .map(|m| m.title.clone())
+            .unwrap_or_else(|| "Recovered meeting".to_owned()),
+        spool_dir: dir,
+        started_at: manifest
+            .as_ref()
+            .map(|m| m.started_at.clone())
+            .unwrap_or_else(|| Utc::now().to_rfc3339()),
+        has_mic_audio: has_mic,
+        has_loopback_audio: has_lb,
+        uncommitted_chunks: uncommitted,
+        remote_asr_used: manifest.as_ref().is_some_and(|m| m.remote_asr_used),
+        python: false,
+    })
+}
+
+/// Rename inside the recording's own parent first. A failed database
+/// transaction restores the original folder, including all recovery evidence.
+pub fn delete_local_meeting(
+    folders: &ow_db::storage::MeetingFolders,
+    repo: &MeetingsRepository,
+    id: &str,
+    dir: Option<&Path>,
+) -> MeetingResult<bool> {
+    let Some(dir) = dir else {
+        return Ok(repo.delete(id)?);
+    };
+    if !folders.allows(id, dir) {
+        return Err(MeetingError::Validation(
+            "This recording is outside its assigned meetings folder.".into(),
+        ));
+    }
+    if !dir.try_exists()? {
+        return Ok(repo.delete(id)?);
+    }
+    if !plain(dir, true) {
+        return Err(MeetingError::Validation(
+            "The saved meeting folder is unavailable.".into(),
+        ));
+    }
+    let tombstone = dir.with_file_name(format!(".deleting-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::rename(dir, &tombstone)?;
+    if let Err(error) = repo.delete(id) {
+        if dir.symlink_metadata().is_ok() || std::fs::rename(&tombstone, dir).is_err() {
+            return Err(MeetingError::Capture(format!(
+                "Could not delete the meeting. The recording is still at {}: {error}",
+                tombstone.display()
+            )));
+        }
+        return Err(error.into());
+    }
+    if let Err(err) = std::fs::remove_dir_all(&tombstone) {
+        tracing::warn!(%err, "Could not remove retired meeting files");
+    }
+    Ok(true)
 }
 
 /// Salvage raw crash-interrupted PCM16 tails (`session_mic.pcm`, `session_loopback.pcm`)
@@ -269,8 +355,12 @@ pub fn finalize_recovered_meeting(
 ) -> MeetingResult<RecoveryOutcome> {
     cancel.check()?;
     let dir = &interrupted.spool_dir;
-    let (mut mic_wav, mut lb_wav) = salvage_pcm_tails(dir, TARGET_SAMPLE_RATE)?;
-    if mic_wav.is_none() || lb_wav.is_none() {
+    let (mut mic_wav, mut lb_wav) = if interrupted.python {
+        (None, None)
+    } else {
+        salvage_pcm_tails(dir, TARGET_SAMPLE_RATE)?
+    };
+    if !interrupted.python && (mic_wav.is_none() || lb_wav.is_none()) {
         let chunks = reconcile_orphan_wavs(dir);
         let manifest = std::fs::read_to_string(dir.join("manifest.json"))
             .ok()
@@ -287,7 +377,7 @@ pub fn finalize_recovered_meeting(
 
     let store = match MeetingStateStore::open_from_db(Arc::clone(&repo), &interrupted.meeting_id) {
         Ok(s) => s,
-        Err(MeetingError::NotFound(_)) => {
+        Err(MeetingError::NotFound(_)) if !interrupted.python => {
             let mut initial = MeetingState::new(&interrupted.meeting_id, &interrupted.title);
             initial.started_at.clone_from(&interrupted.started_at);
             let s = MeetingStateStore::new(initial, Some(Arc::clone(&repo)));
@@ -313,7 +403,12 @@ pub fn finalize_recovered_meeting(
         .as_ref()
         .is_some_and(|value| value["capture"]["audio_incomplete"].as_bool() == Some(true));
     // Decode both restored tracks together so that cross-channel echo removal still works.
-    let recovered_segs: Vec<StoredSegment> = if mic_wav.is_some() || lb_wav.is_some() {
+    let recovered_segs: Vec<StoredSegment> = if interrupted.python {
+        let tracks = python::recover(interrupted, &repo, &store, asr_worker, cancel)?;
+        mic_wav = tracks.mic;
+        lb_wav = tracks.system;
+        tracks.segments
+    } else if mic_wav.is_some() || lb_wav.is_some() {
         let mut outcome = asr_worker.redecode_saved(
             &store,
             mic_wav.as_deref(),
@@ -331,7 +426,9 @@ pub fn finalize_recovered_meeting(
         store.segments()
     };
 
-    store.repair();
+    if !interrupted.python {
+        store.repair();
+    }
     // Only retire the spool after a successful database commit. A later
     // retry must never add the waiting time to the original recording.
     let now = Utc::now();
@@ -366,22 +463,44 @@ pub fn finalize_recovered_meeting(
         && let Some(current) = document.as_object_mut()
     {
         for (key, value) in original {
-            current.entry(key).or_insert(value);
+            // Older Python cards and notes can have a schema we cannot round-trip.
+            // Recovery only updates the lifecycle fields in those documents.
+            if interrupted.python
+                && !matches!(
+                    key.as_str(),
+                    "status" | "ended_at" | "seq" | "finalization" | "meeting_id"
+                )
+            {
+                current.insert(key, value);
+            } else {
+                current.entry(key).or_insert(value);
+            }
         }
     }
-    repo.update(
-        &row.id,
-        ow_db::MeetingUpdate {
-            status: Some(state.status.clone()),
-            ended_at: Some(Some(ended_at)),
-            state_json: Some(Some(document.to_string())),
-            ..Default::default()
-        },
-    )?;
+    if interrupted.python {
+        cancel.check()?;
+        repo.finish_python_recovery(
+            &row,
+            &state.status,
+            ended_at,
+            &document.to_string(),
+            crate::state::segment_inputs(&row.id, &recovered_segs),
+        )?;
+    } else {
+        repo.update(
+            &row.id,
+            ow_db::MeetingUpdate {
+                status: Some(state.status.clone()),
+                ended_at: Some(Some(ended_at)),
+                state_json: Some(Some(document.to_string())),
+                ..Default::default()
+            },
+        )?;
+    }
 
     // Mark spool manifest as recovered so startup does not prompt again.
     let manifest_path = interrupted.spool_dir.join("manifest.json");
-    let mut manifest = if manifest_path.exists() {
+    let mut manifest = if plain(&manifest_path, false) {
         std::fs::read_to_string(&manifest_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<SpoolManifest>(&raw).ok())

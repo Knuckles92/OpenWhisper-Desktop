@@ -4,7 +4,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ow_ai::agents::{AGENT_SPECS, PassRequest, find_agent_spec};
+use ow_ai::agents::{
+    AGENT_SPECS, PassRequest, default_question_agent, find_agent_spec, question_candidates,
+};
 use ow_ai::error::CancelToken;
 use ow_ai::llm::profiles as llm_profiles;
 use ow_core::host_jobs::REMOTE_HOST;
@@ -153,7 +155,9 @@ impl HostAiProvider for DesktopAi {
                 }
             }
             AiService::AgentAsk => {
-                let agent = agents_here().first().copied().unwrap_or_default();
+                let agent = question_candidates(&settings.walkthroughs.walkthrough_write_up_agent)
+                    .find(|spec| crate::adapters::agent_is_on_path(spec))
+                    .map_or("", |spec| spec.id);
                 ServiceState {
                     available: !agent.is_empty(),
                     label: find_agent_spec(agent)
@@ -277,8 +281,16 @@ impl HostAiProvider for DesktopAi {
     async fn ask(&self, job: AskJob) -> Result<AskAnswer, RemoteError> {
         let app = self.app()?;
         let wanted = job.agent.trim();
+        let runner = app.agent_runner();
         let agent = if wanted.is_empty() || wanted == REMOTE_HOST {
-            self.state(AiService::AgentAsk).provider
+            let preferred = app
+                .core_settings_snapshot()
+                .walkthroughs
+                .walkthrough_write_up_agent;
+            default_question_agent(runner.as_ref(), &preferred)
+                .await
+                .ok_or_else(|| not_set_up("A coding agent"))?
+                .to_owned()
         } else if find_agent_spec(wanted).is_some() {
             wanted.to_owned()
         } else {
@@ -286,22 +298,9 @@ impl HostAiProvider for DesktopAi {
                 "Choose Claude Code, Codex or OpenCode.".to_owned(),
             ));
         };
-        if agent.is_empty() {
-            return Err(not_set_up("A coding agent"));
-        }
-        let done = app
-            .agent_runner()
-            .run_pass(PassRequest {
-                agent_id: agent.clone(),
-                system_prompt: String::new(),
-                user_prompt: job.text,
-                model: job.model,
-                effort: String::new(),
-                timeout_s: job.timeout.as_secs_f64(),
-                cancel: CancelToken::new(),
-                tools: Vec::new(),
-            })
-            .await;
+        let done =
+            ow_ai::agents::quick_answer(runner.as_ref(), &agent, job.text, job.model, job.timeout)
+                .await;
         Ok(AskAnswer {
             ok: done.ok,
             output: done.text,

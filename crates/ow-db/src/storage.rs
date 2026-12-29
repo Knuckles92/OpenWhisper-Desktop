@@ -13,6 +13,9 @@ use crate::backup::{is_symlink_or_reparse, path_exists_no_follow};
 use crate::connection::Database;
 use crate::error::{DbError, DbResult};
 
+mod meeting_folders;
+pub use meeting_folders::{MeetingFolders, meeting_folder_name};
+
 /// Keep an earlier Rust profile in place. A restored or new profile uses
 /// Python's captures directory. Never rename or merge user folders at startup.
 pub fn with_existing_captures(mut paths: ow_core::AppPaths) -> ow_core::AppPaths {
@@ -56,6 +59,7 @@ pub struct MoveReport {
 const PATH_COLUMNS: &[(&str, &str)] = &[
     ("transcription_history", "audio_path"),
     ("meetings", "spool_dir"),
+    ("meeting_sessions", "spool_dir"),
     ("meeting_audio_chunks", "file_path"),
 ];
 
@@ -101,8 +105,8 @@ pub fn prepare_folder(raw: &str) -> DbResult<PathBuf> {
         return Err(invalid("That path is a file, not a folder."));
     }
     fs::create_dir_all(&path)?;
-    let probe = path.join(format!(".ow-write-check-{}", std::process::id()));
-    fs::write(&probe, b"")?;
+    let probe = path.join(format!(".ow-write-check-{}", uuid::Uuid::new_v4()));
+    fs::File::create_new(&probe)?;
     fs::remove_file(&probe)?;
     Ok(path)
 }
@@ -168,7 +172,7 @@ impl Drop for Journal {
 
 fn copy_all(from: &Path, to: &Path) -> DbResult<()> {
     let meta = fs::symlink_metadata(from)?;
-    if meta.is_symlink() {
+    if is_symlink_or_reparse(from) {
         return Err(DbError::Validation(format!(
             "{} is a link and cannot be moved.",
             from.display()
@@ -220,11 +224,21 @@ fn free_path(folder: &Path, name: &Path) -> PathBuf {
 }
 
 /// The items of `change.old` that belong to the app, with their new places.
-fn plan(change: &FolderChange) -> DbResult<Vec<(PathBuf, PathBuf)>> {
+fn plan(db: &Database, change: &FolderChange) -> DbResult<Vec<PathBuf>> {
     let mut out = Vec::new();
+    if is_symlink_or_reparse(&change.old) || is_symlink_or_reparse(&change.new) {
+        return Err(DbError::Validation(
+            "Cannot move recordings through a link or junction.".into(),
+        ));
+    }
     if !change.old.is_dir() {
         return Ok(out);
     }
+    let owners = if change.kind == FolderKind::Meetings {
+        Some(meeting_folders::Owners::read(db, &[&change.old])?)
+    } else {
+        None
+    };
     for entry in fs::read_dir(&change.old)? {
         let entry = entry?;
         let (path, kind) = (entry.path(), entry.file_type()?);
@@ -236,8 +250,14 @@ fn plan(change: &FolderChange) -> DbResult<Vec<(PathBuf, PathBuf)>> {
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
             }
-            // Clients' records stay with the host's own storage rules.
-            FolderKind::Meetings => kind.is_dir() && name != Path::new("devices"),
+            // A custom folder can contain unrelated user directories, exports,
+            // and paired recordings. Only move folders held by one local row.
+            FolderKind::Meetings => {
+                kind.is_dir()
+                    && name != Path::new("devices")
+                    && !is_symlink_or_reparse(&path)
+                    && owners.as_ref().is_some_and(|o| o.local_id(&path).is_some())
+            }
             FolderKind::Captures => {
                 kind.is_dir()
                     && name != Path::new("devices")
@@ -247,8 +267,7 @@ fn plan(change: &FolderChange) -> DbResult<Vec<(PathBuf, PathBuf)>> {
             }
         };
         if wanted {
-            let to = free_path(&change.new, &name);
-            out.push((path, to));
+            out.push(path);
         }
     }
     Ok(out)
@@ -262,10 +281,12 @@ pub fn move_saved_files(
     save: impl FnOnce() -> Result<(), String>,
 ) -> DbResult<MoveReport> {
     for change in changes {
-        if change.kind != FolderKind::Recordings
-            && (is_same_or_inside(&change.new, &change.old)
-                || is_same_or_inside(&change.old, &change.new))
-        {
+        if change.kind == FolderKind::Recordings {
+            continue;
+        }
+        let old = crate::backup::resolve_path(&change.old);
+        let new = crate::backup::resolve_path(&change.new);
+        if is_same_or_inside(&new, &old) || is_same_or_inside(&old, &new) {
             return Err(DbError::Validation(
                 "Choose a folder that is not inside the current one.".to_owned(),
             ));
@@ -277,7 +298,12 @@ pub fn move_saved_files(
         finished: false,
     };
     for change in changes {
-        for (from, to) in plan(change)? {
+        for from in plan(db, change)? {
+            // A previously moved item might have taken this item's name.
+            let to = free_path(
+                &change.new,
+                Path::new(from.file_name().expect("directory entry")),
+            );
             journal.transfer(from, to)?;
             match change.kind {
                 FolderKind::Recordings => report.recordings += 1,
@@ -286,11 +312,27 @@ pub fn move_saved_files(
             }
         }
     }
-    let moved: HashMap<PathBuf, &Path> = journal
-        .done
+    // An imported profile can use the physical spelling of the same root,
+    // e.g. /private/var rather than /var. Resolve only trusted source roots.
+    let mut moved: HashMap<PathBuf, &Path> = HashMap::new();
+    let aliases: HashMap<_, _> = changes
         .iter()
-        .map(|t| (comparable(&t.from), t.to.as_path()))
+        .map(|change| {
+            (
+                change.old.as_path(),
+                crate::backup::resolve_path(&change.old),
+            )
+        })
         .collect();
+    for item in &journal.done {
+        moved.insert(comparable(&item.from), item.to.as_path());
+        if let (Some(root), Some(name)) = (
+            item.from.parent().and_then(|root| aliases.get(root)),
+            item.from.file_name(),
+        ) {
+            moved.insert(comparable(&root.join(name)), item.to.as_path());
+        }
+    }
     db.with_tx(|tx| {
         for (table, column) in PATH_COLUMNS {
             let exists: bool = tx.query_row(
@@ -397,6 +439,35 @@ mod tests {
             new: root.join("new").join(name),
         })
         .to_vec()
+    }
+
+    #[test]
+    fn meeting_storage_moves_only_unique_local_recording_folders() {
+        let p = profile();
+        let repo = MeetingsRepository::new(p.db.clone());
+        for id in ["paired", "notes", "shared", "devices"] {
+            fs::create_dir(p.root.join("meet").join(id)).unwrap();
+        }
+        for (id, folder) in [
+            ("paired", "paired"),
+            ("first", "shared"),
+            ("second", "shared"),
+        ] {
+            repo.create(NewMeeting {
+                id: Some(id.into()),
+                title: id.into(),
+                metadata_json: (id == "paired").then(|| r#"{"origin_device_id":"client"}"#.into()),
+                spool_dir: Some(p.root.join("meet").join(folder).display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let report = move_saved_files(&p.db, &changes(&p.root), || Ok(())).unwrap();
+        assert_eq!(report.meetings, 1);
+        for id in ["paired", "notes", "shared", "devices"] {
+            assert!(p.root.join("meet").join(id).is_dir());
+            assert!(!p.root.join("new/meet").join(id).exists());
+        }
     }
 
     #[test]

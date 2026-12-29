@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::RemoteError;
 use crate::pairing::PairedDevice;
-use crate::record_files::FileRecordKind;
+use crate::record_files::{FileRecordKind, folder_bytes};
 use crate::wire::{RECORD_CHUNK_BYTES, hex_encode_lower};
 
 /// Maximum declared total size for a single record upload (64 GiB).
@@ -31,6 +31,10 @@ pub const MAX_RECORD_FILES: u64 = 50_000;
 
 /// Required manifest filename inside every uploaded or exported record.
 pub const RECORD_MANIFEST_FILE: &str = "record.json";
+
+const STAGING_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+const EXPORT_TTL: Duration = Duration::from_secs(15 * 60);
+const FREE_SPACE_MARGIN: u64 = 1 << 30;
 
 /// Error returned when the backup lock gate is held or an upload conflict prevents transfer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -231,6 +235,12 @@ pub struct RecordKindSummary {
 
 /// Pluggable host storage backend for one record kind.
 pub trait RecordKindAdapter: Send + Sync {
+    /// Where import will put this record, including a previous save location
+    /// for updates. In-memory adapters have no second volume to check.
+    fn destination(&self, _owner: &str, _id: &str) -> Result<Option<PathBuf>, RemoteError> {
+        Ok(None)
+    }
+
     fn import_record(
         &self,
         record_id: &str,
@@ -283,6 +293,17 @@ pub struct StorageLimits {
 }
 
 type LimitsProvider = Arc<dyn Fn() -> StorageLimits + Send + Sync>;
+type SpaceProvider = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
+
+// Python reports storage exhaustion as a plain runtime error. Both clients
+// interpret bad_request as a changed file and abort the upload.
+fn storage_refusal(message: impl Into<String>) -> RemoteError {
+    RemoteError::Request {
+        code: None,
+        message: message.into(),
+        retry_after_ms: None,
+    }
+}
 
 /// In-memory [`RecordKindAdapter`] suitable for unit/integration tests and ephemeral hosts.
 #[derive(Debug, Default)]
@@ -480,6 +501,7 @@ pub struct HostRecordStore {
     gate: Arc<RecordGate>,
     op_lock: Mutex<()>,
     limits: LimitsProvider,
+    available_space: SpaceProvider,
 }
 
 impl HostRecordStore {
@@ -496,6 +518,7 @@ impl HostRecordStore {
             gate,
             op_lock: Mutex::new(()),
             limits: Arc::new(StorageLimits::default),
+            available_space: Arc::new(|path| fs2::available_space(path)),
         }
     }
 
@@ -581,6 +604,16 @@ impl HostRecordStore {
         limits: impl Fn() -> StorageLimits + Send + Sync + 'static,
     ) -> Self {
         self.limits = Arc::new(limits);
+        self
+    }
+
+    /// Read available bytes on the volume containing an existing directory.
+    #[must_use]
+    pub fn with_available_space(
+        mut self,
+        read: impl Fn(&Path) -> std::io::Result<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.available_space = Arc::new(read);
         self
     }
 
@@ -682,28 +715,94 @@ impl HostRecordStore {
         Ok(self.kinds.values().map(|k| k.delete_all(owner)).sum())
     }
 
-    fn check_room(&self, owners: &[String], adding: u64) -> Result<(), RemoteError> {
+    fn check_room(
+        &self,
+        owners: &[String],
+        dir: &Path,
+        bytes: u64,
+        received: u64,
+    ) -> Result<(), RemoteError> {
         let limits = (self.limits)();
-        if limits == StorageLimits::default() {
+        let check = limits != StorageLimits::default() && received < bytes;
+        let (mut own, mut all) = (0u64, 0u64);
+        // A resume replaces its own staging folder in the accounting. Only
+        // other interrupted uploads add to this record's declared size.
+        visit_transfers(
+            &self.root.join("staging"),
+            dir,
+            "upload.json",
+            STAGING_TTL,
+            |owner, path| {
+                if check {
+                    let used = folder_bytes(path);
+                    all = all.saturating_add(used);
+                    if owners.first().is_some_and(|device| device == owner) {
+                        own = own.saturating_add(used);
+                    }
+                }
+            },
+        );
+        if !check {
             return Ok(());
         }
         let usage = self.usage();
-        let own = owners
-            .iter()
-            .filter_map(|id| usage.get(id))
-            .map(|used| used.bytes)
-            .sum();
-        let all: u64 = usage.values().map(|u| u.bytes).sum();
-        let over = |limit: u64, used: u64| limit > 0 && used.saturating_add(adding) > limit;
+        for (owner, stored) in usage {
+            all = all.saturating_add(stored.bytes);
+            if owners.contains(&owner) {
+                own = own.saturating_add(stored.bytes);
+            }
+        }
+        let over = |limit: u64, used: u64| limit > 0 && used.saturating_add(bytes) > limit;
         if over(limits.per_computer, own) {
-            return Err(RemoteError::InvalidInput(
-                "The host's storage limit for this computer is reached.".to_owned(),
+            return Err(storage_refusal(
+                "The host's storage limit for this computer is reached.",
             ));
         }
         if over(limits.total, all) {
-            return Err(RemoteError::InvalidInput(
-                "The host's storage limit for paired computers is reached.".to_owned(),
+            return Err(storage_refusal(
+                "The host's storage limit for paired computers is reached.",
             ));
+        }
+        Ok(())
+    }
+
+    fn check_space(
+        &self,
+        directory: &Path,
+        needed: u64,
+        client_folder: bool,
+    ) -> Result<(), RemoteError> {
+        // The user may have chosen a new save folder. Probe its existing
+        // ancestor without creating a record or claiming ownership.
+        let existing = directory
+            .ancestors()
+            .map(|p| {
+                if p.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    p
+                }
+            })
+            .find(|p| p.is_dir());
+        let Some(free) = existing.and_then(|dir| (self.available_space)(dir).ok()) else {
+            // Like the Python host, require a staging-space reading but allow
+            // a save folder on a volume that does not report free space.
+            if client_folder {
+                tracing::debug!("Could not check client save folder free space");
+                return Ok(());
+            }
+            return Err(storage_refusal("Could not check free space on the host."));
+        };
+        if needed.saturating_add(FREE_SPACE_MARGIN) > free {
+            let location = if client_folder {
+                "in the client's save folder"
+            } else {
+                "on the host"
+            };
+            return Err(storage_refusal(format!(
+                "Not enough free space {location} to keep this record ({} MB needed).",
+                needed / (1024 * 1024)
+            )));
         }
         Ok(())
     }
@@ -810,11 +909,6 @@ impl HostRecordStore {
         let staging = self.area_path("staging", &device.id, &kind, Some(&record_id))?;
 
         match op {
-            "records_begin" => {
-                let adding = header.get("bytes").and_then(Value::as_u64).unwrap_or(0);
-                self.check_room(&owners, adding)?;
-                return self.begin(&staging, header);
-            }
             "records_put" => return self.put(&staging, header, payload),
             "records_abort" => {
                 let _ = fs::remove_dir_all(&staging);
@@ -832,6 +926,10 @@ impl HostRecordStore {
         }
 
         match op {
+            "records_begin" => {
+                let destination = adapter.destination(&owner.id, &record_id)?;
+                self.begin(&staging, header, &owners, destination.as_deref())
+            }
             "records_commit" => self.commit(&staging, &kind, &record_id, adapter.as_ref(), &owner),
             "records_stat" => Ok(json!({"stored": adapter.stored_files(&owner.id, &record_id)})),
             "records_open" => {
@@ -879,33 +977,34 @@ impl HostRecordStore {
         Ok(p)
     }
 
-    fn begin(&self, dir: &Path, header: &Value) -> Result<Value, RemoteError> {
+    fn begin(
+        &self,
+        dir: &Path,
+        header: &Value,
+        owners: &[String],
+        destination: Option<&Path>,
+    ) -> Result<Value, RemoteError> {
         let count = parse_u64_range(header.get("files"), 1, MAX_RECORD_FILES, "file count")?;
         let bytes = parse_u64_range(header.get("bytes"), 0, MAX_RECORD_BYTES, "record size")?;
+        crate::host_folders::checked_directory(dir)?;
         let manifest_path = dir.join("upload.json");
 
-        let mut manifest = read_json_object(&manifest_path);
-        let needs_reset = manifest.as_ref().is_none_or(|m| {
-            m.get("files").and_then(Value::as_u64) != Some(count)
-                || m.get("bytes").and_then(Value::as_u64) != Some(bytes)
+        let previous = read_json_object(&manifest_path).filter(|m| {
+            m.get("files").and_then(Value::as_u64) == Some(count)
+                && m.get("bytes").and_then(Value::as_u64) == Some(bytes)
         });
-        if needs_reset {
-            let _ = fs::remove_dir_all(dir);
-            fs::create_dir_all(dir.join("files"))?;
-            manifest = Some(json!({
+        let needs_reset = previous.is_none();
+        let mut manifest = previous.unwrap_or_else(|| {
+            json!({
                 "files": count,
                 "bytes": bytes,
                 "declared": {},
                 "done": []
-            }));
-            fs::write(
-                &manifest_path,
-                serde_json::to_vec(manifest.as_ref().unwrap())?,
-            )?;
-        }
+            })
+        });
 
-        let mut manifest = manifest.unwrap();
         let mut received = Map::new();
+        let mut received_bytes = 0u64;
         let mut done_list: Vec<Value> = Vec::new();
         let prev_done: Vec<String> = manifest
             .get("done")
@@ -932,8 +1031,20 @@ impl HostRecordStore {
                 } else if was_done {
                     done_list.push(Value::String(name.clone()));
                 }
+                received_bytes = received_bytes.saturating_add(actual);
                 received.insert(name, json!(actual));
             }
+        }
+        self.check_room(owners, dir, bytes, received_bytes)?;
+        let needed = bytes.saturating_sub(received_bytes);
+        self.check_space(dir, needed, false)?;
+        if let Some(parent) = destination.and_then(Path::parent) {
+            crate::host_folders::checked_directory(parent)?;
+            self.check_space(parent, needed, true)?;
+        }
+        if needs_reset {
+            let _ = fs::remove_dir_all(dir);
+            fs::create_dir_all(dir.join("files"))?;
         }
         manifest["done"] = Value::Array(done_list.clone());
         fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
@@ -1150,6 +1261,13 @@ impl HostRecordStore {
         record_id: &str,
         adapter: &dyn RecordKindAdapter,
     ) -> Result<Value, RemoteError> {
+        visit_transfers(
+            &self.root.join("exports"),
+            dir,
+            "index.json",
+            EXPORT_TTL,
+            |_, _| {},
+        );
         let _ = fs::remove_dir_all(dir);
         fs::create_dir_all(dir)?;
         let files = match adapter.export_record(owner_id, record_id, dir) {
@@ -1188,7 +1306,8 @@ impl HostRecordStore {
     fn fetch(&self, dir: &Path, header: &Value) -> Result<Value, RemoteError> {
         let name = safe_name(header.get("name").and_then(Value::as_str).unwrap_or(""))?;
         let offset = parse_u64_range(header.get("offset"), 0, MAX_RECORD_BYTES, "offset")?;
-        let index = read_json_object(&dir.join("index.json")).ok_or_else(|| {
+        let marker = dir.join("index.json");
+        let index = read_json_object(&marker).ok_or_else(|| {
             RemoteError::NotFound("Open the record again; its export has expired.".to_owned())
         })?;
         let file_str = index.get(&name).and_then(Value::as_str).unwrap_or("");
@@ -1197,6 +1316,11 @@ impl HostRecordStore {
             return Err(RemoteError::NotFound(format!(
                 "{name} isn't part of this record anymore."
             )));
+        }
+        if regular_file(&marker)
+            && let Ok(file) = fs::File::options().write(true).open(&marker)
+        {
+            let _ = file.set_modified(SystemTime::now());
         }
         let size = fs::metadata(&file_path)?.len();
         let mut f = fs::File::open(&file_path)?;
@@ -1210,6 +1334,64 @@ impl HostRecordStore {
             "size": size,
             "eof": offset.saturating_add(got as u64) >= size
         }))
+    }
+}
+
+/// Visit only the store's ordinary owner/kind/record folders. Uploads
+/// rewrite their manifest on every chunk and downloads touch their index.
+/// The caller holds the operation lock throughout pruning and admission.
+fn visit_transfers(
+    area: &Path,
+    keep: &Path,
+    marker: &str,
+    ttl: Duration,
+    mut visit: impl FnMut(&str, &Path),
+) {
+    fn folders(root: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+        fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let path = entry.path();
+                if !plain_path(&path, true) {
+                    return None;
+                }
+                Some((entry.file_name().into_string().ok()?, path))
+            })
+    }
+    if !plain_path(area, true) {
+        return;
+    }
+    for (owner, device) in folders(area) {
+        if require_owner(&owner).is_err() {
+            continue;
+        }
+        for (kind, directory) in folders(&device) {
+            if safe_kind(&kind).is_err() {
+                continue;
+            }
+            for (id, record) in folders(&directory) {
+                if !valid_record_id(&id)
+                    || record == keep
+                    || (cfg!(windows) && record.as_os_str().eq_ignore_ascii_case(keep.as_os_str()))
+                {
+                    continue;
+                }
+                let path = record.join(marker);
+                let expired = regular_file(&path)
+                    && path
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|time| time.elapsed().ok())
+                        .is_some_and(|age| age > ttl);
+                if expired && fs::remove_dir_all(&record).is_ok() {
+                    continue;
+                }
+                visit(&owner, &record);
+            }
+        }
     }
 }
 
@@ -1620,6 +1802,157 @@ mod tests {
         assert_eq!(store.delete_owner("dev1").unwrap(), 1);
         assert!(store.usage().is_empty());
         assert!(store.delete_owner("../dev1").is_err());
+    }
+
+    #[test]
+    fn interrupted_uploads_count_against_both_limits_without_double_charging_a_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = HostRecordStore::on_disk(tmp.path().to_owned()).with_limits(|| StorageLimits {
+            total: 5400,
+            per_computer: 4096,
+        });
+        let begin = |who: &str, id: &str, bytes: usize| {
+            store.handle(
+                "records_begin",
+                &json!({"kind":"meeting","record_id":id,"files":1,"bytes":bytes}),
+                &[],
+                &laptop(who),
+            )
+        };
+        let data = vec![1; 4000];
+        begin("one", "first", data.len()).unwrap();
+        let chunk = json!({"kind":"meeting","record_id":"first","name":"audio/clip.wav",
+            "offset":0, "size":data.len(),"sha256":sha256_bytes(&data)});
+        store
+            .handle("records_put", &chunk, &data[..1800], &laptop("one"))
+            .unwrap();
+        let own = begin("one", "second", 2500).unwrap_err();
+        assert!(own.to_string().contains("this computer"));
+        assert!(matches!(own, RemoteError::Request { code: None, .. }));
+        let total = begin("two", "second", 4000).unwrap_err();
+        assert!(total.to_string().contains("paired computers"));
+        assert!(matches!(total, RemoteError::Request { code: None, .. }));
+        // A rejected replacement leaves the original upload resumable.
+        assert!(begin("one", "first", 4200).is_err());
+        let resume = begin("one", "first", data.len()).unwrap();
+        assert_eq!(resume["received"]["audio/clip.wav"], 1800);
+        store
+            .handle("records_abort", &chunk, &[], &laptop("one"))
+            .unwrap();
+        begin("two", "second", 4000).unwrap();
+    }
+
+    fn age_marker(path: &Path, age: Duration) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_fully_staged_record_can_finish_after_the_storage_limit_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = HostRecordStore::on_disk(tmp.path().to_owned());
+        let device = laptop("one");
+        let file = br#"{"kind":"dictation","text":"Hello"}"#;
+        let begin = json!({"kind":"dictation","record_id":"complete","files":1,"bytes":file.len()});
+        store.handle("records_begin", &begin, &[], &device).unwrap();
+        let chunk = json!({"kind":"dictation","record_id":"complete","name":"record.json",
+            "offset":0,"size":file.len(),"sha256":sha256_bytes(file)});
+        store.handle("records_put", &chunk, file, &device).unwrap();
+        let limited = store.with_limits(|| StorageLimits {
+            total: 1,
+            per_computer: 1,
+        });
+        let resume = limited
+            .handle("records_begin", &begin, &[], &device)
+            .unwrap();
+        assert_eq!(resume["done"], json!(["record.json"]));
+        limited
+            .handle("records_commit", &begin, &[], &device)
+            .unwrap();
+    }
+
+    #[test]
+    fn resuming_an_old_upload_keeps_it_and_prunes_only_abandoned_transfers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = HostRecordStore::in_memory(tmp.path().to_owned());
+        let begin = |id: &str| {
+            store
+                .handle(
+                    "records_begin",
+                    &json!({"kind":"dictation","record_id":id,"files":1,"bytes":100}),
+                    &[],
+                    &laptop("one"),
+                )
+                .unwrap()
+        };
+        for id in ["resume", "old", "recent"] {
+            begin(id);
+        }
+        let chunk = json!({"kind":"dictation","record_id":"resume","name":"record.json",
+            "offset":0, "size":100,"sha256":sha256_bytes(&[1;100])});
+        store
+            .handle("records_put", &chunk, &[1; 55], &laptop("one"))
+            .unwrap();
+        let root = tmp.path().join("staging/one/dictation");
+        for id in ["resume", "old"] {
+            age_marker(
+                &root.join(id).join("upload.json"),
+                STAGING_TTL + Duration::from_secs(60),
+            );
+        }
+        assert_eq!(begin("resume")["received"]["record.json"], 55);
+        assert!(root.join("recent").is_dir());
+        assert!(!root.join("old").exists());
+    }
+
+    #[test]
+    fn fetch_refreshes_an_export_and_open_expires_unused_exports_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = HostRecordStore::in_memory(tmp.path().to_owned());
+        let dev = laptop("one");
+        let header =
+            |id: &str| json!({"kind":"dictation","record_id":id,"name":"record.json","offset":0});
+        for id in ["active", "old", "other"] {
+            upload(
+                &store,
+                &dev,
+                id,
+                &[("record.json", br#"{"kind":"dictation"}"#)],
+            )
+            .unwrap();
+            store
+                .handle("records_open", &header(id), &[], &dev)
+                .unwrap();
+        }
+        let root = tmp.path().join("exports/one/dictation");
+        for id in ["active", "old"] {
+            age_marker(
+                &root.join(id).join("index.json"),
+                EXPORT_TTL + Duration::from_secs(60),
+            );
+        }
+        store
+            .handle("records_fetch", &header("active"), &[], &dev)
+            .unwrap();
+        store
+            .handle("records_open", &header("other"), &[], &dev)
+            .unwrap();
+        store
+            .handle("records_fetch", &header("active"), &[], &dev)
+            .unwrap();
+        assert!(
+            store
+                .handle("records_fetch", &header("old"), &[], &dev)
+                .is_err()
+        );
+        // Expiration only retires a download snapshot, never the stored record.
+        store
+            .handle("records_open", &header("old"), &[], &dev)
+            .unwrap();
     }
 
     #[test]

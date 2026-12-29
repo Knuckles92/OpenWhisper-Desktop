@@ -37,6 +37,11 @@ impl Drop for WriteUp<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         self.controller
+            .activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .update(|work| work.write_up_running = false);
+        self.controller
             .emit_ui_event("walkthrough:writing", serde_json::Value::Null);
     }
 }
@@ -148,6 +153,10 @@ impl AppController {
         let cancel = CancelToken::new();
         *active = Some((job, cancel.clone()));
         drop(active);
+        self.activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .update(|work| work.write_up_running = true);
         self.emit_ui_event("walkthrough:writing", json!(state));
         Ok(WriteUp {
             controller: self,

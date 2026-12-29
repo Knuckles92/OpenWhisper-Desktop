@@ -250,7 +250,7 @@ fn list_languages(
     Ok(())
 }
 
-fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
+pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
     let controller = app.try_state::<Arc<AppController>>();
 
     match item_id {

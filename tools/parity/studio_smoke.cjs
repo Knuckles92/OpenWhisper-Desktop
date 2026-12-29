@@ -88,6 +88,13 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.close();
     return;
   }
+  if (process.argv.includes("--profile-import")) {
+    await page.addInitScript(() => {
+      localStorage.setItem("openwhisper.ui.mock.settings.v1", JSON.stringify({
+        remotePairedHost: "Studio PC", remoteConnected: true,
+      }));
+    });
+  }
   await page.goto("http://localhost/?pairedRecords=1");
   page.setDefaultTimeout(15000);
   await page.waitForSelector('[role="tab"]');
@@ -212,6 +219,93 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     }
     assert.deepEqual(clipped, [], `${width}px ${view} overflow in ${clipped.join(", ")}`);
     assert.deepEqual(errors, []);
+  }
+
+  if (process.argv.includes("--busy-quit")) {
+    await page.keyboard.press("Control+,");
+    const settings = page.locator(".ow-sd-window");
+    await settings.waitFor();
+    const prompt = page.getByRole("dialog", {name:"Quit OpenWhisper?"});
+    const keep = prompt.getByRole("button", {name:"Keep working"});
+    for (const key of ["Escape", "Enter"]) {
+      await page.evaluate(requestId => window.sendEvent("consent:request", {
+        requestId, kind:"quit_busy", title:"Quit OpenWhisper?",
+        destination:"a recording, a transcription, a component download",
+        detail:"Quitting now will stop this work before it finishes.",
+        allowLabel:"Quit anyway", denyLabel:"Keep working",
+      }), "quit-" + key);
+      await keep.waitFor();
+      await check("busy-quit", ".ow-modal", key === "Escape");
+      assert(await keep.evaluate(el => document.activeElement === el));
+      await keep.click({trial:true});
+      await page.keyboard.press(key);
+      await prompt.waitFor({state:"hidden"});
+      assert(await settings.isVisible(), "closing the prompt also closed Settings");
+    }
+    console.log("Confirmed safe Quit focus over Settings", width, height, scale, deviceScaleFactor);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--profile-import")) {
+    await page.keyboard.press("Control+,");
+    await page.waitForSelector(".ow-sd-window");
+    const input = page.getByRole("textbox", {name:"OpenWhisper data folder"});
+    const pick = page.getByRole("checkbox", {name:/Meeting recordings/});
+    await button("Run guided setup").click();
+    await button(/Bring over existing OpenWhisper data/).click();
+    await input.fill("D:/Setup profile");
+    await button("Review import").click();
+    assert(!await pick.isChecked());
+    await pick.check();
+    await button("Prepare import").scrollIntoViewIfNeeded();
+    await check("setup-import", ".ow-profile-import");
+    await button("Cancel").click();
+    await button("All settings").click();
+    await page.waitForSelector(".ow-sd-window");
+    const open = async (id) => {
+      const menu = page.locator(".ow-sd-choose select");
+      if (await menu.isVisible()) await menu.selectOption(id);
+      else {
+        const groups = await menu.locator("optgroup").evaluateAll(nodes =>
+          nodes.map(node => [...node.children].map(option => option.value)));
+        const group = groups.findIndex(ids => ids.includes(id));
+        assert(group >= 0, id);
+        await page.locator(".ow-sd-rail__item").nth(group + 1).click();
+        // Opening Downloads can replace the rail with the compact selector.
+        if (await menu.isVisible()) await menu.selectOption(id);
+        else await page.locator(".ow-sd-rail__child").nth(groups[group].indexOf(id)).click();
+      }
+      assert.equal(await menu.inputValue(), id);
+    };
+    await open("backup");
+    await input.fill("D:/Old profile");
+    await button("Review import").click();
+    assert(!await pick.isChecked());
+    await pick.check();
+    await input.fill("D:/Another profile");
+    assert.equal(await button("Prepare import").count(), 0);
+    await button("Review import").click();
+    assert(!await pick.isChecked());
+    await pick.check();
+    await button("Prepare import").scrollIntoViewIfNeeded();
+    await check("profile-import", ".ow-sd-scroll");
+    await button("Prepare import").click();
+    await page.getByText("Ready to import on restart").waitFor();
+    await page.getByText(/42 transcripts .*3 meetings .*14 dictionary terms/).waitFor();
+    await open("actions");
+    const setup = page.locator(".ow-action-agent");
+    await setup.getByRole("button", {name:/Paired host/}).click();
+    await button("Set it up").click();
+    await setup.getByText(/Quick answers send your request to Studio PC/).waitFor();
+    assert(await setup.getByRole("radio", {name:"Open a session"}).isDisabled());
+    assert.equal(await setup.getByRole("radio", {name:"Quick answer"}).getAttribute("aria-checked"), "true");
+    await setup.getByLabel("Model (optional)").scrollIntoViewIfNeeded();
+    if (screenshots) await page.locator(".ow-toast").first().waitFor({state:"hidden"});
+    await check("paired-answer", ".ow-sd-scroll");
+    console.log("Reviewed import and paired quick answers", width, height, scale, deviceScaleFactor);
+    await page.close();
+    return;
   }
 
   if (process.argv.includes("--record-once")) {
@@ -991,6 +1085,17 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     assert.equal(await dialog.getByRole("button", {name:"Finalize", exact:true}).count(), 2);
     assert.equal(await dialog.getByRole("button", {name:"Discard", exact:true}).count(), 2);
     await check("meeting-recovery", ".ow-modal");
+    await dialog.getByRole("button", {name:"Discard", exact:true}).last().click();
+    const confirm = page.getByRole("dialog", {name:"Discard interrupted meeting?"});
+    await confirm.getByText(/EngineeringSync/).waitFor();
+    const keep = confirm.getByRole("button", {name:"Keep meeting"});
+    assert.ok(await keep.evaluate((el) => el === document.activeElement), "Keep must have default focus");
+    await check("meeting-discard-confirm", ".ow-modal");
+    await keep.click();
+    assert.equal(await dialog.getByRole("button", {name:"Discard", exact:true}).count(), 2);
+    await dialog.getByRole("button", {name:"Close", exact:true}).click();
+    await dialog.waitFor({state:"hidden"});
+    await button("Recover (2)").click();
     await dialog.getByRole("button", {name:"Close", exact:true}).click();
     await dialog.waitFor({state:"hidden"});
     console.log("Meeting recovery passed at", width, height, scale, deviceScaleFactor);
@@ -2072,6 +2177,19 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await button("Delete Project notes").click();
         await page.locator(".ow-modal-backdrop").getByRole("button", { name: "Delete", exact: true }).click();
         await button("Edit Project notes").waitFor({ state: "hidden" });
+        await button("Set it up").click();
+        const setup = page.locator(".ow-action-agent");
+        await setup.getByText(/Now press the shortcut/).waitFor();
+        await page.keyboard.press("Control+Alt+F9");
+        await setup.getByText(/say what you need, and press it again/).waitFor();
+        await setup.getByRole("button", { name:"Try it" }).click();
+        await setup.getByText(/Sample preview/).waitFor();
+        await check("agent-shortcut", ".ow-sd-scroll");
+        await button("Customize").click();
+        await editor.getByRole("button", { name: "Cancel" }).click();
+        await setup.getByRole("button", { name: "Remove", exact: true }).click();
+        await page.locator(".ow-modal-backdrop").getByRole("button", { name:"Delete", exact:true }).click();
+        await button("Set it up").waitFor();
       }
       if (title === "Dictionary") {
         await button("Prioritize OpenWhisper").click();
@@ -2441,7 +2559,7 @@ async function checkWaveform(page, dpi, errors) {
       for (const args of [[1315,850,1],[1024,640,1.1,1.5],[650,660,1.3],[420,760,1]]) await exercise(browser,...args);
       return;
     }
-    if (process.argv.includes("--history-version") || process.argv.includes("--meeting-recovery") || process.argv.includes("--meeting-finish") || process.argv.includes("--walkthrough-paste")) {
+    if (process.argv.includes("--busy-quit") || process.argv.includes("--profile-import") || process.argv.includes("--history-version") || process.argv.includes("--meeting-recovery") || process.argv.includes("--meeting-finish") || process.argv.includes("--walkthrough-paste")) {
       for (const args of [[1216,740,1],[650,660,1.3],[1024,640,1.1,1.5],[900,610,1,1.25]]) {
         await exercise(browser,...args);
       }

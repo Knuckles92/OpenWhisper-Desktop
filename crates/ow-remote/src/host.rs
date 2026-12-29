@@ -96,6 +96,52 @@ pub trait RemoteHostRuntimeController: Send + Sync {
     ) -> Result<Value, RemoteError>;
 }
 
+/// Shared by a desktop's local decoder and any server sharing that decoder.
+/// A listener can start or restart while a model is still loading.
+#[derive(Clone)]
+pub struct HostEngineUpdates {
+    loading: Arc<AtomicUsize>,
+    changes: watch::Sender<()>,
+}
+
+impl Default for HostEngineUpdates {
+    fn default() -> Self {
+        Self {
+            loading: Arc::default(),
+            changes: watch::channel(()).0,
+        }
+    }
+}
+
+impl HostEngineUpdates {
+    /// Keep speech unavailable across the entire switch, including rollback.
+    pub fn begin_reload(&self) -> HostEngineReload {
+        self.loading.fetch_add(1, Ordering::AcqRel);
+        HostEngineReload(self.clone())
+    }
+
+    fn loading(&self) -> bool {
+        self.loading.load(Ordering::Acquire) != 0
+    }
+
+    fn notify(&self) {
+        if !self.loading() {
+            self.changes.send_replace(());
+        }
+    }
+}
+
+#[must_use = "hold until the decoder has finished loading or rolling back"]
+pub struct HostEngineReload(HostEngineUpdates);
+
+impl Drop for HostEngineReload {
+    fn drop(&mut self) {
+        if self.0.loading.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.notify();
+        }
+    }
+}
+
 /// Configuration for [`RemoteHostServer`].
 pub struct RemoteHostConfig {
     pub bind_addr: SocketAddr,
@@ -115,6 +161,7 @@ pub struct RemoteHostConfig {
     pub allow_model_management: bool,
     pub keep_records: bool,
     pub engine_settled: bool,
+    pub engine_updates: HostEngineUpdates,
     pub tailscale: Option<Arc<Tailnet>>,
     pub allow_tailscale_pairing: bool,
     pub available_models: Vec<HostModelInfo>,
@@ -158,6 +205,7 @@ impl RemoteHostConfig {
             allow_model_management: false,
             keep_records: false,
             engine_settled: true,
+            engine_updates: HostEngineUpdates::default(),
             tailscale: None,
             allow_tailscale_pairing: false,
             available_models: vec![HostModelInfo {
@@ -194,12 +242,13 @@ pub struct UpdateHoldStatus {
     pub active_recordings: usize,
     pub reconnecting_recording: bool,
     pub untracked_clients: usize,
+    pub active_requests: usize,
     pub active_jobs: usize,
 }
 
 struct UpdateHold {
     token: String,
-    expires_at: Instant,
+    expires_at: Arc<Instant>,
 }
 
 struct ConnectedClient {
@@ -212,6 +261,7 @@ struct ConnectedClient {
 // host atomic in both directions.
 #[derive(Default)]
 struct HostActivity {
+    requests: usize,
     update: Option<UpdateHold>,
     clients: HashMap<String, ConnectedClient>,
     reconnecting: HashMap<(String, String), Instant>,
@@ -280,7 +330,7 @@ struct HostShared {
     keep_records: AtomicBool,
     engine_settled: AtomicBool,
     engine_generation: AtomicU64,
-    engine_updates: watch::Sender<()>,
+    engine_updates: HostEngineUpdates,
     handshake_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
     work_active_slots: Arc<Semaphore>,
@@ -292,7 +342,22 @@ struct HostShared {
     shutdown_rx: watch::Receiver<bool>,
 }
 
+/// Covers admission, queuing and sending the reply. A worker that outlives
+/// the socket still has its own active job guard.
+struct InFlightRequest<'a>(&'a HostShared);
+
+impl Drop for InFlightRequest<'_> {
+    fn drop(&mut self) {
+        self.0.activity().requests -= 1;
+    }
+}
+
 impl HostShared {
+    fn begin_request(&self) -> InFlightRequest<'_> {
+        self.activity().requests += 1;
+        InFlightRequest(self)
+    }
+
     fn activity(&self) -> std::sync::MutexGuard<'_, HostActivity> {
         self.activity
             .lock()
@@ -301,6 +366,10 @@ impl HostShared {
 
     fn is_update_held(&self) -> bool {
         self.activity().update_remaining(Instant::now()).is_some()
+    }
+
+    fn engine_settled(&self) -> bool {
+        self.engine_settled.load(Ordering::Acquire) && !self.engine_updates.loading()
     }
 
     fn engine_identity(&self) -> String {
@@ -376,9 +445,8 @@ impl HostShared {
     /// GPU names, host settings and diagnostics belong to authenticated clients.
     fn discovery_engine(&self) -> Value {
         let desc = self.describe_engine();
-        let available = desc["available"] == true
-            && self.engine_settled.load(Ordering::Acquire)
-            && !self.is_update_held();
+        let available =
+            desc["available"] == true && self.engine_settled() && !self.is_update_held();
         json!({
             "label": desc["label"],
             "device": desc["device"],
@@ -390,8 +458,7 @@ impl HostShared {
     async fn probe_message(&self) -> Value {
         let enabled = *self.allow_tailscale_pairing.borrow();
         let pairing = if enabled && let Some(net) = &self.tailscale {
-            net.status(false).await.pairing_owner().is_some()
-                && *self.allow_tailscale_pairing.borrow()
+            net.probe_pairing().await && *self.allow_tailscale_pairing.borrow()
         } else {
             false
         };
@@ -431,7 +498,7 @@ impl HostShared {
         let snapshot = self.snapshot().await;
         let mut engine = self.describe_engine();
         let maintenance = self.is_update_held();
-        let settled = self.engine_settled.load(Ordering::Acquire);
+        let settled = self.engine_settled();
         if maintenance || !settled {
             engine["available"] = Value::Bool(false);
             engine["status"] = Value::String(if maintenance {
@@ -521,8 +588,8 @@ impl HostShared {
         })
     }
 
-    fn prepare_update(&self) -> Value {
-        if !self.engine_settled.load(Ordering::Acquire) {
+    fn prepare_update(&self, reserve_local: impl FnOnce(&Arc<Instant>) -> bool) -> Value {
+        if !self.engine_settled() {
             return json!({"reason": "The speech host is starting or reloading"});
         }
         let mut activity = self.activity();
@@ -531,6 +598,7 @@ impl HostShared {
             return json!({"reason": "Another update already reserved the host"});
         }
         if activity.reconnecting(now)
+            || activity.requests > 0
             || self.active_jobs.load(Ordering::Acquire) > 0
             || self.ai.as_ref().is_some_and(|ai| ai.busy())
             || activity.clients.values().any(|c| c.recording_id.is_some())
@@ -544,9 +612,13 @@ impl HostShared {
         let mut token_bytes = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut token_bytes);
         let token = hex_encode_lower(&token_bytes);
+        let expires_at = Arc::new(Instant::now() + Duration::from_secs(60));
+        if !reserve_local(&expires_at) {
+            return json!({"reason": "OpenWhisper is in use on this computer"});
+        }
         activity.update = Some(UpdateHold {
             token: token.clone(),
-            expires_at: Instant::now() + Duration::from_secs(60),
+            expires_at,
         });
         json!({"token": token, "expires_in": 60.0})
     }
@@ -578,6 +650,7 @@ impl HostShared {
                 .values()
                 .filter(|c| !c.reports_recording)
                 .count(),
+            active_requests: activity.requests,
             active_jobs: self.active_jobs.load(Ordering::Acquire),
         }
     }
@@ -659,7 +732,7 @@ impl RemoteHostServer {
             keep_records: AtomicBool::new(config.keep_records),
             engine_settled: AtomicBool::new(config.engine_settled),
             engine_generation: AtomicU64::new(0),
-            engine_updates: watch::channel(()).0,
+            engine_updates: config.engine_updates,
             handshake_slots: Arc::new(Semaphore::new(config.max_handshakes.max(1))),
             connection_slots: Arc::new(Semaphore::new(config.max_connections.max(1))),
             work_active_slots: Arc::new(Semaphore::new(config.max_active_jobs.max(1))),
@@ -796,17 +869,45 @@ impl RemoteHostServer {
     /// Wake idle sockets after a local runtime change. Requests already in
     /// flight finish before their handler checks the new engine identity.
     pub fn engine_changed(&self) {
-        self.shared.engine_updates.send_replace(());
+        self.shared.engine_updates.notify();
     }
 
-    /// Simulates a host speech engine switch so existing connections receive `engine_changed`
-    /// (`4409`) on their next request.
+    /// Invalidate existing ready frames even when the decoder generation is
+    /// unchanged, e.g. after a language or transcript style change in place.
+    /// Call [`Self::engine_changed`] afterwards to notify idle sockets too.
     pub fn bump_engine_identity(&self) {
         self.shared.engine_generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn prepare_update(&self) -> Value {
-        self.shared.prepare_update()
+        self.shared.prepare_update(|_| true)
+    }
+
+    /// Called under the host activity lock. The desktop gate keeps only a weak
+    /// reference to the deadline, so the host owns the entire reservation.
+    pub fn prepare_update_with_local_gate(
+        &self,
+        reserve_local: impl FnOnce(&Arc<Instant>) -> bool,
+    ) -> Value {
+        self.shared.prepare_update(reserve_local)
+    }
+
+    /// Omarchy control response, including availability of the shared speech model.
+    #[must_use]
+    pub fn desktop_update_status(&self) -> Value {
+        let status = self.update_status();
+        let ready = !status.active
+            && self.shared.engine_settled()
+            && self.shared.describe_engine()["available"] == true;
+        json!({
+            "running": true,
+            "engine_ready": ready,
+            "recordings": status.active_recordings,
+            "requests": status.active_requests,
+            "untracked_clients": status.untracked_clients,
+            "reconnecting_recording": status.reconnecting_recording,
+            "maintenance": status.active,
+        })
     }
 
     pub fn cancel_update(&self, token: &str) -> bool {
@@ -844,6 +945,7 @@ impl RemoteHostServer {
 
 impl Drop for RemoteHostServer {
     fn drop(&mut self) {
+        self.shared.activity().update = None;
         self.shared.code_pairing.close();
         self.shared.approval_pairing.stop_all();
         let _ = self.shutdown_tx.send(true);
@@ -1293,7 +1395,7 @@ async fn handle_hello(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let mut engine_updates = shared.engine_updates.subscribe();
+    let mut engine_updates = shared.engine_updates.changes.subscribe();
     let initial_engine_id = shared.engine_identity();
     {
         shared.activity().clients.insert(
@@ -1369,6 +1471,7 @@ async fn handle_hello(
                     }
                     Message::Close(_) => break,
                     Message::Text(_) | Message::Binary(_) => {
+                        let _request = shared.begin_request();
                         // Re-authenticate token on every request frame.
                         let Some(authed_device) = shared.registry.authenticate(&token) else {
                             send_close(&mut ws, CLOSE_UNAUTHORIZED, "device removed").await;
@@ -1534,7 +1637,7 @@ async fn answer_file(
     };
     let finish = header["op"] == "file_decode_finish";
     let permit = if finish {
-        if shared.is_update_held() || !shared.engine_settled.load(Ordering::Acquire) {
+        if shared.is_update_held() || !shared.engine_settled() {
             return coded_error(&id, CODE_ENGINE_RELOADING, ENGINE_LOADING_MESSAGE);
         }
         let Some(permit) = acquire_work_slot(shared).await else {
@@ -1815,6 +1918,7 @@ async fn dispatch_request(
             clients,
             reconnecting,
             update,
+            ..
         } = &mut *activity;
         let Some(client) = clients.get_mut(conn_id).filter(|c| c.reports_recording) else {
             return (
@@ -1825,7 +1929,7 @@ async fn dispatch_request(
         if op == "recording_begin"
             && update
                 .as_ref()
-                .is_some_and(|h| Instant::now() < h.expires_at)
+                .is_some_and(|h| Instant::now() < *h.expires_at)
         {
             return (
                 coded_error(
@@ -1907,7 +2011,7 @@ async fn dispatch_request(
         _ => {}
     }
 
-    if (op == "transcribe" || op == "stream") && !shared.engine_settled.load(Ordering::Acquire) {
+    if (op == "transcribe" || op == "stream") && !shared.engine_settled() {
         return (
             coded_error(&id, CODE_ENGINE_RELOADING, ENGINE_LOADING_MESSAGE),
             false,
@@ -2406,7 +2510,7 @@ async fn dispatch_model_management(
                     if val.get("runtime").is_none() {
                         val["runtime"] = shared.snapshot().await.runtime;
                     }
-                    val["engine_loading"] = json!(!shared.engine_settled.load(Ordering::Acquire));
+                    val["engine_loading"] = json!(!shared.engine_settled());
                 }
                 ok_result(id, val)
             }
@@ -2544,6 +2648,41 @@ mod admission_tests {
     use crate::client::{RemoteClient, RemoteConnection};
     use ow_engine::backend::FakeSpeechBackend;
 
+    #[tokio::test]
+    async fn reload_errors_and_cancellation_only_publish_after_the_last_guard_leaves() {
+        let updates = HostEngineUpdates::default();
+        let mut changes = updates.changes.subscribe();
+        let fail = || -> Result<(), &'static str> {
+            let _attempt = updates.begin_reload();
+            assert!(updates.loading());
+            Err("model failed")
+        };
+
+        let switch = updates.begin_reload();
+        fail().unwrap_err();
+        // A failed model and its rollback belong to the same switch.
+        assert!(updates.loading());
+        updates.notify();
+        assert!(!changes.has_changed().unwrap());
+
+        let rollback = updates.begin_reload();
+        let task = tokio::spawn(async move {
+            let _rollback = rollback;
+            std::future::pending::<()>().await;
+        });
+        drop(switch);
+        assert!(updates.loading());
+        assert!(!changes.has_changed().unwrap());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!updates.loading());
+        assert!(changes.has_changed().unwrap());
+        let _ = changes.borrow_and_update();
+        fail().unwrap_err();
+        assert!(!updates.loading());
+        assert!(changes.has_changed().unwrap());
+    }
+
     async fn wait_for_queue(shared: &HostShared, count: usize) {
         tokio::time::timeout(Duration::from_secs(3), async {
             while shared.work_queued_count.load(Ordering::Acquire) != count {
@@ -2562,6 +2701,16 @@ mod admission_tests {
         cfg.max_queued_jobs = 1;
         let backend = Arc::new(FakeSpeechBackend::ready());
         let host = RemoteHostServer::start(cfg, backend.clone()).await.unwrap();
+        // A frame in admission already owns the host, before it has a worker slot.
+        let request = host.shared.begin_request();
+        assert!(host.prepare_update().get("reason").is_some());
+        drop(request);
+        assert_eq!(host.desktop_update_status()["requests"], 0);
+        assert_eq!(
+            host.prepare_update_with_local_gate(|_| false)["reason"],
+            "OpenWhisper is in use on this computer"
+        );
+        assert!(!host.update_status().active);
         host.code_pairing()
             .open_with_code("246810".into(), Duration::from_secs(60));
         let paired = RemoteClient::default()
@@ -2580,6 +2729,7 @@ mod admission_tests {
         let pending =
             tokio::spawn(async move { client.transcribe(&[0.25; 160], None, &[], None).await });
         wait_for_queue(&host.shared, 1).await;
+        assert_eq!(host.desktop_update_status()["requests"], 1);
         // An odd byte would fail PCM validation if the host decoded before admission.
         let malformed =
             || other.request("transcribe", json!({}), &[1], Some(Duration::from_secs(3)));

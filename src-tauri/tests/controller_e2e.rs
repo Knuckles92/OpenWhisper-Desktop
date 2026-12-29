@@ -1601,8 +1601,28 @@ async fn phase8_actions_webhooks_and_cleanup_runner_consent_work() {
     // 2. Hooks are covered in `hooks.rs`.
 
     // 3. Installed agents discovery + staged consent apply (`a13-cleanup-agent-apply-and-consent`).
-    let agents = ctrl.list_installed_agents();
-    assert!(!agents.is_empty());
+    // Never run a real agent's --version or auth probes on the tester's machine.
+    let probe = ow_ai::agents::FakeProcessProbe::new();
+    probe.register(
+        "/fixtures/claude",
+        vec!["--version".into()],
+        ow_ai::agents::ProbeOutput {
+            exit_code: Some(0),
+            stdout: "Claude Code 2.4.1".into(),
+            stderr: String::new(),
+        },
+    );
+    let candidates = std::collections::BTreeMap::from([(
+        "claude_code".to_owned(),
+        vec![std::path::PathBuf::from("/fixtures/claude")],
+    )]);
+    let discovery = ow_ai::agents::AgentDiscovery::with_candidates(Arc::new(probe), candidates);
+    let agents = openwhisper_app_lib::adapters::discover_installed_agents_with(Arc::new(discovery));
+    assert!(
+        agents
+            .iter()
+            .any(|agent| agent.id == "claude_code" && agent.available)
+    );
 
     let needs_consent = ctrl
         .apply_cleanup_runner(

@@ -61,6 +61,7 @@ pub enum DashboardControl {
 #[async_trait::async_trait]
 pub trait DashboardControls: Send + Sync {
     async fn control(&self, meeting_id: &str, control: DashboardControl) -> Result<(), String>;
+    fn delete_saved(&self, meeting_id: &str) -> Result<bool, String>;
     fn insights_changed(&self, meeting_id: &str, enabled: bool);
     fn insights_destination(&self) -> Option<ConsentDestination>;
     fn saved_destination(&self, meeting: &ow_db::meetings::Meeting) -> Option<ConsentDestination>;
@@ -1085,14 +1086,14 @@ async fn post_respeakers(
     if st.engine.active_meeting_id().as_deref() == Some(id.as_str()) && st.engine.is_active() {
         return json_err(StatusCode::CONFLICT, "meeting is still active");
     }
-    if st.repo.get(&id).ok().flatten().is_none() {
+    let Some(meeting) = st.repo.get(&id).ok().flatten() else {
         return json_err(StatusCode::NOT_FOUND, "meeting not found");
-    }
-    let has_system_audio = st
-        .spool_root
-        .join(&id)
-        .join("session_loopback.wav")
-        .is_file();
+    };
+    let dir = meeting
+        .spool_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| st.spool_root.join(&id));
+    let has_system_audio = crate::playback::system_audio_track(&dir).is_some();
     if !has_system_audio {
         return json_err(
             StatusCode::BAD_REQUEST,
@@ -1117,14 +1118,23 @@ async fn delete_meeting(
     if st.engine.active_meeting_id().as_deref() == Some(id.as_str()) && st.engine.is_active() {
         return json_err(StatusCode::CONFLICT, "cannot delete active meeting");
     }
-    st.refinalize.bump_generation(&id);
-    match st.repo.delete(&id) {
+    // Desktop storage settings can change after the server starts.
+    // Ask the owner to resolve the current location and publish the deletion.
+    let result = if let Some(controls) = &st.controls {
+        controls.delete_saved(&id)
+    } else {
+        st.refinalize.bump_generation(&id);
+        st.repo.delete(&id).map_err(|e| e.to_string())
+    };
+    match result {
         Ok(true) => {
-            let _ = remove_spool_dir(&st.spool_root, &id);
+            if st.controls.is_none() {
+                let _ = remove_spool_dir(&st.spool_root, &id);
+            }
             Json(json!({ "ok": true, "deleted_id": id })).into_response()
         }
         Ok(false) => json_err(StatusCode::NOT_FOUND, "meeting not found"),
-        Err(err) => json_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(err) => json_err(StatusCode::INTERNAL_SERVER_ERROR, err),
     }
 }
 

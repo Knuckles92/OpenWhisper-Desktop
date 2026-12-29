@@ -28,6 +28,18 @@ describe("Agent hotkey", () => {
     }
   });
 
+  it("uses paired hosts only for approved quick answers, never as the default local agent", async () => {
+    const { presets } = await actionLibrary();
+    const preset = presets.find((p) => p.id === "agent")!;
+    const draft = presetDraft(preset, [], "remote_host");
+    expect(draft.spoken_names).toEqual(["Paired host"]);
+    expect(draft.params).toMatchObject({ agent: "remote_host", mode: "ask" });
+    expect(draft.params.output).not.toBe("none");
+    expect(changeAgentFields(draft, { mode: "handoff" }).params.mode).toBe("ask");
+    expect(changeAgentFields(presetDraft(preset, [], "codex"), { agent: "remote_host" }).params.mode).toBe("ask");
+    expect(preferredAgent([], "remote_host")).toBe("");
+  });
+
   it("keeps personalized voice cues and switches an unsupported app destination to Auto", async () => {
     const { presets } = await actionLibrary();
     const preset = presets.find((p) => p.id === "agent")!;

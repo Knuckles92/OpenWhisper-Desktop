@@ -180,12 +180,23 @@ impl EventEmitter for TauriEventEmitter {
     }
 
     fn emit(&self, event_name: &str, payload: Value) {
-        // Meeting mode can be started from the tray, a hotkey or call detection.
-        // Bring the consent dialog into view before any live audio is captured.
+        #[cfg(target_os = "linux")]
+        if matches!(
+            event_name,
+            "dictation:preview"
+                | "dictation:state"
+                | "overlay:state"
+                | "openwhisper://settings-updated"
+        ) && let Some(desktop) = self.app.try_state::<crate::omarchy::Desktop>()
+        {
+            desktop.observe(event_name, &payload);
+        }
+
+        // Native Quit and meeting requests can arrive with the window hidden.
         if event_name == "consent:request"
             && matches!(
                 payload["kind"].as_str(),
-                Some("remote_meeting_audio" | "meeting_backup")
+                Some("remote_meeting_audio" | "meeting_backup" | "quit_busy")
             )
         {
             let app = self.app.clone();
@@ -1596,15 +1607,39 @@ pub fn stage_backup_restore(
         .map_err(map_err)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    history_entries: u64,
+    suggested_folders: ow_db::import::ImportFolders,
+}
+
+#[tauri::command]
+pub async fn inspect_openwhisper_import(source_path: String) -> Result<ImportPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = ow_db::inspect_import_source(source_path, ow_core::AppIdentity::openwhisper())
+            .ok_or_else(|| "Choose a folder containing OpenWhisper data.".to_owned())?;
+        Ok(ImportPreview {
+            history_entries: source.history_entries,
+            suggested_folders: source.suggested_folders,
+        })
+    })
+    .await
+    .map_err(|err| format!("import inspection failed: {err}"))?
+}
+
 #[tauri::command]
 pub async fn import_openwhisper_data(
     ctrl: State<'_, Arc<AppController>>,
     source_path: String,
+    folders: Option<ow_db::import::ImportFolders>,
 ) -> Result<ImportOpenWhisperDataResponse, String> {
     let controller = Arc::clone(ctrl.inner());
     let src = PathBuf::from(source_path);
     tauri::async_runtime::spawn_blocking(move || {
-        controller.import_openwhisper_data(&src).map_err(map_err)
+        controller
+            .import_openwhisper_data(&src, folders.unwrap_or_default())
+            .map_err(map_err)
     })
     .await
     .map_err(|err| format!("import worker failed: {err}"))?
@@ -1767,8 +1802,8 @@ pub fn window_is_maximized(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn window_close(app: AppHandle, force: Option<bool>) -> Result<(), String> {
-    close_main_window(&app, force.unwrap_or(false))
+pub async fn window_close(app: AppHandle, force: Option<bool>) -> Result<(), String> {
+    close_main_window(&app, force.unwrap_or(false)).await
 }
 
 #[tauri::command]

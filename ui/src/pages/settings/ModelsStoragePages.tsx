@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ProfileImport } from "../../components/ProfileImport";
 import {
   AlertTriangle,
   ChevronLeft,
@@ -24,7 +25,6 @@ import {
 import {
   adoptExistingModels,
   saveBackupArchive,
-  importOpenWhisperData,
   inspectBackupArchive,
   listComponents,
   listSpeechModels,
@@ -975,8 +975,6 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
   const [restoreStagedMsg, setRestoreStagedMsg] = useState<string | null>(null);
 
-  const [importPath, setImportPath] = useState("%LOCALAPPDATA%\\OpenWhisper");
-  const [importing, setImporting] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   return (
@@ -1196,38 +1194,9 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
       <SettingTile
         icon={<FolderInput size={17} className="ow-ic-purple" />}
         title="Import OpenWhisper data"
-        description="One-way copy of history, dictionary, and settings from an earlier OpenWhisper folder. The source folder is never modified."
+        description="Bring over your history, meetings, dictionary and settings. Close the old app before importing."
       >
-        <div className="ow-row ow-row--wrap" style={{ gap: "8px" }}>
-          <input
-            className="ow-input ow-mono"
-            style={{ flex: "1 1 240px" }}
-            value={importPath}
-            onChange={(e) => setImportPath(e.target.value)}
-          />
-          <button
-            type="button"
-            className="ow-btn ow-btn--neutral ow-btn--sm"
-            disabled={importing || !importPath.trim()}
-            onClick={async () => {
-              setImporting(true);
-              try {
-                const res = await importOpenWhisperData(importPath);
-                onNotify(
-                  "success",
-                  `Imported ${res.importedEntries} transcripts & ${res.importedDictionary} dictionary entries`
-                );
-              } catch (err) {
-                onNotify("error", `Import failed: ${String(err)}`);
-              } finally {
-                setImporting(false);
-              }
-            }}
-          >
-            <FolderInput size={13} />
-            {importing ? "Importing…" : "Import OpenWhisper data"}
-          </button>
-        </div>
+        <ProfileImport notify={onNotify} />
       </SettingTile>
 
       {/* 5. Reset all settings */}

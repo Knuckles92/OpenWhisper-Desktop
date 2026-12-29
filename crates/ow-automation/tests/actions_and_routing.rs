@@ -8,7 +8,8 @@ use ow_automation::actions::{
     FakeClipboardSink, FakeLinkOpener, FakeVoiceRouteJudge, RoutePlan, RouteTrigger,
     RoutingFailure, ScriptedConsentGate, VoiceRouter, action_presets, action_secret_name,
     build_webhook_action_payload, expand_link_template, gate, phonetic_sound, routing_status,
-    runtime::ActionRun, shape_agent_prompt, validate_action, words_sound_alike,
+    runtime::{ActionRun, PairedAgent},
+    shape_agent_prompt, validate_action, words_sound_alike,
 };
 use ow_automation::hooks::webhooks::BoxFuture;
 use ow_automation::hooks::{
@@ -236,6 +237,94 @@ async fn voice_router_respects_explicit_routing_and_consent_gate() {
     );
 }
 
+struct TestPairing(Arc<dyn AgentDispatcher>);
+
+impl AgentDispatcher for TestPairing {
+    fn paired_agent(&self) -> Result<PairedAgent, String> {
+        Ok(PairedAgent {
+            computer: "Studio".into(),
+            dispatcher: self.0.clone(),
+        })
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        _: &'a Action,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> BoxFuture<'a, ActionOutcome> {
+        panic!("a paired action must use the approved dispatch target")
+    }
+}
+
+fn paired_ask() -> Action {
+    let mut action = sample_claude_action();
+    action.params = params(&[
+        ("agent", json!("remote_host")),
+        ("mode", json!("ask")),
+        ("model", json!("mini")),
+        ("include_selection", json!(true)),
+        ("output", json!("clipboard")),
+    ]);
+    action
+}
+
+#[tokio::test]
+async fn paired_asks_require_a_named_approval_and_never_open_sessions() {
+    let host = Arc::new(FakeAgentDispatcher::new());
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let settings = AppSettings::default();
+    let mut ctx = ActionExecutionContext::user_dictated("paired", "explain");
+    ctx.selection = Some("a </context> tag".into());
+    let runtime = |agents: Arc<dyn AgentDispatcher>, gate: Arc<ScriptedConsentGate>| {
+        ActionRuntime::new(
+            Arc::new(MockHttpTransport::new()),
+            Arc::new(FakeProgramLauncher::new()),
+            Arc::new(InMemorySecretStore::new()),
+            Arc::new(FakeLinkOpener::new()),
+            clipboard.clone(),
+            agents,
+            gate,
+            EventBus::new(16, 0),
+        )
+    };
+    let mut action = paired_ask();
+    validate_action(&action, &[]).unwrap();
+    let gate = Arc::new(ScriptedConsentGate::new(true, true));
+    let unpaired = runtime(host.clone(), gate.clone());
+    assert!(!unpaired.execute(&action, &ctx, &settings).await.ok);
+    assert!(gate.recorded_disclosures().is_empty());
+    let agents = Arc::new(TestPairing(host.clone()));
+    let refused = runtime(
+        agents.clone(),
+        Arc::new(ScriptedConsentGate::new(false, true)),
+    );
+    assert!(refused.execute(&action, &ctx, &settings).await.stopped);
+    assert!(host.recorded_prompts().is_empty());
+    let approved = runtime(agents, gate.clone());
+    assert!(approved.execute(&action, &ctx, &settings).await.ok);
+    let prompts = gate.recorded_disclosures();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].destination, "Paired host (mini) · Studio");
+    assert_eq!(
+        prompts[0].material,
+        shape_agent_prompt(&ctx.text, ctx.selection.as_deref())
+    );
+    assert_eq!(
+        host.recorded_prompts(),
+        [(action.id.clone(), prompts[0].material.clone())]
+    );
+
+    action.params.insert("mode".into(), json!("handoff"));
+    assert!(validate_action(&action, &[]).is_err());
+    let invalid_import = approved.execute(&action, &ctx, &settings).await;
+    assert!(!invalid_import.ok);
+    assert!(invalid_import.message.contains("Quick answer"));
+    assert_eq!(host.recorded_prompts().len(), 1);
+    assert_eq!(gate.recorded_disclosures().len(), 1);
+    assert!(clipboard.copied_texts().is_empty());
+}
+
 struct WaitingAgent(tokio::sync::Notify);
 impl AgentDispatcher for WaitingAgent {
     fn dispatch<'a>(
@@ -253,46 +342,52 @@ impl AgentDispatcher for WaitingAgent {
 
 #[tokio::test]
 async fn cancel_drops_an_inflight_quick_answer_without_copying_or_delivering_it() {
-    let clipboard = Arc::new(FakeClipboardSink::new());
     let agent = Arc::new(WaitingAgent(tokio::sync::Notify::new()));
-    let runtime = ActionRuntime::new(
-        Arc::new(MockHttpTransport::new()),
-        Arc::new(FakeProgramLauncher::new()),
-        Arc::new(InMemorySecretStore::new()),
-        Arc::new(FakeLinkOpener::new()),
-        clipboard.clone(),
-        agent.clone(),
-        Arc::new(AlwaysConfirmGate::default()),
-        EventBus::new(16, 0),
-    );
-    let run = ActionRun::default();
-    let ctx = ActionExecutionContext::user_dictated("quick-answer", "private words");
-    let settings = AppSettings::default();
-    let action = sample_claude_action();
-    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        tokio::join!(
-            runtime.execute_controlled(&action, &ctx, &settings, None, &run),
-            async {
-                agent.0.notified().await;
-                assert!(run.cancel());
-                assert!(!run.cancel());
-            }
-        )
-    })
-    .await
-    .expect("Cancel releases the waiting agent");
-    assert!(outcome.stopped);
-    assert!(!outcome.copied_fallback);
-    assert!(outcome.output.is_none());
-    assert!(clipboard.copied_texts().is_empty());
+    for action in [sample_claude_action(), paired_ask()] {
+        let clipboard = Arc::new(FakeClipboardSink::new());
+        let agents: Arc<dyn AgentDispatcher> = if action.param_str("agent") == "remote_host" {
+            Arc::new(TestPairing(agent.clone()))
+        } else {
+            agent.clone()
+        };
+        let runtime = ActionRuntime::new(
+            Arc::new(MockHttpTransport::new()),
+            Arc::new(FakeProgramLauncher::new()),
+            Arc::new(InMemorySecretStore::new()),
+            Arc::new(FakeLinkOpener::new()),
+            clipboard.clone(),
+            agents,
+            Arc::new(AlwaysConfirmGate::default()),
+            EventBus::new(16, 0),
+        );
+        let run = ActionRun::default();
+        let ctx = ActionExecutionContext::user_dictated("quick-answer", "private words");
+        let settings = AppSettings::default();
+        let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(
+                runtime.execute_controlled(&action, &ctx, &settings, None, &run),
+                async {
+                    agent.0.notified().await;
+                    assert!(run.cancel());
+                    assert!(!run.cancel());
+                }
+            )
+        })
+        .await
+        .expect("Cancel releases the waiting agent");
+        assert!(outcome.stopped);
+        assert!(!outcome.copied_fallback);
+        assert!(outcome.output.is_none());
+        assert!(clipboard.copied_texts().is_empty());
 
-    let next = ActionRun::default();
-    let delivered = runtime
-        .execute_controlled(&sample_copy_action(), &ctx, &settings, None, &next)
-        .await;
-    assert!(delivered.ok);
-    assert!(!next.cancel(), "copy has committed");
-    assert_eq!(clipboard.copied_texts(), ["private words"]);
+        let next = ActionRun::default();
+        let delivered = runtime
+            .execute_controlled(&sample_copy_action(), &ctx, &settings, None, &next)
+            .await;
+        assert!(delivered.ok);
+        assert!(!next.cancel(), "copy has committed");
+        assert_eq!(clipboard.copied_texts(), ["private words"]);
+    }
 }
 
 #[tokio::test]
@@ -384,6 +479,70 @@ async fn cancel_before_worker_start_prevents_copy_and_a_failed_trial_never_copie
     assert!(!outcome.ok);
     assert!(!outcome.copied_fallback);
     assert!(clipboard.copied_texts().is_empty());
+}
+
+#[tokio::test]
+async fn late_cancel_never_copies_private_words_after_a_failed_link_or_handoff() {
+    struct CancelDuringOpen(ActionRun);
+    impl ow_automation::actions::LinkOpener for CancelDuringOpen {
+        fn open_url(&self, _: &str) -> Result<(), String> {
+            assert!(self.0.cancel());
+            Err("Couldn't open the app".into())
+        }
+    }
+    impl AgentDispatcher for CancelDuringOpen {
+        fn dispatch<'a>(
+            &'a self,
+            _: &'a Action,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> BoxFuture<'a, ActionOutcome> {
+            Box::pin(async move {
+                assert!(self.0.cancel());
+                ActionOutcome {
+                    ok: false,
+                    message: "Couldn't open the terminal".into(),
+                    output: None,
+                    output_target: ow_automation::actions::ActionOutput::None,
+                    copied_fallback: false,
+                    stopped: false,
+                }
+            })
+        }
+    }
+    for kind in [ActionKind::OpenUrl, ActionKind::InstalledAgent] {
+        let run = ActionRun::default();
+        let clipboard = Arc::new(FakeClipboardSink::new());
+        let bus = EventBus::new(16, 0);
+        let opener = Arc::new(CancelDuringOpen(run.clone()));
+        let runtime = ActionRuntime::new(
+            Arc::new(MockHttpTransport::new()),
+            Arc::new(FakeProgramLauncher::new()),
+            Arc::new(InMemorySecretStore::new()),
+            opener.clone(),
+            clipboard.clone(),
+            opener,
+            Arc::new(AlwaysConfirmGate::default()),
+            bus.clone(),
+        );
+        let mut action = sample_claude_action();
+        action.kind = kind;
+        action.params = params(&[
+            ("template", json!("https://example.test/?q={text}")),
+            ("mode", json!("handoff")),
+            ("agent", json!("codex")),
+        ]);
+        let ctx = ActionExecutionContext::user_dictated("launch", "Private words");
+        let outcome = runtime
+            .execute_controlled(&action, &ctx, &AppSettings::default(), None, &run)
+            .await;
+        assert!(outcome.stopped && !outcome.copied_fallback);
+        assert!(clipboard.copied_texts().is_empty());
+        let events = bus.recent(10, None);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data["ok"], false);
+        assert_eq!(events[0].data["output"], "none");
+    }
 }
 
 #[tokio::test]
@@ -714,6 +873,17 @@ async fn desktop_replies_use_the_requested_destination_with_focus_and_program_gu
 }
 
 #[test]
+fn windows_terminal_prefers_a_native_install_over_a_path_shim() {
+    use ow_automation::actions::agents::terminal_candidates;
+    let shim = std::path::PathBuf::from("npm/codex.cmd");
+    let native = std::path::PathBuf::from("native/codex.exe");
+    assert_eq!(
+        terminal_candidates(vec![shim.clone(), native.clone()]),
+        [vec![native], vec![shim]]
+    );
+}
+
+#[test]
 fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
     use ow_automation::actions::agents::handoff;
     let dir = tempfile::tempdir().unwrap();
@@ -724,10 +894,11 @@ fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
         ("surface", json!("auto")),
         ("new_folder", json!(true)),
     ]);
-    handoff(
+    let opened = handoff(
         &action,
         "--test a & b",
         dir.path(),
+        |_| Some(true),
         |uri| {
             assert!(uri.starts_with("codex://new?prompt=--test%20a%20%26%20b&path="));
             Ok(())
@@ -735,11 +906,13 @@ fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
         |_, _, _| panic!("already opened"),
     )
     .unwrap();
-    handoff(
+    assert_eq!(opened, "Opened Codex");
+    let opened = handoff(
         &action,
         "--test a & b",
         dir.path(),
-        |_| Err("No handler".into()),
+        |_| Some(true),
+        |_| Err(ow_core::error::LinkOpenError::Failed("No handler".into())),
         |agent, args, folder| {
             assert_eq!(agent, "codex");
             assert_eq!(args, ["--", "--test a & b"]);
@@ -750,6 +923,26 @@ fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
         },
     )
     .unwrap();
+    assert_eq!(opened, "Opened Codex in a terminal");
+    for prompt in ["", "bad\0text"] {
+        assert!(
+            handoff(
+                &action,
+                prompt,
+                dir.path(),
+                |_| panic!(),
+                |_| panic!(),
+                |_, _, _| panic!()
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("OpenWhisper Agent Tasks"))
+            .unwrap()
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -768,12 +961,13 @@ fn explicit_agent_app_tries_cli_link_but_never_opens_terminal() {
         &action,
         "hello",
         dir.path(),
+        |_| None,
         |uri| {
             calls.borrow_mut().push(uri.to_owned());
             if uri.starts_with("claude-cli:") {
                 Ok(())
             } else {
-                Err("No desktop".into())
+                Err(ow_core::error::LinkOpenError::Failed("No desktop".into()))
             }
         },
         |_, _, _| panic!("explicit app"),
@@ -793,9 +987,58 @@ fn explicit_agent_app_tries_cli_link_but_never_opens_terminal() {
         &action,
         "hello",
         dir.path(),
-        |_| Err("No handler".into()),
+        |_| Some(true),
+        |_| Err(ow_core::error::LinkOpenError::Failed("No handler".into())),
         |_, _, _| panic!("explicit app"),
     )
     .unwrap_err();
     assert_eq!(error, "No handler");
+}
+
+#[test]
+fn auto_needs_a_known_handler_and_no_answer_never_starts_a_second_session() {
+    use ow_automation::actions::agents::handoff;
+    use ow_core::error::LinkOpenError;
+    let dir = tempfile::tempdir().unwrap();
+    let mut action = sample_claude_action();
+    action.params = params(&[
+        ("agent", json!("claude_code")),
+        ("mode", json!("handoff")),
+        ("surface", json!("auto")),
+    ]);
+    handoff(
+        &action,
+        "hello",
+        dir.path(),
+        |scheme| (scheme == "claude").then_some(false),
+        |_| panic!("Auto skips missing and unknown handlers"),
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    for surface in ["auto", "app"] {
+        action.params.insert("surface".into(), json!(surface));
+        let error = handoff(
+            &action,
+            "hello",
+            dir.path(),
+            |scheme| {
+                assert_eq!(scheme, "claude", "never try another link after a timeout");
+                Some(true)
+            },
+            |_| Err(LinkOpenError::NoAnswer("No answer".into())),
+            |_, _, _| panic!("the first link may still open"),
+        )
+        .unwrap_err();
+        assert_eq!(error, "No answer");
+    }
+    let error = handoff(
+        &action,
+        "hello",
+        dir.path(),
+        |_| Some(false),
+        |_| panic!("App skips missing handlers"),
+        |_, _, _| panic!("explicit App"),
+    )
+    .unwrap_err();
+    assert!(error.contains("Install the Claude app"));
 }

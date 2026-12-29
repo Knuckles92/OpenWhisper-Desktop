@@ -328,6 +328,7 @@ impl AppController {
             own.speech
                 .local_asr_models
                 .insert(model.backend.to_owned(), model.key.to_owned());
+            let _reload = self.servers.engine_updates.begin_reload();
             auto_discover_and_load_runtime(
                 &self.paths,
                 &self.component_store,

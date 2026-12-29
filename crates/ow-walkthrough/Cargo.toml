@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
+cosmic-text = "0.14"
 dunce = "1"
 flate2 = "1"
 ow-core.workspace = true

@@ -25,6 +25,8 @@ impl JobKind {
 #[derive(Default)]
 struct State {
     claimed: HashSet<String>,
+    revision: u64,
+    shutting_down: bool,
     download: Job,
     installation: Job,
 }
@@ -55,16 +57,34 @@ impl ModelJobs {
         (state.download.clone(), state.installation.clone())
     }
 
+    /// Identify current component work without exposing model or device names.
+    pub fn active_revision(&self) -> Option<u64> {
+        let state = self.lock();
+        (!state.claimed.is_empty()).then_some(state.revision)
+    }
+
+    /// Stop admitting local and peer transfers only if no new work would be interrupted.
+    pub fn reserve_shutdown(&self, approved: Option<u64>) -> bool {
+        let mut state = self.lock();
+        if !state.claimed.is_empty() && Some(state.revision) != approved {
+            return false;
+        }
+        state.shutting_down = true;
+        true
+    }
+
     pub fn local(self: &Arc<Self>, component: &str) -> Option<Transfer> {
-        self.lock()
-            .claimed
-            .insert(component.to_owned())
-            .then(|| Transfer {
-                jobs: self.clone(),
-                component: component.into(),
-                kind: None,
-                finished: AtomicBool::new(false),
-            })
+        let mut state = self.lock();
+        if state.shutting_down || !state.claimed.insert(component.to_owned()) {
+            return None;
+        }
+        state.revision = state.revision.wrapping_add(1);
+        Some(Transfer {
+            jobs: self.clone(),
+            component: component.into(),
+            kind: None,
+            finished: AtomicBool::new(false),
+        })
     }
 
     pub fn begin(
@@ -100,6 +120,9 @@ impl ModelJobs {
             )
         };
         let mut state = self.lock();
+        if state.shutting_down {
+            return Err(problem("The host is shutting down."));
+        }
         let active = state.job(kind);
         if active.state == busy {
             if active.family == model.family
@@ -136,6 +159,7 @@ impl ModelJobs {
         *state.job(kind) = job.clone();
         let transfer = (!complete).then(|| {
             state.claimed.insert(component.clone());
+            state.revision = state.revision.wrapping_add(1);
             Transfer {
                 jobs: self.clone(),
                 component: component.clone(),
@@ -198,5 +222,35 @@ impl Drop for Transfer {
                 failed(job);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_reservation_rejects_racing_local_and_paired_install_claims() {
+        let jobs = Arc::new(ModelJobs::default());
+        let model = Model {
+            model: "model".into(),
+            ..Model::default()
+        };
+        let policy = HfAccessPolicy::Always;
+        assert_eq!(jobs.active_revision(), None);
+        let local = jobs.local("runtime").unwrap();
+        let before = jobs.active_revision();
+        assert!(before.is_some());
+        assert!(!jobs.reserve_shutdown(None));
+        let peer = jobs.begin(&model, None, policy, false).unwrap().1.unwrap();
+        assert!(!jobs.reserve_shutdown(before));
+        drop((local, peer));
+        assert_eq!(jobs.active_revision(), None);
+        let replacement = jobs.local("runtime").unwrap();
+        assert!(!jobs.reserve_shutdown(before));
+        assert!(jobs.reserve_shutdown(jobs.active_revision()));
+        drop(replacement);
+        assert!(jobs.local("another").is_none());
+        assert!(jobs.begin(&model, None, policy, false).is_err());
     }
 }

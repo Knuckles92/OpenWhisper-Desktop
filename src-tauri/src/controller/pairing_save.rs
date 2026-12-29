@@ -5,7 +5,9 @@ use crate::bootstrap::save_settings_atomic;
 use crate::phase8_dtos::{RemotePairingSave, RemoteStatusSummary};
 use ow_core::{AppIdentity, AppSettings};
 use ow_platform::credentials::CredentialStore;
-use ow_remote::{ClientPairing, pairing::profile_credential, wire::format_address};
+use ow_remote::{
+    ClientPairing, RemoteSpeechBackend, pairing::profile_credential, wire::format_address,
+};
 use serde_json::json;
 use std::path::Path;
 use uuid::Uuid;
@@ -144,7 +146,48 @@ impl PairingSaves {
     }
 }
 
+/// Use the same scoped Python and legacy Rust slots as the other paired
+/// services. A locked credential store is different from a forgotten host.
+pub(super) fn restore_speech_pairing(
+    remote: &RemoteSpeechBackend,
+    settings: &AppSettings,
+    credentials: &dyn CredentialStore,
+    key: &str,
+    retry: bool,
+) {
+    let Some(client) = settings.remote.remote_engine_client.as_ref() else {
+        remote.set_pairing(None);
+        return;
+    };
+    if retry {
+        credentials.retry_access();
+    }
+    if let Some(saved) = crate::remote_ai::saved_pairing(Some(client), credentials, key) {
+        remote.set_pairing(Some(saved));
+    } else if let Some(pairing) =
+        ow_remote::load_client_pairing(&json!({"remote_engine_client":client}))
+    {
+        remote.set_missing_credential(&pairing.host_name);
+    } else {
+        remote.set_pairing(None);
+    }
+}
+
 impl AppController {
+    pub(crate) fn refresh_speech_pairing(&self) {
+        // Snapshot only after acquiring the same guard as Save and Forget.
+        // Release it before opening a socket. connect() takes its own snapshot
+        // under the backend lock shared with set_pairing().
+        let _saves = self.pairing_attempts();
+        restore_speech_pairing(
+            &self.speech_router.remote_backend(),
+            &self.core_settings_snapshot(),
+            self.credential_store.as_ref(),
+            &profile_credential(&self.paths),
+            true,
+        );
+    }
+
     pub(crate) fn pairing_attempts(&self) -> std::sync::MutexGuard<'_, PairingSaves> {
         self.pairing_saves
             .lock()
@@ -216,7 +259,8 @@ impl AppController {
             .configure_remote_pairing(approved.pairing, approved.token);
         drop(saves);
         if selected {
-            self.reload_runtime();
+            // The successful save already installed this exact credential.
+            self.reload_configured_runtime(false);
         } else {
             self.emit_ui_event("openwhisper://settings-updated", json!(self.get_settings()));
         }
@@ -227,7 +271,93 @@ impl AppController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ow_platform::credentials::MemoryCredentialStore;
+    use ow_platform::PlatformResult;
+    use ow_platform::credentials::{CredentialStatus, MemoryCredentialStore};
+
+    struct LockedStore(MemoryCredentialStore);
+
+    impl CredentialStore for LockedStore {
+        fn retry_access(&self) {
+            self.0.set_available();
+        }
+        fn status(&self) -> CredentialStatus {
+            self.0.status()
+        }
+        fn get(&self, service: &str, name: &str) -> PlatformResult<Option<String>> {
+            self.0.get(service, name)
+        }
+        fn set(&self, _: &str, _: &str, _: &str) -> PlatformResult<()> {
+            panic!("Reconnect must not overwrite a credential")
+        }
+        fn remove(&self, _: &str, _: &str) -> PlatformResult<bool> {
+            panic!("Reconnect must not remove a credential")
+        }
+    }
+
+    #[test]
+    fn reconnect_recovers_a_legacy_python_host_after_unlock_and_respects_forget() {
+        use std::sync::{Arc, RwLock};
+        let credentials = LockedStore(MemoryCredentialStore::new());
+        let key = "test_profile";
+        let service = AppIdentity::openwhisper().credential_service;
+        credentials
+            .0
+            .set(service, ow_remote::TOKEN_CREDENTIAL, "old-checkout-token")
+            .unwrap();
+        credentials.0.set_unavailable("private failure");
+        let mut settings = AppSettings::default();
+        settings.remote.remote_engine_client = Some(
+            serde_json::from_value(json!({
+                "host":"studio.local", "fingerprint":"a".repeat(64), "port":"47821"
+            }))
+            .unwrap(),
+        );
+        let remote = RemoteSpeechBackend::unpaired();
+        // A deliberately empty live route store rejects the handshake before
+        // opening a socket. Reaching it proves the speech worker has a token.
+        let routes = ow_remote::HostRoutes::new(
+            Arc::new(RwLock::new(AppSettings::default())),
+            |_| panic!("must not persist a route"),
+            || panic!("must not search the network"),
+        );
+        remote.set_connect_options(ow_remote::RemoteConnectOptions {
+            routes: Some(Arc::new(routes)),
+            ..Default::default()
+        });
+        restore_speech_pairing(&remote, &settings, &credentials, key, false);
+        assert!(remote.connect().is_err());
+        let status = remote.link_status();
+        assert!(status.detail.contains("studio.local"));
+        assert!(!status.detail.contains("private failure"));
+        assert!(remote.retry_after().is_none());
+
+        restore_speech_pairing(&remote, &settings, &credentials, key, true);
+        assert!(remote.connect().is_err());
+        assert!(
+            remote
+                .link_status()
+                .detail
+                .contains("paired computer changed")
+        );
+        credentials.0.set(service, key, "current-token").unwrap();
+        restore_speech_pairing(&remote, &settings, &credentials, key, true);
+        settings.replace_paired_client(None);
+        restore_speech_pairing(&remote, &settings, &credentials, key, true);
+        assert!(remote.connect().is_err());
+        assert!(remote.link_status().detail.starts_with("Pair with a host"));
+        assert_eq!(
+            credentials.0.get(service, key).unwrap().as_deref(),
+            Some("current-token")
+        );
+        assert_eq!(
+            credentials
+                .0
+                .get(service, ow_remote::TOKEN_CREDENTIAL)
+                .unwrap()
+                .as_deref(),
+            Some("old-checkout-token")
+        );
+    }
 
     fn approval(name: &str, fp: &str) -> ClientPairing {
         ow_remote::PairResult {

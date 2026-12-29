@@ -23,6 +23,8 @@ use crate::markdown::{
 use crate::snap::{Color, RgbaImage};
 use crate::storage::{DocumentFormat, Look, PDF_NAME, TITLE, Walkthrough};
 
+mod unicode;
+
 // Layout constants matching OpenWhisper `services/walkthrough/document.py`
 const MARGIN_X_PT: f64 = 0.75 * 72.0; // 54 pt
 const MARGIN_Y_PT: f64 = 0.70 * 72.0; // 50.4 pt
@@ -151,7 +153,7 @@ pub fn render_pdf_bytes(
             TITLE_SIZE_PT * 1.25,
             TEXT_RGB,
             0.0,
-        );
+        )?;
         builder.advance(4.0);
     }
 
@@ -164,7 +166,7 @@ pub fn render_pdf_bytes(
             META_SIZE_PT * 1.4,
             META_RGB,
             0.0,
-        );
+        )?;
     }
     if !effective_title.trim().is_empty() || format.details || format.about {
         builder.advance(12.0);
@@ -181,7 +183,20 @@ pub fn render_pdf_bytes(
         let img_display_size = loaded_image
             .as_ref()
             .map(|img| builder.fit_image_size(img.width, img.height));
-        let text_height = builder.measure_section_text(&part.words);
+        // Use the same shaped rows for pagination and painting. Repeating
+        // font fallback for each paragraph is expensive for long guides.
+        let mut body = Vec::new();
+        let mut text_height = 0.0;
+        for para in paragraphs(&part.words) {
+            let lines = builder.lines(
+                &para,
+                builder.content_width(),
+                BODY_SIZE_PT,
+                PdfFont::Regular,
+            )?;
+            text_height += lines.len() as f64 * BODY_LEADING_PT + 6.0;
+            body.push(lines);
+        }
         let badge_height = if part.number > 0 { 22.0 } else { 0.0 };
         let caption_height = if format.captions && part.number > 0 {
             16.0
@@ -211,13 +226,13 @@ pub fn render_pdf_bytes(
             } else {
                 format!("Step {}", part.number)
             };
-            builder.draw_step_badge_row(part.number, &step_heading);
+            builder.draw_step_badge_row(part.number, &step_heading)?;
         }
 
         // Spoken paragraphs
-        for para in paragraphs(&part.words) {
-            builder.draw_wrapped_text(
-                &para,
+        for lines in body {
+            builder.draw_lines(
+                lines,
                 PdfFont::Regular,
                 BODY_SIZE_PT,
                 BODY_LEADING_PT,
@@ -246,7 +261,7 @@ pub fn render_pdf_bytes(
                     CAPTION_SIZE_PT * 1.35,
                     CAPTION_RGB,
                     0.0,
-                );
+                )?;
             }
             builder.advance(12.0);
         }
@@ -278,6 +293,7 @@ pub fn render_markdown_pdf_bytes(
         heading_rgb,
     );
 
+    builder.subset.family = look.font.trim().to_owned();
     let blocks = parse_markdown_blocks(markdown);
     for block in blocks {
         match block {
@@ -302,7 +318,7 @@ pub fn render_markdown_pdf_bytes(
                     size * 1.3,
                     builder.heading_rgb,
                     0.0,
-                );
+                )?;
                 builder.advance(4.0);
             }
             MarkdownBlock::Paragraph(text) => {
@@ -314,7 +330,7 @@ pub fn render_markdown_pdf_bytes(
                     BODY_LEADING_PT,
                     builder.text_rgb,
                     0.0,
-                );
+                )?;
                 builder.advance(6.0);
             }
             MarkdownBlock::BulletItem { indent, text } => {
@@ -327,7 +343,7 @@ pub fn render_markdown_pdf_bytes(
                     BODY_LEADING_PT,
                     builder.text_rgb,
                     left_indent,
-                );
+                )?;
                 builder.advance(3.0);
             }
             MarkdownBlock::OrderedItem {
@@ -344,16 +360,16 @@ pub fn render_markdown_pdf_bytes(
                     BODY_LEADING_PT,
                     builder.text_rgb,
                     left_indent,
-                );
+                )?;
                 builder.advance(3.0);
             }
             MarkdownBlock::CodeBlock { code, .. } => {
-                builder.draw_code_block(&code);
+                builder.draw_code_block(&code)?;
                 builder.advance(6.0);
             }
             MarkdownBlock::BlockQuote(text) => {
                 let clean = strip_inline_markdown(&text);
-                builder.draw_blockquote(&clean);
+                builder.draw_blockquote(&clean)?;
                 builder.advance(6.0);
             }
             MarkdownBlock::HorizontalRule => {
@@ -381,7 +397,7 @@ pub fn render_markdown_pdf_bytes(
                             CAPTION_SIZE_PT * 1.35,
                             CAPTION_RGB,
                             0.0,
-                        );
+                        )?;
                     }
                     builder.advance(10.0);
                 }
@@ -476,6 +492,16 @@ struct PdfImageObject {
     compressed_rgb: Vec<u8>,
 }
 
+enum Line {
+    Standard(String),
+    Shaped(unicode::Row),
+}
+
+fn needs_shaping(text: &str) -> bool {
+    text.chars()
+        .any(|ch| !ch.is_whitespace() && unicode_to_winansi_byte(ch).is_none())
+}
+
 struct PdfBuilder {
     page_w: f64,
     page_h: f64,
@@ -484,6 +510,7 @@ struct PdfBuilder {
     heading_rgb: (f64, f64, f64),
     pages: Vec<String>,
     images: Vec<PdfImageObject>,
+    subset: unicode::Subset,
     cursor_y: f64, // distance from top margin (0 .. content_height)
 }
 
@@ -503,6 +530,7 @@ impl PdfBuilder {
             heading_rgb,
             pages: vec![String::new()],
             images: Vec::new(),
+            subset: unicode::Subset::default(),
             cursor_y: 0.0,
         }
     }
@@ -557,16 +585,28 @@ impl PdfBuilder {
         (w * final_scale, h * final_scale)
     }
 
-    fn measure_section_text(&self, words: &str) -> f64 {
-        let mut h = 0.0;
-        for para in paragraphs(words) {
-            let wrapped = wrap_text(&para, self.content_width(), BODY_SIZE_PT, PdfFont::Regular);
-            h += (wrapped.len() as f64) * BODY_LEADING_PT + 6.0;
+    fn lines(&mut self, text: &str, width: f64, size: f64, font: PdfFont) -> Result<Vec<Line>> {
+        let mut lines = Vec::new();
+        for raw in text.split('\n') {
+            if needs_shaping(raw) {
+                lines.extend(
+                    self.subset
+                        .layout(raw, width, size, font)?
+                        .into_iter()
+                        .map(Line::Shaped),
+                );
+            } else {
+                lines.extend(
+                    wrap_text(raw, width, size, font)
+                        .into_iter()
+                        .map(Line::Standard),
+                );
+            }
         }
-        h
+        Ok(lines)
     }
 
-    fn draw_step_badge_row(&mut self, step: usize, label: &str) {
+    fn draw_step_badge_row(&mut self, step: usize, label: &str) -> Result<()> {
         let row_h = 22.0;
         if self.used_height() > 0.0 && row_h > self.remaining_height() {
             self.new_page();
@@ -580,7 +620,6 @@ impl PdfBuilder {
         let text_y = cy - 3.5;
         let badge_num_x = cx - (step_str.len() as f64 * 2.7);
         let badge_num_y = cy - 3.0;
-        let safe_label = encode_pdf_text_winansi(label);
         let safe_num = encode_pdf_text_winansi(&step_str);
 
         let stream = self.current_stream();
@@ -630,12 +669,27 @@ impl PdfBuilder {
             badge_num_x, badge_num_y
         );
         // Step heading label beside badge
+        if needs_shaping(label) {
+            self.advance(3.0);
+            self.draw_wrapped_text(
+                label,
+                PdfFont::Bold,
+                BODY_SIZE_PT,
+                BODY_LEADING_PT,
+                TEXT_RGB,
+                text_x - MARGIN_X_PT,
+            )?;
+            self.advance(3.0);
+            return Ok(());
+        }
+        let safe_label = encode_pdf_text_winansi(label);
         let _ = writeln!(
             stream,
             "BT /F2 11.0 Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({safe_label}) Tj ET",
             TEXT_RGB.0, TEXT_RGB.1, TEXT_RGB.2, text_x, text_y
         );
         self.cursor_y += row_h;
+        Ok(())
     }
 
     fn draw_wrapped_text(
@@ -646,48 +700,59 @@ impl PdfBuilder {
         leading_pt: f64,
         rgb: (f64, f64, f64),
         left_indent_pt: f64,
-    ) {
+    ) -> Result<()> {
         let avail_w = (self.content_width() - left_indent_pt).max(60.0);
-        for raw_line in text.split('\n') {
-            let wrapped = wrap_text(raw_line, avail_w, size_pt, font);
-            for line in wrapped {
-                if self.used_height() > 0.0 && leading_pt > self.remaining_height() {
-                    self.new_page();
-                }
-                let baseline_y = self.pdf_y(self.cursor_y + size_pt);
-                let x = MARGIN_X_PT + left_indent_pt;
-                let escaped = encode_pdf_text_winansi(&line);
-                let stream = self.current_stream();
-                let _ = writeln!(
-                    stream,
-                    "BT /{} {:.2} Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({escaped}) Tj ET",
-                    font.resource_name(),
-                    size_pt,
-                    rgb.0,
-                    rgb.1,
-                    rgb.2,
-                    x,
-                    baseline_y
-                );
-                self.cursor_y += leading_pt;
+        let lines = self.lines(text, avail_w, size_pt, font)?;
+        self.draw_lines(lines, font, size_pt, leading_pt, rgb, left_indent_pt);
+        Ok(())
+    }
+
+    fn draw_lines(
+        &mut self,
+        lines: Vec<Line>,
+        font: PdfFont,
+        size_pt: f64,
+        leading_pt: f64,
+        rgb: (f64, f64, f64),
+        left_indent_pt: f64,
+    ) {
+        for line in lines {
+            if self.used_height() > 0.0 && leading_pt > self.remaining_height() {
+                self.new_page();
             }
+            let baseline_y = self.pdf_y(self.cursor_y + size_pt);
+            let x = MARGIN_X_PT + left_indent_pt;
+            let stream = self.current_stream();
+            match line {
+                Line::Shaped(row) => row.paint(stream, x, baseline_y, size_pt, rgb),
+                Line::Standard(text) => {
+                    let escaped = encode_pdf_text_winansi(&text);
+                    let _ = writeln!(
+                        stream,
+                        "BT /{} {:.2} Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({escaped}) Tj ET",
+                        font.resource_name(),
+                        size_pt,
+                        rgb.0,
+                        rgb.1,
+                        rgb.2,
+                        x,
+                        baseline_y
+                    );
+                }
+            }
+            self.cursor_y += leading_pt;
         }
     }
 
-    fn draw_code_block(&mut self, code: &str) {
+    fn draw_code_block(&mut self, code: &str) -> Result<()> {
         let leading = CODE_SIZE_PT * 1.35;
         let pad = 6.0;
-        let lines: Vec<String> = code
-            .split('\n')
-            .flat_map(|l| {
-                wrap_text(
-                    l,
-                    self.content_width() - 2.0 * pad,
-                    CODE_SIZE_PT,
-                    PdfFont::Mono,
-                )
-            })
-            .collect();
+        let lines = self.lines(
+            code,
+            self.content_width() - 2.0 * pad,
+            CODE_SIZE_PT,
+            PdfFont::Mono,
+        )?;
         let box_h = (lines.len().max(1) as f64) * leading + 2.0 * pad;
         if self.used_height() > 0.0
             && box_h > self.remaining_height()
@@ -704,30 +769,19 @@ impl PdfBuilder {
             CODE_BG_RGB.0, CODE_BG_RGB.1, CODE_BG_RGB.2, MARGIN_X_PT, rect_bottom_y, cw, box_h
         );
         self.cursor_y += pad;
-        for line in lines {
-            if self.used_height() > 0.0 && leading > self.remaining_height() {
-                self.new_page();
-            }
-            let baseline_y = self.pdf_y(self.cursor_y + CODE_SIZE_PT);
-            let escaped = encode_pdf_text_winansi(&line);
-            let text_rgb = self.text_rgb;
-            let stream = self.current_stream();
-            let _ = writeln!(
-                stream,
-                "BT /F3 {:.2} Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({escaped}) Tj ET",
-                CODE_SIZE_PT,
-                text_rgb.0,
-                text_rgb.1,
-                text_rgb.2,
-                MARGIN_X_PT + pad,
-                baseline_y
-            );
-            self.cursor_y += leading;
-        }
+        self.draw_lines(
+            lines,
+            PdfFont::Mono,
+            CODE_SIZE_PT,
+            leading,
+            self.text_rgb,
+            pad,
+        );
         self.cursor_y += pad;
+        Ok(())
     }
 
-    fn draw_blockquote(&mut self, text: &str) {
+    fn draw_blockquote(&mut self, text: &str) -> Result<()> {
         let start_y = self.cursor_y;
         let start_page = self.pages.len() - 1;
         self.draw_wrapped_text(
@@ -737,7 +791,7 @@ impl PdfBuilder {
             BODY_LEADING_PT,
             META_RGB,
             14.0,
-        );
+        )?;
         if self.pages.len() - 1 == start_page {
             let top_y = self.pdf_y(start_y);
             let bot_y = self.pdf_y(self.cursor_y);
@@ -749,6 +803,7 @@ impl PdfBuilder {
                 FRAME_RGB.0, FRAME_RGB.1, FRAME_RGB.2, bar_x, top_y, bar_x, bot_y
             );
         }
+        Ok(())
     }
 
     fn draw_horizontal_rule(&mut self) {
@@ -829,9 +884,11 @@ impl PdfBuilder {
         // 5 = Font F2 (Helvetica-Bold)
         // 6 = Font F3 (Courier)
         // 7 .. 7 + image_count - 1 = Image XObjects
-        // Next pairs: (PageObj, ContentStreamObj) per page
+        // Next: document-local Unicode glyphs, then pairs of page and content objects.
         let first_image_id = 7usize;
-        let first_page_id = first_image_id + image_count;
+        let first_font_object = first_image_id + image_count;
+        let (extra_fonts, objects) = self.subset.objects(first_font_object);
+        let first_page_id = first_font_object + objects.len();
         let total_objects = first_page_id + page_count * 2 - 1;
 
         let mut pdf = Vec::new();
@@ -922,13 +979,16 @@ impl PdfBuilder {
             format!(" /XObject << {}>>", xobject_entries)
         };
 
+        for (i, body) in objects.iter().enumerate() {
+            write_obj(&mut pdf, &mut offsets, first_font_object + i, body);
+        }
         // Page + Content Stream objects
         for (idx, content) in self.pages.iter().enumerate() {
             let page_id = first_page_id + idx * 2;
             let stream_id = page_id + 1;
             let page_dict = format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] \
-/Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R >>{xobject_dict} >> \
+/Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R{extra_fonts} >>{xobject_dict} >> \
 /Contents {stream_id} 0 R >>",
                 self.page_w, self.page_h
             );

@@ -281,10 +281,23 @@ impl RemoteSpeechBackend {
 
     /// Updates the pairing and token used on the next [`SpeechBackend::load_model`] call.
     pub fn set_pairing(&self, pairing: Option<(ClientPairing, String)>) {
+        self.replace_pairing(pairing, "");
+    }
+
+    /// The profile still names a host but its credential is unavailable.
+    /// Retain its display name only. A previous token must not be retried.
+    pub fn set_missing_credential(&self, host_name: &str) {
+        self.replace_pairing(None, host_name);
+    }
+
+    fn replace_pairing(&self, pairing: Option<(ClientPairing, String)>, missing_host: &str) {
         let mut saved = self
             .pairing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pairing.is_some() && *saved == pairing {
+            return;
+        }
         if saved.is_some() {
             let _ = self.unload();
         }
@@ -295,9 +308,10 @@ impl RemoteSpeechBackend {
         m.host_name = pairing
             .as_ref()
             .map(|(p, _)| p.host_name.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| missing_host.to_owned());
         m.info.model_key = None;
         m.info.model_label = None;
+        m.info.device_info = "Remote engine is not connected".to_owned();
         m.last_error.clear();
         *saved = pairing;
     }
@@ -393,12 +407,19 @@ impl RemoteSpeechBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some((pairing, token)) = saved.clone() else {
-            let msg = "Pair with a host in Settings \u{2192} Remote engine.".to_owned();
             let generation_num = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
             let mut m = self
                 .meta
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let msg = if m.host_name.is_empty() {
+                "Pair with a host in Settings \u{2192} Remote engine.".to_owned()
+            } else {
+                format!(
+                    "The pairing token for {} is unavailable. Unlock the credential store and reconnect, or pair again in Settings \u{2192} Remote engine.",
+                    m.host_name
+                )
+            };
             m.info.state = ReadyState::Offline;
             m.info.device_info = msg.clone();
             m.info.generation = generation_num;
@@ -952,5 +973,36 @@ fn map_remote_err(err: RemoteError) -> EngineError {
             ..
         } if c == "busy" || c == "engine_reloading" => EngineError::Busy(message.clone()),
         other => EngineError::Inference(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[test]
+    fn refreshing_a_saved_host_replaces_its_token_and_drops_it_when_locked_or_forgotten() {
+        let pairing = crate::load_client_pairing(&serde_json::json!({
+            "remote_engine_client":{"host":"studio.local", "fingerprint":"A".repeat(64)}
+        }))
+        .unwrap();
+        let speech = RemoteSpeechBackend::new(pairing.clone(), "old".into());
+        speech.set_pairing(Some((pairing.clone(), "replacement".into())));
+        assert!(
+            speech
+                .pairing
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(_, token)| token == "replacement")
+        );
+        speech.set_missing_credential(&pairing.host_name);
+        assert!(speech.pairing.lock().unwrap().is_none());
+        assert!(speech.connect().is_err());
+        assert!(speech.link_status().detail.contains("studio.local"));
+        speech.set_pairing(None);
+        assert!(!speech.runtime_info().device_info.contains("studio.local"));
+        assert!(speech.connect().is_err());
+        assert!(speech.link_status().detail.starts_with("Pair with a host"));
     }
 }

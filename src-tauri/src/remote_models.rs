@@ -58,6 +58,8 @@ impl AppController {
             if !ctrl.capture_active()
                 && ctrl.core_settings_snapshot().speech.selected_model == "remote"
             {
+                ctrl.refresh_speech_pairing();
+                ctrl.check_model_pairing(&expected)?;
                 let _ = ctrl.speech_router.remote_backend().connect();
                 ctrl.emit_remote_status();
                 ctrl.emit_ui_event("speech:status", json!(ctrl.get_runtime_status()));
@@ -265,10 +267,10 @@ impl AppController {
         };
         let style = changes.transcript_style.as_deref().map(|s| s == "clean");
         let defaults = changes.language.is_some() || style.is_some();
+        let _reload = reload.then(|| self.servers().engine_updates.begin_reload());
         if reload {
             if !load(&updated) {
                 load(&settings);
-                self.servers().remote_engine_changed();
                 return Err(RemoteError::InvalidInput(
                     "The host could not load that device. Check its runtime.".into(),
                 ));
@@ -299,7 +301,12 @@ impl AppController {
                 );
             }
         }
-        self.servers().remote_engine_changed();
+        if saved.is_ok()
+            && (settings.speech.local_asr_language != updated.speech.local_asr_language
+                || settings.speech.transcript_style != updated.speech.transcript_style)
+        {
+            self.servers().remote_defaults_changed();
+        }
         self.emit_ui_event("speech:status", json!(self.get_runtime_status()));
         saved.map_err(|_| {
             RemoteError::InvalidInput("The host could not save its engine settings.".into())

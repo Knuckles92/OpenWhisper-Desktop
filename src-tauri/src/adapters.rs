@@ -11,9 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ow_ai::agents::{
-    AgentDiscovery, CliAgentRunner, InstalledAgentRunner, OsProcessProbe, PassRequest,
-};
+use ow_ai::agents::{AgentDiscovery, CliAgentRunner, OsProcessProbe, quick_answer};
 use ow_ai::command::{CaretContextPort, ClipboardSelectionPort};
 use ow_ai::error::CancelToken as AiCancelToken;
 use ow_ai::judge::FastJudge;
@@ -189,23 +187,19 @@ pub struct CliAgentDispatcher {
     runner: Arc<CliAgentRunner>,
 }
 
-/// Build a production [`AgentDiscovery`] populated with all known CLI agent executables on `PATH`.
+/// Discover both PATH executables and installer locations omitted from GUI sessions.
 #[must_use]
 pub fn default_agent_discovery() -> AgentDiscovery {
     let mut candidates: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for spec in ow_ai::agents::AGENT_SPECS {
-        let found = spec
-            .commands
-            .iter()
-            .filter_map(|cmd| find_executable_on_path(cmd))
-            .collect();
+        let found = ow_platform::launch::installed_agent_candidates(spec.id);
         candidates.insert(spec.id.to_owned(), found);
     }
     AgentDiscovery::with_candidates(Arc::new(OsProcessProbe), candidates)
 }
 
 impl CliAgentDispatcher {
-    /// Construct a production [`CliAgentDispatcher`] scanning standard CLI agent executables on `PATH`.
+    /// Construct a production [`CliAgentDispatcher`] using installed-agent discovery.
     #[must_use]
     pub fn new() -> Self {
         let discovery = Arc::new(default_agent_discovery());
@@ -231,28 +225,30 @@ impl AgentDispatcher for CliAgentDispatcher {
         let runner = Arc::clone(&self.runner);
         let agent_id = action.param_str("agent");
         if action.param_str("mode") == "handoff" {
+            let action = action.clone();
+            let prompt = prompt.to_owned();
             return Box::pin(async move {
-                let result = std::env::home_dir()
-                    .ok_or_else(|| "Couldn't find your home folder.".to_owned())
-                    .and_then(|home| {
-                        ow_automation::actions::agents::handoff(
-                            action,
-                            prompt,
-                            &home,
-                            ow_platform::launch::open_agent_link,
-                            launch_agent_terminal,
-                        )
-                    });
-                ActionOutcome {
-                    ok: result.is_ok(),
-                    message: result
-                        .map(|()| {
-                            format!(
-                                "Opened {}",
-                                ow_automation::actions::agent_display_name(&agent_id)
+                // Waiting on a terminal or Explorer must not block other actions
+                // or the task that handles a late Cancel.
+                let result = tokio::task::spawn_blocking(move || {
+                    std::env::home_dir()
+                        .ok_or_else(|| "Couldn't find your home folder.".to_owned())
+                        .and_then(|home| {
+                            ow_automation::actions::agents::handoff(
+                                &action,
+                                &prompt,
+                                &home,
+                                ow_platform::launch::handler_available,
+                                ow_platform::launch::open_agent_link,
+                                launch_agent_terminal,
                             )
                         })
-                        .unwrap_or_else(|e| e),
+                })
+                .await
+                .unwrap_or_else(|_| Err("Couldn't open the agent session.".into()));
+                ActionOutcome {
+                    ok: result.is_ok(),
+                    message: result.unwrap_or_else(|message| message),
                     output: None,
                     output_target: ActionOutput::None,
                     copied_fallback: false,
@@ -265,30 +261,18 @@ impl AgentDispatcher for CliAgentDispatcher {
         let full_prompt = prompt_with_selection(prompt, selection);
 
         Box::pin(async move {
-            // Some CLI runners delegate work. Signal them when Cancel drops this future.
-            struct StopOnDrop(AiCancelToken);
-            impl Drop for StopOnDrop {
-                fn drop(&mut self) {
-                    self.0.cancel();
-                }
-            }
-            let stop = StopOnDrop(AiCancelToken::new());
-            let request = PassRequest {
-                agent_id: if agent_id.is_empty() {
-                    "claude_code".to_owned()
+            let outcome = quick_answer(
+                runner.as_ref(),
+                if agent_id.is_empty() {
+                    "claude_code"
                 } else {
-                    agent_id
+                    &agent_id
                 },
-                system_prompt: "Answer briefly in plain text. You can't use tools or files."
-                    .to_owned(),
-                user_prompt: full_prompt,
+                full_prompt,
                 model,
-                effort: String::new(),
-                timeout_s: 120.0,
-                cancel: stop.0.clone(),
-                tools: Vec::new(),
-            };
-            let outcome = runner.run_pass(request).await;
+                Duration::from_secs(120),
+            )
+            .await;
             ActionOutcome {
                 ok: outcome.ok,
                 message: if outcome.ok {
@@ -309,34 +293,94 @@ impl AgentDispatcher for CliAgentDispatcher {
     }
 }
 
+async fn probe_terminal_program(
+    agent: &str,
+    candidates: Vec<PathBuf>,
+    probe: Arc<dyn ow_ai::agents::ProcessProbe>,
+) -> Result<(PathBuf, bool), String> {
+    let [native, scripts] = ow_automation::actions::agents::terminal_candidates(candidates);
+    let mut error = format!(
+        "{} isn't installed.",
+        ow_automation::actions::agent_display_name(agent)
+    );
+    for (group, script) in [(native, false), (scripts, true)] {
+        if group.is_empty() {
+            continue;
+        }
+        let discovery = AgentDiscovery::with_candidates(
+            Arc::clone(&probe),
+            BTreeMap::from([(agent.to_owned(), group)]),
+        );
+        if let Some(installed) = discovery.find_agent(agent).await {
+            if installed.problem.is_empty() {
+                return Ok((installed.path, script));
+            }
+            error = installed.problem;
+        }
+    }
+    Err(error)
+}
+
 fn launch_agent_terminal(
     agent: &str,
     args: &[String],
     folder: &std::path::Path,
 ) -> Result<(), String> {
-    let executable = ow_ai::agents::AGENT_SPECS
-        .iter()
-        .find(|s| s.id == agent)
-        .and_then(|s| s.commands.iter().find_map(|c| find_executable_on_path(c)))
-        .ok_or("The agent couldn't be found on PATH.")?;
-    let command = if executable
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
-    {
-        ow_automation::actions::npm_shim_command(
-            &executable,
-            find_executable_on_path("node").as_deref(),
-        )
-        .ok_or("Couldn't locate the agent executable behind the npm launcher.")?
+    // The handoff runs on a blocking worker. Probe only when the app did not
+    // take this request and only for the agent the user selected.
+    let (path, script) = tokio::runtime::Handle::current().block_on(probe_terminal_program(
+        agent,
+        ow_platform::launch::installed_agent_candidates(agent),
+        Arc::new(OsProcessProbe),
+    ))?;
+    let command = if script {
+        let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("node.exe"))
+            .find(|p| p.is_file());
+        // Unknown scripts reach only the platform's .exe-only validator, which
+        // can explain why that install cannot be launched safely.
+        ow_automation::actions::npm_shim_command(&path, node.as_deref())
+            .unwrap_or_else(|| vec![path])
     } else {
-        vec![executable]
+        vec![path]
     };
     let mut argv: Vec<_> = command
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
+        .map(|p| p.to_str().map(str::to_owned).ok_or("Invalid agent path."))
+        .collect::<Result<_, _>>()?;
     argv.extend_from_slice(args);
     ow_platform::launch::open_terminal(&argv, folder)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn agent_terminal_uses_only_a_working_executable_and_skips_broken_installs() {
+    use ow_ai::agents::{FakeProcessProbe, ProbeOutput};
+    let probe = Arc::new(FakeProcessProbe::new());
+    let register = |file: &str, version: &str| {
+        probe.register(
+            file,
+            vec!["--version".into()],
+            ProbeOutput {
+                exit_code: Some(0),
+                stdout: version.into(),
+                stderr: String::new(),
+            },
+        );
+    };
+    let candidates = vec![PathBuf::from("shim.cmd"), PathBuf::from("native.exe")];
+    register("shim.cmd", "codex-cli 0.200.0");
+    register("native.exe", "codex-cli 0.1.0");
+    let fallback = probe_terminal_program("codex", candidates.clone(), probe.clone())
+        .await
+        .unwrap();
+    assert_eq!(fallback, (PathBuf::from("shim.cmd"), true));
+    register("native.exe", "codex-cli 0.162.1");
+    let preferred = probe_terminal_program("codex", candidates, probe.clone())
+        .await
+        .unwrap();
+    assert_eq!(preferred, (PathBuf::from("native.exe"), false));
 }
 
 /// What to ask an agent, with the text the user had selected.
@@ -349,9 +393,7 @@ pub(crate) fn prompt_with_selection(prompt: &str, selection: Option<&str>) -> St
 
 /// Whether a coding agent's program is on this computer. Doesn't start it.
 pub(crate) fn agent_is_on_path(spec: &ow_ai::agents::AgentSpec) -> bool {
-    spec.commands
-        .iter()
-        .any(|cmd| find_executable_on_path(cmd).is_some())
+    !ow_platform::launch::installed_agent_candidates(spec.id).is_empty()
 }
 
 /// Programs that may be Python on this computer. The caller checks that they are.
@@ -465,18 +507,18 @@ impl MeetingAudioPort for CpalMeetingAudioPort {
         Ok(())
     }
 
-    fn pause(&self) -> MeetingResult<()> {
-        if let Some(session) = self.session().as_ref() {
-            session.pause(true);
+    fn prepare_pause(&self, paused: bool) -> MeetingResult<Box<dyn FnOnce() + '_>> {
+        // Hold the session slot, never the callback's audio buffer lock.
+        let capture = self.session();
+        if capture.is_none() {
+            return Err(MeetingError::Capture("No active meeting capture.".into()));
         }
-        Ok(())
-    }
-
-    fn resume(&self) -> MeetingResult<()> {
-        if let Some(session) = self.session().as_ref() {
-            session.pause(false);
-        }
-        Ok(())
+        Ok(Box::new(move || {
+            capture
+                .as_ref()
+                .expect("capture slot is locked")
+                .pause(paused);
+        }))
     }
 
     fn stop(&self) -> MeetingResult<()> {
@@ -1148,7 +1190,7 @@ pub fn discover_installed_agents_with(
         .collect()
 }
 
-/// Probe all known CLI agent specs (`claude_code`, `codex`, `opencode`) on `PATH`.
+/// Probe supported CLI agents from PATH and known installer directories.
 #[must_use]
 pub fn discover_installed_agents_list() -> Vec<crate::phase8_dtos::InstalledAgentInfo> {
     let discovery = Arc::new(default_agent_discovery());

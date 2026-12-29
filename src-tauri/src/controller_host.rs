@@ -14,7 +14,7 @@ use ow_remote::invite::InviteLink;
 use ow_remote::invite_server::{HostCard, INVITE_TTL};
 use ow_remote::stats::{HostStatsSink, HostWork};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::controller::{AppController, ControllerError, ControllerResult};
 use crate::phase8_dtos::RemoteStatusSummary;
@@ -107,6 +107,73 @@ impl HostStatsSink for WorkCounter {
 }
 
 impl AppController {
+    #[must_use]
+    pub fn desktop_update_status(&self) -> Value {
+        self.servers.with_remote_host(|host| {
+            host.map_or_else(
+                || json!({"running": false, "engine_ready": false}),
+                |host| host.desktop_update_status(),
+            )
+        })
+    }
+
+    /// Exclude local recording setup while atomically reserving host and desktop work.
+    pub fn prepare_desktop_update(&self) -> Value {
+        let busy = || json!({"reason": "OpenWhisper is in use on this computer"});
+        let Ok(_runtime) = self.runtime_change.try_lock() else {
+            return busy();
+        };
+        let Ok(_meeting) = self.meeting_speech.starting.try_lock() else {
+            return busy();
+        };
+        let activity = self
+            .activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot();
+        if self.is_shutting_down()
+            || activity.refuse_backup("OpenWhisper").is_some()
+            || activity.component_installing
+            || activity.walkthrough_job
+            || self.capture_active()
+            || self.walkthrough_writing().is_some()
+            || self
+                .mic_test_stream
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+            || self.speech_scheduler().has_active_work()
+            || (!self.backup_gate.is_idle() && !self.backup_gate.maintenance_active())
+        {
+            return busy();
+        }
+        self.servers.with_remote_host(|host| match host {
+            Some(host) => host.prepare_update_with_local_gate(|deadline| {
+                self.backup_gate.try_reserve_maintenance(deadline)
+            }),
+            None => json!({"reason": "Speech sharing is off"}),
+        })
+    }
+
+    pub fn cancel_desktop_update(&self, token: &str) -> bool {
+        self.servers
+            .with_remote_host(|host| host.is_some_and(|host| host.cancel_update(token)))
+    }
+
+    pub(crate) fn check_desktop_maintenance(&self) -> ControllerResult<()> {
+        if self.is_shutting_down() {
+            return Err(ControllerError::Busy(
+                "OpenWhisper is shutting down.".into(),
+            ));
+        }
+        if self.backup_gate.maintenance_active() {
+            return Err(ControllerError::Busy(
+                "OpenWhisper is preparing an update. Try again shortly.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn host_stats(&self) -> HostStatsRepository {
         HostStatsRepository::new(self.database.clone())
     }

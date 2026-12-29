@@ -43,6 +43,190 @@ Quiet or unrelated playback leaves the microphone audio unchanged. If the output
 
 Start with the [workspace checks](../README.md#verification). For tests that run Python, set [the peer paths](../tools/parity/README.md#python-peers). The examples below target specific workflows. Check the number of tests run because Cargo accepts a filter that matches zero tests.
 
+### Imported media, paired agents and safe Quit
+
+Compared Rust `3e2f2fe` through `e5cf7a5` against the clean Python 2.9.25
+checkout at `59407954`. Reviewed the current implementations in
+`services/storage/storage_paths.py`, `meeting/capture/spool.py`,
+`transcriber/remote_backend.py`, `services/actions/runtime.py`,
+`services/walkthrough/document.py` and `ui_qt/ui_controller.py`.
+The [workflow guide](WORKFLOW_CHECKS.md) and [test commands](../tools/parity/README.md)
+cover the checks below. See [Rust decisions](port/differences.md#rust-decisions)
+for the privacy and recovery choices.
+
+- **Import and recovery.** The test stopped Python's original writer abruptly with synthetic 16 kHz
+  and 48 kHz audio. The second run used a custom location chosen by Python's own
+  storage resolver. Rust required approval, recovered both sections into a separate
+  profile, verified 32,000 samples at 16 kHz and preserved the original raw audio.
+  The desktop tests also moved a meeting into an occupied folder, kept it at the
+  old location across restart and restored a backup into another profile. The
+  restored database, recording and chunk paths agreed, including on macOS where
+  `/var` and `/private/var` can name the same folder. An unrelated sibling and
+  the old location permissions stayed out of the backup.
+- **Saved hosts and transfers.** Fake credentials simulated a locked store at
+  startup, later unlock, a replaced token and Forget. Reconnect retried the saved
+  Python pairing without a restart. Separate tests checked the 1 GiB free-space
+  reserve at staging and destination, partial upload accounting, resuming within
+  the remaining quota and expiry of abandoned transfers. No system credential
+  or disk quota was changed.
+- **Paired actions.** A Python host received cancellation for the original
+  question after a change of pairing. Tests also exercised duplicate request
+  IDs, cancellation on drop and late replies. Quick Answer offers the paired
+  computer explicitly. Agent handoff remains local.
+- **Walkthrough PDF.** Both the guide and generated write-up produced three-page
+  PDFs with 75 numbered lines. MuPDF and PDFium extracted the title, Cyrillic,
+  Chinese and Arabic text, the Greek code sample in the write-up and all 75 steps
+  on Windows, Linux and macOS exports. Visual checks used rendered pages.
+  The meeting knowledge importer read both formats. The Python `pypdf` reader
+  returned the Arabic line in reverse order. Check complex mixed-direction text
+  in the target reader and verify the source machine has the needed fonts.
+- **Quit.** Fake-device tests covered a declined confirmation, repeated attempts,
+  replacement recordings, a failed prompt, idle shutdown, and a blocked save
+  between Walkthrough recording and publication. The browser confirmed initial
+  focus on **Keep working**, and Enter and Escape left Settings open at all
+  four test sizes. The existing tray quit flow is separate.
+- **Browser.** The production frontend built and passed 210 tests. The headless
+  `--profile-import` test covered Guided Setup, Settings, folder approval, staged
+  counts, a source change and selecting the paired host. Quick Record passed six
+  layouts and the standalone waveform passed 100%, 125% and 150%. This does not
+  establish live window behavior over a minimized app. At 1280 by 672 logical
+  pixels (1080p with 150% Windows scaling), `--compare-python` compared the
+  current PyQt widgets offscreen with the browser preview. The record button,
+  upload area and profile panel matched in position and size. Differences in
+  the model and options cards were at most two logical pixels.
+
+The headless workspace runs at `e5cf7a5` used `cargo test --workspace --locked
+--no-fail-fast -- --test-threads=2`. Linux passed 1,184 tests with 69 ignored.
+Intel macOS passed 1,178 with 66 ignored. Both also passed workspace Clippy
+with warnings denied, the additional all-targets check and the CLI self-test.
+Windows passed workspace Clippy and targeted tests for recording recovery,
+saved host credentials, remote storage, Quit, multilingual PDF generation,
+meeting knowledge extraction and the automatic Walkthrough writer.
+
+The separate Python checks exposed a Windows-only path in the Actions test.
+`0fee835` switches that test to the temporary profile's native path. The
+Actions round trip and both Python crash cases passed on Windows. On Linux,
+the 12 explicitly selected Python checks passed, including the corrected
+Actions test, backup and database interoperability, model management, paired
+cancellation, speech recovery, styles, languages and credential names.
+The [remaining checks](PARITY.md#known-gaps) still include real devices,
+native desktop behavior and signed builds.
+
+### Linux input, Python recordings and paired hosts
+
+Compared Rust `d6cd0cd` through `3f98ae0` with clean Python `59407954` (2.9.25).
+The source review included `services/input/_x11_key_grab.py`,
+`services/input/_hotkey_pynput.py`, `meeting/capture/spool.py`, `meeting/recovery.py`,
+`services/remote_asr/engines.py` and `services/actions/agents.py`.
+
+- **Linux input.** A private X server exercised the real listener with keypad
+  Record and Cancel, modifier release, competing grabs, rebinding and shortcut
+  capture. The first run exposed a lost mouse release when a different window
+  held the pointer. XInput 2.1 delivered both edges of Back and Forward while
+  preserving the target application's clicks. The separate D-Bus test ran
+  with an isolated bus. The disconnect regression checks that losing a listener
+  releases a held action once and restores focused shortcuts.
+- **Interrupted meetings.** Python's SQLite repository and capture writer saved
+  synthetic microphone input at 16 kHz and then 48 kHz. The writer exited
+  without finalizing. Rust imported a copy and recovered two seconds of audio
+  starting at 500 ms. A fake recognizer verified the level change at 1,500 ms.
+  The original PCM stayed unchanged and a repeat scan found no pending meeting.
+  Other tests covered paused recordings, stale owners, missing chunk records,
+  edited text, a failed transaction and discard.
+- **Paired hosts.** Five [Python peer checks](../tools/parity/README.md#python-peers)
+  passed, including the recording above, saved pairing credentials, host model
+  catalogs in both directions and recording against current and legacy Python
+  host behavior. The network tests used loopback and fake speech engines.
+  Rust tests covered slow Tailscale responses, idle connections after language
+  or style changes, and a second client requesting speech during model reload.
+- **Actions.** Tests used fake installations, version and authentication probes
+  and process launchers. They checked discovery with a limited PATH, minimum
+  versions, prompt quoting, long commands and canceling before a late failure.
+  No signed-in agent received a prompt. See the [terminal and shortcut
+  decisions](port/differences.md#rust-decisions) for limits.
+
+On Arch Linux the locked workspace suite passed 1,145 tests with 67 ignored.
+The five peers and two [isolated desktop checks](../tools/parity/README.md#linux-desktop-controls)
+ran separately. Default and all-target workspace Clippy with warnings denied,
+the CLI self-test and workspace formatting passed. All 206 frontend tests
+passed on Windows, along with 48 filtered platform tests. Two interactive
+tests were ignored. On Intel macOS, 19 launch and process tests passed,
+along with all-target Clippy for `ow-platform`.
+The tests used no physical input devices, microphones or live desktops.
+
+#### Imported paths and background programs
+
+Follow-up through `fb0fedf` used the same Python revision. See
+`services/automation/programs.py`, `services/plugins/runtime.py` and
+`meeting/recovery.py`. The [test guide](../tools/parity/README.md#background-programs-and-imported-meetings)
+covers the three regression suites.
+
+- The original macOS run rejected recordings under `/var` when the import
+  resolved the selected folder under `/private/var`. Windows could also miss
+  a recording after expanding a short path. Import now accepts the selected
+  profile and its resolved name. Recovery uses the same path handling as
+  restore. The tests check shared folders, linked files and another profile
+  containing a matching meeting ID.
+- Python and Rust retain an old raw suffix if the preceding audio was already
+  converted and the suffix has no reliable start time. Appending it could
+  duplicate speech. The source file stays available for manual recovery.
+- Hooks, filters and plugins use the same process launcher as desktop Actions.
+  A saved hook started a helper that locked a temporary file. The lock was
+  released on timeout. An approved Python plugin changed a simulated dictation
+  from the expected working directory with a restricted environment.
+
+On Windows, five hook tests, eight plugin tests and four recovery tests passed,
+as did workspace Clippy with warnings denied. All four Windows packaging
+scripts, the Linux and macOS build scripts and the Linux desktop entry passed
+syntax checks. The macOS test copy matched all 43 source and build files
+changed since `d6cd0cd`. The final locked workspace run on Intel macOS passed
+1,142 tests with 64 ignored. Default and all-target workspace Clippy with
+warnings denied and the CLI self-test passed there as well.
+
+### Shortcuts, agent handoffs, pairing and interrupted meetings
+
+Compared Rust `843ca54` through `af13899` with clean Python `59407954` (2.9.25).
+The reference included `services/runtime/hotkeys.py`, `services/system/omarchy_controls.py`,
+`services/actions/agents.py`, `ui_qt/widgets/action_agent_card.py`,
+`tests/test_remote_pairing_ux.py`, `meeting/recovery.py` and `meeting/capture/spool.py`.
+
+- **Linux shortcuts.** The desktop now receives Hyprland controls on the Python
+  service name and path. The test opened a private D-Bus session, rejected a
+  second owner, routed all six methods and checked that a long preview stayed
+  out of status replies and disappeared from the private file at shutdown.
+  A fake compositor exercised conflicts, reloads and failed release registration.
+  Focused shortcuts keep working while the bus connects and after it disconnects.
+- **Actions.** Agent setup saves the shortcut immediately. The browser test set
+  a shortcut, ran a simulated trial, reopened the editor and removed the agent.
+  The Rust tests checked app and terminal arguments, cached protocol detection,
+  wait limits and handling of an ambiguous Windows launch. No prompt was sent
+  to an installed agent.
+- **Pairing and updates.** Saved Python hosts with blank names display their
+  address. Stale approvals cannot replace a newer pairing or undo Forget.
+  Local speech, backups and shared work respect the same update reservation.
+  Tests exercised refusal while busy, invalid tokens, expiry and cancellation.
+- **Meetings.** Recovery keeps the original stop time and preserves audio on
+  save failure. The browser exposed an issue where React reused the Close
+  button and skipped focus on **Keep meeting**. A distinct confirmation now
+  receives focus. Fake audio and SQLite failures exercise both Pause and Resume.
+  This run used Rust capture files. The [next review](#linux-input-python-recordings-and-paired-hosts)
+  added an interrupted recording created by Python.
+
+On Arch Linux, `cargo test --workspace --locked --no-fail-fast -- --test-threads=2`
+passed 1,121 tests with 64 ignored. The [private bus test](../tools/parity/README.md#linux-desktop-controls)
+passed separately. Both workspace Clippy commands with warnings denied (default
+and `--all-targets`) passed, as did `openwhisper-cli --self-test` with a temporary
+profile. The filtered `ow-platform` library tests (`hotkeys::` and `launch::`)
+passed 39 cases on Windows and 37 on Intel macOS, with two ignored on each.
+The macOS platform crate also passed Clippy for all targets.
+
+The UI build and 206 frontend tests passed. The `--scaled`, `--meeting-recovery`
+and `--meeting-finish` browser runs covered 1216×740, 650×660 at 130% text,
+1024×640 at 110% text and 150% display scale, and 900×610 at 125% display scale.
+Each scaled run checked 30 Settings pages. Quick Record also fit a simulated
+1280×672 work area. These runs used simulated devices and headless windows.
+No global shortcuts, real compositor, live audio or signed-in agent was exercised.
+
 ### Remote hardware, backups, profile shortcuts and Walkthrough
 
 Compared Rust `d23f95d` through `b137bd7` with Python `59407954` (2.9.25, clean).

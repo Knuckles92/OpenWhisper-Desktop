@@ -1,7 +1,19 @@
 //! Direct OS dispatch for confirmed action links, saved documents and visible agent terminals.
+mod agents;
+#[cfg(any(windows, test))]
+mod explorer;
+mod handler;
+mod terminal;
+#[cfg(windows)]
+mod windows_links;
+
+pub use agents::installed_agent_candidates;
+pub use handler::handler_available;
+use ow_core::error::LinkOpenError;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
+pub use terminal::open_terminal;
 
 /// Never pass a path or shell fragment to the OS opener.
 fn parse_link(uri: &str) -> Result<url::Url, String> {
@@ -42,17 +54,54 @@ fn validate_agent_link(uri: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn open_agent_link(uri: &str) -> Result<(), String> {
-    validate_agent_link(uri)?;
-    open_target(
-        OsStr::new(uri),
-        "Couldn't open the agent app. Try Terminal.",
-    )
+pub fn open_agent_link(uri: &str) -> Result<(), LinkOpenError> {
+    validate_agent_link(uri).map_err(LinkOpenError::Failed)?;
+    open_link(uri, handler_available, dispatch_link)
 }
 
 pub fn open_action_link(uri: &str) -> Result<(), String> {
     validate_action_link(uri)?;
-    open_target(OsStr::new(uri), "No app could open the link.")
+    open_link(uri, handler_available, dispatch_link).map_err(|e| e.to_string())
+}
+
+fn open_link(
+    uri: &str,
+    available: impl FnOnce(&str) -> Option<bool>,
+    dispatch: impl FnOnce(&str) -> Result<(), LinkOpenError>,
+) -> Result<(), LinkOpenError> {
+    if uri.chars().count() > 30_000 {
+        return Err(LinkOpenError::Failed(
+            "That's too long to send in a link. Try fewer words.".into(),
+        ));
+    }
+    let scheme = uri
+        .split_once(':')
+        .map_or("", |(scheme, _)| scheme)
+        .to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") && available(&scheme) == Some(false) {
+        let hint = match scheme.as_str() {
+            "claude" => " Install the Claude app.",
+            "claude-cli" => " Install Claude Code.",
+            "codex" => " Install the ChatGPT app.",
+            _ => "",
+        };
+        return Err(LinkOpenError::Failed(format!(
+            "No app on this computer opens {scheme}: links.{hint}"
+        )));
+    }
+    dispatch(uri)
+}
+
+#[cfg(windows)]
+fn dispatch_link(uri: &str) -> Result<(), LinkOpenError> {
+    let uri = uri.to_owned();
+    explorer::open(move || windows_links::dispatch(&uri))
+}
+
+#[cfg(not(windows))]
+fn dispatch_link(uri: &str) -> Result<(), LinkOpenError> {
+    open_target(OsStr::new(uri), "No app on this computer opens that link.")
+        .map_err(LinkOpenError::Failed)
 }
 
 /// The caller resolves the file within a known guide. This separate path
@@ -99,58 +148,103 @@ fn open_target(target: &OsStr, failure: &str) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        use std::time::Duration;
         let opener = if cfg!(target_os = "macos") {
             "open"
         } else {
             "xdg-open"
         };
-        if !Command::new(opener)
+        let mut command = external_command(opener);
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command
             .arg(target)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success()
-        {
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| failure.to_owned())?;
+        if !opener_started(
+            move || match child.wait() {
+                Ok(status) => status.success(),
+                Err(_) => true, // Its app may already be running.
+            },
+            Duration::from_secs(2),
+        ) {
             return Err(failure.into());
         }
     }
     Ok(())
 }
 
-pub fn open_terminal(argv: &[String], folder: &Path) -> Result<(), String> {
-    let (exe, args) = argv.split_first().ok_or("Choose an installed agent.")?;
-    if !Path::new(exe).is_absolute() || !folder.is_dir() {
-        return Err("Check the agent and its working folder.".into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        if !exe.to_ascii_lowercase().ends_with(".exe") {
-            return Err("Choose a native agent executable.".into());
+// xdg-open can run an application in the foreground. A running opener counts as
+// a successful handoff. The waiting thread reaps it after our deadline.
+#[cfg(any(not(windows), test))]
+fn opener_started(
+    wait: impl FnOnce() -> bool + Send + 'static,
+    timeout: std::time::Duration,
+) -> bool {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("action-opener".into())
+        .spawn(move || {
+            let _ = tx.send(wait());
+        });
+    // Once spawned, inability to collect an exit code must not start another app.
+    rx.recv_timeout(timeout).unwrap_or(true)
+}
+
+fn external_command(program: impl AsRef<OsStr>) -> Command {
+    // Keep the user's own agent credentials. OpenWhisper reads its .env file
+    // separately and never needs to pass its internal tokens to the opener.
+    let mut command = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("OPENWHISPER_") || name.starts_with("FIORIVOCE_") {
+            command.env_remove(key);
         }
-        Command::new(exe)
-            .args(args)
-            .current_dir(folder)
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE)
-            .spawn()
-            .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
-    {
-        let mut terminal = Command::new("x-terminal-emulator");
-        terminal
-            .arg("-e")
-            .arg(exe)
-            .args(args)
-            .current_dir(folder)
-            .spawn()
-            .map_err(|_| "Couldn't open a terminal. Try the agent app.")?;
-    }
-    Ok(())
+    command
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_link_preflight_rejects_absence_but_allows_unknown_handlers_and_web_links() {
+        for (uri, app) in [
+            ("claude://code/new?q=hi", "the Claude app"),
+            ("claude-cli://open?q=hi", "Claude Code"),
+            ("codex://new?prompt=hi", "the ChatGPT app"),
+        ] {
+            let err = open_link(uri, |_| Some(false), |_| panic!("missing handler")).unwrap_err();
+            assert!(err.to_string().ends_with(&format!("Install {app}.")));
+            open_link(uri, |_| None, |_| Ok(())).unwrap();
+        }
+        open_link("https://example.com", |_| panic!("browser"), |_| Ok(())).unwrap();
+        assert!(
+            open_link(
+                &format!("https://example.com/{}", "a".repeat(30_000)),
+                |_| panic!(),
+                |_| panic!()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_foreground_opener_is_not_killed_or_retried() {
+        use std::time::Duration;
+        let (finish, wait) = std::sync::mpsc::channel();
+        assert!(opener_started(move || wait.recv().is_ok(), Duration::ZERO));
+        finish.send(()).unwrap();
+        assert!(!opener_started(|| false, Duration::from_secs(1)));
+    }
 
     #[test]
     fn only_regular_walkthrough_documents_are_openable() {

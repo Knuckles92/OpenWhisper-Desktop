@@ -193,6 +193,9 @@ impl ProgramLauncher for TokioProgramLauncher {
                 };
             }
             let mut cmd = Command::new(&spec.program);
+            // Headless callers and standalone tests can also run plugins.
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             cmd.args(&spec.args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

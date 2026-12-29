@@ -200,10 +200,22 @@ impl CaptureHealth {
 pub trait MeetingAudioPort: Send + Sync {
     /// Begin capturing `Me` (mic) and `Others` (system audio loopback) audio.
     fn start(&self) -> MeetingResult<()>;
+    /// Reserve the current capture session without changing its output. The
+    /// returned operation is infallible and runs only after the status is saved.
+    /// Dropping it cancels the transition.
+    fn prepare_pause(&self, paused: bool) -> MeetingResult<Box<dyn FnOnce() + '_>>;
     /// Pause emitting new captured frames (devices remain ready to resume).
-    fn pause(&self) -> MeetingResult<()>;
+    fn pause(&self) -> MeetingResult<()> {
+        let apply = self.prepare_pause(true)?;
+        apply();
+        Ok(())
+    }
     /// Resume emitting captured frames after a pause.
-    fn resume(&self) -> MeetingResult<()>;
+    fn resume(&self) -> MeetingResult<()> {
+        let apply = self.prepare_pause(false)?;
+        apply();
+        Ok(())
+    }
     /// Stop and drain capture cleanly.
     fn stop(&self) -> MeetingResult<()>;
     /// Subscribe to incoming 16 kHz mono [`AudioFrame`]s.
@@ -225,6 +237,7 @@ pub struct FakeMeetingAudioPort {
 struct FakeAudioState {
     started: bool,
     paused: bool,
+    fail_pause_change: bool,
     mic_private: bool,
     health: CaptureHealth,
 }
@@ -238,6 +251,7 @@ impl FakeMeetingAudioPort {
             state: Mutex::new(FakeAudioState {
                 started: false,
                 paused: false,
+                fail_pause_change: false,
                 mic_private: false,
                 health: CaptureHealth {
                     mic_device: "Fake Microphone".to_owned(),
@@ -246,6 +260,22 @@ impl FakeMeetingAudioPort {
                 },
             }),
         }
+    }
+
+    /// Simulate a lost device while preparing the next pause or resume.
+    pub fn fail_next_pause_change(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_pause_change = true;
+    }
+
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .paused
     }
 
     pub fn set_health(&self, health: CaptureHealth) {
@@ -296,22 +326,15 @@ impl MeetingAudioPort for FakeMeetingAudioPort {
         Ok(())
     }
 
-    fn pause(&self) -> MeetingResult<()> {
+    fn prepare_pause(&self, paused: bool) -> MeetingResult<Box<dyn FnOnce() + '_>> {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.paused = true;
-        Ok(())
-    }
-
-    fn resume(&self) -> MeetingResult<()> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.paused = false;
-        Ok(())
+        if !guard.started || std::mem::take(&mut guard.fail_pause_change) {
+            return Err(MeetingError::Capture("Capture session unavailable.".into()));
+        }
+        Ok(Box::new(move || guard.paused = paused))
     }
 
     fn stop(&self) -> MeetingResult<()> {

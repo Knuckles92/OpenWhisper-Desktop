@@ -24,6 +24,7 @@ Usage:
 const IMPORT_USAGE: &str = "\
 Usage:
   openwhisper-cli import <source_dir> [--data-dir <dir>] [--apply] [--legacy-fiorivoce]
+         [--recordings-dir <dir>] [--meetings-dir <dir>] [--captures-dir <dir>]
 ";
 
 /// Execute the `backup` subcommand.
@@ -333,6 +334,7 @@ pub fn run_import_command(args: &[String]) -> i32 {
     let mut data_dir: Option<PathBuf> = None;
     let mut apply = false;
     let mut force_legacy = false;
+    let mut folders = ow_db::import::ImportFolders::default();
     let mut i = 0;
 
     while i < args.len() {
@@ -352,6 +354,25 @@ pub fn run_import_command(args: &[String]) -> i32 {
             "--apply" => {
                 apply = true;
                 i += 1;
+            }
+            option @ ("--recordings-dir" | "--meetings-dir" | "--captures-dir") => {
+                let Some(value) = args
+                    .get(i + 1)
+                    .filter(|v| !v.is_empty() && !v.starts_with('-'))
+                else {
+                    eprintln!("openwhisper-cli import: {option} requires a folder.");
+                    return 2;
+                };
+                let slot = match option {
+                    "--recordings-dir" => &mut folders.recordings,
+                    "--meetings-dir" => &mut folders.meetings,
+                    _ => &mut folders.captures,
+                };
+                if slot.replace(PathBuf::from(value)).is_some() {
+                    eprintln!("openwhisper-cli import: supply {option} only once.");
+                    return 2;
+                }
+                i += 2;
             }
             "--legacy-fiorivoce" => {
                 force_legacy = true;
@@ -391,10 +412,12 @@ pub fn run_import_command(args: &[String]) -> i32 {
     let target_root = data_dir.unwrap_or_else(|| AppPaths::resolve_current().data_dir);
     let options = ImportOptions {
         source_identity,
+        folders,
         target_identity: AppIdentity::openwhisper(),
         app_version: AppInfo::current().version,
         cancel: None,
         force_copy_fallback: false,
+        pid_is_alive: ow_platform::process::pid_is_alive,
     };
 
     if apply {
@@ -409,6 +432,9 @@ pub fn run_import_command(args: &[String]) -> i32 {
                     "hard_linked_files": done.report.hard_linked_files,
                     "copied_files": done.report.copied_files,
                     "legacy_history_merged": done.report.legacy_history_merged,
+                    "history_entries": done.report.history_entries,
+                    "meetings": done.report.meetings,
+                    "dictionary_terms": done.report.dictionary_terms,
                     "warnings": done.report.warnings,
                 }));
                 0
@@ -429,6 +455,9 @@ pub fn run_import_command(args: &[String]) -> i32 {
                     "hard_linked_files": report.hard_linked_files,
                     "copied_files": report.copied_files,
                     "legacy_history_merged": report.legacy_history_merged,
+                    "history_entries": report.history_entries,
+                    "meetings": report.meetings,
+                    "dictionary_terms": report.dictionary_terms,
                     "warnings": report.warnings,
                 }));
                 0

@@ -1,7 +1,17 @@
 //! Hotkey grammar, canonicalization, combo matching, hold-vs-toggle & double-tap state machines,
 //! mouse-button bindings, conflict detection, and global hotkey backend abstractions.
 
+#[cfg(any(test, all(target_os = "linux", feature = "gtk-clipboard")))]
+mod hyprland;
 mod marks;
+#[cfg(all(target_os = "linux", feature = "gtk-clipboard"))]
+pub mod omarchy;
+
+#[cfg(all(target_os = "linux", feature = "gtk-clipboard"))]
+mod focused;
+
+#[cfg(target_os = "linux")]
+mod x11;
 pub use marks::MarkBindings;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1406,6 +1416,17 @@ impl Drop for WalkthroughObservation {
 
 /// Abstract global hotkey hook backend.
 pub trait HotkeyBackend: Send + Sync {
+    #[cfg(all(target_os = "linux", feature = "gtk-clipboard"))]
+    fn listen_in_window(&self, _window: &gtk::ApplicationWindow) {}
+    fn has_focused_fallback(&self) -> bool {
+        false
+    }
+
+    /// Only a desktop with an available compositor may own the shell controls.
+    #[cfg(all(target_os = "linux", feature = "gtk-clipboard"))]
+    fn omarchy_keyboard(&self) -> Option<omarchy::Keyboard> {
+        None
+    }
     fn install(&self, callback: HotkeyCallback) -> PlatformResult<()>;
     fn uninstall(&self) -> PlatformResult<()>;
     fn is_installed(&self) -> bool;
@@ -2366,20 +2387,34 @@ pub fn x11_keysym_for(main_key: &str) -> Option<u32> {
         "end" => 0xFF57,
         "insert" => 0xFF63,
         "delete" => 0xFFFF,
+        "caps_lock" => 0xFFE5,
+        "num_lock" => 0xFF7F,
+        "scroll_lock" => 0xFF14,
+        "print_screen" => 0xFF61,
+        "pause" => 0xFF13,
+        "menu" => 0xFF67,
         other => {
+            if let Some(num) = other.strip_prefix("vk") {
+                return num.parse::<u32>().ok().filter(|n| *n != 0);
+            }
             if let Some(rest) = other.strip_prefix('f')
                 && let Ok(n) = rest.parse::<u32>()
                 && (1..=24).contains(&n)
             {
                 return Some(0xFFBD + n);
             }
-            if other.len() == 1 {
-                let ch = other.as_bytes()[0];
-                if (0x21..=0x7E).contains(&ch) {
-                    return Some(u32::from(ch));
-                }
+            let mut chars = other.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() || ch.is_control() {
+                return None;
             }
-            return None;
+            // X11 encodes Latin-1 directly and Unicode keysyms above 0x01000000.
+            let code = u32::from(ch);
+            return Some(if code <= 0xff {
+                code
+            } else {
+                0x0100_0000 | code
+            });
         }
     };
     Some(sym)
@@ -2415,6 +2450,25 @@ pub fn format_hyprland_bind(hotkey: &str) -> PlatformResult<(String, String)> {
     }
 
     let key = match main_key {
+        "*" => "asterisk".into(),
+        "-" => "minus".into(),
+        "+" => "plus".into(),
+        "/" => "slash".into(),
+        "." => "period".into(),
+        "," => "comma".into(),
+        ";" => "semicolon".into(),
+        "'" => "apostrophe".into(),
+        "[" => "bracketleft".into(),
+        "]" => "bracketright".into(),
+        "\\" => "backslash".into(),
+        "`" => "grave".into(),
+        "=" => "equal".into(),
+        "caps lock" | "caps_lock" => "Caps_Lock".into(),
+        "num lock" | "num_lock" => "Num_Lock".into(),
+        "scroll lock" | "scroll_lock" => "Scroll_Lock".into(),
+        "print screen" | "print_screen" => "Print".into(),
+        "pause" => "Pause".into(),
+        "menu" => "Menu".into(),
         "kp *" => "KP_Multiply".to_owned(),
         "kp +" => "KP_Add".to_owned(),
         "kp -" => "KP_Subtract".to_owned(),
@@ -2447,7 +2501,7 @@ pub fn format_hyprland_bind(hotkey: &str) -> PlatformResult<(String, String)> {
                 && (1..=24).contains(&n)
             {
                 format!("F{n}")
-            } else if other.len() == 1 && other.as_bytes()[0].is_ascii_graphic() {
+            } else if other.len() == 1 && other.as_bytes()[0].is_ascii_alphanumeric() {
                 other.to_ascii_lowercase()
             } else {
                 return Err(PlatformError::Hotkey(format!(
@@ -2477,37 +2531,6 @@ pub fn hyprland_modmask(modifiers: &BTreeSet<String>) -> u32 {
         mask |= 64;
     }
     mask
-}
-
-/// Checks whether `hyprctl binds -j` JSON already contains a non-OpenWhisper bind for `(modmask, key)`.
-fn hyprland_bind_already_owned(binds_json: &str, modmask: u32, key: &str) -> bool {
-    let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(binds_json.trim()) else {
-        return false;
-    };
-    let key_lower = key.to_ascii_lowercase();
-    arr.iter().any(|entry| {
-        let desc = entry
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let arg = entry
-            .get("arg")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        // Our own binds carry `OpenWhisper` in their description or D-Bus destination.
-        if desc.starts_with("OpenWhisper:") || arg.contains("org.openwhisper.OpenWhisper") {
-            return false;
-        }
-        let existing_mask = entry
-            .get("modmask")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(u64::MAX);
-        let existing_key = entry
-            .get("key")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        existing_mask == u64::from(modmask) && existing_key.eq_ignore_ascii_case(&key_lower)
-    })
 }
 
 /// Maps a canonical OpenWhisper main key to its macOS Carbon ANSI virtual keycode (A06-17).
@@ -2661,21 +2684,28 @@ pub enum LinuxHotkeyMode {
     Unavailable,
 }
 
-#[derive(Debug, Clone)]
-struct HyprlandRegisteredBind {
-    mods: String,
-    key: String,
-    has_release_bind: bool,
-}
-
 struct LinuxHotkeyState {
     installed: bool,
     listener_attached: bool,
+    focused_fallback: bool,
+    #[cfg(target_os = "linux")]
+    x11: Option<x11::Worker>,
     callback: Option<HotkeyCallback>,
     matcher: HotkeyMatcher,
     registrations: HashMap<String, HotkeyRegistration>,
-    hyprland_binds: HashMap<String, HyprlandRegisteredBind>,
+    // Keep the original release binding alive across settings refreshes.
+    held: HashMap<String, HotkeyRegistration>,
+    capturing: bool,
     mode: LinuxHotkeyMode,
+}
+
+impl LinuxHotkeyState {
+    fn bindings_changed(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &self.x11 {
+            worker.wake();
+        }
+    }
 }
 
 /// Cross-session Linux [`HotkeyBackend`] supporting Hyprland (`hyprctl`), X11, XDG Desktop
@@ -2683,14 +2713,29 @@ struct LinuxHotkeyState {
 /// conflict, hold, double-tap, and debounce logic shared via [`HotkeyMatcher`].
 pub struct LinuxHotkeyBackend<R: CommandRunner> {
     runner: R,
-    inner: Mutex<LinuxHotkeyState>,
+    inner: Arc<Mutex<LinuxHotkeyState>>,
+    // Only system() opts in. Injected runners must never touch a real display.
+    #[cfg(target_os = "linux")]
+    x11_display: Option<String>,
 }
 
 impl LinuxHotkeyBackend<SystemCommandRunner> {
     /// Creates a production Linux hotkey backend using the host OS runner.
     #[must_use]
     pub fn system() -> Self {
-        Self::new(SystemCommandRunner::new())
+        let backend = Self::new(SystemCommandRunner::new());
+        #[cfg(target_os = "linux")]
+        let backend = {
+            let mut backend = backend;
+            if backend.mode() == LinuxHotkeyMode::X11 {
+                backend.x11_display = backend
+                    .runner
+                    .env_var("DISPLAY")
+                    .filter(|s| !s.trim().is_empty());
+            }
+            backend
+        };
+        backend
     }
 }
 
@@ -2706,15 +2751,21 @@ impl<R: CommandRunner> LinuxHotkeyBackend<R> {
         let mode = Self::probe_mode(&runner);
         Self {
             runner,
-            inner: Mutex::new(LinuxHotkeyState {
+            #[cfg(target_os = "linux")]
+            x11_display: None,
+            inner: Arc::new(Mutex::new(LinuxHotkeyState {
                 installed: false,
                 listener_attached: false,
+                focused_fallback: false,
+                #[cfg(target_os = "linux")]
+                x11: None,
                 callback: None,
                 matcher: HotkeyMatcher::new(Vocabulary::Pynput),
                 registrations: HashMap::new(),
-                hyprland_binds: HashMap::new(),
+                held: HashMap::new(),
+                capturing: false,
                 mode,
-            }),
+            })),
         }
     }
 
@@ -2843,87 +2894,6 @@ impl<R: CommandRunner> LinuxHotkeyBackend<R> {
         }
     }
 
-    fn apply_hyprland_bind(
-        &self,
-        reg: &HotkeyRegistration,
-    ) -> PlatformResult<HyprlandRegisteredBind> {
-        let (mods, key) = format_hyprland_bind(&reg.hotkey)?;
-        let parsed = parse_hotkey(
-            &normalize_hotkey(&reg.hotkey, Vocabulary::Pynput),
-            Vocabulary::Pynput,
-        );
-        let modmask = hyprland_modmask(&parsed.modifiers);
-
-        // Per A06-24: never take a key Hyprland already binds.
-        if let Ok(existing) = self.runner.run("hyprctl", &["binds", "-j"], None)
-            && existing.success()
-            && hyprland_bind_already_owned(&existing.stdout_lossy(), modmask, &key)
-        {
-            return Err(PlatformError::Hotkey(format!(
-                "{} is already used by Hyprland",
-                reg.hotkey
-            )));
-        }
-
-        let trigger_cmd = format!(
-            "gdbus call --session --dest org.openwhisper.OpenWhisper --object-path /org/openwhisper/OpenWhisper --method org.openwhisper.Control.Trigger {} false",
-            reg.action
-        );
-        let press_spec = format!("{mods}, {key}, exec, {trigger_cmd}");
-        let out = self
-            .runner
-            .run("hyprctl", &["keyword", "bind", &press_spec], None)
-            .map_err(|err| err.into_platform_error("hyprctl bind"))?;
-        if !out.success() {
-            return Err(PlatformError::Hotkey(format!(
-                "hyprctl bind failed: {}",
-                out.stderr_lossy().trim()
-            )));
-        }
-
-        let has_release_bind = reg.trigger_mode == TriggerMode::Hold;
-        if has_release_bind {
-            let rel_cmd = format!(
-                "gdbus call --session --dest org.openwhisper.OpenWhisper --object-path /org/openwhisper/OpenWhisper --method org.openwhisper.Control.Trigger {} true",
-                reg.action
-            );
-            let rel_spec = format!("{mods}, {key}, exec, {rel_cmd}");
-            let rel_out = self
-                .runner
-                .run("hyprctl", &["keyword", "bindr", &rel_spec], None)
-                .map_err(|err| err.into_platform_error("hyprctl bindr"))?;
-            if !rel_out.success() {
-                // Roll back press bind if release bind registration fails.
-                let unbind_spec = format!("{mods}, {key}");
-                let _ = self
-                    .runner
-                    .run("hyprctl", &["keyword", "unbind", &unbind_spec], None);
-                return Err(PlatformError::Hotkey(format!(
-                    "hyprctl bindr failed: {}",
-                    rel_out.stderr_lossy().trim()
-                )));
-            }
-        }
-
-        Ok(HyprlandRegisteredBind {
-            mods,
-            key,
-            has_release_bind,
-        })
-    }
-
-    fn remove_hyprland_bind(&self, bind: &HyprlandRegisteredBind) {
-        let spec = format!("{}, {}", bind.mods, bind.key);
-        let _ = self
-            .runner
-            .run("hyprctl", &["keyword", "unbind", &spec], None);
-        if bind.has_release_bind {
-            let _ = self
-                .runner
-                .run("hyprctl", &["keyword", "unbind", &spec], None);
-        }
-    }
-
     /// Feeds a raw keyboard or mouse event (from X11 listener or focused-window fallback) through
     /// the shared [`HotkeyMatcher`] and forwards matched events to the installed callback.
     pub fn feed_raw_event(&self, event: RawInputEvent) -> MatchDecision {
@@ -2947,41 +2917,7 @@ impl<R: CommandRunner> LinuxHotkeyBackend<R> {
         released: bool,
         timestamp_secs: f64,
     ) -> Vec<HotkeyEvent> {
-        let (events, callback) = {
-            let guard = self.inner.lock().expect("lock linux hotkey state");
-            let enabled = guard.matcher.is_enabled();
-            if !enabled && !released && action != "enable_disable" {
-                return Vec::new();
-            }
-            let matching: Vec<&HotkeyRegistration> = guard
-                .registrations
-                .values()
-                .filter(|r| r.action == action)
-                .collect();
-            let mut out = Vec::new();
-            for reg in matching {
-                let kind = match (reg.trigger_mode, released) {
-                    (TriggerMode::Hold, false) => HotkeyEventKind::Pressed,
-                    (TriggerMode::Hold, true) => HotkeyEventKind::Released,
-                    (TriggerMode::Toggle, false) => HotkeyEventKind::Triggered,
-                    (TriggerMode::DoubleTap, false) => HotkeyEventKind::DoubleTapped,
-                    (_, true) => continue,
-                };
-                out.push(HotkeyEvent {
-                    binding_id: reg.id.clone(),
-                    action: reg.action.clone(),
-                    kind,
-                    timestamp_secs,
-                });
-            }
-            (out, guard.callback.clone())
-        };
-        if let Some(cb) = callback {
-            for ev in &events {
-                cb(ev.clone());
-            }
-        }
-        events
+        dispatch_linux(&self.inner, action, released, timestamp_secs)
     }
 
     /// Parses a `gdbus monitor` / D-Bus signal line carrying `org.openwhisper.Control.Trigger`
@@ -3021,10 +2957,12 @@ impl<R: CommandRunner> LinuxHotkeyBackend<R> {
 }
 
 /// D-Bus service name used by Hyprland/Linux compositor hotkey dispatchers.
-pub const LINUX_DBUS_CONTROL_SERVICE: &str = "org.openwhisper.Control";
+pub const LINUX_DBUS_CONTROL_SERVICE: &str = "org.openwhisper.OpenWhisper";
 
 /// D-Bus object path for [`LINUX_DBUS_CONTROL_SERVICE`].
-pub const LINUX_DBUS_CONTROL_PATH: &str = "/org/openwhisper/Control";
+pub const LINUX_DBUS_CONTROL_PATH: &str = "/org/openwhisper/OpenWhisper";
+
+pub const LINUX_DBUS_CONTROL_INTERFACE: &str = "org.openwhisper.Control";
 
 /// `xdg-desktop-portal` D-Bus destination for Wayland GlobalShortcuts.
 pub const LINUX_DBUS_PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
@@ -3064,80 +3002,170 @@ impl<R: CommandRunner> Drop for LinuxHotkeyBackend<R> {
     }
 }
 
-impl<R: CommandRunner> HotkeyBackend for LinuxHotkeyBackend<R> {
-    fn install(&self, callback: HotkeyCallback) -> PlatformResult<()> {
-        let mode = Self::probe_mode(&self.runner);
-        let attached = {
-            let mut guard = self.inner.lock().expect("lock linux hotkey state");
-            guard.mode = mode;
-            guard.listener_attached
-        };
-
-        if matches!(
-            mode,
-            LinuxHotkeyMode::Hyprland | LinuxHotkeyMode::X11 | LinuxHotkeyMode::WaylandPortal
-        ) && !attached
-        {
-            // Keep callback stored so focused-window fallback (`feed_raw_event`) remains usable,
-            // but never claim global hooks are active or install orphaned Hyprland keybinds when
-            // no OS event loop / D-Bus receiver is running.
-            let status = self.backend_status();
-            let mut guard = self.inner.lock().expect("lock linux hotkey state");
-            guard.callback = Some(callback);
-            guard.installed = false;
-            return Err(PlatformError::Unavailable(status.error));
+/// A compositor or X server can disappear before delivering a held key's
+/// release. Finish that press once, outside the lock, before falling back.
+#[cfg(target_os = "linux")]
+fn disconnect_linux(mut state: std::sync::MutexGuard<'_, LinuxHotkeyState>, timestamp_secs: f64) {
+    state.installed = false;
+    state.listener_attached = false;
+    let held = std::mem::take(&mut state.held);
+    let callback = state.callback.clone();
+    drop(state);
+    if let Some(callback) = callback {
+        for reg in held.into_values() {
+            callback(HotkeyEvent {
+                binding_id: reg.id,
+                action: reg.action,
+                kind: HotkeyEventKind::Released,
+                timestamp_secs,
+            });
         }
+    }
+}
 
-        match mode {
-            LinuxHotkeyMode::WaylandFocusedOnly => {
-                // Keep callback stored so focused-window fallback (`feed_raw_event`) works even
-                // though global hooks are unavailable (A06-23).
-                let mut guard = self.inner.lock().expect("lock linux hotkey state");
-                guard.callback = Some(callback);
-                guard.installed = false;
-                Err(PlatformError::Unavailable(
-                    "Wayland uses focused-window shortcuts; global X11 hooks are disabled."
-                        .to_owned(),
-                ))
+fn dispatch_linux(
+    inner: &Mutex<LinuxHotkeyState>,
+    action: &str,
+    released: bool,
+    timestamp_secs: f64,
+) -> Vec<HotkeyEvent> {
+    let (events, callback) = {
+        let mut guard = inner.lock().expect("lock linux hotkey state");
+        let mut out = Vec::new();
+        if released && let Some(reg) = guard.held.remove(action) {
+            out.push(HotkeyEvent {
+                binding_id: reg.id,
+                action: reg.action,
+                kind: HotkeyEventKind::Released,
+                timestamp_secs,
+            });
+        } else {
+            if guard.capturing
+                || guard.held.contains_key(action)
+                || (!guard.matcher.is_enabled() && action != "enable_disable")
+            {
+                return Vec::new();
             }
-            LinuxHotkeyMode::Unavailable => Err(PlatformError::Unavailable(
-                "Global hotkeys unavailable; continuing with in-window controls.".to_owned(),
-            )),
-            LinuxHotkeyMode::Hyprland => {
-                let existing_regs: Vec<HotkeyRegistration> = {
-                    let guard = self.inner.lock().expect("lock linux hotkey state");
-                    guard.registrations.values().cloned().collect()
-                };
-                let mut applied = HashMap::new();
-                for reg in existing_regs {
-                    if let Ok(bind) = self.apply_hyprland_bind(&reg) {
-                        applied.insert(reg.id, bind);
-                    }
+            let Some(binding) = guard
+                .matcher
+                .bindings
+                .iter_mut()
+                .find(|b| b.registration.action == action)
+            else {
+                return Vec::new();
+            };
+            let reg = &binding.registration;
+            let kind = match (reg.trigger_mode, released) {
+                (TriggerMode::Hold, false) => HotkeyEventKind::Pressed,
+                (TriggerMode::Toggle, false)
+                    if binding.debouncer.should_trigger_at(timestamp_secs) =>
+                {
+                    HotkeyEventKind::Triggered
                 }
-                let mut guard = self.inner.lock().expect("lock linux hotkey state");
-                guard.callback = Some(callback);
-                guard.hyprland_binds = applied;
-                guard.installed = true;
-                Ok(())
+                (TriggerMode::DoubleTap, false)
+                    if binding.double_tap.on_target_press(timestamp_secs) =>
+                {
+                    HotkeyEventKind::DoubleTapped
+                }
+                (TriggerMode::DoubleTap, true) => {
+                    binding.double_tap.on_target_release(timestamp_secs);
+                    return Vec::new();
+                }
+                _ => return Vec::new(),
+            };
+            out.push(HotkeyEvent {
+                binding_id: reg.id.clone(),
+                action: reg.action.clone(),
+                kind,
+                timestamp_secs,
+            });
+            if reg.trigger_mode == TriggerMode::Hold {
+                let held = reg.clone();
+                guard.held.insert(action.to_owned(), held);
             }
-            LinuxHotkeyMode::X11 | LinuxHotkeyMode::WaylandPortal => {
-                let mut guard = self.inner.lock().expect("lock linux hotkey state");
-                guard.callback = Some(callback);
-                guard.installed = true;
-                Ok(())
+        }
+        (out, guard.callback.clone())
+    };
+    if let Some(cb) = callback {
+        for ev in &events {
+            cb(ev.clone());
+        }
+    }
+    events
+}
+
+impl<R: CommandRunner> HotkeyBackend for LinuxHotkeyBackend<R> {
+    #[cfg(all(target_os = "linux", feature = "gtk-clipboard"))]
+    fn listen_in_window(&self, window: &gtk::ApplicationWindow) {
+        focused::listen(window, &self.inner);
+    }
+
+    fn has_focused_fallback(&self) -> bool {
+        let state = self.inner.lock().expect("lock linux hotkey state");
+        state.focused_fallback && state.callback.is_some() && !state.installed
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gtk-clipboard"))]
+    fn omarchy_keyboard(&self) -> Option<omarchy::Keyboard> {
+        (self.mode() == LinuxHotkeyMode::Hyprland && self.runner.which("gdbus"))
+            .then(|| omarchy::Keyboard(self.inner.clone()))
+    }
+
+    fn set_capturing(&self, capturing: bool) {
+        let mut state = self.inner.lock().expect("lock linux hotkey state");
+        state.capturing = capturing;
+        state.bindings_changed();
+    }
+
+    fn refresh_keyboard(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(display) = &self.x11_display {
+            let mut state = self.inner.lock().expect("lock linux hotkey state");
+            if let Some(worker) = &state.x11 {
+                worker.refresh_layout();
+            } else if state.callback.is_some() {
+                match x11::Worker::start(display.clone(), self.inner.clone()) {
+                    Ok(worker) => state.x11 = Some(worker),
+                    Err(err) => tracing::warn!(%err, "Could not restart X11 shortcuts"),
+                }
             }
         }
     }
 
+    fn install(&self, callback: HotkeyCallback) -> PlatformResult<()> {
+        // Session detection can involve a portal query. Use the result obtained
+        // at construction and attach the callback atomically with the listener.
+        let mut state = self.inner.lock().expect("lock linux hotkey state");
+        state.callback = Some(callback);
+        #[cfg(target_os = "linux")]
+        if let Some(display) = &self.x11_display {
+            if state.x11.is_none() {
+                state.x11 = Some(x11::Worker::start(display.clone(), self.inner.clone())?);
+            }
+            return Ok(());
+        }
+        state.installed = state.listener_attached
+            && matches!(
+                state.mode,
+                LinuxHotkeyMode::Hyprland | LinuxHotkeyMode::X11 | LinuxHotkeyMode::WaylandPortal
+            );
+        if state.installed {
+            return Ok(());
+        }
+        drop(state);
+        Err(PlatformError::Unavailable(self.backend_status().error))
+    }
+
     fn uninstall(&self) -> PlatformResult<()> {
-        let binds_to_remove: Vec<HyprlandRegisteredBind> = {
-            let mut guard = self.inner.lock().expect("lock linux hotkey state");
-            guard.installed = false;
-            guard.callback = None;
-            guard.hyprland_binds.drain().map(|(_, b)| b).collect()
-        };
-        for bind in binds_to_remove {
-            self.remove_hyprland_bind(&bind);
+        let mut guard = self.inner.lock().expect("lock linux hotkey state");
+        guard.installed = false;
+        guard.held.clear();
+        guard.callback = None;
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = guard.x11.take() {
+            guard.listener_attached = false;
+            drop(guard);
+            worker.stop();
         }
         Ok(())
     }
@@ -3150,11 +3178,7 @@ impl<R: CommandRunner> HotkeyBackend for LinuxHotkeyBackend<R> {
     }
 
     fn register_binding(&self, binding: HotkeyRegistration) -> PlatformResult<()> {
-        let (mode, installed) = {
-            let guard = self.inner.lock().expect("lock linux hotkey state");
-            (guard.mode, guard.installed)
-        };
-
+        let mode = self.mode();
         let normalized = normalize_hotkey(&binding.hotkey, Vocabulary::Pynput);
         let parsed = parse_hotkey(&normalized, Vocabulary::Pynput);
         if parsed.is_empty() {
@@ -3180,67 +3204,36 @@ impl<R: CommandRunner> HotkeyBackend for LinuxHotkeyBackend<R> {
             )));
         }
 
-        let maybe_hypr_bind = if mode == LinuxHotkeyMode::Hyprland && installed {
-            Some(self.apply_hyprland_bind(&binding)?)
-        } else if mode == LinuxHotkeyMode::Hyprland {
-            // Validate Hyprland syntax even before `install()`.
-            let _ = format_hyprland_bind(&binding.hotkey)?;
-            None
-        } else {
-            None
-        };
-
-        let old_bind = {
-            let mut guard = self.inner.lock().expect("lock linux hotkey state");
-            guard.matcher.register(binding.clone())?;
-            guard
-                .registrations
-                .insert(binding.id.clone(), binding.clone());
-            if let Some(new_bind) = maybe_hypr_bind {
-                guard.hyprland_binds.insert(binding.id.clone(), new_bind)
-            } else {
-                None
-            }
-        };
-        if let Some(prev) = old_bind {
-            self.remove_hyprland_bind(&prev);
+        if mode == LinuxHotkeyMode::Hyprland {
+            format_hyprland_bind(&binding.hotkey)?;
         }
+        // The compositor worker reconciles the complete snapshot off the UI thread.
+        let mut guard = self.inner.lock().expect("lock linux hotkey state");
+        guard.matcher.register(binding.clone())?;
+        guard.registrations.insert(binding.id.clone(), binding);
+        guard.bindings_changed();
         Ok(())
     }
 
     fn unregister_binding(&self, id: &str) -> PlatformResult<bool> {
-        let (removed, old_bind) = {
-            let mut guard = self.inner.lock().expect("lock linux hotkey state");
-            let removed = guard.matcher.unregister(id);
-            guard.registrations.remove(id);
-            let old_bind = guard.hyprland_binds.remove(id);
-            (removed, old_bind)
-        };
-        if let Some(bind) = old_bind {
-            self.remove_hyprland_bind(&bind);
-        }
-        Ok(removed)
+        let mut guard = self.inner.lock().expect("lock linux hotkey state");
+        guard.registrations.remove(id);
+        guard.bindings_changed();
+        Ok(guard.matcher.unregister(id))
     }
 
     fn clear_bindings(&self) -> PlatformResult<()> {
-        let old_binds: Vec<HyprlandRegisteredBind> = {
-            let mut guard = self.inner.lock().expect("lock linux hotkey state");
-            guard.matcher.clear();
-            guard.registrations.clear();
-            guard.hyprland_binds.drain().map(|(_, b)| b).collect()
-        };
-        for bind in old_binds {
-            self.remove_hyprland_bind(&bind);
-        }
+        let mut guard = self.inner.lock().expect("lock linux hotkey state");
+        guard.matcher.clear();
+        guard.registrations.clear();
+        guard.bindings_changed();
         Ok(())
     }
 
     fn set_enabled(&self, enabled: bool) {
-        self.inner
-            .lock()
-            .expect("lock linux hotkey state")
-            .matcher
-            .set_enabled(enabled);
+        let mut state = self.inner.lock().expect("lock linux hotkey state");
+        state.matcher.set_enabled(enabled);
+        state.bindings_changed();
     }
 
     fn is_enabled(&self) -> bool {
@@ -4107,7 +4100,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_hyprland_hotkey_backend_registers_checks_conflicts_unbinds_and_triggers() {
+    fn linux_hyprland_dispatch_needs_a_listener_and_obeys_capture_suspension() {
         use crate::command::MockCommandRunner;
 
         assert_eq!(
@@ -4148,24 +4141,6 @@ mod tests {
             .expect("install hyprland backend");
         assert!(backend.is_installed());
 
-        // Refuses shortcut already bound by Hyprland (A06-24: modmask 4=CTRL, key="q").
-        mock.push_ok(r#"[{"modmask":4,"key":"q","description":"Kill window","arg":""}]"#);
-        let err = backend
-            .register_binding(HotkeyRegistration {
-                id: "conflict".into(),
-                action: "cancel".into(),
-                hotkey: "ctrl+q".into(),
-                trigger_mode: TriggerMode::Toggle,
-                suppress: true,
-            })
-            .expect_err("must refuse key already owned by Hyprland");
-        assert!(err.to_string().contains("already used by Hyprland"));
-
-        // Registers Hold binding with both `bind` (press) and `bindr` (release).
-        mock.clear_recorded();
-        mock.push_ok("[]"); // hyprctl binds -j
-        mock.push_ok("ok"); // hyprctl keyword bind
-        mock.push_ok("ok"); // hyprctl keyword bindr
         backend
             .register_binding(HotkeyRegistration {
                 id: "rec".into(),
@@ -4175,33 +4150,38 @@ mod tests {
                 suppress: true,
             })
             .expect("register hyprland hold bind");
-        let calls = mock.recorded();
-        assert_eq!(calls[1].args[0..2], ["keyword", "bind"]);
-        assert!(calls[1].args[2].contains("CTRL ALT, KP_Multiply, exec"));
-        assert_eq!(calls[2].args[0..2], ["keyword", "bindr"]);
+        assert!(mock.recorded().is_empty());
 
         // Compositor trigger dispatches press and release events to callback.
         let down = backend.trigger_action("record_toggle", false, 1.0);
         assert_eq!(down.len(), 1);
         assert_eq!(down[0].kind, HotkeyEventKind::Pressed);
+        assert!(
+            backend
+                .trigger_action("record_toggle", false, 1.2)
+                .is_empty()
+        );
         // Release still fires even if disabled mid-hold (A06-06).
         backend.set_enabled(false);
         let up = backend.trigger_action("record_toggle", true, 1.5);
         assert_eq!(up.len(), 1);
         assert_eq!(up[0].kind, HotkeyEventKind::Released);
+        assert!(
+            backend
+                .trigger_action("record_toggle", true, 1.6)
+                .is_empty()
+        );
         assert_eq!(received.lock().unwrap().len(), 2);
 
-        // Uninstalling unbinds previously installed Hyprland binds cleanly.
-        mock.clear_recorded();
-        mock.push_ok("ok");
-        mock.push_ok("ok");
+        backend.set_enabled(true);
+        backend.set_capturing(true);
+        assert!(
+            backend
+                .trigger_action("record_toggle", false, 3.)
+                .is_empty()
+        );
         backend.uninstall().unwrap();
         assert!(!backend.is_installed());
-        assert!(
-            mock.recorded()
-                .iter()
-                .any(|c| c.args.len() >= 2 && c.args[1] == "unbind")
-        );
     }
 
     #[test]

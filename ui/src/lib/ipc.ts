@@ -4224,27 +4224,30 @@ export async function stageBackupRestore(
   };
 }
 
-export async function importOpenWhisperData(sourcePath: string): Promise<{
+export type ImportFolders = Partial<Record<"meetings" | "recordings" | "captures", string | null>>;
+
+export interface ImportPreview {
+  historyEntries: number;
+  suggestedFolders: ImportFolders;
+}
+
+export interface StagedImport {
   importedEntries: number;
+  importedMeetings: number;
   importedDictionary: number;
   warnings: string[];
-}> {
+}
+
+export async function inspectOpenWhisperImport(sourcePath: string): Promise<ImportPreview> {
+  if (isTauriRuntime()) return invoke<ImportPreview>("inspect_openwhisper_import", { sourcePath });
+  return { historyEntries: 42, suggestedFolders: { meetings: "D:\\Meetings" } };
+}
+
+export async function importOpenWhisperData(sourcePath: string, folders?: ImportFolders): Promise<StagedImport> {
   if (isTauriRuntime()) {
-    return invoke<{
-      importedEntries: number;
-      importedDictionary: number;
-      warnings: string[];
-    }>("import_openwhisper_data", { sourcePath });
+    return invoke<StagedImport>("import_openwhisper_data", folders ? { sourcePath, folders } : { sourcePath });
   }
-  emitMockEvent("history:changed", { action: "imported" });
-  return {
-    importedEntries: 42,
-    importedDictionary: 14,
-    warnings: [
-      `Imported settings and history from ${sourcePath || "%LOCALAPPDATA%\\OpenWhisper"} (one-way copy; source untouched).`,
-      "Restore sanitizer stripped machine-specific runtime paths and cleared legacy session tokens.",
-    ],
-  };
+  return { importedEntries: 42, importedMeetings: 3, importedDictionary: 14, warnings: [] };
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
@@ -6696,9 +6699,10 @@ export async function windowIsMaximized(): Promise<boolean> {
   return mockWindowMaximized;
 }
 
-export async function windowClose(force = false): Promise<void> {
+/** Explicit Quit skips close-to-tray. Rust still prompts before interrupting active work. */
+export async function windowClose(quit = false): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>("window_close", { force });
+    await invoke<void>("window_close", { force: quit });
   }
 }
 

@@ -12,8 +12,7 @@ pub fn local_spool(meeting: &Meeting) -> Option<&Path> {
     let name = dir.file_name()?.to_str()?;
     // Python names its recording directory after the first 12 ID characters.
     if crate::host_index::origin(meeting.metadata_json.as_deref()).is_some()
-        || (name != meeting.id && Some(name) != meeting.id.get(..12))
-        || !ow_core::host_records::valid_record_id(&meeting.id)
+        || !crate::storage::meeting_folder_name(&meeting.id, name)
         || !dir.is_absolute()
         || dir.components().any(|part| part == Component::ParentDir)
         || is_symlink_or_reparse(dir)

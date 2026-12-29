@@ -404,13 +404,28 @@ impl ActivitySnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActivityState {
     snapshot: ActivitySnapshot,
+    revision: u64,
+}
+
+/// The work covered by one Quit decision. Only generic labels go to the UI.
+/// A new recording or transfer needs a fresh decision, even with the same label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuitReview {
+    revision: u64,
+    uploads: Vec<String>,
+    walkthrough: Option<String>,
+    pub component_revision: Option<u64>,
+    pub reasons: Vec<&'static str>,
 }
 
 impl ActivityState {
     /// Construct from an initial snapshot.
     #[must_use]
     pub const fn new(initial: ActivitySnapshot) -> Self {
-        Self { snapshot: initial }
+        Self {
+            snapshot: initial,
+            revision: 0,
+        }
     }
 
     /// Borrow the current snapshot.
@@ -426,7 +441,38 @@ impl ActivityState {
     ) -> Option<ActivitySnapshot> {
         let before = self.snapshot;
         mutate(&mut self.snapshot);
-        (self.snapshot != before).then_some(self.snapshot)
+        if self.snapshot == before {
+            return None;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Some(self.snapshot)
+    }
+
+    #[must_use]
+    pub fn quit_review(
+        &self,
+        uploads: Vec<String>,
+        walkthrough: Option<String>,
+        component_revision: Option<u64>,
+    ) -> QuitReview {
+        let mut work = self.snapshot;
+        work.transcribing |= !uploads.is_empty();
+        work.recording |= walkthrough.is_some();
+        work.component_installing |= component_revision.is_some();
+        let mut reasons = work.busy_reasons();
+        if work.backup_in_progress {
+            reasons.push("a backup");
+        }
+        if work.write_up_running {
+            reasons.push("a Walkthrough write-up");
+        }
+        QuitReview {
+            revision: self.revision,
+            uploads,
+            walkthrough,
+            component_revision,
+            reasons,
+        }
     }
 
     /// Convenience check for dictation start gate.
@@ -711,6 +757,38 @@ mod tests {
         assert_eq!(
             activity.snapshot().busy_reasons(),
             vec!["a recording", "a meeting"]
+        );
+    }
+
+    #[test]
+    fn quit_review_tracks_replacement_work_even_if_the_description_is_unchanged() {
+        let mut state = ActivityState::default();
+        assert!(state.quit_review(vec![], None, None).reasons.is_empty());
+        state.update(|s| s.recording = true);
+        let old = state.quit_review(vec![], None, None);
+        state.update(|s| s.recording = false);
+        state.update(|s| s.recording = true);
+        let replacement = state.quit_review(vec![], None, None);
+        assert_eq!(old.reasons, replacement.reasons);
+        assert_ne!(old, replacement);
+        state.update(|s| {
+            s.meeting_active = true;
+            s.recording = false;
+        });
+        let review =
+            state.quit_review(vec!["upload-1".into()], Some("walkthrough".into()), Some(7));
+        assert_eq!(
+            review.reasons,
+            [
+                "a recording",
+                "a meeting",
+                "transcription",
+                "a component install"
+            ]
+        );
+        assert_ne!(
+            review,
+            state.quit_review(vec!["upload-2".into()], Some("walkthrough".into()), Some(7))
         );
     }
 

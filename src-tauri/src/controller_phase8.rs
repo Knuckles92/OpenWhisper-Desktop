@@ -48,7 +48,9 @@ use ow_meeting::export::{
 use ow_meeting::intel::knowledge::{CombinedReadSources, KnowledgeFolderIndex};
 use ow_meeting::intel::recall::MeetingRecallService;
 use ow_meeting::intel::reports::{CustomReportRunner, MAX_REPORT_REQUEST_CHARS};
-use ow_meeting::recovery::{finalize_recovered_meeting, scan_interrupted_meetings};
+use ow_meeting::recovery::{
+    delete_local_meeting, finalize_recovered_meeting, scan_profile_meetings,
+};
 use ow_meeting::state::{MeetingState, MeetingStateStore, StoredSegment};
 use ow_meeting::web::routes::RerunCoreFactory;
 use ow_platform::capture::CaptureRect;
@@ -233,6 +235,11 @@ impl AppController {
         &self,
         device_id: Option<String>,
     ) -> ControllerResult<MicTestStartResult> {
+        let _runtime = self
+            .runtime_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_desktop_maintenance()?;
         if self.setup_open() {
             return Err(ControllerError::Busy(
                 "Close Meeting Mode setup first.".into(),
@@ -3194,17 +3201,24 @@ impl AppController {
                 .delete_indexed(&key)
                 .map_err(|e| ControllerError::InvalidInput(e.to_string()));
         }
+        let _activity = self
+            .backup_gate
+            .try_acquire_activity(GateActivity::Meeting)?;
+        let _claim = self.refinalize_coordinator.claim(id)?;
         let Some(meeting) = self.meetings_repo.get(id)? else {
             return Ok(false);
         };
-        let spool_dir = meeting.spool_dir.map(PathBuf::from);
-        let deleted = self.meetings_repo.delete(id)?;
+        let deleted = delete_local_meeting(
+            &self.meeting_folders()?,
+            &self.meetings_repo,
+            id,
+            meeting
+                .spool_dir
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(std::path::Path::new),
+        )?;
         if deleted {
-            if let Some(dir) = spool_dir
-                && dir.is_dir()
-            {
-                let _ = fs::remove_dir_all(&dir);
-            }
             self.event_emitter.emit(
                 "meeting:updated",
                 json!({ "meetingId": id, "status": "completed", "deleted": true }),
@@ -3779,7 +3793,7 @@ impl AppController {
         Ok(MeetingQuestionAnswer { answer, citations })
     }
 
-    /// Scan `paths.meetings_dir` for interrupted meetings that can be recovered or discarded.
+    /// Scan current and retained recordings for meetings that can be recovered or discarded.
     pub fn list_recoverable_meetings(&self) -> ControllerResult<Vec<RecoverableMeeting>> {
         let found = self.interrupted_meetings()?;
         let mut out = Vec::with_capacity(found.len());
@@ -3811,7 +3825,7 @@ impl AppController {
     fn interrupted_meetings(
         &self,
     ) -> ControllerResult<Vec<ow_meeting::recovery::InterruptedMeeting>> {
-        let mut found = scan_interrupted_meetings(&self.save_folders().meetings)?;
+        let mut found = scan_profile_meetings(&self.meeting_folders()?, &self.meetings_repo)?;
         // A live spool and a crashed spool both have an "active" manifest.
         // During startup the new ID may not yet be visible on the session.
         if self.meeting_engine.lifecycle_state() == ow_core::MeetingState::Starting {
@@ -3829,6 +3843,9 @@ impl AppController {
         id: &str,
         action: &str,
     ) -> ControllerResult<ResolveRecoverableMeetingResult> {
+        let _activity = self
+            .backup_gate
+            .try_acquire_activity(GateActivity::Meeting)?;
         let _claim = self.refinalize_coordinator.claim(id)?;
         let found = self.interrupted_meetings()?;
         let Some(target) = found.into_iter().find(|m| m.meeting_id == id) else {
@@ -3841,10 +3858,12 @@ impl AppController {
 
         match action.trim().to_ascii_lowercase().as_str() {
             "discard" => {
-                if target.spool_dir.is_dir() {
-                    fs::remove_dir_all(&target.spool_dir)?;
-                }
-                self.meetings_repo.delete(id)?;
+                delete_local_meeting(
+                    &self.meeting_folders()?,
+                    &self.meetings_repo,
+                    id,
+                    Some(&target.spool_dir),
+                )?;
                 self.event_emitter.emit(
                     "meeting:updated",
                     json!({ "meetingId": id, "status": "completed", "deleted": true }),

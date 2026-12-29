@@ -48,6 +48,14 @@ pub struct HostStorage {
 }
 
 impl AppController {
+    pub(crate) fn meeting_folders(&self) -> ControllerResult<ow_db::storage::MeetingFolders> {
+        Ok(ow_db::storage::MeetingFolders::load(
+            &self.database,
+            &self.save_folders().meetings,
+            &self.paths.meetings_dir,
+        )?)
+    }
+
     /// Records paired computers keep here, largest first. Reads every file entry.
     #[must_use]
     pub fn host_storage(&self) -> Vec<HostStorage> {
@@ -157,7 +165,13 @@ impl AppController {
             }
         };
         let info = |kind, path: &Path, own: &str| {
-            let (items, bytes) = usage(path);
+            let (items, bytes) = if kind == "meetings" {
+                self.meeting_folders().map_or((0, 0), |folders| {
+                    usage(path, |dir| folders.owns_current(dir))
+                })
+            } else {
+                usage(path, |_| true)
+            };
             SaveFolderInfo {
                 kind,
                 path: path.display().to_string(),
@@ -198,7 +212,7 @@ impl AppController {
             .backup_gate
             .try_acquire_backup(BackupOperation::Backup)
             .map_err(|_| busy())?;
-        if self.capture_active() {
+        if self.capture_active() || self.meeting_engine.lifecycle_state().is_busy() {
             return Err(busy());
         }
         let gate = self.remote_host_record_store().gate();
@@ -244,7 +258,12 @@ impl AppController {
             prepare_folder(&change.new.to_string_lossy()).map_err(folder_error)?;
         }
         // Meetings without a stored folder live under the current one, so name it before it changes.
-        self.pin_meeting_folders(&before.meetings)?;
+        if changes.iter().any(|c| c.kind == FolderKind::Meetings) {
+            self.pin_meeting_folders(&before.meetings)?;
+            if !move_existing {
+                self.meeting_folders()?.remember_current()?;
+            }
+        }
 
         let save = || {
             self.commit_core_settings(|current| {
@@ -289,8 +308,9 @@ impl AppController {
                 .query_map([], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             for id in ids {
+                if !ow_core::host_records::valid_record_id(&id) {continue;}
                 let folder = root.join(&id);
-                if folder.is_dir() {
+                if folder.symlink_metadata().is_ok_and(|m|m.is_dir()) {
                     tx.execute(
                         "UPDATE meetings SET spool_dir = ?1 WHERE id = ?2",
                         [folder.to_string_lossy().as_ref(), &id],
@@ -321,11 +341,15 @@ fn busy() -> ControllerError {
 }
 
 /// Top-level items and total bytes, without following links.
-fn usage(folder: &Path) -> (usize, u64) {
+fn usage(folder: &Path, include: impl Fn(&Path) -> bool) -> (usize, u64) {
     fn bytes(path: &Path) -> u64 {
         let Ok(meta) = fs::symlink_metadata(path) else {
             return 0;
         };
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return 0;
+        }
         if !meta.is_dir() {
             return if meta.is_file() { meta.len() } else { 0 };
         }
@@ -336,6 +360,7 @@ fn usage(folder: &Path) -> (usize, u64) {
     fs::read_dir(folder).map_or((0, 0), |entries| {
         entries
             .flatten()
+            .filter(|e| include(&e.path()))
             .fold((0, 0), |(n, sum), e| (n + 1, sum + bytes(&e.path())))
     })
 }

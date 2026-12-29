@@ -14,7 +14,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use ow_core::identity::{AppIdentity, BackupKind};
@@ -650,7 +651,10 @@ pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
 
 /// Resolve a path cleanly (mirroring `std::filesystem::weakly_canonical` / Python `Path.resolve`):
 /// canonicalizes the deepest existing ancestor and appends any non-existent normalized suffix.
-pub(crate) fn resolve_path(path: &Path) -> PathBuf {
+/// Use the same spelling when comparing trusted profile paths to rebased database rows.
+/// On Windows this removes the verbatim prefix added by canonicalization.
+#[must_use]
+pub fn resolve_path(path: &Path) -> PathBuf {
     let abs = normalize_lexical(path);
     if let Ok(canon) = fs::canonicalize(&abs) {
         return strip_windows_verbatim_prefix(canon);
@@ -869,7 +873,7 @@ pub(crate) fn collect_owned_files(
     Ok(files)
 }
 
-fn walk_owned_dir(
+pub(crate) fn walk_owned_dir(
     folder: &Path,
     relative: &str,
     top_name: &str,
@@ -877,9 +881,7 @@ fn walk_owned_dir(
     names: &BackupNames,
     out: &mut Vec<(String, PathBuf)>,
 ) -> BackupResult<()> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Ok(());
-    };
+    let entries = fs::read_dir(folder)?;
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for entry in entries {
@@ -1274,7 +1276,7 @@ pub(crate) fn meeting_is_live(conn: &Connection) -> BackupResult<bool> {
     Ok(false)
 }
 
-fn count_db_entries_and_meetings(conn: &Connection) -> BackupResult<(u64, u64)> {
+pub(crate) fn count_db_entries_and_meetings(conn: &Connection) -> BackupResult<(u64, u64)> {
     let entries = if has_table(conn, "transcription_history")? {
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM transcription_history", [], |row| {
             row.get(0)
@@ -1299,7 +1301,7 @@ fn count_db_entries_and_meetings(conn: &Connection) -> BackupResult<(u64, u64)> 
     Ok((entries, meetings))
 }
 
-fn count_db_dictionary_terms(conn: &Connection) -> BackupResult<u64> {
+pub(crate) fn count_db_dictionary_terms(conn: &Connection) -> BackupResult<u64> {
     if has_table(conn, "dictionary_terms")? {
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM dictionary_terms", [], |row| {
             row.get(0)
@@ -1529,6 +1531,7 @@ pub(crate) struct SanitizedDatabase {
     pub(crate) schema_version: i64,
     pub(crate) warnings: Vec<String>,
     pub(crate) required_assets: BTreeSet<String>,
+    pub(crate) meeting_dirs: HashMap<String, String>,
 }
 
 fn relative_under_group(
@@ -1574,6 +1577,28 @@ fn relative_to_backup(
 ) -> BackupResult<Option<String>> {
     if let Some(rel) = relative_under_group(path_text, root, group, names)? {
         return Ok(Some(rel));
+    }
+    // A retained meeting grants access to exactly one spool, never its
+    // siblings. Map both the spool itself and its chunk paths.
+    if group == "meetings" {
+        let path = Path::new(path_text);
+        for (prefix, folder) in external {
+            let Some(name) = prefix.strip_prefix("meetings/") else {
+                continue;
+            };
+            if name.contains('/') || !path.starts_with(folder) {
+                continue;
+            }
+            let joined = if path == folder {
+                prefix.clone()
+            } else if let Some(parts) = relative_parts_under(path, folder) {
+                format!("{prefix}/{}", parts.join("/"))
+            } else {
+                continue;
+            };
+            safe_member(&format!("data/{joined}"), names)?;
+            return Ok(Some(joined));
+        }
     }
     for (_, folder) in external.iter().filter(|(g, _)| g == group) {
         if let Some(parts) = relative_parts_under(Path::new(path_text), folder)
@@ -1639,6 +1664,7 @@ pub(crate) fn sanitize_database(
 
     let mut warnings = Vec::new();
     let mut required_assets = BTreeSet::new();
+    let mut meeting_dirs = HashMap::new();
 
     // A lightweight backup excludes paired bundles. Their search index
     // must not carry their content back into an otherwise empty restore.
@@ -1699,6 +1725,7 @@ pub(crate) fn sanitize_database(
                         format!("meetings/{meeting_id}")
                     }
                 };
+                meeting_dirs.insert(rel.clone(), meeting_id.clone());
                 let marked = format!("{PATH_MARKER}{rel}");
                 tx.execute(
                     "UPDATE meetings SET spool_dir = ?1 WHERE id = ?2",
@@ -1740,6 +1767,7 @@ pub(crate) fn sanitize_database(
                         format!("meetings/{meeting_id}")
                     }
                 };
+                meeting_dirs.insert(rel.clone(), meeting_id.clone());
                 let marked = format!("{PATH_MARKER}{rel}");
                 let mut sets = vec!["spool_dir = ?".to_owned()];
                 let mut vals: Vec<rusqlite::types::Value> =
@@ -1943,6 +1971,7 @@ pub(crate) fn sanitize_database(
         schema_version,
         warnings,
         required_assets,
+        meeting_dirs,
     })
 }
 
@@ -2290,7 +2319,15 @@ pub fn create_backup(
     let source_db = safe_path(&data_root, &names.database_file, &names)?;
     snapshot_database_via_handle(&source_db, options.database.as_ref(), &db_copy, cancel)?;
     merge_legacy_history_into_db(&db_copy, &data_root)?;
-    for (_, folder) in &options.external {
+    let mut external = options.external.clone();
+    if options.include_recordings {
+        crate::storage::MeetingFolders::append_retained(
+            &db_copy,
+            &data_root.join("meetings"),
+            &mut external,
+        )?;
+    }
+    for (_, folder) in &external {
         if crate::storage::is_same_or_inside(&destination, folder) {
             return Err(BackupError::Message(
                 "Choose a backup destination outside your save folders".to_owned(),
@@ -2300,14 +2337,14 @@ pub fn create_backup(
     let sanitized_db = sanitize_database(
         &db_copy,
         &data_root,
-        &options.external,
+        &external,
         options.include_recordings,
         &names,
     )?;
 
     let mut owned = collect_owned_files(&data_root, &names, options.include_recordings)?;
     let mut taken: HashSet<String> = owned.iter().map(|(m, _)| m.clone()).collect();
-    for (group, folder) in &options.external {
+    for (group, folder) in &external {
         // A paired computer contributes only its specific record folders under
         // e.g. recordings/devices/<owner>/<id>, never the entire custom drive.
         let top = group.split('/').next().unwrap_or(group);
@@ -4760,6 +4797,7 @@ impl BackupOperation {
 
 #[derive(Debug, Default)]
 struct GateState {
+    maintenance: Weak<Instant>,
     active_backup: Option<BackupOperation>,
     dictations: usize,
     meetings: usize,
@@ -4768,6 +4806,30 @@ struct GateState {
 }
 
 impl GateState {
+    fn maintenance_active(&self) -> bool {
+        self.maintenance
+            .upgrade()
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    fn idle(&self) -> bool {
+        self.active_backup.is_none()
+            && self.dictations == 0
+            && self.meetings == 0
+            && self.remote_client_transfers == 0
+            && self.remote_host_transfers == 0
+            && !self.maintenance_active()
+    }
+
+    fn check_maintenance(&self) -> BackupResult<()> {
+        if self.maintenance_active() {
+            return Err(BackupError::Busy(
+                "OpenWhisper is preparing an update. Try again shortly.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn counter_mut(&mut self, activity: GateActivity) -> &mut usize {
         match activity {
             GateActivity::Dictation => &mut self.dictations,
@@ -4799,6 +4861,27 @@ pub struct BackupLockGate {
 }
 
 impl BackupLockGate {
+    /// Reserve the idle desktop for the lifetime of a host update. The host owns the
+    /// deadline so cancellation, shutdown and expiry release both gates together.
+    pub fn try_reserve_maintenance(&self, deadline: &Arc<Instant>) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if !state.idle() || **deadline <= Instant::now() {
+            return false;
+        }
+        state.maintenance = Arc::downgrade(deadline);
+        true
+    }
+
+    #[must_use]
+    pub fn maintenance_active(&self) -> bool {
+        self.state
+            .lock()
+            .map(|g| g.maintenance_active())
+            .unwrap_or(true)
+    }
+
     /// Create a new idle [`BackupLockGate`].
     #[must_use]
     pub fn new() -> Self {
@@ -4814,6 +4897,7 @@ impl BackupLockGate {
             .state
             .lock()
             .map_err(|_| BackupError::Message("backup gate lock poisoned".to_owned()))?;
+        guard.check_maintenance()?;
         if let Some(op) = guard.active_backup {
             return Err(BackupError::Busy(format!(
                 "A {} is in progress; retry when it finishes.",
@@ -4839,6 +4923,7 @@ impl BackupLockGate {
             .state
             .lock()
             .map_err(|_| BackupError::Message("backup gate lock poisoned".to_owned()))?;
+        guard.check_maintenance()?;
         if let Some(existing) = guard.active_backup {
             return Err(BackupError::Busy(format!(
                 "Another {} operation is already running.",
@@ -4896,16 +4981,7 @@ impl BackupLockGate {
     /// Returns `true` when no backup operation and no activities hold the gate.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.state
-            .lock()
-            .map(|g| {
-                g.active_backup.is_none()
-                    && g.dictations == 0
-                    && g.meetings == 0
-                    && g.remote_client_transfers == 0
-                    && g.remote_host_transfers == 0
-            })
-            .unwrap_or(false)
+        self.state.lock().map(|g| g.idle()).unwrap_or(false)
     }
 }
 

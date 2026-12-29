@@ -19,6 +19,9 @@
 //!   records migration metadata in `import_metadata`, and publishes a standard restore stage
 //!   compatible with [`crate::backup::apply_staged_restore`].
 
+mod media;
+pub use media::ImportFolders;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -202,6 +205,7 @@ pub struct ImportSource {
     pub has_legacy_history: bool,
     pub history_entries: u64,
     pub recordings_bytes: u64,
+    pub suggested_folders: ImportFolders,
 }
 
 /// Metadata recorded under `import_metadata` in the imported `openwhisper_settings.json`.
@@ -231,6 +235,8 @@ impl ImportMetadata {
 pub struct ImportOptions {
     /// Identity of the source installation (Python OpenWhisper or legacy FioriVoce).
     pub source_identity: AppIdentity,
+    /// Only folders the user chose to include in this import.
+    pub folders: ImportFolders,
     /// Identity of the destination installation (defaults to [`AppIdentity::openwhisper`]).
     pub target_identity: AppIdentity,
     /// Application version string recorded in migration metadata and stage manifest.
@@ -240,16 +246,21 @@ pub struct ImportOptions {
     /// Force copy fallback instead of attempting `std::fs::hard_link` (useful for tests
     /// simulating cross-volume imports).
     pub force_copy_fallback: bool,
+    /// Read-only liveness probe for a recent local Python capture heartbeat.
+    /// An unknown result blocks the import until the heartbeat expires.
+    pub pid_is_alive: fn(u32) -> Option<bool>,
 }
 
 impl Default for ImportOptions {
     fn default() -> Self {
         Self {
             source_identity: AppIdentity::openwhisper(),
+            folders: ImportFolders::default(),
             target_identity: AppIdentity::openwhisper(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             cancel: None,
             force_copy_fallback: false,
+            pid_is_alive: |_| None,
         }
     }
 }
@@ -274,6 +285,9 @@ pub struct ImportReport {
     pub hard_linked_files: usize,
     pub copied_files: usize,
     pub legacy_history_merged: usize,
+    pub history_entries: u64,
+    pub meetings: u64,
+    pub dictionary_terms: u64,
     pub migration_metadata: ImportMetadata,
 }
 
@@ -465,7 +479,15 @@ pub fn inspect_import_source(
         }
     }
 
+    let suggested_folders = if has_settings {
+        read_settings_json(&settings_path)
+            .map(|settings| ImportFolders::suggested(&settings, &root))
+            .unwrap_or_default()
+    } else {
+        ImportFolders::default()
+    };
     Some(ImportSource {
+        suggested_folders,
         root,
         identity,
         has_settings,
@@ -548,6 +570,114 @@ fn build_member_checksum(member: &str, file_path: &Path) -> BackupResult<MemberC
 // Staging one-way import (`stage_import`) & one-shot (`import_and_apply`)
 // =============================================================================
 
+/// Python's seconds_since uses local wall time for old, naive timestamps,
+/// but elapsed UTC time for newer captures which include an offset.
+fn recent_heartbeat(raw: &str, now: chrono::DateTime<chrono::FixedOffset>) -> bool {
+    let elapsed = if let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        now - stamp
+    } else {
+        let Some(wall) = crate::local_wall_time(Some(raw), crate::CalendarTimezone::Local) else {
+            return false;
+        };
+        now.naive_local() - wall
+    };
+    elapsed < chrono::Duration::seconds(60)
+}
+
+/// Only the disposable snapshot may be changed. Native live meetings and
+/// hosted records stay subject to the normal backup/restore checks.
+fn prepare_python_recovery(
+    conn: &Connection,
+    selected: &Path,
+    source: &Path,
+    external: &[(String, PathBuf)],
+    options: &ImportOptions,
+) -> BackupResult<BTreeSet<String>> {
+    use crate::backup::{read_db_schema_version, table_columns};
+    let mut interrupted = BTreeSet::new();
+    if !read_db_schema_version(conn)?.1 || !has_table(conn, "meeting_sessions")? {
+        return Ok(interrupted);
+    }
+    let cols = table_columns(conn, "meeting_sessions")?;
+    if !["id", "status", "spool_dir"]
+        .iter()
+        .all(|&key| cols.contains(key))
+    {
+        return Ok(interrupted);
+    }
+    let column = |name: &'static str| if cols.contains(name) { name } else { "NULL" };
+    let chunk_cols = table_columns(conn, "meeting_audio_chunks")?;
+    let pending = if chunk_cols.contains("asr_status") && chunk_cols.contains("meeting_id") {
+        "OR id IN (SELECT meeting_id FROM meeting_audio_chunks WHERE asr_status != 'done')"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT id,spool_dir,{},{} FROM meeting_sessions
+        WHERE {} IS NULL AND (status IN ('active','paused','ending','needs_recovery') {pending})",
+        column("app_heartbeat_at"),
+        column("app_pid"),
+        column("origin_device_id")
+    );
+    let mut query = conn.prepare(&sql)?;
+    let mut rows = query.query([])?;
+    let mut ids = Vec::new();
+    let now = chrono::Local::now().fixed_offset();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let dir = PathBuf::from(row.get::<_, String>(1)?);
+        let heartbeat: Option<String> = row.get(2)?;
+        let pid: Option<i64> = row.get(3)?;
+        if !ow_core::host_records::valid_record_id(&id) {
+            return Err(BackupError::Message(
+                "Invalid interrupted meeting ID.".into(),
+            ));
+        }
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        // A trusted profile can have two spellings, e.g. /var and /private/var
+        // on macOS. Never resolve an arbitrary absolute path from the database.
+        let relative = Path::new("meetings").join(name);
+        let local = dir == source.join(&relative)
+            || (selected.is_absolute() && dir == selected.join(&relative))
+            || external.iter().any(|(group, root)| {
+                group == "meetings"
+                    && (dir == root.join(name)
+                        || options
+                            .folders
+                            .meetings
+                            .as_ref()
+                            .is_some_and(|chosen| dir == chosen.join(name)))
+            });
+        if !crate::storage::meeting_folder_name(&id, name) || (!local && dir != relative) {
+            return Err(BackupError::Message(
+                "An interrupted meeting is outside its local recording folder.".into(),
+            ));
+        }
+        // PIDs belong to this computer only for the original absolute path.
+        // Never infer that a copied profile's owner is dead from a local PID.
+        if heartbeat
+            .as_deref()
+            .is_some_and(|raw| recent_heartbeat(raw, now))
+            && let Some(pid) = pid.filter(|&p| p > 0)
+            && (!local || u32::try_from(pid).ok().and_then(options.pid_is_alive) != Some(false))
+        {
+            return Err(BackupError::SourceRunning(
+                "A meeting may still be recording. Close OpenWhisper and try the import again."
+                    .into(),
+            ));
+        }
+        interrupted.insert(name.to_owned());
+        ids.push(id);
+    }
+    for id in ids {
+        conn.execute(
+            "UPDATE meeting_sessions SET status='needs_recovery' WHERE id=?1",
+            [id],
+        )?;
+    }
+    Ok(interrupted)
+}
+
 /// Stage a one-way import from an existing Python OpenWhisper (or FioriVoce) data
 /// directory into `<target_root>/.openwhisper-restore/stage-*`.
 ///
@@ -628,7 +758,16 @@ pub fn stage_import(
 
     check_restore_slot(&root, &to_names)?;
     let source_db = safe_path(&source, &from_names.database_file, &from_names)?;
-    let owned = collect_owned_files(&source, &from_names, true)?;
+    if !is_regular_file(&source_db)
+        && !is_regular_file(&settings_file)
+        && !is_regular_file(&source.join(LEGACY_HISTORY_FILE))
+    {
+        return Err(BackupError::Message(
+            "Choose a folder containing OpenWhisper data.".to_owned(),
+        ));
+    }
+    let external = options.folders.approved(&source, &root, &from_names)?;
+    let mut owned = collect_owned_files(&source, &from_names, true)?;
     check_cancel(cancel)?;
 
     let stage_name = new_stage_name();
@@ -644,18 +783,26 @@ pub fn stage_import(
         version: options.app_version.clone(),
     };
 
-    let stage_outcome: BackupResult<(usize, usize, usize)> = (|| {
+    let stage_outcome = (|| -> BackupResult<_> {
         let data_stage = stage.join("data");
         fs::create_dir(&data_stage)?;
 
         // 1. Copy source DB (+ sidecars) out to temp dir, check live meetings, snapshot cleanly.
         let staged_db = data_stage.join(&to_names.database_file);
+        let mut interrupted = BTreeSet::new();
         {
             // The stage is already unique. Avoid a second UUID in SQLite paths
             // so Windows still has room for the journal and WAL suffixes.
             let tmp_snap = TempDirGuard::create(stage.join("snap"))?;
             if let Some(copied_db) = copy_db_and_sidecars_out(&source_db, tmp_snap.path())? {
                 let check_conn = Connection::open(&copied_db)?;
+                interrupted = prepare_python_recovery(
+                    &check_conn,
+                    source_root.as_ref(),
+                    &source,
+                    &external,
+                    options,
+                )?;
                 if meeting_is_live(&check_conn)? {
                     return Err(BackupError::Message(format!(
                         "{0} has a meeting that was never ended. Open {0}, end the meeting and close {0}, then import again.",
@@ -687,7 +834,8 @@ pub fn stage_import(
         };
 
         // 3. Sanitize DB paths & rebase onto target root.
-        let sanitized_db = sanitize_database(&staged_db, &source, &[], true, &to_names)?;
+        let sanitized_db = sanitize_database(&staged_db, &source, &external, true, &to_names)?;
+        let extra = media::collect_extra(&external, &sanitized_db, &to_names, &mut owned)?;
         warnings.extend(sanitized_db.warnings);
         rebase_database(
             &staged_db,
@@ -700,6 +848,16 @@ pub fn stage_import(
         // 4. Write transformed & sanitized settings with migration metadata.
         let staged_settings = data_stage.join(&to_names.settings_file);
         let safe_settings = transform_imported_settings(&legacy_settings, &migration_metadata);
+        let (history_entries, meetings, dictionary_terms) = {
+            let conn = Connection::open_with_flags(&staged_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let (entries, meetings) = crate::backup::count_db_entries_and_meetings(&conn)?;
+            let dictionary = crate::backup::count_db_dictionary_terms(&conn)?;
+            let words = safe_settings
+                .get("dictation_dictionary")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            (entries, meetings, dictionary.max(words as u64))
+        };
         let settings_text = serialize_settings_pretty(&safe_settings)?;
         write_bytes_atomic(&staged_settings, settings_text.as_bytes())?;
 
@@ -735,7 +893,12 @@ pub fn stage_import(
             if let Some(parent) = dst_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            if is_immutable_media_relative(rel) {
+            let interrupted_recording = rel
+                .strip_prefix("meetings/")
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(folder, _)| interrupted.contains(folder));
+            if is_immutable_media_relative(rel) && !interrupted_recording && !extra.contains(member)
+            {
                 if link_or_copy_file(src_path, &dst_path, options.force_copy_fallback)? {
                     hard_linked_files += 1;
                 } else {
@@ -768,12 +931,26 @@ pub fn stage_import(
             cancel,
         )?;
 
-        Ok((hard_linked_files, copied_files, legacy_history_merged))
+        Ok((
+            hard_linked_files,
+            copied_files,
+            legacy_history_merged,
+            history_entries,
+            meetings,
+            dictionary_terms,
+        ))
     })();
 
     lease.release();
 
-    let (hard_linked_files, copied_files, legacy_history_merged) = match stage_outcome {
+    let (
+        hard_linked_files,
+        copied_files,
+        legacy_history_merged,
+        history_entries,
+        meetings,
+        dictionary_terms,
+    ) = match stage_outcome {
         Ok(stats) => stats,
         Err(err) => {
             let _ = fs::remove_dir_all(&stage);
@@ -798,6 +975,9 @@ pub fn stage_import(
         hard_linked_files,
         copied_files,
         legacy_history_merged,
+        history_entries,
+        meetings,
+        dictionary_terms,
         migration_metadata,
     })
 }
@@ -813,4 +993,19 @@ pub fn import_and_apply(
         BackupError::Message("Staged import did not produce a pending restore".to_owned())
     })?;
     Ok(CompletedImport { report, applied })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recent_heartbeat;
+
+    #[test]
+    fn python_meeting_recovery_compares_naive_heartbeats_on_the_local_clock() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:21:00-08:00").unwrap();
+        assert!(recent_heartbeat("2026-12-01T10:20:01", now));
+        assert!(recent_heartbeat("2026-12-01T18:20:01Z", now));
+        assert!(!recent_heartbeat("2026-12-01T10:20:00", now));
+        assert!(!recent_heartbeat("2026-12-01T10:20:01Z", now));
+        assert!(!recent_heartbeat("unreadable", now));
+    }
 }

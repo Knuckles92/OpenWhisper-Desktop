@@ -1304,7 +1304,7 @@ fn hotkeys_vk_mouse3_dbus_and_synthetic_keys_matrix_parity() {
     // Linux D-Bus Trigger line parser
     assert_eq!(
         parse_dbus_trigger_line(
-            "/org/openwhisper/Control: org.openwhisper.Control.Trigger ('record_toggle', false)"
+            "/org/openwhisper/OpenWhisper: org.openwhisper.Control.Trigger ('record_toggle', false)"
         ),
         Some(("record_toggle".to_owned(), false))
     );

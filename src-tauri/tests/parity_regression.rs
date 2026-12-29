@@ -1,6 +1,6 @@
 //! Desired desktop contracts. See docs/RUST_PARITY_AUDIT.md for reproduction details.
 //! For the ignored interop checks set OW_QT_SOURCE to an absolute path to
-//! OpenWhisper 3778977 and OW_QT_PYTHON to its environment's Python executable.
+//! the current Python checkout and OW_QT_PYTHON to its Python executable.
 #[allow(dead_code)]
 mod common;
 use openwhisper_app_lib::{controller::UiAppSettingsPatch, speech_router::ActiveSpeechRoute};
@@ -638,6 +638,156 @@ fn original_app_can_write_after_rust_open() {
     );
     assert_eq!(before, std::fs::read(path).unwrap());
     qt_write(&root, "after");
+}
+
+#[test]
+#[ignore = "requires Python OpenWhisper and its test dependencies"]
+fn current_python_spool_survives_capture_rate_change_and_crash() {
+    recover_current_python_spool(false);
+}
+
+#[test]
+#[ignore = "requires Python OpenWhisper and its test dependencies"]
+fn current_python_custom_spool_needs_approval_and_survives_crash() {
+    recover_current_python_spool(true);
+}
+
+fn recover_current_python_spool(custom: bool) {
+    use std::fs;
+    let external = tempfile::tempdir().unwrap();
+    let old = tempfile::tempdir().unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    const ID: &str = "m_498d235b26ea";
+    // Let the actual writer change rates, then stop without flushing the pending
+    // chunk. This exercises both the on-disk format and a real WAL checkpoint.
+    let output = Command::new(std::env::var_os("OW_QT_PYTHON").expect("set OW_QT_PYTHON"))
+        .current_dir(old.path())
+        .env(
+            "TEST_CUSTOM_FOLDER",
+            if custom {
+                external.path()
+            } else {
+                Path::new("")
+            },
+        )
+        .env("OPENWHISPER_DATA_DIR", old.path())
+        .env("HOME", isolated.path())
+        .env(
+            "PYTHONPATH",
+            std::env::var_os("OW_QT_SOURCE").expect("set OW_QT_SOURCE"),
+        )
+        .args([
+            "-B",
+            "-c",
+            r#"
+import json, os, sys, time
+from pathlib import Path
+import numpy as np
+from services.storage.database import DatabaseManager
+from meeting.persist.repository import SqlMeetingRepository
+from meeting.capture.spool import SpoolWriter
+from meeting.interfaces import CaptureBlock
+
+root = Path(os.environ["OPENWHISPER_DATA_DIR"])
+mid = sys.argv[1]
+folder = root / "meetings" / mid[:12]
+if os.environ["TEST_CUSTOM_FOLDER"]:
+    from services.storage.storage_paths import meetings_dir
+    from config import SETTINGS_FILENAME
+    settings = {"meetings_directory": os.environ["TEST_CUSTOM_FOLDER"]}
+    (root / SETTINGS_FILENAME).write_text(json.dumps(settings), encoding="utf-8")
+    folder = Path(meetings_dir(settings)) / mid[:12]
+db = DatabaseManager(str(root / "openwhisper.db"))
+repo = SqlMeetingRepository(db)
+repo.create_meeting(id=mid, status="active", title="Rate change", started_at="2026-01-02T01:00:00Z",
+    host_token="test", guest_token="test", spool_dir=str(folder), app_pid=os.getpid(),
+    app_heartbeat_at="2026-01-02T01:00:03Z")
+class Timeline:
+    is_paused = False
+    def meeting_time(self, timestamp):
+        return timestamp
+writer = SpoolWriter(mid, "mic", str(folder), Timeline(), repo, lambda _: None)
+for rate, start, value in [(16000, 0.5, 4096), (48000, 1.5, 8192)]:
+    writer.feed(CaptureBlock("mic", np.full(rate, value, dtype=np.int16), rate, start))
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline:
+    try:
+        info = json.loads((folder / "mic_session.json").read_text())
+        if info.get("pcm_active") and info["sample_rate"] == 48000:
+            assert info["prefix_16k_samples"] == 16000
+            assert (folder / "mic_00000.wav").exists()
+            assert (folder / "mic_session.pcm").stat().st_size == 96000
+            os._exit(0)
+    except FileNotFoundError:
+        pass
+    time.sleep(.01)
+raise AssertionError(writer.health_error or "the native-rate window was not written")
+"#,
+            ID,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let folder = Path::new("meetings").join(&ID[..12]);
+    let source = if custom {
+        external.path().join(&ID[..12])
+    } else {
+        old.path().join(&folder)
+    };
+    let before = fs::read(source.join("mic_session.pcm")).unwrap();
+    let paths = common::make_test_paths(target.path());
+    let mut options = ow_db::ImportOptions::default();
+    if custom {
+        let preview =
+            ow_db::inspect_import_source(old.path(), ow_core::AppIdentity::openwhisper()).unwrap();
+        assert_eq!(
+            preview.suggested_folders.meetings.as_deref(),
+            Some(external.path())
+        );
+        assert!(ow_db::stage_import(old.path(), &paths.data_dir, &options).is_err());
+        assert!(!ow_db::pending_restore_exists(&paths.data_dir).unwrap());
+        options.folders = preview.suggested_folders;
+    }
+    ow_db::stage_import(old.path(), &paths.data_dir, &options).unwrap();
+    ow_db::apply_staged_restore(&paths.data_dir)
+        .unwrap()
+        .unwrap();
+    let fake = common::build_harness(vec![]);
+    let h = common::with_test_profile(target, vec![], false, fake.audio, None);
+    let ctrl = &h.controller;
+    let items = ctrl.list_recoverable_meetings().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, ID);
+    h.speech.set_responder(|samples, _| {
+        Ok(Transcript {
+            text: format!("level {}", (samples[0] * 8.).round()),
+            ..Default::default()
+        })
+    });
+    let result = ctrl.resolve_recoverable_meeting(ID, "recover").unwrap();
+    assert!(result.ok, "{}", result.message);
+    let turns = ctrl.meetings_repo().list_segments(ID).unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        (turns[0].start_ms, turns[0].text.as_str()),
+        (500, "level 1")
+    );
+    assert_eq!(
+        (turns[1].start_ms, turns[1].end_ms, turns[1].text.as_str()),
+        (1500, 2500, "level 2")
+    );
+    let (audio, rate) =
+        ow_meeting::capture::read_wav_pcm16(&paths.data_dir.join(&folder).join("session_mic.wav"))
+            .unwrap();
+    assert_eq!((audio.len(), rate), (32000, 16000));
+    assert!(ctrl.list_recoverable_meetings().unwrap().is_empty());
+    assert_eq!(fs::read(source.join("mic_session.pcm")).unwrap(), before);
 }
 
 #[test]
@@ -1471,11 +1621,15 @@ fn python_editor_roundtrips_rust_actions() {
     use ow_automation::actions::{Action, desktop::ActionEdit};
     let h = common::build_harness(vec![]);
     let ctrl = &h.controller;
-    let draft:Action = serde_json::from_value(serde_json::json!({
+    // Python validates with os.path.isabs on the receiving platform. The
+    // program is only saved and read back, never created or launched.
+    let program = h._temp.path().join("Project tools").join("notes.exe");
+    let draft: Action = serde_json::from_value(serde_json::json!({
         "id":"","name":"Project notes","kind":"program","params":{
-            "program":"C:/Tools/notes.exe","args":["--name","two words"],"timeout_s":71,"output":"scratchpad"
+            "program":program,"args":["--name","two words"],"timeout_s":71,"output":"scratchpad"
         },"hotkey":"ctrl+shift+f8","spoken_names":["write notes","add notes"],"shaping":"raw"
-    })).unwrap();
+    }))
+    .unwrap();
     let saved = ctrl
         .save_action_edit(ActionEdit {
             baseline: None,
@@ -1501,8 +1655,10 @@ import json, sys, os, dataclasses
 from pathlib import Path
 sys.path.insert(0,os.environ["OW_QT_SOURCE"])
 from services.actions.model import load_actions,save_action
-settings = json.loads(Path("actions.json").read_text())
+settings = json.loads(Path("actions.json").read_text(encoding="utf-8"))
 action, = load_actions(settings)
+program = Path(action.param("program"))
+assert program.is_absolute() and program.parts[-2:] == ("Project tools", "notes.exe")
 assert action.name=="Project notes" and action.hotkey=="ctrl+shift+f8"
 assert action.spoken_names==("write notes","add notes") and action.shaping=="raw"
 assert list(action.param("args"))==["--name","two words"] and action.param("timeout_s")==71
@@ -2285,7 +2441,7 @@ async fn python_reads_the_rust_desktop_model_catalog() {
         .arg("-c")
         .arg(
             r#"
-import sys
+import sys, time
 from services.remote_asr.client import pair_with_host, RemoteConnection, RemoteRequestError
 from services.remote_asr import discovery
 # A failed loopback handshake must not start a LAN search from the test process.
@@ -2293,6 +2449,7 @@ discovery.find_host = lambda *args, **kwargs: None
 port = int(sys.argv[1])
 pair = pair_with_host('127.0.0.1',port,sys.argv[2],'Python model client')
 conn = RemoteConnection('127.0.0.1',port,pair.token,pair.fingerprint)
+idle = RemoteConnection('127.0.0.1',port,pair.token,pair.fingerprint)
 try:
     ready = conn.connect()
     assert ready['capabilities']['model_management']
@@ -2325,9 +2482,15 @@ try:
             pass
         else:
             raise AssertionError(changes)
+    assert idle.connect()['runtime']['selected']['language'] != 'es'
     reply = conn.request('configure_runtime',family='parakeet',model='parakeet-v3',settings={'language':'es'})
     assert reply['runtime']['selected']['language'] == 'es'
+    deadline = time.monotonic() + 4
+    while idle.alive and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert idle.closed_for_engine_change, 'Python speech link retained stale language'
 finally:
+    idle.close()
     conn.close()
 "#,
         )
@@ -3351,6 +3514,7 @@ mod walkthrough_writing {
         let token = started.recv_timeout(Duration::from_secs(10)).unwrap();
         let writing = c.walkthrough_writing().unwrap();
         assert!(writing.automatic && !writing.stopping);
+        assert!(c.busy_reasons().contains(&"a Walkthrough write-up"));
         assert_eq!(writing.id, id);
         assert!(c.start_walkthrough("Another".into()).is_err());
         assert!(c.walkthrough_ready().is_none());
@@ -3369,6 +3533,7 @@ mod walkthrough_writing {
         assert!(folder.join("shot-1.png").is_file());
         assert!(!folder.join(ow_walkthrough::WRITE_UP_PDF_NAME).exists());
         assert!(c.walkthrough_writing().is_none());
+        assert!(!c.busy_reasons().contains(&"a Walkthrough write-up"));
         let card = c.walkthrough_ready().unwrap();
         assert!(!card.written_up);
         assert_eq!(card.write_up_error.as_deref(), Some("canceled"));
@@ -3856,4 +4021,42 @@ async fn original_shortcut_waits_for_release_and_only_switches_on_delivery() {
     assert_eq!(h.keys.actions(), [Paste]);
     assert_eq!(h.clipboard.read_text().unwrap().unwrap(), "before");
     runtime.stop(&c);
+}
+
+#[test]
+fn meeting_knowledge_reads_multilingual_walkthrough_and_write_up_pdfs() {
+    use ow_core::WalkthroughPageSize;
+    use ow_walkthrough::{
+        DocumentFormat, Look, Section, Walkthrough, render_markdown_pdf_bytes, render_pdf_bytes,
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let title = "設定";
+    let lines = ["Check device", "Αθήνα", "مرحبا", "Шаг 75"];
+    let body = lines.join("\n\n");
+    let wt = Walkthrough {
+        started_at: chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap(),
+        duration_s: 12.0,
+        number: None,
+        title: Some(title.into()),
+        sections: vec![Section::new(body.clone(), None, None)],
+    };
+    let size = WalkthroughPageSize::Letter;
+    let raw = render_pdf_bytes(&wt, size, &DocumentFormat::default())
+        .unwrap()
+        .0;
+    let write_up = render_markdown_pdf_bytes(
+        &format!("# {title}\n\n{body}"),
+        folder.path(),
+        title,
+        size,
+        &Look::default(),
+    )
+    .unwrap()
+    .0;
+    for bytes in [raw, write_up] {
+        let text = ow_meeting::intel::knowledge::extract_pdf_text_bytes(&bytes).unwrap();
+        for value in lines.into_iter().chain([title]) {
+            assert_eq!(text.matches(value).count(), 1, "{text:?}");
+        }
+    }
 }

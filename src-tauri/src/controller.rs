@@ -11,6 +11,7 @@ mod meeting_screenshots;
 mod original;
 mod pairing_save;
 mod quick_record;
+mod quit;
 mod walkthrough_paste;
 mod walkthrough_send;
 mod walkthrough_writing;
@@ -54,7 +55,7 @@ use ow_automation::actions::runtime::{
 use ow_automation::hooks::event_bus::EventBus;
 use ow_automation::hooks::filters::FilterContext;
 use ow_automation::hooks::models::FilterStage;
-use ow_automation::hooks::programs::TokioProgramLauncher;
+use ow_automation::hooks::programs::ProgramLauncher;
 use ow_automation::hooks::webhooks::{InMemorySecretStore, ReqwestHttpTransport, SecretStore};
 use ow_automation::mcp::tools::validate_setting_control;
 use ow_core::host_records::{HostIndexChange, HostedKey, HostedKind};
@@ -1019,8 +1020,9 @@ pub struct StageBackupRestoreResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportOpenWhisperDataResponse {
-    pub imported_entries: usize,
-    pub imported_dictionary: usize,
+    pub imported_entries: u64,
+    pub imported_meetings: u64,
+    pub imported_dictionary: u64,
     pub warnings: Vec<String>,
 }
 
@@ -1457,6 +1459,7 @@ pub struct AppController {
     pub(crate) root_speech_cancel: CancellationSource,
     pub(crate) root_platform_cancel: PlatformCancelToken,
     shutdown_plan: Mutex<ShutdownPlan>,
+    quit_request: tokio::sync::Mutex<()>,
 }
 
 impl AppController {
@@ -1769,8 +1772,10 @@ impl AppController {
         let event_bus = EventBus::for_app_session();
         let transport: Arc<dyn ow_automation::hooks::webhooks::HttpTransport> =
             Arc::new(ReqwestHttpTransport::new());
-        let launcher: Arc<dyn ow_automation::hooks::programs::ProgramLauncher> =
-            Arc::new(TokioProgramLauncher);
+        // Hooks, filters and plugins use the same hidden, cancelable child
+        // processes as Actions. Each caller supplies its own environment.
+        let launcher: Arc<dyn ProgramLauncher> =
+            Arc::new(crate::adapters::action_programs::ActionPrograms::default());
         let secrets = deps
             .action_secrets
             .unwrap_or_else(|| Arc::new(InMemorySecretStore::new()));
@@ -1791,14 +1796,14 @@ impl AppController {
             .unwrap_or_else(|| Arc::new(FailClosedConsentGate));
         let hooks = crate::controller_hooks::HookEngines::new(
             Arc::clone(&transport),
-            launcher,
+            Arc::clone(&launcher),
             Arc::clone(&secrets),
             event_bus.clone(),
             Arc::clone(&settings_arc),
         );
         let action_runtime = Arc::new(ActionRuntime::new(
             transport,
-            Arc::new(crate::adapters::action_programs::ActionPrograms::default()),
+            launcher,
             secrets,
             links,
             clip_sink,
@@ -2041,13 +2046,13 @@ impl AppController {
         let manual_record_sync = Arc::new(ManualRecordSync::with_options(remote_options.clone()));
 
         // Restore any saved Remote Engine client pairing + keyring bearer token on startup.
-        if let Some((pairing, token)) = crate::remote_ai::saved_pairing(
-            initial_settings_snap.remote.remote_engine_client.as_ref(),
+        pairing_save::restore_speech_pairing(
+            &speech_router.remote_backend(),
+            &initial_settings_snap,
             deps.credential_store.as_ref(),
             &ow_remote::pairing::profile_credential(&deps.paths),
-        ) {
-            speech_router.configure_remote_pairing(pairing, token);
-        }
+            false,
+        );
 
         let backup_gate = BackupLockGate::new();
         let backups = ow_db::BackupManager::new(&deps.paths.data_dir, backup_gate.clone());
@@ -2156,6 +2161,7 @@ impl AppController {
             root_speech_cancel: CancellationSource::new(),
             root_platform_cancel: PlatformCancelToken::new(),
             shutdown_plan: Mutex::new(shutdown_plan),
+            quit_request: tokio::sync::Mutex::new(()),
         };
         ctrl.sync_speech_route_from_settings(&initial_settings_snap);
         ctrl
@@ -2570,7 +2576,9 @@ impl AppController {
                 {
                     warn!("Could not apply walkthrough retention: {err}");
                 }
-                ctrl.reload_runtime();
+                // Startup already read the credential store. A timed-out
+                // Secret Service should only be retried on a user request.
+                ctrl.reload_configured_runtime(false);
             })
             .ok();
     }
@@ -2578,6 +2586,7 @@ impl AppController {
     /// Discover and load the configured local speech runtime + `.gguf` model on the local backend,
     /// recording any custom `runtime_dir` validation error (`a14-runtime-folder-checked`).
     pub fn reload_local_speech_runtime(&self) {
+        let _reload = self.servers.engine_updates.begin_reload();
         let settings = self.core_settings_snapshot();
         let local_backend = self.speech_router.local_backend();
         match runtime_discovery::auto_discover_and_load_runtime(
@@ -2599,7 +2608,6 @@ impl AppController {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(err);
             }
         }
-        self.servers.remote_engine_changed();
     }
 
     /// Bridge transport changes to the desktop, independently of visible webviews.
@@ -2713,11 +2721,7 @@ impl AppController {
     /// Returns whether an active recording, meeting, or transcription would be interrupted by Quit.
     #[must_use]
     pub fn busy_reasons(&self) -> Vec<&'static str> {
-        self.activity_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .snapshot()
-            .busy_reasons()
+        self.quit_review().reasons
     }
 
     /// Copy the raw (pre-cleanup) text of the last completed dictation to the clipboard.
@@ -2782,11 +2786,15 @@ impl AppController {
     }
 
     pub fn reload_runtime(&self) -> UiRuntimeStatus {
+        self.reload_configured_runtime(true)
+    }
+
+    fn reload_configured_runtime(&self, refresh_pairing: bool) -> UiRuntimeStatus {
         let _change = self
             .runtime_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let status = self.reload_runtime_locked();
+        let status = self.reload_runtime_locked(refresh_pairing);
         if status.backend == "remote" {
             self.emit_ui_event("openwhisper://settings-updated", json!(self.get_settings()));
         }
@@ -2811,13 +2819,19 @@ impl AppController {
                 .any(|w| w.recorder.is_some())
     }
 
-    fn reload_runtime_locked(&self) -> UiRuntimeStatus {
-        if !self.is_shutting_down() && !self.capture_active() {
+    fn reload_runtime_locked(&self, refresh_pairing: bool) -> UiRuntimeStatus {
+        if !self.is_shutting_down()
+            && !self.backup_gate.maintenance_active()
+            && !self.capture_active()
+        {
             let settings = self.core_settings_snapshot();
             if catalog::is_local_backend(&settings.speech.selected_model) {
                 self.reload_local_speech_runtime();
             } else {
                 if settings.speech.selected_model == "remote" {
+                    if refresh_pairing {
+                        self.refresh_speech_pairing();
+                    }
                     if let Err(err) = self.speech_router.remote_backend().connect() {
                         warn!("Could not connect the paired speech engine: {err}");
                     }
@@ -2877,12 +2891,15 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
+        if needs_idle {
+            self.check_desktop_maintenance()?;
+        }
         if needs_idle && self.capture_active() {
             return Err(ControllerError::Busy(
                 "Finish recording before changing the microphone or speech engine.".into(),
             ));
         }
-        let (ui, core_snapshot) = {
+        let (ui, core_snapshot, language_changed) = {
             let mut guard = self
                 .settings
                 .write()
@@ -2970,6 +2987,8 @@ impl AppController {
             {
                 self.update_schedule.preferences_changed();
             }
+            let language_changed =
+                guard.speech.local_asr_language != next.speech.local_asr_language;
             *guard = next;
             let restore_clip = guard.paste.restore_clipboard;
             let mut paste = self
@@ -2979,14 +2998,17 @@ impl AppController {
             let mut cfg = paste.config().clone();
             cfg.restore_clipboard = restore_clip;
             paste.set_config(cfg);
-            (self.ui_settings(&guard), guard.clone())
+            (self.ui_settings(&guard), guard.clone(), language_changed)
         };
+        if language_changed {
+            self.servers.remote_defaults_changed();
+        }
         if audio_changed {
             self.sync_recorder_device_from_settings(&core_snapshot);
         }
         let ui = if speech_changed {
             self.sync_speech_route_from_settings(&core_snapshot);
-            self.reload_runtime_locked();
+            self.reload_runtime_locked(true);
             // The remote model and language list arrive with the ready frame.
             self.get_settings()
         } else {
@@ -3012,6 +3034,15 @@ impl AppController {
         &self,
         patch: &serde_json::Map<String, Value>,
     ) -> ControllerResult<serde_json::Map<String, Value>> {
+        let style_changed = patch.contains_key("transcript_style");
+        let _change = style_changed.then(|| {
+            self.runtime_change
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        if style_changed {
+            self.check_desktop_maintenance()?;
+        }
         self.commit_core_settings(|current| {
             current
                 .with_ui_patch(patch)
@@ -3029,12 +3060,13 @@ impl AppController {
             self.servers
                 .set_remote_host_tailscale_trust(remote.remote_host_tailscale_trust);
         }
-        if patch.contains_key("transcript_style") && !self.capture_active() {
+        if style_changed && !self.capture_active() {
             // The model is told its style when it loads.
+            let _reload = self.servers.engine_updates.begin_reload();
             if let Err(err) = self.speech_router.local_backend().unload() {
                 warn!("Could not reload the speech model: {err}");
             }
-            self.reload_runtime();
+            self.reload_runtime_locked(true);
         }
         Ok(self.get_core_settings())
     }
@@ -3385,6 +3417,7 @@ impl AppController {
             .runtime_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_desktop_maintenance()?;
         if self.capture_active() {
             return Err(ControllerError::Busy(
                 "Finish recording before resetting settings.".into(),
@@ -3405,7 +3438,7 @@ impl AppController {
         self.update_schedule.preferences_changed();
         self.sync_recorder_device_from_settings(&core_snapshot);
         self.sync_speech_route_from_settings(&core_snapshot);
-        self.reload_runtime_locked();
+        self.reload_runtime_locked(true);
         if self.hotkey_runtime.is_running() {
             self.hotkey_runtime.sync_bindings(self);
         }
@@ -3539,6 +3572,7 @@ impl AppController {
             .runtime_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_desktop_maintenance()?;
         let _ = self.stop_mic_test();
         // `A04-07`: always stop any active audio playback before recording.
         self.audio_player.stop();
@@ -4069,7 +4103,7 @@ impl AppController {
         // Enforces `a04-refused-stop-ends-preview` and `a04-refused-preview-no-fallback`.
         let claim_gates = ClaimGates {
             backup_in_progress: self.backup_gate.is_backup_active(),
-            host_update_active: false,
+            host_update_active: self.backup_gate.maintenance_active(),
             shutting_down: self.is_shutting_down(),
             recorder_busy: false,
         };
@@ -5772,6 +5806,7 @@ impl AppController {
                 id.to_owned(),
                 ClaimGates {
                     recorder_busy: self.get_dictation_state() != DictationState::Idle,
+                    host_update_active: self.backup_gate.maintenance_active(),
                     shutting_down: self.is_shutting_down(),
                     ..Default::default()
                 },
@@ -6561,6 +6596,7 @@ impl AppController {
             .starting
             .try_lock()
             .map_err(|_| ControllerError::Busy("A meeting is already starting.".into()))?;
+        self.check_desktop_maintenance()?;
         if external_notes == Some(true) && with_insights {
             return Err(ControllerError::InvalidInput(
                 "Choose either OpenWhisper or your own assistant for notes.".into(),
@@ -6629,7 +6665,7 @@ impl AppController {
         // Acquire speech scheduler lease cleanly (`A03-13`).
         let claim_gates = ClaimGates {
             backup_in_progress: self.backup_gate.is_backup_active(),
-            host_update_active: false,
+            host_update_active: self.backup_gate.maintenance_active(),
             shutting_down: self.is_shutting_down(),
             recorder_busy: self.get_dictation_state() != DictationState::Idle,
         };
@@ -7428,6 +7464,7 @@ impl AppController {
             .runtime_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_desktop_maintenance()?;
         if self.capture_active() {
             return Err(ControllerError::Busy(
                 "Finish the active recording before starting a walkthrough.".into(),
@@ -8240,6 +8277,7 @@ impl AppController {
                 .runtime_change
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.check_desktop_maintenance()?;
             let settings = self.get_settings();
             if runtime_discovery::normalize_component_id(&model_id) != settings.selected_model_id {
                 return Err(ControllerError::InvalidInput(
@@ -8464,31 +8502,24 @@ impl AppController {
     pub fn import_openwhisper_data(
         &self,
         source_path: &Path,
+        folders: ow_db::import::ImportFolders,
     ) -> ControllerResult<ImportOpenWhisperDataResponse> {
         let _guard = self
             .backup_gate
             .try_acquire_backup(BackupOperation::Import)?;
         let opts = ImportOptions {
+            folders,
             cancel: Some(Arc::clone(&self.root_cancel_flag)),
+            pid_is_alive: ow_platform::process::pid_is_alive,
             ..ImportOptions::default()
         };
         let report = stage_import(source_path, &self.paths.data_dir, &opts)?;
 
-        // Estimate imported dictionary terms from staged settings when present.
-        let staged_settings_path = report
-            .stage_dir
-            .join(AppIdentity::openwhisper().settings_file);
-        let imported_dictionary = std::fs::read_to_string(&staged_settings_path)
-            .ok()
-            .and_then(|raw| AppSettings::from_json_str(&raw).ok())
-            .map_or(0, |s| s.personalize.dictation_dictionary.len());
-
-        self.event_emitter
-            .emit("history:changed", json!({ "action": "imported" }));
-
+        // Staging does not change the active profile. Startup switches profiles.
         Ok(ImportOpenWhisperDataResponse {
-            imported_entries: report.legacy_history_merged.max(report.copied_files),
-            imported_dictionary,
+            imported_entries: report.history_entries,
+            imported_meetings: report.meetings,
+            imported_dictionary: report.dictionary_terms,
             warnings: report.warnings,
         })
     }
@@ -8905,6 +8936,13 @@ impl AppController {
     }
 
     pub fn adopt_existing_models(&self, source_dir: &str) -> AdoptModelsResult {
+        let Some(_claim) = self.model_jobs.local("adopt-existing-models") else {
+            return AdoptModelsResult {
+                adopted_runtimes: 0,
+                adopted_models: 0,
+                warnings: vec!["OpenWhisper is quitting or already importing models.".into()],
+            };
+        };
         let result = runtime_discovery::adopt_existing_from_dir(
             source_dir,
             &self.paths,

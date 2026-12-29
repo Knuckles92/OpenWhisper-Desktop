@@ -8,7 +8,7 @@ use common::build_harness;
 use openwhisper_app_lib::controller_plugins::PluginChange;
 use ow_automation::hooks::programs::TokioProgramLauncher;
 use ow_automation::hooks::webhooks::{
-    BoxFuture, HttpRequest, HttpResponse, HttpTransport, HttpTransportError, ReqwestHttpTransport,
+    BoxFuture, HttpRequest, HttpResponse, HttpTransport, HttpTransportError,
 };
 use ow_automation::plugins::PluginOption;
 use ow_engine::Transcript;
@@ -18,6 +18,13 @@ const SHOUT: &str = r##"# /// openwhisper
 #  "triggers": ["after_cleanup"], "options": {"mark": "!"}}
 # ///
 def handle(request, options):
+    import os
+    home = os.path.expanduser("~")
+    if os.path.isdir(home):
+        assert os.path.samefile(".", home)
+    if os.name == "nt":
+        assert os.path.isabs(os.path.expandvars(r"%SystemDrive%\ProgramData"))
+    assert not any(name.startswith("OPENWHISPER_") for name in os.environ)
     return {"text": request["text"].upper() + options["mark"]}
 "##;
 
@@ -49,10 +56,8 @@ impl HttpTransport for Page {
 async fn a_plugin_changes_a_dictation_only_once_the_user_turns_it_on() {
     let h = build_harness(vec![]);
     let ctrl = &h.controller;
-    ctrl.set_hook_ports(
-        Arc::new(ReqwestHttpTransport::new()),
-        Arc::new(TokioProgramLauncher),
-    );
+    // Use the real desktop launcher, including its working directory and
+    // the plugin's restricted environment. All dictation devices are fakes.
     let added = match ctrl.add_plugin(SHOUT).await {
         Ok(state) => state,
         Err(err) if err.to_string().contains("Python") => {

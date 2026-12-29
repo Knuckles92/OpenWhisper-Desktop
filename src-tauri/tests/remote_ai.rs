@@ -33,6 +33,77 @@ fn patch(ctrl: &AppController, values: serde_json::Value) {
         .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_update_reserves_local_and_shared_speech_until_cancel_or_stop() {
+    let (host, _, _dir) = own(build_harness(vec![]));
+    assert_eq!(
+        host.desktop_update_status(),
+        json!({"running": false, "engine_ready": false})
+    );
+    assert_eq!(
+        host.prepare_desktop_update(),
+        json!({"reason": "Speech sharing is off"})
+    );
+    assert!(!host.cancel_desktop_update("missing"));
+    host.servers().set_port_overrides(ServerPortOverrides {
+        remote_host_port: Some(0),
+        ..Default::default()
+    });
+    host.set_remote_host_mode(true).await.unwrap();
+    let idle = host.desktop_update_status();
+    assert_eq!(
+        idle,
+        json!({
+            "running": true, "engine_ready": true, "maintenance": false,
+            "recordings": 0, "requests": 0, "untracked_clients": 0, "reconnecting_recording": false,
+        })
+    );
+    let busy = json!({"reason": "OpenWhisper is in use on this computer"});
+    let backup = host
+        .backup_gate()
+        .try_acquire_backup(ow_db::BackupOperation::Backup)
+        .unwrap();
+    assert_eq!(host.prepare_desktop_update(), busy);
+    drop(backup);
+    let job = host
+        .speech_scheduler()
+        .try_acquire_lease(
+            ow_engine::scheduler::SpeechLane::Dictation,
+            "active",
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(host.prepare_desktop_update(), busy);
+    drop(job);
+    let held = host.prepare_desktop_update();
+    assert_eq!(held["expires_in"], 60.0);
+    let token = held["token"].as_str().unwrap();
+    assert_eq!(token.len(), 32);
+    assert_eq!(host.desktop_update_status()["maintenance"], true);
+    assert_eq!(host.desktop_update_status()["engine_ready"], false);
+    assert_eq!(
+        host.prepare_desktop_update()["reason"],
+        "Another update already reserved the host"
+    );
+    assert!(!host.cancel_desktop_update("wrong"));
+    assert!(
+        host.start_dictation()
+            .unwrap_err()
+            .to_string()
+            .contains("preparing an update")
+    );
+    assert!(host.start_meeting("Meeting".into(), false).await.is_err());
+    assert!(host.start_walkthrough("Steps".into()).is_err());
+    assert!(host.start_mic_test(None).is_err());
+    assert!(host.cancel_desktop_update(token));
+    assert!(!host.cancel_desktop_update(token));
+    assert!(host.backup_gate().is_idle());
+    assert_eq!(host.desktop_update_status(), idle);
+    assert!(host.prepare_desktop_update()["token"].is_string());
+    host.set_remote_host_mode(false).await.unwrap();
+    assert!(host.backup_gate().is_idle());
+}
+
 async fn pair() -> Pair {
     let server = build_harness(vec![]);
     let host_speech = server.speech.clone();
@@ -1036,6 +1107,9 @@ async fn paired_controls_work_without_download_access_and_preserve_client_prefer
     use ow_engine::backend::{ModelLoadConfig, SpeechBackend};
     use ow_remote::controls::{Changes, ControlRequest};
     let p = pair().await;
+    let (pairing, token) = openwhisper_app_lib::remote_ai::pairing_of(&p.here)().unwrap();
+    let observe = || ow_remote::RemoteConnection::connect(&pairing, &token, Default::default());
+    let idle = observe().await.unwrap();
     let read = || p.here.remote_engine_request(ControlRequest::Inspect);
     let before = read().await.unwrap().unwrap();
     assert!(before.can_configure && !before.can_manage);
@@ -1073,6 +1147,10 @@ async fn paired_controls_work_without_download_access_and_preserve_client_prefer
         assert!(p.here.remote_engine_request(update(invalid)).await.is_err());
     }
     assert_eq!(host_settings, p.host.core_settings_snapshot());
+    assert!(
+        idle.describe().await.is_ok(),
+        "refused writes preserve the speech link"
+    );
     let lang = || {
         update(Changes {
             language: Some("ru".into()),
@@ -1080,6 +1158,15 @@ async fn paired_controls_work_without_download_access_and_preserve_client_prefer
         })
     };
     p.here.remote_engine_request(lang()).await.unwrap();
+    expect_engine_change(&idle).await;
+    let refreshed = observe().await.unwrap();
+    assert_eq!(refreshed.ready()["runtime"]["selected"]["language"], "ru");
+    p.here.remote_engine_request(lang()).await.unwrap();
+    assert!(
+        refreshed.describe().await.is_ok(),
+        "a no-op must preserve the speech link"
+    );
+    refreshed.close();
     assert_eq!(
         read().await.unwrap().unwrap().runtime.selected.language,
         "ru"
@@ -1114,6 +1201,7 @@ async fn paired_controls_work_without_download_access_and_preserve_client_prefer
         assert_eq!(cohere.runtime.transcript_styles, ["verbatim", "clean"]);
         let count = p.host_speech.load_calls();
         let before = p.host.core_settings_snapshot();
+        let idle = observe().await.unwrap();
         p.here
             .remote_engine_request(ControlRequest::Configure {
                 scope: cohere.scope,
@@ -1129,6 +1217,7 @@ async fn paired_controls_work_without_download_access_and_preserve_client_prefer
         let mut expected = before;
         expected.speech.transcript_style = "verbatim".into();
         assert_eq!(p.host.core_settings_snapshot(), expected);
+        expect_engine_change(&idle).await;
         assert_eq!(p.host_speech.load_calls(), count);
         assert!(!p.host_speech.clean_transcript());
         assert_eq!(
@@ -1143,5 +1232,26 @@ async fn paired_controls_work_without_download_access_and_preserve_client_prefer
         );
     }
     assert_eq!(client_settings, p.here.core_settings_snapshot());
+    // The owner editing Voice model must invalidate a peer's ready frame too.
+    let idle = observe().await.unwrap();
+    p.host
+        .update_settings(openwhisper_app_lib::controller::UiAppSettingsPatch {
+            language: Some("es".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    expect_engine_change(&idle).await;
     p.host.set_remote_host_mode(false).await.unwrap();
+}
+
+async fn expect_engine_change(connection: &ow_remote::RemoteConnection) {
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while connection.alive() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("an idle peer must refresh its cached engine defaults");
+    assert!(connection.closed_for_engine_change());
 }

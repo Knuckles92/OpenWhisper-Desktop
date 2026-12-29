@@ -364,7 +364,9 @@ impl HotkeyRuntime {
             let _ = tx.send(ev);
         });
 
-        if let Err(err) = controller.hotkey_backend().install(callback) {
+        if let Err(err) = controller.hotkey_backend().install(callback)
+            && !controller.hotkey_backend().has_focused_fallback()
+        {
             self.profile_shortcuts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -380,7 +382,8 @@ impl HotkeyRuntime {
         info!(
             enabled = settings.global_hotkeys_enabled,
             record_bound = !settings.record_toggle_hotkey.is_empty(),
-            "Global hotkey loop installed and listening"
+            focused_only = controller.hotkey_backend().has_focused_fallback(),
+            "Shortcut dispatcher started"
         );
 
         let runtime = Arc::clone(self);

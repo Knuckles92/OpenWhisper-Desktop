@@ -8,6 +8,7 @@ license.workspace = true
 async-trait = "0.1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
+fs2 = "0.4.3"
 futures-util = "0.3"
 ow-core.workspace = true
 ow-engine.workspace = true

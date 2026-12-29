@@ -11,7 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::actions::catalog::{
-    Action, ActionKind, ActionOutput, CLAUDE_APP_TEXT_MAX, action_secret_name,
+    Action, ActionKind, ActionOutput, CLAUDE_APP_TEXT_MAX, HOST_ASK_ONLY, action_secret_name,
     build_webhook_action_payload, expand_link_template, find_action, link_scheme,
     shape_agent_prompt,
 };
@@ -47,8 +47,18 @@ pub trait ClipboardSink: Send + Sync {
     fn copy_text(&self, text: &str) -> Result<(), String>;
 }
 
+/// A named host and a dispatcher restricted to this pairing for the entire approval.
+pub struct PairedAgent {
+    pub computer: String,
+    pub dispatcher: Arc<dyn AgentDispatcher>,
+}
+
 /// Port for running installed coding agent handoffs or headless `ask` prompts.
 pub trait AgentDispatcher: Send + Sync {
+    fn paired_agent(&self) -> Result<PairedAgent, String> {
+        Err("Pair a computer before asking its coding agent.".into())
+    }
+
     fn dispatch<'a>(
         &'a self,
         action: &'a Action,
@@ -554,9 +564,41 @@ impl ActionRuntime {
             };
         }
 
+        // Bind before asking. A pairing changed while the prompt is open must
+        // never receive words approved for the previous computer.
+        let paired = if action.kind == ActionKind::InstalledAgent
+            && action.param_str("agent") == ow_core::host_jobs::REMOTE_HOST
+        {
+            if *run.phase.borrow() == RunPhase::Canceled {
+                return canceled();
+            }
+            let target = if action.param_str("mode") == "ask" {
+                self.agents.paired_agent()
+            } else {
+                Err(HOST_ASK_ONLY.to_owned())
+            };
+            match target {
+                Ok(target) => Some(target),
+                Err(message) => {
+                    if !run.decide(RunPhase::Delivering) {
+                        return canceled();
+                    }
+                    let outcome = ActionOutcome {
+                        message,
+                        stopped: false,
+                        ..canceled_action()
+                    };
+                    self.publish_action_ran(action, ctx, &outcome, None);
+                    return outcome;
+                }
+            }
+        } else {
+            None
+        };
+
         // Explicit consent check (`a19-confirmed-actions`).
         if action.kind != ActionKind::CopyOnly {
-            let disclosure = build_action_disclosure(
+            let mut disclosure = build_action_disclosure(
                 action,
                 &ctx.text,
                 ctx.selection.as_deref(),
@@ -564,6 +606,9 @@ impl ActionRuntime {
                 source_wire_name(ctx.source),
                 ctx.app.as_ref(),
             );
+            if let Some(host) = &paired {
+                disclosure.destination = format!("{} · {}", disclosure.destination, host.computer);
+            }
             let decision = tokio::select! {
                 biased;
                 () = run.canceled() => return canceled(),
@@ -581,11 +626,16 @@ impl ActionRuntime {
             }
         }
 
-        // A link, clipboard write or session handoff cannot be recalled. Jobs
-        // returning an answer stay cancelable until the reply is delivered.
+        // A link or session handoff cannot be recalled once dispatched. As
+        // with a POST, Cancel can still suppress late output and fallback copies.
         let interruptible = action.kind == ActionKind::RunProgram
             || (action.kind == ActionKind::InstalledAgent && action.param_str("mode") != "handoff");
-        let wait_for_reply = interruptible || action.kind == ActionKind::Webhook;
+        let opening = action.kind == ActionKind::OpenUrl
+            || (action.kind == ActionKind::InstalledAgent && !interruptible);
+        let wait_for_reply = interruptible || opening || action.kind == ActionKind::Webhook;
+        if opening && !run.decide(RunPhase::Posted) {
+            return canceled();
+        }
         if !wait_for_reply && !run.decide(RunPhase::Delivering) {
             return canceled();
         }
@@ -604,7 +654,12 @@ impl ActionRuntime {
                 ActionKind::OpenUrl => self.run_open_url(action, &ctx.text),
                 ActionKind::Webhook => self.run_webhook(action, ctx, run).await,
                 ActionKind::RunProgram => self.run_program(action, ctx).await,
-                ActionKind::InstalledAgent => self.run_installed_agent(action, ctx).await,
+                ActionKind::InstalledAgent => {
+                    let agents = paired
+                        .as_ref()
+                        .map_or(&self.agents, |host| &host.dispatcher);
+                    Self::run_installed_agent(agents.as_ref(), action, ctx).await
+                }
                 ActionKind::ClaudeChannel => self.run_claude_channel(action, ctx, is_program_words),
                 ActionKind::Scripts => self.run_scripts(),
             }
@@ -616,7 +671,7 @@ impl ActionRuntime {
                 result = dispatch => result,
             }
         } else {
-            // A POST may have already arrived. Keep its real status for
+            // The request may have already arrived. Keep its real status for
             // action.ran, but suppress both the response and fallback copy.
             dispatch.await
         };
@@ -975,7 +1030,7 @@ impl ActionRuntime {
     }
 
     async fn run_installed_agent(
-        &self,
+        agents: &dyn AgentDispatcher,
         action: &Action,
         ctx: &ActionExecutionContext,
     ) -> ActionOutcome {
@@ -986,7 +1041,7 @@ impl ActionRuntime {
         };
         let prompt = shape_agent_prompt(&ctx.text, selection);
         // The disclosed prompt already contains the escaped selection exactly once.
-        self.agents.dispatch(action, &prompt, None).await
+        agents.dispatch(action, &prompt, None).await
     }
 
     fn run_claude_channel(

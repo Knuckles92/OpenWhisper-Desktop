@@ -24,6 +24,18 @@ use crate::tray::TRAY_ID;
 pub const MAIN_WINDOW_LABEL: &str = "main";
 /// Floating waveform / live-preview overlay window label.
 pub const OVERLAY_WINDOW_LABEL: &str = "overlay";
+#[cfg(target_os = "linux")]
+pub(crate) fn connect_focused_shortcuts(window: &WebviewWindow, controller: &AppController) {
+    let backend = Arc::clone(controller.hotkey_backend());
+    let webview = window.clone();
+    if let Err(error) = window.run_on_main_thread(move || match webview.gtk_window() {
+        Ok(native) => backend.listen_in_window(&native),
+        Err(error) => warn!(%error, "Could not connect focused shortcuts"),
+    }) {
+        warn!(%error, "Could not schedule focused shortcuts");
+    }
+}
+
 /// Floating scratchpad window label.
 pub const SCRATCHPAD_WINDOW_LABEL: &str = "scratchpad";
 /// Snap screenshot annotation window label.
@@ -651,6 +663,12 @@ pub fn show_secondary_window(
         format!("failed to create window `{}`: {err}", kind.label())
     })?;
 
+    #[cfg(target_os = "linux")]
+    if kind == SecondaryWindowKind::Scratchpad
+        && let Some(controller) = app.try_state::<Arc<AppController>>()
+    {
+        connect_focused_shortcuts(&window, &controller);
+    }
     if kind == SecondaryWindowKind::Walkthrough {
         show_walkthrough_panel(app, &window)?;
     } else if kind == SecondaryWindowKind::WalkthroughReady {
@@ -750,19 +768,39 @@ pub fn is_main_window_maximized(app: &AppHandle) -> Result<bool, String> {
         .map_err(|err| format!("failed to query main window maximized state: {err}"))
 }
 
-/// Close the main window, respecting `minimize_to_tray` and active-work close guards via
-/// `WindowEvent::CloseRequested`, or force-quit cleanly when `force` is `true`.
-pub fn close_main_window(app: &AppHandle, force: bool) -> Result<(), String> {
-    if force {
-        if let Some(ctrl) = app.try_state::<Arc<AppController>>() {
+/// Explicit Quit skips close-to-tray, but always reviews interruptible work.
+pub async fn close_main_window(app: &AppHandle, quit: bool) -> Result<(), String> {
+    if quit {
+        let ctrl = app
+            .try_state::<Arc<AppController>>()
+            .map(|state| Arc::clone(state.inner()))
+            .ok_or("OpenWhisper is still starting. Try quitting again shortly.")?;
+        if ctrl.reserve_user_quit().await? {
             let _ = ctrl.shutdown();
+            app.exit(0);
         }
-        app.exit(0);
         return Ok(());
     }
     let win = main_window(app)?;
     win.close()
         .map_err(|err| format!("failed to close main window: {err}"))
+}
+
+/// Native menu and window events must leave the event loop free for the dialog.
+pub(crate) fn request_native_quit(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(message) = close_main_window(&app, true).await {
+            warn!(%message, "Could not quit");
+            let _ = app.emit_to(
+                MAIN_WINDOW_LABEL,
+                "toast",
+                serde_json::json!({
+                    "message": message, "tone": "warning"
+                }),
+            );
+        }
+    });
 }
 
 /// Hide the main window to the system tray (falling back to OS minimize if no tray icon exists).

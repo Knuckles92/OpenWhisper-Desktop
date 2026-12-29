@@ -2,7 +2,7 @@
 //!
 //! Wire-compatible with `services/remote_asr/ai_client.py`. These requests use connections of
 //! their own, so a slow answer never holds up dictation. Dropping a request closes its
-//! connection, which stops the work on the host.
+//! connection. Quick answers also send an explicit cancellation by question ID.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -38,6 +38,8 @@ struct Idle {
 /// What a request carries besides its fields.
 enum Body {
     Json(Value),
+    /// Arm the cancellation guard only once the question can be sent.
+    Ask(Value, Box<Running>),
     /// Keep receiving a stage reply once sent, but never start a new upload
     /// if its caller left while the connection was being established.
     Stage(Value, std::sync::Weak<()>),
@@ -114,6 +116,11 @@ impl RemoteAi {
     #[must_use]
     pub fn paired(&self) -> bool {
         self.inner.paired().is_ok()
+    }
+
+    /// The current destination for a consent decision, without its credential.
+    pub fn current_pairing(&self) -> Result<ClientPairing, RemoteError> {
+        self.inner.paired().map(|(pairing, _)| pairing)
     }
 
     /// The paired host's name.
@@ -225,17 +232,29 @@ impl RemoteAi {
         model: &str,
         timeout: Duration,
     ) -> Result<Value, RemoteError> {
+        let timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(300));
+        let id = uuid::Uuid::new_v4().simple().to_string()[..16].to_owned();
+        let question = json!({
+            "text": text,
+            "agent": agent,
+            "model": model,
+            "timeout_s": timeout.as_secs_f64(),
+            "ask_id": id,
+        });
+        let guard = Running {
+            ai: self.clone(),
+            cancel_at: None,
+            service: AiService::AgentAsk,
+            cancel_op: "agent_ask_cancel",
+            id,
+            finished: true,
+        };
         self.request(
             AiService::AgentAsk,
             "agent_ask",
-            Body::Json(json!({
-                "text": text,
-                "agent": agent,
-                "model": model,
-                "timeout_s": timeout.as_secs_f64(),
-            })),
+            Body::Ask(question, Box::new(guard)),
             Map::new(),
-            timeout + Duration::from_secs(2),
+            timeout + Duration::from_secs(5),
         )
         .await
     }
@@ -487,30 +506,29 @@ impl Inner {
         fields: Map<String, Value>,
         timeout: Duration,
     ) -> Result<Value, RemoteError> {
-        let owner = match &body {
-            Body::Stage(_, owner) => Some(owner.clone()),
-            _ => None,
-        };
-        let payload = match body {
-            Body::Bytes(bytes) => bytes,
-            Body::Json(value) | Body::Stage(value, _) => {
-                let bytes = serde_json::to_vec(&value)?;
-                if bytes.len() > MAX_AI_JSON_BYTES {
-                    return Err(RemoteError::InvalidInput(
-                        "This is too long to send to the paired host.".to_owned(),
-                    ));
-                }
-                bytes
+        let encode = |value: Value| -> Result<Vec<u8>, RemoteError> {
+            let bytes = serde_json::to_vec(&value)?;
+            if bytes.len() > MAX_AI_JSON_BYTES {
+                return Err(RemoteError::InvalidInput(
+                    "This is too long to send to the paired host.".to_owned(),
+                ));
             }
+            Ok(bytes)
+        };
+        let (payload, owner, mut ask) = match body {
+            Body::Bytes(bytes) => (bytes, None, None),
+            Body::Json(value) => (encode(value)?, None, None),
+            Body::Stage(value, owner) => (encode(value)?, Some(owner), None),
+            Body::Ask(value, guard) => (encode(value)?, None, Some(guard)),
         };
         let fields = Value::Object(fields);
-        let cancel_write_up = op == "walkthrough_writeup_cancel";
+        let cancel_owned = matches!(op, "walkthrough_writeup_cancel" | "agent_ask_cancel");
         let mut kept = self.take_idle(&pairing, &token);
         loop {
             let reused = kept.is_some();
             let conn = match kept.take() {
                 Some(conn) => conn,
-                None if cancel_write_up => {
+                None if cancel_owned => {
                     // The live profile may now belong to a different host.
                     // Reconnect only to the job's saved routes, still pinning
                     // its certificate and authenticating with its own token.
@@ -526,7 +544,7 @@ impl Inner {
             {
                 return Err(crate::ai_host::refused("canceled", "Canceled"));
             }
-            if !cancel_write_up
+            if !cancel_owned
                 && let Err(err) = check_shared(conn.ready(), service, op, &pairing.host_name)
             {
                 // A service may have been enabled since the cached greeting.
@@ -536,23 +554,64 @@ impl Inner {
                 }
                 return Err(err);
             }
-            match conn
+            if let Some(guard) = &mut ask {
+                // A long connection attempt may span a new pairing. Only the
+                // cancellation request can still address a replaced host.
+                self.check_question_target(&pairing, &token)?;
+                guard.cancel_at = Some((pairing.clone(), token.clone()));
+                guard.finished = false;
+            }
+            let response = conn
                 .request(op, fields.clone(), &payload, Some(timeout))
-                .await
-            {
+                .await;
+            if let Some(guard) = &mut ask {
+                if let Ok(reply) = &response {
+                    if let Some(id) = reply.get("ask_id")
+                        && id.as_str() != Some(guard.id.as_str())
+                    {
+                        return Err(RemoteError::Protocol(
+                            "The paired host answered a different question.".into(),
+                        ));
+                    }
+                    guard.finished = true;
+                    self.check_question_target(&pairing, &token)?;
+                } else {
+                    // Lost replies and timeouts may leave the question running.
+                    guard.finished = matches!(
+                        &response,
+                        Err(RemoteError::Request { .. }
+                            | RemoteError::ConnectionLost { sent: false, .. })
+                    );
+                }
+            }
+            match response {
                 // Only cancellation of this specific job is idempotent if
                 // the idle connection closed while delivering its reply.
                 Err(RemoteError::ConnectionLost { sent, .. })
-                    if reused && (!sent || cancel_write_up) => {}
+                    if reused && (!sent || cancel_owned) => {}
                 Err(err @ RemoteError::ConnectionLost { .. }) => return Err(err),
                 reply => {
-                    if conn.alive() {
+                    if !cancel_owned && conn.alive() {
                         self.keep(pairing, token, conn);
                     }
                     return reply;
                 }
             }
         }
+    }
+
+    fn check_question_target(
+        &self,
+        pairing: &ClientPairing,
+        token: &str,
+    ) -> Result<(), RemoteError> {
+        let (current, credential) = self.paired()?;
+        if !current.same_pairing(pairing) || credential != token {
+            return Err(RemoteError::InvalidInput(
+                "The paired computer changed. Ask again on the new host.".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn paired(&self) -> Result<(ClientPairing, String), RemoteError> {
@@ -694,7 +753,12 @@ impl Running {
     }
 
     fn fields(&self) -> Map<String, Value> {
-        Map::from_iter([("job_id".to_owned(), json!(self.id))])
+        let key = if self.service == AiService::AgentAsk {
+            "ask_id"
+        } else {
+            "job_id"
+        };
+        Map::from_iter([(key.to_owned(), json!(self.id))])
     }
 
     async fn wait(

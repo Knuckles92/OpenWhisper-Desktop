@@ -2498,7 +2498,10 @@ fn segment_edit(before: &StoredSegment, after: &StoredSegment) -> Option<Segment
     })
 }
 
-fn segment_inputs(meeting_id: &str, segments: &[StoredSegment]) -> Vec<NewMeetingSegment> {
+pub(crate) fn segment_inputs(
+    meeting_id: &str,
+    segments: &[StoredSegment],
+) -> Vec<NewMeetingSegment> {
     segments
         .iter()
         .map(|s| NewMeetingSegment {
@@ -3092,6 +3095,44 @@ impl MeetingStateStore {
         res
     }
 
+    /// A failed status write must leave the live snapshot, hardware gate and
+    /// subscribers on the same side of a pause. Serialize with other state edits.
+    pub(crate) fn change_pause(&self, paused: bool, apply: impl FnOnce()) -> MeetingResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = guard.state.seq + 1;
+        if let Some(repo) = &self.repo {
+            repo.set_live_paused(&guard.state.meeting_id, paused, seq)
+                .map_err(|error| {
+                    let action = if paused { "paused" } else { "resumed" };
+                    MeetingError::InvalidState(format!(
+                        "Could not persist {action} meeting state: {error}"
+                    ))
+                })?;
+        }
+        apply();
+        guard.state.seq = seq;
+        guard.state.status = if paused { "paused" } else { "active" }.to_owned();
+        if let Some(event) = self.runtime_event(&guard.state) {
+            let _ = self.patch_tx.send(event);
+        }
+        Ok(())
+    }
+
+    fn runtime_event(&self, state: &MeetingState) -> Option<StatePatchEvent> {
+        (self.patch_tx.receiver_count() > 0).then(|| StatePatchEvent {
+            seq: state.seq,
+            actor_type: ActorType::System,
+            actor_id: Some("runtime".to_owned()),
+            ops: vec![json!({ "op": "runtime_update" })],
+            results: vec![OpResult::ok("runtime_update", None)],
+            state: state.clone(),
+            timestamp: Utc::now().to_rfc3339(),
+        })
+    }
+
     /// Mutate runtime/status metadata (finalization card, capture health, highlights status)
     /// and write through to `ow-db` + live subscribers.
     pub fn update_runtime(&self, mutate: impl FnOnce(&mut MeetingState)) -> MeetingState {
@@ -3149,15 +3190,7 @@ impl MeetingStateStore {
                 )
             });
             let snapshot = guard.state.clone();
-            let event = (self.patch_tx.receiver_count() > 0).then(|| StatePatchEvent {
-                seq: snapshot.seq,
-                actor_type: ActorType::System,
-                actor_id: Some("runtime".to_owned()),
-                ops: vec![json!({ "op": "runtime_update" })],
-                results: vec![OpResult::ok("runtime_update", None)],
-                state: snapshot.clone(),
-                timestamp: Utc::now().to_rfc3339(),
-            });
+            let event = self.runtime_event(&snapshot);
             if let Some(meta) = write_meta {
                 self.write_through_prepared(
                     meta,

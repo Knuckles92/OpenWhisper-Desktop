@@ -21,6 +21,9 @@ use crate::error::{AiError, AiResult, CancelToken};
 /// ACP protocol version negotiated with OpenCode.
 pub const ACP_PROTOCOL_VERSION: u32 = 1;
 
+const VERSION_TIMEOUT: Duration = Duration::from_secs(6);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Supported installed coding agent identifiers.
 pub const INSTALLED_CLEANUP_AGENTS: &[&str] = &["claude_code", "codex", "opencode_cli"];
 
@@ -90,8 +93,8 @@ pub const AGENT_SPECS: &[AgentSpec] = &[
         install_hint: "Install Claude Code CLI and sign in with `claude`.",
         monogram: "CC",
         accent: "#D97757",
-        min_version: (2, 1, 0),
-        update_hint: "Run `claude update` to update Claude Code.",
+        min_version: (2, 0, 0),
+        update_hint: "Run `claude update`.",
     },
     AgentSpec {
         kind: InstalledAgentKind::Codex,
@@ -104,8 +107,8 @@ pub const AGENT_SPECS: &[AgentSpec] = &[
         install_hint: "Install OpenAI Codex CLI (`npm i -g @openai/codex`).",
         monogram: "CX",
         accent: "#10A37F",
-        min_version: (0, 100, 0),
-        update_hint: "Run `npm update -g @openai/codex` to update Codex.",
+        min_version: (0, 120, 0),
+        update_hint: "Run `npm install -g @openai/codex` or update the Codex app.",
     },
     AgentSpec {
         kind: InstalledAgentKind::OpenCode,
@@ -118,8 +121,8 @@ pub const AGENT_SPECS: &[AgentSpec] = &[
         install_hint: "Install OpenCode CLI from opencode.ai.",
         monogram: "OC",
         accent: "#6366F1",
-        min_version: (1, 0, 0),
-        update_hint: "Update OpenCode from opencode.ai.",
+        min_version: (2, 0, 0),
+        update_hint: "Run `opencode upgrade`.",
     },
 ];
 
@@ -1254,8 +1257,8 @@ impl AgentDiscovery {
         self.cache.lock().ok().and_then(|g| g.clone())
     }
 
-    /// Probe one candidate executable for `agent_id`.
-    pub async fn probe_agent(&self, agent_id: &str) -> Option<InstalledAgent> {
+    /// Find the newest working executable without asking for account information.
+    pub async fn find_agent(&self, agent_id: &str) -> Option<InstalledAgent> {
         let spec = find_agent_spec(agent_id)?;
         let paths = self.candidates.get(agent_id)?;
         let mut best: Option<((i64, i64, i64, i64), InstalledAgent)> = None;
@@ -1263,7 +1266,7 @@ impl AgentDiscovery {
         for path in paths {
             let ver_out = self
                 .probe
-                .run(path, &["--version".to_owned()], Duration::from_secs(3))
+                .run(path, &["--version".to_owned()], VERSION_TIMEOUT)
                 .await;
             if ver_out.exit_code != Some(0) {
                 continue;
@@ -1281,9 +1284,8 @@ impl AgentDiscovery {
             );
             let problem = if key < min {
                 format!(
-                    "{} {} is too old (need at least {}.{}.{}). {}",
+                    "OpenWhisper needs {} {}.{}.{} or newer. {}",
                     spec.name,
-                    parsed.text,
                     spec.min_version.0,
                     spec.min_version.1,
                     spec.min_version.2,
@@ -1305,7 +1307,16 @@ impl AgentDiscovery {
             }
         }
 
-        let mut found = best.map(|(_, agent)| agent)?;
+        best.map(|(_, agent)| agent)
+    }
+
+    /// Only supported versions are eligible for sign-in checks.
+    pub async fn probe_agent(&self, agent_id: &str) -> Option<InstalledAgent> {
+        let mut found = self.find_agent(agent_id).await?;
+        if !found.problem.is_empty() {
+            return Some(found);
+        }
+        let spec = find_agent_spec(agent_id)?;
         // Probe sign-in for Claude Code and Codex (never starts a background OpenCode service).
         match spec.kind {
             InstalledAgentKind::ClaudeCode => {
@@ -1313,8 +1324,8 @@ impl AgentDiscovery {
                     .probe
                     .run(
                         &found.path,
-                        &["auth".to_owned(), "status".to_owned(), "--json".to_owned()],
-                        Duration::from_secs(3),
+                        &["auth".to_owned(), "status".to_owned()],
+                        AUTH_TIMEOUT,
                     )
                     .await;
                 let (signed_in, account) = claude_sign_in_from(
@@ -1330,7 +1341,7 @@ impl AgentDiscovery {
                     .run(
                         &found.path,
                         &["login".to_owned(), "status".to_owned()],
-                        Duration::from_secs(3),
+                        AUTH_TIMEOUT,
                     )
                     .await;
                 let (signed_in, account) = codex_sign_in_from(
@@ -2114,6 +2125,83 @@ fn document_input(
     Ok(bytes)
 }
 
+/// Paired questions without an explicit agent prefer the host's Walkthrough
+/// agent. A host configured to delegate must still answer locally.
+pub fn question_candidates(preferred: &str) -> impl Iterator<Item = &'static AgentSpec> {
+    let first = find_agent_spec(preferred);
+    first.into_iter().chain(
+        AGENT_SPECS
+            .iter()
+            .filter(move |spec| first.is_none_or(|preferred| preferred.id != spec.id)),
+    )
+}
+
+pub async fn default_question_agent(
+    runner: &dyn InstalledAgentRunner,
+    preferred: &str,
+) -> Option<&'static str> {
+    for spec in question_candidates(preferred) {
+        if runner
+            .probe(spec.id)
+            .await
+            .is_some_and(|agent| agent.usable())
+        {
+            return Some(spec.id);
+        }
+    }
+    None
+}
+
+/// Local and paired actions share the same tool-free question, deadline and cancellation.
+/// Dropping the caller must stop delegated work even when the runner uses another task.
+pub async fn quick_answer(
+    runner: &dyn InstalledAgentRunner,
+    agent_id: &str,
+    text: String,
+    model: String,
+    timeout: Duration,
+) -> PassOutcome {
+    let Some(spec) = find_agent_spec(agent_id) else {
+        return document_error("Choose Claude Code, Codex or OpenCode for this action.");
+    };
+    if text.trim().is_empty() {
+        return document_error(format!("There's nothing to ask {}.", spec.name));
+    }
+    if model.chars().count() > 200
+        || !model
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "_.:/@[]+-".contains(ch))
+    {
+        return document_error("That model name can't be used. Pick another in Settings.");
+    }
+
+    struct StopOnDrop(CancelToken);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let stop = StopOnDrop(CancelToken::new());
+    let request = PassRequest {
+        agent_id: spec.id.to_owned(),
+        system_prompt: "Answer briefly in plain text. You can't use tools or files.".into(),
+        user_prompt: text,
+        model,
+        effort: String::new(),
+        timeout_s: timeout.as_secs_f64(),
+        cancel: stop.0.clone(),
+        tools: Vec::new(),
+    };
+    let mut outcome = tokio::time::timeout(timeout, runner.run_question(request))
+        .await
+        .unwrap_or_else(|_| document_error(format!("{} didn't answer in time.", spec.name)));
+    if outcome.canceled || !outcome.ok {
+        outcome.ok = false;
+        outcome.text.clear();
+    }
+    outcome
+}
+
 /// Async trait for probing and running passes through installed coding agents.
 #[async_trait]
 pub trait InstalledAgentRunner: Send + Sync {
@@ -2125,6 +2213,11 @@ pub trait InstalledAgentRunner: Send + Sync {
 
     /// Execute one pass on the installed agent.
     async fn run_pass(&self, request: PassRequest) -> PassOutcome;
+
+    /// Ask a single tool-free question. CLI runners must keep the question off argv.
+    async fn run_question(&self, request: PassRequest) -> PassOutcome {
+        self.run_pass(request).await
+    }
 
     async fn run_document_pass(&self, _request: PassRequest, _images: Vec<PathBuf>) -> PassOutcome {
         document_error("This agent cannot accept a walkthrough")
@@ -2712,6 +2805,12 @@ impl InstalledAgentRunner for CliAgentRunner {
         self.execute_pass(request, mcp, None).await
     }
 
+    async fn run_question(&self, request: PassRequest) -> PassOutcome {
+        // Reuse the isolated temporary directory, stdin/ACP prompt and disabled
+        // local tools from document passes. A question has no attached files.
+        self.run_document_pass(request, Vec::new()).await
+    }
+
     async fn run_document_pass(&self, request: PassRequest, images: Vec<PathBuf>) -> PassOutcome {
         if !matches!(
             request.agent_id.as_str(),
@@ -3164,6 +3263,27 @@ pub fn evaluate_agent_cleanup_scope(
 #[cfg(test)]
 mod document_tests {
     use super::*;
+
+    #[test]
+    fn quick_answers_keep_private_words_off_the_command_line_without_attachments() {
+        for (agent, mut argv) in [
+            ("codex", vec!["exec".into()]),
+            (
+                "claude_code",
+                vec!["-p".into(), "--output-format".into(), "json".into()],
+            ),
+        ] {
+            argv.push("private question".into());
+            let stdin = document_input(&mut argv, agent, &[]).unwrap();
+            assert!(
+                String::from_utf8(stdin)
+                    .unwrap()
+                    .contains("private question")
+            );
+            assert!(!argv.join(" ").contains("private question"));
+            assert!(!argv.iter().any(|a| a == "--image"));
+        }
+    }
 
     #[test]
     fn image_inputs_are_attached_in_order_and_narration_uses_stdin() {

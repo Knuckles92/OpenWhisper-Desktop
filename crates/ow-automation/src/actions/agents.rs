@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ow_core::error::LinkOpenError;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
@@ -32,33 +33,42 @@ pub struct AgentAskResult {
 }
 
 /// Start a visible session without interpreting any of the prompt as shell syntax.
-/// The two OS operations are injected so tests never launch a real agent.
+/// Handler lookup and both OS operations are injected so tests never launch a real agent.
 pub fn handoff(
     action: &super::Action,
     text: &str,
     home: &Path,
-    open: impl Fn(&str) -> Result<(), String>,
+    handler_available: impl Fn(&str) -> Option<bool>,
+    open: impl Fn(&str) -> Result<(), LinkOpenError>,
     terminal: impl Fn(&str, &[String], &Path) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let agent = action.param_str("agent");
     let surface = action.param_str("surface");
-    if !matches!(agent.as_str(), "claude_code" | "codex" | "opencode_cli")
-        || !matches!(surface.as_str(), "" | "auto" | "app" | "terminal")
-        || text.trim().is_empty()
-    {
-        return Err("Choose a coding agent, a destination and a prompt.".into());
+    if !matches!(agent.as_str(), "claude_code" | "codex" | "opencode_cli") {
+        return Err("Choose Claude Code, Codex or OpenCode for this action.".into());
+    }
+    if !matches!(surface.as_str(), "auto" | "app" | "terminal") {
+        return Err("Choose where the agent opens: app, terminal or automatic.".into());
+    }
+    let name = agent_display_name(&agent);
+    if text.trim().is_empty() {
+        return Err(format!("There's nothing to send to {name}."));
+    }
+    if text.contains('\0') {
+        return Err("Those words can't be passed to a program.".into());
     }
     let configured = action.param_str("folder");
     let fresh = action.param_bool("new_folder");
     let folder = if fresh {
+        const CREATE_FAILED: &str = "Couldn't create a new working folder. Check that ~/OpenWhisper Agent Tasks is writable.";
         let root = home.join("OpenWhisper Agent Tasks");
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&root).map_err(|_| CREATE_FAILED)?;
         let task = root.join(format!(
             "task-{}-{}",
             chrono::Local::now().format("%Y-%m-%d-%H%M%S"),
             super::new_action_id()
         ));
-        std::fs::create_dir(&task).map_err(|e| e.to_string())?;
+        std::fs::create_dir(&task).map_err(|_| CREATE_FAILED)?;
         task
     } else if configured.is_empty() {
         home.to_owned()
@@ -66,7 +76,10 @@ pub fn handoff(
         PathBuf::from(&configured)
     };
     if !folder.is_absolute() || !folder.is_dir() {
-        return Err("Choose an existing working folder.".into());
+        return Err(
+            "This action's working folder doesn't exist anymore. Choose another in Settings."
+                .into(),
+        );
     }
     if surface != "terminal" {
         let cwd = if configured.is_empty() && !fresh {
@@ -75,23 +88,32 @@ pub fn handoff(
             folder.to_str().ok_or("Invalid working folder.")?
         };
         let mut failure = None;
-        for (_, uri) in app_links(&agent, text, cwd, &home.to_string_lossy()) {
+        for (scheme, uri) in app_links(&agent, text, cwd, &home.to_string_lossy()) {
+            match handler_available(&scheme) {
+                Some(false) => continue,
+                None if surface != "app" => continue,
+                _ => {}
+            }
             match open(&uri) {
-                Ok(()) => return Ok(()),
-                Err(message) => failure = Some(message),
+                Ok(()) => return Ok(format!("Opened {name}")),
+                Err(LinkOpenError::NoAnswer(message)) => return Err(message),
+                Err(LinkOpenError::Failed(message)) => failure = Some(message),
             }
         }
         if surface == "app" {
-            return Err(failure.unwrap_or_else(|| {
-                if agent == "opencode_cli" {
-                    "OpenCode has no app link. Choose Terminal instead.".into()
-                } else {
-                    "That's too long for an app link. Choose Terminal for long requests.".into()
-                }
+            return Err(failure.unwrap_or_else(|| match agent.as_str() {
+                "claude_code" if text.chars().count() > CLAUDE_APP_TEXT_MAX =>
+                    "That's too long for the Claude app. Choose Terminal for long requests.".into(),
+                "claude_code" =>
+                    "Claude Code can't open in an app here. Install the Claude app, or choose Terminal.".into(),
+                "codex" =>
+                    "Codex can't open in an app here. Install the ChatGPT app, or choose Terminal.".into(),
+                _ => "OpenCode has no app link. Choose Terminal instead.".into(),
             }));
         }
     }
-    terminal(&agent, &terminal_argv(&agent, &[], text), &folder)
+    terminal(&agent, &terminal_argv(&agent, &[], text), &folder)?;
+    Ok(format!("Opened {name} in a terminal"))
 }
 
 /// Build desktop deep-link `(scheme, uri)` candidates for an installed coding agent handoff.
@@ -165,6 +187,18 @@ pub fn terminal_argv(agent_id: &str, program: &[&str], text: &str) -> Vec<String
         }
     }
     argv
+}
+
+/// Prefer a working native install over an npm shim, even if the shim is
+/// newer. Each group still needs a version probe before it can be selected.
+#[must_use]
+pub fn terminal_candidates(candidates: Vec<PathBuf>) -> [Vec<PathBuf>; 2] {
+    let (native, shims) = candidates.into_iter().partition(|path| {
+        !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    });
+    [native, shims]
 }
 
 /// Resolve a Windows npm `.cmd` shim directly to `[node.exe, script.js]` (or native `.exe` inside

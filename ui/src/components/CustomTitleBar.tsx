@@ -160,8 +160,8 @@ export function CustomTitleBar({
 
   const handleClose = () => {
     if (isTauriRuntime()) {
-      void windowClose(false).catch(() => {
-        onQuit();
+      void windowClose(false).catch((err) => {
+        onNotify?.("error", `Could not close this window. ${String(err)}`);
       });
     } else {
       onQuit();

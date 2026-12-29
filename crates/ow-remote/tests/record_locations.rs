@@ -106,6 +106,139 @@ fn configured_store(paths: &AppPaths, settings: &Arc<RwLock<AppSettings>>) -> Ho
 }
 
 #[test]
+fn free_space_is_checked_on_both_volumes_for_only_the_remaining_upload() {
+    const MARGIN: u64 = 1 << 30;
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::for_data_dir(&temp.path().join("data"), AppIdentity::openwhisper());
+    let staging = paths.data_dir.join("remote_records");
+    let external = temp.path().join("external");
+    fs::create_dir_all(&staging).unwrap();
+    fs::create_dir_all(&external).unwrap();
+    let destination = external.join("new-client-folder");
+    let settings = Arc::new(RwLock::new(
+        serde_json::from_value(json!({
+            "remote_host_client_directories":{"desk":destination},
+        }))
+        .unwrap(),
+    ));
+    let space = Arc::new(RwLock::new((MARGIN + 99, MARGIN + 100)));
+    let fake = space.clone();
+    let store = configured_store(&paths, &settings).with_available_space(move |dir| {
+        let (host, client) = *fake.read().unwrap();
+        if dir.starts_with(&staging) {
+            Ok(host)
+        } else {
+            assert_eq!(dir, external);
+            Ok(client)
+        }
+    });
+    let device = computer("desk");
+    let begin = |kind: &str| {
+        store.handle(
+            "records_begin",
+            &json!({"kind":kind,"record_id":"partial","files":1,"bytes":100}),
+            &[],
+            &device,
+        )
+    };
+    let low = begin("meeting").unwrap_err();
+    assert!(low.to_string().contains("on the host"));
+    assert!(matches!(low, RemoteError::Request { code: None, .. }));
+    *space.write().unwrap() = (MARGIN + 100, MARGIN + 99);
+    for kind in ["dictation", "meeting", "walkthrough"] {
+        let low = begin(kind).unwrap_err();
+        assert!(low.to_string().contains("in the client's save folder"));
+        assert!(matches!(low, RemoteError::Request { code: None, .. }));
+    }
+    assert!(!destination.exists());
+    assert!(!paths.data_dir.join("remote_records/staging").exists());
+    *space.write().unwrap() = (MARGIN + 100, MARGIN + 100);
+    begin("meeting").unwrap();
+    let put = json!({"kind":"meeting", "record_id":"partial", "name":"audio/clip.wav",
+        "size":100,"offset":0,"sha256":ow_remote::sha256_bytes(&[2;100])});
+    store
+        .handle("records_put", &put, &[2; 60], &device)
+        .unwrap();
+    *space.write().unwrap() = (MARGIN + 39, MARGIN + 40);
+    assert!(begin("meeting").is_err());
+    *space.write().unwrap() = (MARGIN + 40, MARGIN + 39);
+    assert!(begin("meeting").is_err());
+    *space.write().unwrap() = (MARGIN + 40, MARGIN + 40);
+    assert_eq!(begin("meeting").unwrap()["received"]["audio/clip.wav"], 60);
+}
+
+#[test]
+fn a_missing_disk_metric_only_blocks_an_upload_on_the_staging_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::for_data_dir(&temp.path().join("data"), AppIdentity::openwhisper());
+    let external = temp.path().join("external");
+    fs::create_dir_all(&external).unwrap();
+    let settings = Arc::new(RwLock::new(
+        serde_json::from_value(json!({
+            "remote_host_save_directory":external,
+        }))
+        .unwrap(),
+    ));
+    let begin = |store: &HostRecordStore| {
+        store.handle(
+            "records_begin",
+            &json!({"kind":"dictation","record_id":"example","files":1,"bytes":123}),
+            &[],
+            &computer("desk"),
+        )
+    };
+    let store = configured_store(&paths, &settings)
+        .with_available_space(|_| Err(std::io::Error::other("missing")));
+    let failed = begin(&store).unwrap_err();
+    assert!(matches!(failed, RemoteError::Request { code: None, .. }));
+    let store = store.with_available_space(move |dir| {
+        if dir.starts_with(&external) {
+            Err(std::io::Error::other("missing"))
+        } else {
+            Ok(u64::MAX)
+        }
+    });
+    begin(&store).unwrap();
+}
+
+#[test]
+fn space_for_updates_is_checked_where_the_existing_record_will_be_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::for_data_dir(&temp.path().join("data"), AppIdentity::openwhisper());
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    let settings = Arc::new(RwLock::new(
+        serde_json::from_value(json!({
+            "remote_host_save_directory":old,
+        }))
+        .unwrap(),
+    ));
+    let store = configured_store(&paths, &settings).with_available_space(|_| Ok(u64::MAX));
+    upload(&store, "original", "dictation", "note");
+    *settings.write().unwrap() = serde_json::from_value(json!({
+        "remote_host_save_directory":new,
+        "rust_previous_host_directories":{"original":[old.join("original")]},
+    }))
+    .unwrap();
+    let store =
+        store.with_available_space(move |dir| Ok(if dir.starts_with(&old) { 0 } else { u64::MAX }));
+    let mut device = computer("repaired");
+    device.record_owner_ids = vec!["original".into()];
+    let begin = |id: &str| {
+        store.handle(
+            "records_begin",
+            &json!({"kind":"dictation","record_id":id,"files":1,"bytes":123}),
+            &[],
+            &device,
+        )
+    };
+    let failure = begin("note").unwrap_err();
+    assert!(failure.to_string().contains("in the client's save folder"));
+    begin("new-record").unwrap();
+    assert!(!new.exists());
+}
+
+#[test]
 fn host_changes_move_only_owned_bundles_and_keep_previous_locations_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

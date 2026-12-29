@@ -288,7 +288,7 @@ impl MeetingAsrWorker {
         Ok(out)
     }
 
-    fn decode_frame(
+    pub(crate) fn decode_frame(
         &self,
         frame: &AudioFrame,
         cancel: &CancellationToken,

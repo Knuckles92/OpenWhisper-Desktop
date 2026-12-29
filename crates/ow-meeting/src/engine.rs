@@ -1028,47 +1028,48 @@ impl MeetingEngine {
 
     /// Pause live meeting capture and clock.
     pub fn pause(&self) -> MeetingResult<()> {
-        let mut sm = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sm.transition(LifecycleState::Paused)?;
-        drop(sm);
-
-        self.deps.audio_port.pause()?;
-        if let Ok(mut guard) = self.session.lock()
-            && let Some(sess) = guard.as_mut()
-        {
-            sess.accepting_frames.store(false, Ordering::Release);
-            sess.screenshot_epoch = Uuid::new_v4();
-            sess.captions.set_paused(true);
-            sess.notes.capture().clock.pause();
-            sess.store
-                .update_runtime(|s| s.status = "paused".to_owned());
-        }
-        Ok(())
+        self.change_pause(true)
     }
 
     /// Resume live meeting capture and clock.
     pub fn resume(&self) -> MeetingResult<()> {
+        self.change_pause(false)
+    }
+
+    fn change_pause(&self, paused: bool) -> MeetingResult<()> {
+        // Serialize with End and screenshot publication. Validate on a copy
+        // so that a failed capture or storage operation is safe to retry.
         let mut sm = self
             .lifecycle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sm.transition(LifecycleState::Active)?;
-        drop(sm);
-
-        self.deps.audio_port.resume()?;
-        if let Ok(mut guard) = self.session.lock()
-            && let Some(sess) = guard.as_mut()
-        {
-            sess.accepting_frames.store(true, Ordering::Release);
-            sess.notes.capture().clock.resume();
-            sess.captions.set_paused(false);
-            sess.store
-                .update_runtime(|s| s.status = "active".to_owned());
-        }
-        Ok(())
+        let mut next = *sm;
+        next.transition(if paused {
+            LifecycleState::Paused
+        } else {
+            LifecycleState::Active
+        })?;
+        let mut guard = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sess = guard
+            .as_mut()
+            .ok_or_else(|| MeetingError::InvalidState("No active meeting.".into()))?;
+        let apply_audio = self.deps.audio_port.prepare_pause(paused)?;
+        let store = Arc::clone(&sess.store);
+        store.change_pause(paused, || {
+            apply_audio();
+            if paused {
+                sess.screenshot_epoch = Uuid::new_v4();
+                sess.notes.capture().clock.pause();
+            } else {
+                sess.notes.capture().clock.resume();
+            }
+            sess.captions.set_paused(paused);
+            sess.accepting_frames.store(!paused, Ordering::Release);
+            *sm = next;
+        })
     }
 
     /// Toggle AI insights off (`false`).
@@ -2047,6 +2048,110 @@ mod tests {
         fn is_local(&self) -> bool {
             true
         }
+    }
+
+    #[tokio::test]
+    async fn failed_pause_and_resume_keep_capture_clock_storage_and_subscribers_in_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::in_memory().unwrap();
+        let repo = Arc::new(MeetingsRepository::new(db.clone()));
+        let audio = Arc::new(FakeMeetingAudioPort::new());
+        let engine = MeetingEngine::new(MeetingEngineDeps {
+            repo: repo.clone(),
+            audio_port: audio.clone(),
+            asr_worker: Arc::new(MeetingAsrWorker::new(
+                Arc::new(FakeSpeechBackend::new()),
+                MeetingAsrConfig::default(),
+            )),
+            diarizer: None,
+            consent_gate: Arc::new(ScriptedConsentGate::with_insights_sequence(vec![])),
+            core_factory: None,
+            read_sources: None,
+            fast_judge: None,
+        });
+        let started = engine
+            .start(MeetingStartOptions {
+                spool_root: tmp.path().to_path_buf(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let store = engine.active_store().unwrap();
+        let mut events = store.subscribe();
+        let selection = engine
+            .begin_meeting_screenshot(&started.meeting_id)
+            .unwrap();
+        let check = |paused: bool, seq: u64| {
+            let status = if paused { "paused" } else { "active" };
+            let lifecycle = if paused {
+                LifecycleState::Paused
+            } else {
+                LifecycleState::Active
+            };
+            assert_eq!(engine.lifecycle_state(), lifecycle);
+            assert_eq!(audio.is_paused(), paused);
+            let state = store.snapshot();
+            assert_eq!(state.status, status);
+            assert_eq!(state.seq, seq);
+            let row = repo.get(&started.meeting_id).unwrap().unwrap();
+            assert_eq!(row.status, status);
+            let doc: Value = serde_json::from_str(row.state_json.as_deref().unwrap()).unwrap();
+            assert_eq!(doc["status"], status);
+            assert_eq!(doc["seq"], seq);
+            let session = engine.session.lock().unwrap();
+            let live = session.as_ref().unwrap();
+            assert_eq!(live.notes.capture().clock.is_paused(), paused);
+            assert_eq!(live.accepting_frames.load(Ordering::Acquire), !paused);
+        };
+        for paused in [true, false] {
+            let change = || {
+                if paused {
+                    engine.pause()
+                } else {
+                    engine.resume()
+                }
+            };
+            let seq = store.snapshot().seq;
+            audio.fail_next_pause_change();
+            assert!(matches!(change(), Err(MeetingError::Capture(_))));
+            check(!paused, seq);
+            assert!(events.try_recv().is_err());
+
+            db.with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER fail_status BEFORE UPDATE OF status ON meetings
+                    BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            assert!(
+                change()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Could not persist")
+            );
+            check(!paused, seq);
+            assert!(events.try_recv().is_err());
+            assert_eq!(engine.meeting_screenshot_is_current(&selection), paused);
+
+            db.with_conn(|conn| {
+                conn.execute_batch("DROP TRIGGER fail_status;")?;
+                Ok(())
+            })
+            .unwrap();
+            change().unwrap();
+            check(paused, seq + 1);
+            assert_eq!(events.try_recv().unwrap().seq, seq + 1);
+            assert!(events.try_recv().is_err());
+        }
+        assert!(!engine.meeting_screenshot_is_current(&selection));
+        engine.end(&CancellationToken::none()).await.unwrap();
+        assert!(engine.pause().is_err());
+        assert_eq!(
+            repo.get(&started.meeting_id).unwrap().unwrap().status,
+            "ended"
+        );
     }
 
     #[tokio::test]

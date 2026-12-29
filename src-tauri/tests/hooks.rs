@@ -21,6 +21,71 @@ struct Fakes {
     programs: Arc<FakeProgramLauncher>,
 }
 
+// Use this test binary as both the saved hook and its helper. The extra
+// test filter carries a private directory without changing the app environment.
+#[tokio::test]
+async fn hook_timeout_stops_the_helper_too() {
+    use std::fs::File;
+    use std::path::PathBuf;
+
+    let exe = std::env::current_exe().unwrap();
+    if let Some(dir) =
+        std::env::args().find_map(|arg| arg.strip_prefix("hook-directory=").map(PathBuf::from))
+    {
+        assert_eq!(
+            std::env::var("OPENWHISPER_EVENT_TYPE").unwrap(),
+            "program.test"
+        );
+        if std::env::var_os("OW_HOOK_TEST_HELPER").is_some() {
+            let lock = File::create_new(dir.join("helper.lock")).unwrap();
+            lock.try_lock().unwrap();
+            std::fs::write(dir.join("ready"), []).unwrap();
+            std::thread::sleep(Duration::from_secs(15));
+            return;
+        }
+        let mut helper = std::process::Command::new(exe);
+        helper
+            .args(std::env::args_os().skip(1))
+            .env("OW_HOOK_TEST_HELPER", "1");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            helper.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        assert!(helper.status().unwrap().success());
+        return;
+    }
+
+    let h = build_harness(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let state = h
+        .controller
+        .save_hook(HookItem::Program(ProgramHookConfig {
+            id: String::new(),
+            name: "Long-running helper".into(),
+            program: exe.to_str().unwrap().into(),
+            args: vec![
+                "--exact".into(),
+                "hook_timeout_stops_the_helper_too".into(),
+                format!("hook-directory={}", dir.path().display()),
+            ],
+            events: vec!["history.saved".into()],
+            enabled: false,
+            timeout_s: 2,
+        }))
+        .unwrap();
+    let id = &state.programs[0].id;
+    let state = h.controller.test_hook(HookKind::Program, id).await.unwrap();
+    let result = &state.recent[id][0];
+    assert_eq!(result.message, "Timed out after 2 s");
+    assert!(dir.path().join("ready").exists(), "helper did not start");
+    let probe = File::options()
+        .write(true)
+        .open(dir.path().join("helper.lock"))
+        .unwrap();
+    wait_for(|| probe.try_lock().is_ok()).await;
+}
+
 fn app() -> Fakes {
     let h = build_harness(vec![]);
     let (web, programs) = (

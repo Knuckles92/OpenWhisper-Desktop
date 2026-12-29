@@ -16,6 +16,9 @@ use crate::discovery::{
 use crate::reachability::{is_tailscale_ip, unwrap_v4_mapped};
 
 const STATUS_TTL: Duration = Duration::from_secs(30);
+// Both Python and Rust give an OpenWhisper discovery probe two seconds.
+// A local Tailscale command may take four seconds even on a working LAN.
+const PROBE_HINT_BUDGET: Duration = Duration::from_millis(250);
 
 fn tailscale_path() -> Option<PathBuf> {
     let mut paths = Vec::new();
@@ -140,6 +143,32 @@ impl Tailnet {
         let status = Arc::new(self.cli.status().await);
         *cache = Some((Instant::now(), status.clone()));
         status
+    }
+
+    /// The optional code-free pairing hint must not hide an otherwise available host.
+    /// Actual pairing still verifies the account and both socket endpoints afresh.
+    pub(crate) async fn probe_pairing(self: &Arc<Self>) -> bool {
+        let Ok(snapshot) = self.snapshot.try_lock() else {
+            // Another lookup already owns the CLI. Wait briefly for its result.
+            return tokio::time::timeout(PROBE_HINT_BUDGET, self.status(false))
+                .await
+                .is_ok_and(|status| status.pairing_owner().is_some());
+        };
+        if let Some((at, status)) = snapshot.as_ref()
+            && at.elapsed() < STATUS_TTL
+        {
+            return status.pairing_owner().is_some();
+        }
+        drop(snapshot);
+
+        // Let a slow refresh populate the cache for later probes. Dropping
+        // the join handle at the deadline leaves this one lookup running.
+        let net = self.clone();
+        let lookup = tokio::spawn(async move { net.status(false).await });
+        matches!(
+            tokio::time::timeout(PROBE_HINT_BUDGET, lookup).await,
+            Ok(Ok(status)) if status.pairing_owner().is_some()
+        )
     }
 
     /// Paired clients learn fallback addresses even if code-free pairing is off.
@@ -273,6 +302,42 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[derive(Default)]
+    struct SlowStatus {
+        calls: AtomicUsize,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl TailscaleCli for SlowStatus {
+        async fn status(&self) -> TailscaleStatus {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.release.notified().await;
+            computer().status
+        }
+
+        async fn whois(&self, _: &str) -> Option<TailscalePeerIdentity> {
+            panic!("discovery must not authorize a pairing")
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_tailscale_does_not_hide_the_host_or_discard_a_late_pairing_hint() {
+        let cli = Arc::new(SlowStatus::default());
+        let net = Arc::new(Tailnet::new(cli.clone()));
+        let hints = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(net.probe_pairing(), net.probe_pairing())
+        })
+        .await
+        .expect("the host must answer before the discovery deadline");
+        assert_eq!(hints, (false, false));
+        assert_eq!(cli.calls.load(Ordering::SeqCst), 1);
+
+        cli.release.notify_one();
+        assert!(net.probe_pairing().await);
+        assert_eq!(cli.calls.load(Ordering::SeqCst), 1);
     }
 
     struct ChangingAccount(AtomicUsize);

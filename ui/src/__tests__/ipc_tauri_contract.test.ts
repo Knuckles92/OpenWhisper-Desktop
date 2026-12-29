@@ -113,6 +113,7 @@ import {
   grantRemoteSession,
   hideWindow,
   importOpenWhisperData,
+  inspectOpenWhisperImport,
   inspectBackupArchive,
   isTauriRuntime,
   listApiKeyStatus,
@@ -699,6 +700,12 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await importOpenWhisperData("/tmp/old");
     expect(invokeMock).toHaveBeenLastCalledWith("import_openwhisper_data", { sourcePath: "/tmp/old" });
+    await inspectOpenWhisperImport("/tmp/source");
+    expect(invokeMock).toHaveBeenLastCalledWith("inspect_openwhisper_import", { sourcePath: "/tmp/source" });
+    await importOpenWhisperData("/tmp/source", { meetings: "/tmp/my meetings" });
+    expect(invokeMock).toHaveBeenLastCalledWith("import_openwhisper_data", {
+      sourcePath: "/tmp/source", folders: { meetings: "/tmp/my meetings" },
+    });
 
     await checkForUpdates();
     expect(invokeMock).toHaveBeenLastCalledWith("check_for_updates");
