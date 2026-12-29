@@ -790,8 +790,20 @@ fn pick_single_file(filter: &'static str) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Command for a helper that shows a dialog. The flag hides its console, not the dialog.
+fn dialog_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
 fn run_folder_dialog(program: &str, args: &[&str]) -> Result<Option<PathBuf>, String> {
-    let out = Command::new(program)
+    let out = dialog_command(program)
         .args(args)
         .output()
         .map_err(|err| format!("Could not open the folder picker: {err}"))?;
@@ -986,7 +998,7 @@ impl FilePickerPort for OsFilePicker {
                 "$d.Filter = 'Audio & Video|*.wav;*.mp3;*.m4a;*.flac;*.ogg;*.mp4;*.mkv;*.webm|All Files|*.*'; ",
                 "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames -join \"`n\" }"
             );
-            let out = Command::new("powershell")
+            let out = dialog_command("powershell")
                 .args(["-NoProfile", "-STA", "-Command", script])
                 .output()
                 .map_err(|e| format!("failed to launch file dialog: {e}"))?;
@@ -1186,10 +1198,16 @@ pub fn discover_installed_agents_with(
 ) -> Vec<crate::phase8_dtos::InstalledAgentInfo> {
     let probed: BTreeMap<String, Option<ow_ai::agents::InstalledAgent>> =
         crate::controller::run_future_sync(async move {
-            let mut out = BTreeMap::new();
+            let mut checks = tokio::task::JoinSet::new();
             for spec in ow_ai::agents::AGENT_SPECS {
-                let res = discovery.probe_agent(spec.id).await;
-                out.insert(spec.id.to_owned(), res);
+                let discovery = Arc::clone(&discovery);
+                checks.spawn(
+                    async move { (spec.id.to_owned(), discovery.probe_agent(spec.id).await) },
+                );
+            }
+            let mut out = BTreeMap::new();
+            while let Some(check) = checks.join_next().await {
+                out.extend(check);
             }
             out
         })

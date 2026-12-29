@@ -13,6 +13,7 @@ import {
   type HookKind,
   type HooksState,
 } from "../../lib/ipc";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 const NEW_ITEMS: { [K in HookKind]: Extract<HookItem, { kind: K }> } = {
@@ -143,7 +144,7 @@ export function HookHistory({ rows, kind }: { rows: HooksState["recent"][string]
 
 export function HooksPage({ ctx, leave }: { ctx: SettingsSharedContext; leave?: LeaveHook }) {
   const { onNotify } = ctx;
-  const [state, setState] = useState<HooksState | null>(null);
+  const [state, setState] = useKept<HooksState | null>("hooks", null);
   const [draft, setDraft] = useState<HookItem | null>(null);
   const [baseline, setBaseline] = useState<HookItem | null>(null);
   const [confirm, setConfirm] = useState<"discard" | "delete" | "rotate" | null>(null);

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 // Keep optional dialogs and editors out of the main entry, including in Vite dev mode.
 import "./components/components.css";
 import { AppUpdateModal } from "./components/AppUpdateModal";
@@ -73,7 +73,10 @@ const WalkthroughTab = lazy(() => import("./pages/WalkthroughTab").then(m => ({ 
 const MeetingModeTab = lazy(() => import("./pages/MeetingModeTab").then(m => ({ default: m.MeetingModeTab })));
 const WalkthroughLibraryModal = lazy(() => import("./components/WalkthroughLibraryModal").then(m => ({ default: m.WalkthroughLibraryModal })));
 const ScratchpadModal = lazy(() => import("./components/ScratchpadModal").then(m => ({ default: m.ScratchpadModal })));
-const SettingsDialog = lazy(() => import("./pages/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
+type SettingsDialogType = typeof import("./pages/SettingsDialog").SettingsDialog;
+let readySettingsDialog: SettingsDialogType | undefined;
+const loadSettingsDialog = () => import("./pages/SettingsDialog").then(m => (readySettingsDialog = m.SettingsDialog));
+const LazySettingsDialog = lazy(() => loadSettingsDialog().then(dialog => ({ default: dialog })));
 const InviteConfirm = lazy(() => import("./pages/settings/RemoteSharing").then(m => ({ default: m.InviteConfirm })));
 const SetupWizard = lazy(() => import("./pages/SetupWizard").then(m => ({ default: m.SetupWizard })));
 const MacPermissions = lazy(() => import("./components/MacPermissions").then(m => ({ default: m.MacPermissions })));
@@ -141,6 +144,8 @@ export function App() {
 
   // Secondary modal states
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  // Chosen when it opens, so a load that finishes later can't remount an open dialog.
+  const SettingsDialog = useMemo(() => readySettingsDialog ?? LazySettingsDialog, [settingsOpen]);
   const [settingsDestination, setSettingsDestination] = useState<string | undefined>(undefined);
   const [setupWizardOpen, setSetupWizardOpen] = useState<boolean>(false);
   const [statsOpen, setStatsOpen] = useState<boolean>(false);
@@ -250,6 +255,14 @@ export function App() {
     let timer = window.setTimeout(offer, 750);
     return () => window.clearTimeout(timer);
   }, [initialized, settings.guidedSetupState, setupWizardOpen]);
+
+  // Load Settings once startup has settled. Rendering it directly matters too: React holds back
+  // a lazy component for 300 ms once its fallback has shown, even if the code is already here.
+  useEffect(() => {
+    if (!initialized) return;
+    const timer = window.setTimeout(() => void loadSettingsDialog().catch(() => {}), 1000);
+    return () => window.clearTimeout(timer);
+  }, [initialized]);
 
   // Refresh runtime readiness whenever engine selection changes
   useEffect(() => {
