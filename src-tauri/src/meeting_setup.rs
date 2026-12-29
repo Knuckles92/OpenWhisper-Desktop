@@ -38,7 +38,8 @@ pub struct SetupModels {
 
 impl AppController {
     fn setup_slot(&self) -> MutexGuard<'_, Option<SetupSession>> {
-        self.meeting_setup
+        self.meetings
+            .setup
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -49,7 +50,8 @@ impl AppController {
 
     pub fn open_meeting_setup(&self) -> Result<String, String> {
         let _starting = self
-            .meeting_speech
+            .meetings
+            .speech
             .starting
             .try_lock()
             .map_err(|_| "A meeting is starting.")?;

@@ -54,7 +54,8 @@ fn report_paste(
 impl AppController {
     #[must_use]
     pub fn walkthrough_ready(&self) -> Option<WalkthroughReady> {
-        self.walkthrough_ready
+        self.walkthroughs
+            .ready
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -62,7 +63,8 @@ impl AppController {
 
     pub fn dismiss_walkthrough_ready(&self, id: &str, version: u32) -> bool {
         let dismissed = self
-            .walkthrough_ready
+            .walkthroughs
+            .ready
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take_if(|card| card.id == id && card.version == version);
@@ -102,7 +104,8 @@ impl AppController {
             pdf: self.walkthrough_folder(&detail.id).join(pdf_name),
         };
         *self
-            .walkthrough_ready
+            .walkthroughs
+            .ready
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(card.clone());
         self.emit_ui_event("walkthrough:ready", json!(card));
@@ -111,7 +114,7 @@ impl AppController {
     /// Called on a blocking worker so neither waiting for key-up nor opening
     /// the latest document can delay the global hotkey callback.
     pub(crate) fn paste_latest_walkthrough(&self) {
-        let Some(destination) = self.walkthrough_paste.begin() else {
+        let Some(destination) = self.walkthroughs.paste.begin() else {
             return;
         };
         if !destination.wait_for_shortcut_release() {
@@ -122,7 +125,8 @@ impl AppController {
         }
         let result = {
             let _publish = self
-                .walkthrough_publish
+                .walkthroughs
+                .publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             ow_walkthrough::library::latest_for_paste(&self.save_folders().captures)
@@ -144,7 +148,7 @@ impl AppController {
 
     pub(super) fn send_walkthrough(&self, destination: Destination, file: PathBuf, prompt: String) {
         let marker = *uuid::Uuid::new_v4().as_bytes();
-        let ready = self.walkthrough_ready.clone();
+        let ready = self.walkthroughs.ready.clone();
         let events = self.event_emitter.clone();
         let pending = match destination.paste_pdf(file.clone(), prompt, marker) {
             Ok(pending) => pending,

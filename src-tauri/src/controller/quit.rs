@@ -19,6 +19,7 @@ impl AppController {
             .collect();
         let walkthrough = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -66,17 +67,18 @@ impl AppController {
             "OpenWhisper is changing the speech engine or starting work. Try quitting again shortly."
         })?;
         let _meeting = self
-            .meeting_speech
+            .meetings
+            .speech
             .starting
             .try_lock()
             .map_err(|_| "A meeting is starting. Try quitting again shortly.")?;
         // Finishing a guide takes its recorder before transcribing the audio.
         // Keep that interval protected until the document is saved and any
         // automatic write-up has registered its own interruptible work.
-        let _guide = self
-            .walkthrough_publish
-            .try_lock()
-            .map_err(|_| "A Walkthrough is being saved. Try quitting again once it finishes.")?;
+        let _guide =
+            self.walkthroughs.publish.try_lock().map_err(
+                |_| "A Walkthrough is being saved. Try quitting again once it finishes.",
+            )?;
         let now = self.quit_review();
         if (!now.reasons.is_empty() && now != before)
             || !self.model_jobs.reserve_shutdown(before.component_revision)

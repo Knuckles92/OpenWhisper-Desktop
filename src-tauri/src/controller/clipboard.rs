@@ -32,6 +32,7 @@ impl AppController {
             ow_platform::focus::join_html_with_context(fragment, final_text, cursor.as_ref())
         });
         let outcome = self
+            .dictation
             .auto_paste
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -80,7 +81,7 @@ impl AppController {
 
     pub(super) fn prefetch_clipboard(&self) -> oneshot::Receiver<ClipboardPrefetch> {
         let (tx, rx) = oneshot::channel();
-        let engine = Arc::downgrade(&self.auto_paste);
+        let engine = Arc::downgrade(&self.dictation.auto_paste);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(ClipboardPrefetch::DELAY).await;
             if tx.is_closed() {
@@ -112,7 +113,7 @@ impl AppController {
     }
 
     pub(super) fn schedule_clipboard_restore(&self, lease: ClipboardLease, delay: Duration) {
-        let engine = Arc::downgrade(&self.auto_paste);
+        let engine = Arc::downgrade(&self.dictation.auto_paste);
         let events = self.event_emitter.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(delay).await;

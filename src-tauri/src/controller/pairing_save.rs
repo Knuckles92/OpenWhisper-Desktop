@@ -254,7 +254,7 @@ impl AppController {
                 return Err(err);
             }
         };
-        self.meeting_speech.speech.revoke_host();
+        self.meetings.speech.speech.revoke_host();
         self.speech_router
             .configure_remote_pairing(approved.pairing, approved.token);
         drop(saves);

@@ -14,7 +14,6 @@ pub mod controller;
 pub mod controller_hooks;
 pub mod controller_host;
 pub mod controller_paired_records;
-pub mod controller_phase8;
 pub mod controller_plugins;
 pub mod controller_storage;
 mod host_ai;

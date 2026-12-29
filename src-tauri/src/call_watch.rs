@@ -167,7 +167,7 @@ impl AppController {
     /// One look at the audio apps, `now` seconds after start.
     pub fn step_calls(self: &Arc<Self>, now: f64) {
         let settings = self.core_settings_snapshot();
-        let in_meeting = self.meeting_engine.is_active();
+        let in_meeting = self.meetings.engine.is_active();
         let audio = self.calls.audio();
         let events =
             self.calls
@@ -219,7 +219,7 @@ impl AppController {
             state.checked_in_at_s = 0.0;
             return;
         }
-        if self.meeting_engine.lifecycle_state() != MeetingState::Paused {
+        if self.meetings.engine.lifecycle_state() != MeetingState::Paused {
             state.recorded_s += step;
         }
         let every = f64::from(every_minutes) * 60.0;
@@ -309,7 +309,7 @@ impl AppController {
     }
 
     fn stop_active_meeting(self: &Arc<Self>) {
-        let Some(id) = self.meeting_engine.active_meeting_id() else {
+        let Some(id) = self.meetings.engine.active_meeting_id() else {
             return;
         };
         self.close_card_if(|c| !matches!(c, CallCard::Offer { .. }));

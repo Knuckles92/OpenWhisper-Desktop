@@ -23,7 +23,8 @@ impl AppController {
             == RemoteRecordsLocation::Host;
         let host_only = host_only && self.load_active_remote_pairing_and_token().is_some();
         Ok(self
-            .recent_dictation
+            .dictation
+            .recent
             .latest(&self.history_repo, host_only)?)
     }
 
@@ -58,6 +59,7 @@ impl AppController {
             return;
         };
         let result = self
+            .dictation
             .auto_paste
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -93,6 +95,7 @@ impl AppController {
         };
         let focus = self.focus_context.capture_focus().ok().flatten();
         let result = self
+            .dictation
             .auto_paste
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

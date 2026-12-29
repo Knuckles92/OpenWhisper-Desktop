@@ -26,7 +26,7 @@ pub(super) struct WriteUp<'a> {
 
 impl Drop for WriteUp<'_> {
     fn drop(&mut self) {
-        let writer = &self.controller.walkthrough_writer;
+        let writer = &self.controller.walkthroughs.writer;
         let _change = writer
             .changes
             .lock()
@@ -88,7 +88,8 @@ impl WriteUp<'_> {
 impl AppController {
     #[must_use]
     pub fn walkthrough_writing(&self) -> Option<WalkthroughWriting> {
-        self.walkthrough_writer
+        self.walkthroughs
+            .writer
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -97,7 +98,7 @@ impl AppController {
     }
 
     pub fn cancel_walkthrough_writeup(&self, id: &str, operation: &str) -> bool {
-        let writer = &self.walkthrough_writer;
+        let writer = &self.walkthroughs.writer;
         let _change = writer
             .changes
             .lock()
@@ -129,7 +130,7 @@ impl AppController {
         operation: String,
         automatic: bool,
     ) -> ControllerResult<WriteUp<'_>> {
-        let writer = &self.walkthrough_writer;
+        let writer = &self.walkthroughs.writer;
         let _change = writer
             .changes
             .lock()
@@ -166,7 +167,8 @@ impl AppController {
 
     pub(crate) fn finish_writeup_operation(&self) -> ControllerResult<()> {
         let mut active = self
-            .walkthrough_writer
+            .walkthroughs
+            .writer
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -207,11 +209,13 @@ impl AppController {
         }
         let job = {
             let _publish = self
-                .walkthrough_publish
+                .walkthroughs
+                .publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let guides = self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(guide) = guides.iter().find(|guide| guide.detail.id == id) else {

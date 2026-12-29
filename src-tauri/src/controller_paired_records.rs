@@ -129,7 +129,7 @@ impl AppController {
         self.check_record_pairing(scope)?;
         let deleted = browser.delete(kind, id).await?;
         if deleted && kind == HostedKind::Dictation {
-            self.recent_dictation.forget(id);
+            self.dictation.recent.forget(id);
         }
         Ok(deleted)
     }
