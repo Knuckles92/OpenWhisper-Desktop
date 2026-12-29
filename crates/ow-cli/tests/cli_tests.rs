@@ -255,6 +255,38 @@ fn self_test_and_installed_layout_check_work() {
             .contains("OpenWhisper installed self-test passed")
     );
 
+    let check_edition = |edition: &str| {
+        run_bin(
+            &[
+                "--self-test",
+                "--installed",
+                "--expect-edition",
+                edition,
+                "--install-dir",
+                &staged_str,
+            ],
+            Some(tmp.path()),
+        )
+        .status
+        .code()
+    };
+    assert_eq!(check_edition("client"), Some(1));
+    fs::write(
+        staged.join("edition.json"),
+        br#"{"schema_version":1,"edition":"client"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        check_edition("client"),
+        Some(1),
+        "an unlisted marker must be rejected"
+    );
+    ow_platform::updater::write_manifest(&staged, "0.2.0", ow_platform::updater::DEFAULT_APP_ID)
+        .unwrap();
+    assert_eq!(check_edition("client"), Some(0));
+    assert_eq!(check_edition("full"), Some(1));
+    assert_eq!(check_edition("unknown"), Some(2));
+
     // Tamper with a manifest file -> --self-test --installed must fail with exit code 1.
     fs::write(staged.join("webui/index.html"), b"<html>tampered</html>").unwrap();
     let installed_bad = run_bin(

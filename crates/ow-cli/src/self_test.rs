@@ -31,6 +31,7 @@ use ow_engine::scheduler::{
 };
 use ow_engine::streaming::{StreamingConfig, StreamingPreviewMachine};
 use ow_platform::components::sha256_file_cancelable;
+use ow_platform::edition::{EDITION_FILE, Edition};
 use ow_platform::process::CancelToken;
 use ow_platform::updater::{
     APP_EXE_NAME, MANIFEST_FILE_NAME, MANIFEST_SCHEMA_VERSION, UPDATER_EXE_NAME, UpdateManifest,
@@ -41,7 +42,7 @@ use serde::Serialize;
 use tempfile::TempDir;
 
 const SELF_TEST_USAGE: &str = "\
-Usage: openwhisper-cli --self-test [--installed] [--install-dir <dir>]
+Usage: openwhisper-cli --self-test [--installed] [--install-dir <dir>] [--expect-edition full|client]
 
 Validate settings, SQLite + FTS5, audio resampling + WAV I/O, speech scheduler
 leasing, and backup/restore round-trips in an isolated temporary folder.
@@ -53,6 +54,7 @@ With --installed, also verify the staged install manifest and layout.
 pub struct SelfTestArgs {
     pub installed: bool,
     pub install_dir: Option<PathBuf>,
+    pub expected_edition: Option<Edition>,
 }
 
 /// Outcome of a single self-test check.
@@ -76,6 +78,7 @@ pub struct SelfTestReport {
 /// Parse arguments after `--self-test`.
 pub fn parse_self_test_args(args: &[String]) -> Result<Option<SelfTestArgs>, String> {
     let mut installed = false;
+    let mut expected_edition = None;
     let mut install_dir: Option<PathBuf> = None;
     let mut i = 0;
 
@@ -85,6 +88,17 @@ pub fn parse_self_test_args(args: &[String]) -> Result<Option<SelfTestArgs>, Str
             "--installed" => {
                 installed = true;
                 i += 1;
+            }
+            "--expect-edition" => {
+                let value = args
+                    .get(i + 1)
+                    .and_then(|s| Edition::parse(s))
+                    .ok_or("--expect-edition requires full or client")?;
+                if expected_edition.replace(value).is_some() {
+                    return Err("Specify --expect-edition only once.".into());
+                }
+                installed = true;
+                i += 2;
             }
             "--install-dir" => {
                 let Some(val) = args.get(i + 1) else {
@@ -102,6 +116,7 @@ pub fn parse_self_test_args(args: &[String]) -> Result<Option<SelfTestArgs>, Str
     Ok(Some(SelfTestArgs {
         installed,
         install_dir,
+        expected_edition,
     }))
 }
 
@@ -162,6 +177,15 @@ pub fn run_self_test(args: &SelfTestArgs) -> SelfTestReport {
     ];
 
     if args.installed {
+        checks.push(run_check("edition", || {
+            let edition = Edition::read(&target_dir)?;
+            if let Some(expected) = args.expected_edition
+                && edition != Some(expected)
+            {
+                return Err(format!("Expected a marked {} package.", expected.name()));
+            }
+            Ok(edition.unwrap_or_default().name().to_owned())
+        }));
         checks.push(run_check("installed_layout", || {
             verify_installed_layout(&target_dir)
         }));
@@ -660,6 +684,12 @@ pub fn verify_installed_layout(install_dir: &Path) -> Result<String, String> {
         .map_err(|e| format!("failed reading {}: {e}", manifest_path.display()))?;
     let manifest: UpdateManifest = serde_json::from_str(&raw)
         .map_err(|e| format!("invalid manifest JSON in {}: {e}", manifest_path.display()))?;
+    let marker = Edition::read(install_dir)?;
+    if marker.unwrap_or_default() != manifest.edition
+        || marker.is_some() != manifest.files.contains_key(EDITION_FILE)
+    {
+        return Err("Installed edition does not match the package manifest.".into());
+    }
 
     if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
         return Err(format!(

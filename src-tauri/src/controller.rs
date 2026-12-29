@@ -1447,6 +1447,7 @@ pub struct AppController {
     backups: Mutex<ow_db::BackupManager>,
     pub(crate) component_store: ComponentStore,
     update_schedule: UpdateSchedule,
+    pub(crate) update_offer: Mutex<Option<ow_platform::updater::ArchiveOffer>>,
     pub(crate) model_jobs: Arc<ow_remote::models::ModelJobs>,
     single_instance_guard: Mutex<Option<SingleInstanceGuard>>,
     single_instance_server: Mutex<Option<SingleInstanceServer>>,
@@ -2149,6 +2150,7 @@ impl AppController {
             backups: Mutex::new(backups),
             component_store: deps.component_store,
             update_schedule: UpdateSchedule::default(),
+            update_offer: Mutex::new(None),
             model_jobs: Arc::default(),
             single_instance_guard: Mutex::new(deps.single_instance_guard),
             single_instance_server: Mutex::new(None),
@@ -8533,7 +8535,7 @@ impl AppController {
         ow_remote::nearby::scan(&self.servers.tailnet, &interfaces, sweep, own.as_deref()).await
     }
 
-    fn update_feed() -> FeedConfig {
+    pub(crate) fn update_feed() -> FeedConfig {
         let override_env = std::env::var(UPDATE_FEED_URL_ENV).ok();
         FeedConfig::resolve(UpdateSource::None, override_env.as_deref())
     }
@@ -8575,6 +8577,10 @@ impl AppController {
     }
 
     fn run_update_check(&self) -> ControllerResult<UpdateCheckOutcome> {
+        self.update_offer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let current_version = AppInfo::current().version;
         let beta_channel = self
             .settings
@@ -8608,7 +8614,7 @@ impl AppController {
         }
 
         let result = ReqwestFeedClient::new().and_then(|http| {
-            let mut client = ReleaseFeedClient::new(&http, config);
+            let mut client = ReleaseFeedClient::new(&http, config.clone());
             let now_unix_s = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
@@ -8638,12 +8644,23 @@ impl AppController {
         } else {
             format!("OpenWhisper {current_version} is up to date.")
         };
-        let (download_url, sha256) = release
-            .archive_asset
+        // This command installs a verified native ZIP. Never send an installer
+        // EXE to the archive extractor, or authorize an unverified URL from IPC.
+        let offer =
+            ow_platform::updater::ArchiveOffer::checked(config, track, &release, &current_version);
+        let (download_url, sha256) = offer
             .as_ref()
-            .or(release.setup_asset.as_ref())
-            .map(|a| (Some(a.download_url.clone()), a.sha256.clone()))
+            .map(|o| {
+                (
+                    Some(o.asset().download_url.clone()),
+                    o.asset().sha256.clone(),
+                )
+            })
             .unwrap_or((None, None));
+        *self
+            .update_offer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = offer;
 
         Ok(UpdateCheckOutcome {
             current_version,

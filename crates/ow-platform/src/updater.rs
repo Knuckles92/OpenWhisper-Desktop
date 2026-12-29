@@ -28,6 +28,7 @@ use url::Url;
 use zip::write::SimpleFileOptions;
 
 use crate::components::{is_windows_reserved_name, sha256_bytes_hex, sha256_file_cancelable};
+use crate::edition::{self, EDITION_FILE, Edition};
 use crate::error::{PlatformError, PlatformResult};
 use crate::process::CancelToken;
 
@@ -257,6 +258,60 @@ pub struct ReleaseInfo {
     pub checksums_asset: Option<ReleaseAsset>,
 }
 
+/// Keep the authority to install on the native side. IPC may only select the
+/// exact archive most recently offered for this feed and release track.
+#[derive(Debug, Clone)]
+pub struct ArchiveOffer {
+    feed: FeedConfig,
+    track: ReleaseTrack,
+    version: String,
+    asset: ReleaseAsset,
+}
+
+impl ArchiveOffer {
+    pub fn checked(
+        feed: FeedConfig,
+        track: ReleaseTrack,
+        release: &ReleaseInfo,
+        current_version: &str,
+    ) -> Option<Self> {
+        let asset = release.archive_asset.as_ref()?;
+        if !feed.has_source()
+            || !is_newer_version(&release.version, current_version)
+            || (release.prerelease && track == ReleaseTrack::Stable)
+            || asset.sha256.is_none()
+            || !asset_url_allowed(&feed, &asset.download_url, &release.tag_name, &asset.name)
+        {
+            return None;
+        }
+        Some(Self {
+            feed,
+            track,
+            version: release.version.clone(),
+            asset: asset.clone(),
+        })
+    }
+
+    pub fn matches(
+        &self,
+        feed: &FeedConfig,
+        track: ReleaseTrack,
+        version: &str,
+        url: &str,
+        digest: &str,
+    ) -> bool {
+        &self.feed == feed
+            && self.track == track
+            && self.version == version
+            && self.asset.download_url == url
+            && self.asset.sha256.as_deref() == Some(digest)
+    }
+
+    pub fn asset(&self) -> &ReleaseAsset {
+        &self.asset
+    }
+}
+
 /// Parse `"sha256:<64 hex>"` (case-insensitive prefix, optional whitespace) into lowercase 64-char hex.
 #[must_use]
 pub fn digest_to_sha256(raw: &str) -> Option<String> {
@@ -331,13 +386,29 @@ pub fn parse_release_checksums(raw: &str) -> PlatformResult<BTreeMap<String, Str
 /// Expected Windows setup installer filename for `version`.
 #[must_use]
 pub fn setup_asset_name(version: &str) -> String {
-    format!("OpenWhisper-Setup-{}.exe", normalize_version(version))
+    edition_setup_name(Edition::Full, version)
+}
+
+fn edition_setup_name(edition: Edition, version: &str) -> String {
+    format!(
+        "{}-Setup-{}.exe",
+        edition.artifact_prefix(),
+        normalize_version(version)
+    )
 }
 
 /// Expected Windows native update archive filename for `version`.
 #[must_use]
 pub fn archive_asset_name(version: &str) -> String {
-    format!("OpenWhisper-{}-win64.zip", normalize_version(version))
+    edition_archive_name(Edition::Full, version)
+}
+
+fn edition_archive_name(edition: Edition, version: &str) -> String {
+    format!(
+        "{}-{}-win64.zip",
+        edition.artifact_prefix(),
+        normalize_version(version)
+    )
 }
 
 /// Check whether an asset download URL is allowed for `config`, `tag_name`, and `expected_name`.
@@ -352,7 +423,8 @@ pub fn asset_url_allowed(
         let (Ok(feed_parsed), Ok(asset_parsed)) = (Url::parse(feed_url), Url::parse(url)) else {
             return false;
         };
-        let same_origin = feed_parsed.scheme() == asset_parsed.scheme()
+        let same_origin = is_loopback_feed_url(url)
+            && feed_parsed.scheme() == asset_parsed.scheme()
             && feed_parsed.host_str() == asset_parsed.host_str()
             && feed_parsed.port_or_known_default() == asset_parsed.port_or_known_default();
         let file_matches =
@@ -419,6 +491,20 @@ pub fn parse_release_payload(
     payload: &serde_json::Value,
     allow_prerelease: bool,
 ) -> PlatformResult<ReleaseInfo> {
+    parse_release_for_edition(
+        config,
+        payload,
+        allow_prerelease,
+        edition::current().map_err(PlatformError::Updater)?,
+    )
+}
+
+fn parse_release_for_edition(
+    config: &FeedConfig,
+    payload: &serde_json::Value,
+    allow_prerelease: bool,
+    edition: Edition,
+) -> PlatformResult<ReleaseInfo> {
     let obj = payload.as_object().ok_or_else(|| {
         PlatformError::Updater(
             "The update server returned a response that could not be read.".to_owned(),
@@ -458,8 +544,18 @@ pub fn parse_release_payload(
 
     let (setup_asset, archive_asset, checksums_asset) = if expose_assets {
         (
-            parse_named_asset(config, assets, &setup_asset_name(&version), tag_name),
-            parse_named_asset(config, assets, &archive_asset_name(&version), tag_name),
+            parse_named_asset(
+                config,
+                assets,
+                &edition_setup_name(edition, &version),
+                tag_name,
+            ),
+            parse_named_asset(
+                config,
+                assets,
+                &edition_archive_name(edition, &version),
+                tag_name,
+            ),
             parse_named_asset(config, assets, "SHA256SUMS.txt", tag_name),
         )
     } else {
@@ -962,6 +1058,8 @@ pub struct ManifestFileEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateManifest {
     pub schema_version: u32,
+    #[serde(default)]
+    pub edition: Edition,
     pub product: String,
     pub app_id: String,
     pub version: String,
@@ -1031,6 +1129,7 @@ pub fn check_topology(name: &str, is_dir: bool) -> PlatformResult<()> {
     } else {
         let lower = name.to_ascii_lowercase();
         if name == APP_EXE_NAME
+            || name == EDITION_FILE
             || name == CLI_EXE_NAME
             || name == UPDATER_EXE_NAME
             || name == "THIRD_PARTY_NOTICES.md"
@@ -1100,6 +1199,7 @@ pub fn build_manifest(tree: &Path, version: &str, app_id: &str) -> PlatformResul
 
     Ok(UpdateManifest {
         schema_version: MANIFEST_SCHEMA_VERSION,
+        edition: Edition::installed(tree).map_err(PlatformError::Updater)?,
         product: AppIdentity::openwhisper().product.to_owned(),
         app_id: app_id.to_owned(),
         version: normalize_version(version),
@@ -1212,6 +1312,11 @@ pub fn validate_manifest(
         )));
     }
 
+    if manifest.edition == Edition::Client && !manifest.files.contains_key(EDITION_FILE) {
+        return Err(PlatformError::Updater(
+            "Missing Client edition marker.".into(),
+        ));
+    }
     let mut total = 0u64;
     let mut seen_ci = BTreeSet::new();
     for (name, rec) in &manifest.files {
@@ -1262,6 +1367,14 @@ pub fn write_manifest(tree: &Path, version: &str, app_id: &str) -> PlatformResul
 /// Verify every file in `tree` against `manifest` (size + SHA-256) and ensure no extra
 /// unmanaged files exist (ignoring Inno uninstaller files and control sentinels).
 pub fn verify_tree(tree: &Path, manifest: &UpdateManifest) -> PlatformResult<()> {
+    let marker = Edition::read(tree).map_err(PlatformError::Updater)?;
+    if marker.unwrap_or_default() != manifest.edition
+        || marker.is_some() != manifest.files.contains_key(EDITION_FILE)
+    {
+        return Err(PlatformError::Updater(
+            "The installed edition does not match its manifest.".into(),
+        ));
+    }
     let cancel = CancelToken::new();
     for (rel, expected) in &manifest.files {
         let path = tree.join(rel);
@@ -1410,6 +1523,13 @@ pub fn verify_archive(
             return Err(PlatformError::Updater(format!(
                 "Archive SHA-256 mismatch for '{name}'."
             )));
+        }
+        if name == EDITION_FILE
+            && Edition::decode(&buf).map_err(PlatformError::Updater)? != manifest.edition
+        {
+            return Err(PlatformError::Updater(
+                "Update archive has conflicting edition markers.".into(),
+            ));
         }
         verified_files.insert(name);
     }
@@ -2311,7 +2431,7 @@ pub fn prepare_transaction(
         let _ = fs::remove_dir_all(&paths.candidate_dir);
     }
 
-    let _manifest = extract_verified_archive(
+    let manifest = extract_verified_archive(
         archive_path,
         &paths.candidate_dir,
         Some(new_version),
@@ -2320,6 +2440,11 @@ pub fn prepare_transaction(
         cancel,
     )?;
 
+    if Edition::installed(&ctx.install_dir).map_err(PlatformError::Updater)? != manifest.edition {
+        return Err(PlatformError::Updater(
+            "This update is for a different OpenWhisper edition.".into(),
+        ));
+    }
     // Preserve Inno Setup uninstaller files from the current installation into the candidate.
     let mut preserved_uninstallers = Vec::new();
     if ctx.install_dir.is_dir() {
@@ -2451,6 +2576,13 @@ pub fn apply_prepared(
         });
     }
 
+    if Edition::installed(&paths.install_dir).map_err(PlatformError::Updater)?
+        != Edition::installed(&paths.candidate_dir).map_err(PlatformError::Updater)?
+    {
+        return Err(PlatformError::Updater(
+            "The installed edition changed after preparing the update.".into(),
+        ));
+    }
     snapshot_user_data(&paths)?;
     hooks.install_recovery_entry(&journal)?;
 
@@ -3289,6 +3421,81 @@ mod tests {
             format!("<h1>{version_tag}</h1>"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn release_offers_require_the_checked_archive_feed_track_version_and_digest() {
+        let feed = FeedConfig::resolve(UpdateSource::None, Some("http://127.0.0.1:9876/latest"));
+        let asset = |name: &str| {
+            serde_json::json!({
+                "name":name, "state":"uploaded", "size":99,
+                "digest":format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url":format!("http://127.0.0.1:9876/{name}")
+            })
+        };
+        let mut payload = serde_json::json!({
+            "tag_name":"v2.0.0", "draft":false, "prerelease":false,
+            "assets":[asset("OpenWhisper-2.0.0-win64.zip"), asset("OpenWhisper-Setup-2.0.0.exe")]
+        });
+        let no_client = parse_release_for_edition(&feed, &payload, false, Edition::Client).unwrap();
+        assert!(no_client.archive_asset.is_none() && no_client.setup_asset.is_none());
+        payload["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(asset("OpenWhisper-Client-2.0.0-win64.zip"));
+        let release = parse_release_for_edition(&feed, &payload, false, Edition::Client).unwrap();
+        let stable = ReleaseTrack::Stable;
+        let offer = ArchiveOffer::checked(feed.clone(), stable, &release, "1.0.0").unwrap();
+        let url = "http://127.0.0.1:9876/OpenWhisper-Client-2.0.0-win64.zip";
+        let digest = "a".repeat(64);
+        assert!(offer.matches(&feed, stable, "2.0.0", url, &digest));
+        assert!(!offer.matches(&feed, ReleaseTrack::Beta, "2.0.0", url, &digest));
+        assert!(!offer.matches(&feed, stable, "3.0.0", url, &digest));
+        assert!(!offer.matches(&feed, stable, "2.0.0", url, &"b".repeat(64)));
+        assert!(!offer.matches(&feed, stable, "2.0.0", &url.replace("-Client", ""), &digest));
+        assert!(!offer.matches(
+            &FeedConfig::resolve(UpdateSource::None, None),
+            stable,
+            "2.0.0",
+            url,
+            &digest
+        ));
+        assert!(ArchiveOffer::checked(feed, stable, &release, "2.0.0").is_none());
+    }
+
+    #[test]
+    fn native_updates_cannot_silently_switch_edition() {
+        let tmp = TempDir::new().unwrap();
+        let ctx = JournalContext {
+            install_dir: tmp.path().join("install"),
+            data_root: tmp.path().join("data"),
+            app_id: DEFAULT_APP_ID.into(),
+        };
+        let stage = tmp.path().join("staged");
+        let zip = tmp.path().join("candidate.zip");
+        create_release_tree(&ctx.install_dir, "0.1.0");
+        create_release_tree(&stage, "0.2.0");
+        let client = br#"{"schema_version":1,"edition":"client"}"#;
+        fs::write(stage.join(EDITION_FILE), client).unwrap();
+        let manifest = pack_archive(&stage, "0.2.0", DEFAULT_APP_ID, &zip).unwrap();
+        assert_eq!(manifest.edition, Edition::Client);
+        let prepare =
+            |tx| prepare_transaction(&ctx, tx, &zip, "0.1.0", "0.2.0", 0, &CancelToken::new());
+        assert!(
+            prepare("tx-full")
+                .unwrap_err()
+                .to_string()
+                .contains("different OpenWhisper edition")
+        );
+        fs::write(ctx.install_dir.join(EDITION_FILE), client).unwrap();
+        prepare("tx-client").unwrap();
+        fs::remove_file(stage.join(EDITION_FILE)).unwrap();
+        pack_archive(&stage, "0.2.0", DEFAULT_APP_ID, &zip).unwrap();
+        assert!(prepare("tx-mismatch").is_err());
+        assert_eq!(
+            Edition::installed(&ctx.install_dir).unwrap(),
+            Edition::Client
+        );
     }
 
     #[test]

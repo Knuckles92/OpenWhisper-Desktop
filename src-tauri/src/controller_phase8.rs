@@ -4010,10 +4010,8 @@ impl AppController {
         let sha = expected_sha256.trim().to_ascii_lowercase();
         let ver = target_version.trim().to_owned();
 
-        if !url.starts_with("https://")
-            && !url.starts_with("http://127.0.0.1")
-            && !url.starts_with("http://localhost")
-        {
+        let loopback = ow_platform::updater::is_loopback_feed_url(&url);
+        if !url.starts_with("https://") && !loopback {
             return DownloadAndApplyUpdateResult {
                 started: false,
                 transaction_id: None,
@@ -4046,6 +4044,34 @@ impl AppController {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+
+        // Only the injected fake launcher can stage an isolated loopback fixture.
+        let expected_size = if custom_launcher.is_some() && loopback {
+            None
+        } else {
+            let track = if self
+                .core_settings_snapshot()
+                .updates
+                .update_beta_track_enabled
+            {
+                ow_platform::updater::ReleaseTrack::Beta
+            } else {
+                ow_platform::updater::ReleaseTrack::Stable
+            };
+            let feed = Self::update_feed();
+            let mut offer = self
+                .update_offer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(checked) = offer.take_if(|o| o.matches(&feed, track, &ver, &url, &sha)) else {
+                return DownloadAndApplyUpdateResult {
+                    started: false,
+                    transaction_id: None,
+                    message: "Check for updates again to verify this download.".into(),
+                };
+            };
+            Some(checked.asset().size_bytes)
+        };
 
         if custom_launcher.is_none() {
             let eligible = std::env::current_exe()
@@ -4104,8 +4130,8 @@ impl AppController {
                 };
                 let updates_dir = data_dir.join("updates");
                 let _ = fs::create_dir_all(&updates_dir);
-                let archive_path = updates_dir.join(format!("OpenWhisper-{ver_bg}.zip"));
-                let part_path = updates_dir.join(format!("OpenWhisper-{ver_bg}.zip.part"));
+                let archive_path = updates_dir.join(format!("OpenWhisper-{ver_bg}-{tx_id_bg}.zip"));
+                let part_path = archive_path.with_extension("zip.part");
 
                 let dl_res: Result<(), String> = (|| {
                     let mut resp = transfer
@@ -4114,7 +4140,11 @@ impl AppController {
                     if !(200..300).contains(&resp.status) {
                         return Err(format!("HTTP status {}", resp.status));
                     }
-                    let total = resp.content_length.unwrap_or(0);
+                    let limit = expected_size.unwrap_or(ow_platform::updater::MAX_RELEASE_ASSET_BYTES);
+                    let total = resp.content_length.or(expected_size).unwrap_or(0);
+                    if total > limit {
+                        return Err("The update is larger than expected.".into());
+                    }
                     let mut file = fs::File::create(&part_path).map_err(|e| e.to_string())?;
                     let mut buf = [0u8; 65_536];
                     let mut downloaded = 0u64;
@@ -4128,6 +4158,9 @@ impl AppController {
                             .map_err(|e| e.to_string())?;
                         if n == 0 {
                             break;
+                        }
+                        if downloaded.saturating_add(n as u64) > limit {
+                            return Err("The update is larger than expected.".into());
                         }
                         std::io::Write::write_all(&mut file, &buf[..n])
                             .map_err(|e| e.to_string())?;
@@ -4152,6 +4185,10 @@ impl AppController {
                         );
                     }
                     drop(file);
+
+                    if expected_size.is_some_and(|size| downloaded != size) {
+                        return Err("The update size does not match the release.".into());
+                    }
 
                     emitter.emit(
                         "download:progress",
@@ -4273,6 +4310,7 @@ impl AppController {
                         }
                     }
                     Err(err) => {
+                        let _ = fs::remove_file(&part_path);
                         emitter.emit(
                             "download:progress",
                             json!({

@@ -21,6 +21,7 @@ pub mod components;
 pub mod context_capture;
 pub mod credentials;
 pub mod diagnostics;
+pub mod edition;
 pub mod error;
 pub mod export;
 #[cfg(any(

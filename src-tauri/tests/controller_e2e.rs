@@ -1661,6 +1661,13 @@ async fn phase8_actions_webhooks_and_cleanup_runner_consent_work() {
         "0.2.0".to_owned(),
     );
     assert!(!bad_sha.started);
+    let unsolicited = ctrl.download_and_apply_update(
+        "https://example.invalid/OpenWhisper-8.4.1-win64.zip".into(),
+        "a".repeat(64),
+        "8.4.1".into(),
+    );
+    assert!(!unsolicited.started);
+    assert!(unsolicited.message.contains("Check for updates again"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

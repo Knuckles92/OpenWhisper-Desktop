@@ -26,7 +26,7 @@ Commands & flags:
       Print OpenWhisper version and platform and exit.
   --diagnostics <out.json> [--force]
       Write a privacy-safe diagnostics JSON report (refuses overwrite unless --force).
-  --self-test [--installed] [--install-dir <dir>]
+  --self-test [--installed] [--install-dir <dir>] [--expect-edition full|client]
       Verify settings, SQLite/FTS5, audio resampling/WAV, speech scheduler, backups,
       TLS/CA roots, and bundled assets. With --installed, also validate staged install manifest.
   --workflow-smoke [N] [--out <report.json>]
