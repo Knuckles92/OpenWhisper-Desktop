@@ -192,6 +192,7 @@ fn failed_transcription_can_be_retried_in_place() {
 #[test]
 fn walkthrough_records_narration_and_respects_pause() {
     let h = common::build_harness(vec![]);
+    all_narration_at_once(&h);
     let c = &h.controller;
     let id = c.start_walkthrough("Example".into()).unwrap().id;
     assert!(c.reset_settings().is_err());
@@ -1847,6 +1848,7 @@ Path("answers.json").write_text(json.dumps(answers))
 fn walkthrough_failure_can_resume_cancel_then_continue_without_truncating_audio() {
     use ow_walkthrough::session::read_draft;
     let h = common::build_harness(vec![]);
+    all_narration_at_once(&h);
     let c = std::sync::Arc::new(h.controller);
     let id = c.start_walkthrough("Keep my guide".into()).unwrap().id;
     let folder = c.save_folders().captures.join(&id);
@@ -3976,8 +3978,15 @@ mod walkthrough_writing {
     }
 }
 
+/// Deliver the simulated narration as soon as recording starts. A busy computer can stretch the
+/// usual pause between blocks until a screenshot follows too little speech to transcribe.
+fn all_narration_at_once(h: &common::TestHarness) {
+    h.audio.set_scripted_pacing(320, Duration::ZERO);
+}
+
 fn finished_paste_fixture(h: &common::TestHarness, agent: bool, auto: bool) -> std::path::PathBuf {
     let c = &h.controller;
+    all_narration_at_once(h);
     c.update_settings(UiAppSettingsPatch {
         walkthrough_default_export: Some(if agent { "agent_task" } else { "pdf" }.into()),
         auto_paste: Some(auto),
