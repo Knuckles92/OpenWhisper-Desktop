@@ -788,7 +788,7 @@ impl HistoryRepository {
         origin: crate::OriginFilter<'_>,
         search: &str,
     ) -> DbResult<HistoryPage> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let (mut where_clause, mut params) = build_filter_clause(conn, filter, origin)?;
             if !search.trim().is_empty(){
                 let needle=format!("%{}%",escape_sql_like(search.trim()));
@@ -865,7 +865,7 @@ impl HistoryRepository {
             return Ok(Vec::new());
         };
 
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let (where_clause, mut params) = build_filter_clause(conn, filter, origin)?;
 
             // Insert the MATCH parameter first so positional `?` order aligns cleanly.
@@ -2386,7 +2386,7 @@ impl HistoryRepository {
     ) -> DbResult<Vec<HistoryEntry>> {
         let needle = query.trim();
         let cap = limit.filter(|&n| n > 0);
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut sql = String::from(
                 "SELECT id, created_at, updated_at, raw_text, cleaned_text, title, source, \
                         duration_ms, word_count, engine, model, language, app_name, window_title, \

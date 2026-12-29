@@ -638,7 +638,7 @@ impl MeetingsRepository {
         before: Option<(DateTime<Utc>, String)>,
         limit: usize,
     ) -> DbResult<Vec<Meeting>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut args = Vec::new();
             let mut filters = Vec::new();
             if let Some(local) = crate::OriginFilter::LocalOnly.predicate(conn, "meetings", "m", &mut args)? {
@@ -697,7 +697,7 @@ impl MeetingsRepository {
         limit: usize,
         origin: crate::OriginFilter<'_>,
     ) -> DbResult<Vec<MeetingOverview>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut args = Vec::new();
             let scope = origin.predicate(conn, "meetings", "m", &mut args)?
                 .map(|p| format!("WHERE {p}")).unwrap_or_default();
@@ -737,7 +737,7 @@ impl MeetingsRepository {
         filter: &MeetingFilter,
         origin: crate::OriginFilter<'_>,
     ) -> DbResult<Vec<Meeting>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut conds = Vec::new();
             let mut params = Vec::new();
             if let Some(cond) = origin.predicate(conn, "meetings", "meetings", &mut params)? {
@@ -1558,7 +1558,7 @@ impl MeetingsRepository {
         after: Option<(i64, String)>,
         limit: usize,
     ) -> DbResult<Vec<(MeetingSegment, Option<String>)>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT s.id,s.meeting_id,s.seq,s.channel,s.start_ms,s.end_ms,s.text,
                         s.speaker_id,s.speaker_label,s.speaker_pinned,s.confidence,s.created_at,p.speaker_key
@@ -1576,7 +1576,7 @@ impl MeetingsRepository {
 
     /// List all transcript segments for a meeting in chronological order.
     pub fn list_segments(&self, meeting_id: &str) -> DbResult<Vec<MeetingSegment>> {
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, meeting_id, seq, channel, start_ms, end_ms, text,
@@ -2203,7 +2203,7 @@ impl MeetingsRepository {
         };
         let limit = options.limit.clamp(1, 500) as i64;
 
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut sql = String::from(
                 "SELECT ms.id, ms.meeting_id, m.title, ms.speaker_label, ms.start_ms, \
                         bm25(meeting_segments_fts) AS rank, \
@@ -2262,7 +2262,7 @@ impl MeetingsRepository {
         };
         let limit = options.limit.clamp(1, 500);
 
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut hits = Vec::new();
 
             // 1. meetings_fts (title, notes, summary)
@@ -2407,7 +2407,7 @@ impl MeetingsRepository {
     pub fn search_substring_ids(&self, needle: &str) -> DbResult<Vec<String>> {
         let escaped = crate::history::escape_sql_like(needle);
         let pattern = format!("%{escaped}%");
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT DISTINCT m.id

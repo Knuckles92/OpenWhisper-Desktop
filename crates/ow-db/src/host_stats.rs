@@ -329,7 +329,7 @@ impl HostStatsRepository {
         zone: &Tz,
     ) -> DbResult<Vec<Row>> {
         let mut hidden: HashMap<(bool, String), String> = HashMap::new();
-        self.db.with_conn(|conn| {
+        self.db.with_read(|conn| {
             let mut query = conn.prepare(
                 "SELECT timestamp, kind, COALESCE(device_id, ''), COALESCE(device_name, ''),
                         words, COALESCE(audio_seconds, 0), COALESCE(host_seconds, 0),
