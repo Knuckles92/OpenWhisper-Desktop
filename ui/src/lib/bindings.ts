@@ -215,7 +215,7 @@ export interface Commands {
   restart_updated_app: { args: { }; result: void };
   window_hide_to_tray: { args: { }; result: void };
   window_start_dragging: { args: { }; result: void };
-  window_set_layout_mode: { args: { mode: string; sidebarOpen?: boolean | null; fontScale?: number | null; }; result: void };
+  window_set_layout_mode: { args: { mode: string; fontScale?: number | null; }; result: void };
   list_api_key_status: { args: { }; result: ApiKeyStatus[] };
   set_api_key: { args: { provider: string; apiKey: string; }; result: ApiKeyMutationResult };
   delete_api_key: { args: { provider: string; }; result: ApiKeyMutationResult };

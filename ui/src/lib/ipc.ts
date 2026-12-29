@@ -8132,11 +8132,10 @@ export async function windowStartDragging(): Promise<void> {
 
 export async function windowSetLayoutMode(
   mode: MainWindowLayoutMode,
-  sidebarOpen = false,
   fontScale: FontScalePercent = 100
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke("window_set_layout_mode", { mode, sidebarOpen, fontScale });
+    await invoke("window_set_layout_mode", { mode, fontScale });
     return;
   }
   if ((mode === "compact" || mode === "host") && mockWindowMaximized) {

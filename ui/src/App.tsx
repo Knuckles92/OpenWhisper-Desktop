@@ -267,11 +267,11 @@ export function App() {
     };
   }, [initialized, settings.selectedBackend, settings.selectedModelId, settings.computeDevice]);
 
-  // Sync Tauri desktop window geometry with layout mode & sidebar expansion
+  // Sync Tauri desktop window geometry with layout mode & text size
   useEffect(() => {
     if (!initialized) return;
     const mode = compactMode ? "compact" : hostMode ? "host" : "normal";
-    void windowSetLayoutMode(mode, !compactMode && !hostMode && sidebarOpen, settings.fontScale)
+    void windowSetLayoutMode(mode, settings.fontScale)
       .catch((error) => notify("error", String(error)));
     if (mode !== savedLayout.current) {
       savedLayout.current = mode;
@@ -279,7 +279,7 @@ export function App() {
         await updateSettings({ desktopMode: mode });
       }).catch(error => notify("error", "Could not remember the window mode. " + String(error)));
     }
-  }, [initialized, compactMode, hostMode, sidebarOpen, settings.fontScale, notify]);
+  }, [initialized, compactMode, hostMode, settings.fontScale, notify]);
 
   useEffect(() => {
     if (initialized) {
