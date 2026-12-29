@@ -151,7 +151,8 @@ impl AppController {
         })
         .ok_or_else(|| ControllerError::Busy("Async runtime unavailable.".to_owned()))?
         .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
-        self.auto_paste
+        self.dictation
+            .auto_paste
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .paste_and_restore_with_delay(&result.text, None, focus.as_ref(), std::thread::sleep)?;

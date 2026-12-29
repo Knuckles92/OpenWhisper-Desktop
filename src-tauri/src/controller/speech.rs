@@ -193,7 +193,8 @@ impl AppController {
         // decode coordinates its own bounded reconnect before submitting audio.
         if self.capture_active()
             && !self
-                .active_dictation
+                .dictation
+                .active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .recording
@@ -210,6 +211,7 @@ impl AppController {
 
     pub(super) fn sync_recorder_device_from_settings(&self, s: &AppSettings) {
         let mut recorder = self
+            .dictation
             .recorder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -218,7 +220,7 @@ impl AppController {
         }
         let cfg = build_recorder_config(&self.paths, s);
         *recorder = AudioRecorder::new(Arc::clone(&self.audio_backend), cfg)
-            .with_callbacks(self.recorder_callbacks.clone());
+            .with_callbacks(self.dictation.recorder_callbacks.clone());
     }
 
     pub fn reload_runtime(&self) -> UiRuntimeStatus {
@@ -246,9 +248,10 @@ impl AppController {
                 .iter()
                 .any(|(job, _)| matches!(job.status.as_str(), "queued" | "transcribing"))
             || self.get_dictation_state() != DictationState::Idle
-            || self.meeting_engine.is_active()
+            || self.meetings.engine.is_active()
             || self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()

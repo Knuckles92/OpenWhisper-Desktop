@@ -5,11 +5,11 @@ use ow_remote::host_folders::HostFolders;
 
 impl AppController {
     pub fn begin_meeting_screenshot(&self, meeting_id: &str) -> ControllerResult<ScreenshotTarget> {
-        Ok(self.meeting_engine.begin_meeting_screenshot(meeting_id)?)
+        Ok(self.meetings.engine.begin_meeting_screenshot(meeting_id)?)
     }
 
     pub fn meeting_screenshot_is_current(&self, target: &ScreenshotTarget) -> bool {
-        self.meeting_engine.meeting_screenshot_is_current(target)
+        self.meetings.engine.meeting_screenshot_is_current(target)
     }
 
     pub fn keep_meeting_screenshot(
@@ -17,12 +17,13 @@ impl AppController {
         target: &ScreenshotTarget,
         png: &[u8],
     ) -> ControllerResult<MeetingScreenshot> {
-        Ok(self.meeting_engine.keep_meeting_screenshot(target, png)?)
+        Ok(self.meetings.engine.keep_meeting_screenshot(target, png)?)
     }
 
     fn meeting_gallery(&self, meeting_id: &str) -> ControllerResult<Gallery> {
         let meeting = self
-            .meetings_repo
+            .meetings
+            .repo
             .get_by_origin(meeting_id, ow_db::OriginFilter::All)?
             .ok_or_else(|| ControllerError::NotFound("Meeting unavailable.".into()))?;
         let files =

@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// The meeting engine, its audio and consent, and the state of the running meeting.
+pub(crate) struct Meetings {
+    pub(crate) repo: Arc<MeetingsRepository>,
+    pub(crate) setup: Mutex<Option<crate::meeting_setup::SetupSession>>,
+    pub(crate) speech: crate::meeting_runtime::MeetingSpeechState,
+    pub(crate) engine: Arc<MeetingEngine>,
+    pub(crate) audio_port: Arc<dyn MeetingAudioPort>,
+    pub(crate) cpal_port: Option<Arc<CpalMeetingAudioPort>>,
+    pub(crate) consent: Arc<dyn MeetingConsentGate>,
+    pub(crate) refinalize: Arc<RefinalizeCoordinator>,
+    pub(crate) insights: Mutex<HashMap<String, bool>>,
+    pub(super) engine_lease: Mutex<Option<EngineLease>>,
+    pub(super) level_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
 /// What the After a meeting and Fast judgments pages ask of a new meeting.
 fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> MeetingStartOptions {
     use ow_meeting::agent::charter::ReportView;
@@ -53,7 +68,8 @@ impl AppController {
             OriginFilter::All
         };
         Ok(self
-            .meetings_repo
+            .meetings
+            .repo
             .desktop_overviews(limit, origin)?
             .into_iter()
             .map(|card| {
@@ -69,7 +85,7 @@ impl AppController {
     }
 
     pub fn get_meeting_detail(&self, id: &str) -> ControllerResult<Option<UiMeetingDetail>> {
-        let Some(meeting) = self.meetings_repo.get_by_origin(id, OriginFilter::All)? else {
+        let Some(meeting) = self.meetings.repo.get_by_origin(id, OriginFilter::All)? else {
             return Ok(None);
         };
         Ok(Some(self.build_meeting_detail(meeting)?))
@@ -81,7 +97,7 @@ impl AppController {
         id: &str,
         edit: MeetingAnnotationEdit,
     ) -> ControllerResult<Option<RecordAnnotation>> {
-        let meeting = self.meetings_repo.get(id)?.ok_or_else(|| {
+        let meeting = self.meetings.repo.get(id)?.ok_or_else(|| {
             ControllerError::NotFound("Local meeting no longer available.".into())
         })?;
         let saved = match edit {
@@ -166,7 +182,8 @@ impl AppController {
         capture_only: bool,
     ) -> ControllerResult<UiMeetingDetail> {
         let _starting = self
-            .meeting_speech
+            .meetings
+            .speech
             .starting
             .try_lock()
             .map_err(|_| ControllerError::Busy("A meeting is already starting.".into()))?;
@@ -251,7 +268,7 @@ impl AppController {
                 self.release_meeting_speech();
                 ControllerError::Busy(reason.to_string())
             })?;
-        if let Some(ref cpal_port) = self.meeting_cpal_port {
+        if let Some(ref cpal_port) = self.meetings.cpal_port {
             cpal_port.set_input_priority(self.input_priority());
             cpal_port.set_capture_system_audio(capture_system_audio);
         }
@@ -261,7 +278,7 @@ impl AppController {
                 .settings
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let info = self.meeting_speech.speech.runtime_info();
+            let info = self.meetings.speech.speech.runtime_info();
             let engine_name = info.model_label.unwrap_or(info.backend_id);
             (crate::meeting_runtime::notes_destination(&s), engine_name)
         };
@@ -293,7 +310,8 @@ impl AppController {
         };
 
         let outcome = match self
-            .meeting_engine
+            .meetings
+            .engine
             .start_capturing(options, self.root_speech_cancel.token())
             .await
         {
@@ -307,14 +325,16 @@ impl AppController {
 
         {
             let mut lease_slot = self
-                .meeting_engine_lease
+                .meetings
+                .engine_lease
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(prev) = lease_slot.replace(engine_lease) {
                 prev.release();
             }
         }
-        self.meeting_insights_flags
+        self.meetings
+            .insights
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(outcome.meeting_id.clone(), outcome.cloud_enabled);
@@ -349,7 +369,8 @@ impl AppController {
         );
 
         let meeting = self
-            .meetings_repo
+            .meetings
+            .repo
             .get(&outcome.meeting_id)?
             .ok_or_else(|| ControllerError::NotFound(outcome.meeting_id.clone()))?;
         let mut detail = self.build_meeting_detail(meeting)?;
@@ -362,12 +383,12 @@ impl AppController {
         let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let mut rx = self.meeting_audio_port.subscribe();
-        let Some(mut captions) = self.meeting_engine.subscribe_captions(&meeting_id) else {
+        let mut rx = self.meetings.audio_port.subscribe();
+        let Some(mut captions) = self.meetings.engine.subscribe_captions(&meeting_id) else {
             return;
         };
         let emitter = Arc::clone(&self.event_emitter);
-        let engine = Arc::clone(&self.meeting_engine);
+        let engine = Arc::clone(&self.meetings.engine);
         let cancel_flag = Arc::clone(&self.root_cancel_flag);
         let handle = rt_handle.spawn(async move {
             let mut last_mic_emit = Instant::now() - Duration::from_secs(1);
@@ -434,14 +455,16 @@ impl AppController {
             }
         });
         *self
-            .meeting_level_task
+            .meetings
+            .level_task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
 
     pub(super) fn stop_meeting_live_monitor(&self) {
         if let Some(handle) = self
-            .meeting_level_task
+            .meetings
+            .level_task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
@@ -452,7 +475,8 @@ impl AppController {
 
     pub(super) fn release_meeting_engine_lease(&self) {
         if let Some(lease) = self
-            .meeting_engine_lease
+            .meetings
+            .engine_lease
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
@@ -479,17 +503,17 @@ impl AppController {
     }
 
     pub async fn stop_meeting(&self, id: &str) -> ControllerResult<Option<UiMeetingDetail>> {
-        if self.meeting_engine.active_meeting_id().as_deref() == Some(id) {
+        if self.meetings.engine.active_meeting_id().as_deref() == Some(id) {
             // End can arrive from the tab, a shortcut, the tray or an agent.
             // Only the first caller may release the meeting's audio resources.
-            let claim = match self.refinalize_coordinator.claim(id) {
+            let claim = match self.meetings.refinalize.claim(id) {
                 Ok(claim) => claim,
-                Err(_) if self.refinalize_coordinator.is_busy(id) => {
+                Err(_) if self.meetings.refinalize.is_busy(id) => {
                     return self.get_meeting_detail(id);
                 }
                 Err(err) => return Err(err.into()),
             };
-            if self.meeting_engine.active_meeting_id().as_deref() != Some(id) {
+            if self.meetings.engine.active_meeting_id().as_deref() != Some(id) {
                 return self.get_meeting_detail(id);
             }
             self.stop_meeting_live_monitor();
@@ -514,7 +538,8 @@ impl AppController {
             });
             let mut released = false;
             let end_res = self
-                .meeting_engine
+                .meetings
+                .engine
                 .end_with_handoff(&cancel, Some(on_progress), || {
                     self.release_meeting_capture(id, "completed");
                     released = true;
@@ -535,7 +560,7 @@ impl AppController {
                     },
                     outcome.finalization.status.as_str(),
                 ),
-                Err(_) if self.meeting_engine.active_meeting_id().is_none() => {
+                Err(_) if self.meetings.engine.active_meeting_id().is_none() => {
                     ("needs_recovery", "failed")
                 }
                 Err(err) => return Err(err.into()),
@@ -594,12 +619,13 @@ impl AppController {
                     / 1000
             }
             None if !preview && matches!(m.status.as_str(), "active" | "paused") => self
-                .meeting_engine
+                .meetings
+                .engine
                 .elapsed_seconds(&m.id)
                 .unwrap_or_else(|| (Utc::now() - m.started_at).num_seconds().max(0)),
             None => (Utc::now() - m.started_at).num_seconds().max(0),
         };
-        let finishing = self.refinalize_coordinator.is_busy(&m.id);
+        let finishing = self.meetings.refinalize.is_busy(&m.id);
         let status = match m.status.as_str() {
             "active" | "paused" | "starting" | "ending" | "finalizing" if finishing => {
                 "processing".to_owned()
@@ -608,17 +634,18 @@ impl AppController {
             "active" | "paused" | "starting" | "ending"
                 if !preview
                     && m.spool_dir.is_some()
-                    && self.meeting_engine.active_meeting_id().as_deref()
+                    && self.meetings.engine.active_meeting_id().as_deref()
                         != Some(m.id.as_str())
-                    && self.meeting_engine.lifecycle_state() != ow_core::MeetingState::Starting
+                    && self.meetings.engine.lifecycle_state()
+                        != ow_core::MeetingState::Starting
                     && host_index::origin(m.metadata_json.as_deref()).is_none() =>
             {
                 "needs_recovery".to_owned()
             }
             "paused" => "paused".to_owned(),
             "active" | "starting" => {
-                if self.meeting_engine.active_meeting_id().as_deref() == Some(m.id.as_str())
-                    && self.meeting_engine.lifecycle_state() == ow_core::MeetingState::Paused
+                if self.meetings.engine.active_meeting_id().as_deref() == Some(m.id.as_str())
+                    && self.meetings.engine.lifecycle_state() == ow_core::MeetingState::Paused
                 {
                     "paused".to_owned()
                 } else {
@@ -630,7 +657,8 @@ impl AppController {
         };
         let cloud_approved = !preview
             && self
-                .meeting_insights_flags
+                .meetings
+                .insights
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&m.id)
@@ -654,7 +682,7 @@ impl AppController {
             word_count,
             background_available: status == "processing"
                 && m.status == "finalizing"
-                && self.meeting_engine.active_meeting_id().as_deref() != Some(m.id.as_str()),
+                && self.meetings.engine.active_meeting_id().as_deref() != Some(m.id.as_str()),
             status,
             finalization_status: ow_meeting::state::saved_finalization_status(m),
             has_notes: !m.summary.trim().is_empty() || !m.notes.trim().is_empty(),
@@ -720,13 +748,14 @@ impl AppController {
             };
             folders.meeting_audio(&key)
         } else {
-            ow_meeting::playback::local_audio(&self.meetings_repo, meeting)
+            ow_meeting::playback::local_audio(&self.meetings.repo, meeting)
         }
     }
 
     pub fn play_meeting_audio(&self, id: &str) -> ControllerResult<bool> {
         let meeting = self
-            .meetings_repo
+            .meetings
+            .repo
             .get_by_origin(id, OriginFilter::All)?
             .ok_or_else(|| ControllerError::NotFound("Meeting no longer available.".into()))?;
         let recording = self
@@ -742,7 +771,8 @@ impl AppController {
     /// Resolve by saved ID so the webview cannot choose an arbitrary directory.
     pub fn meeting_audio_folder(&self, id: &str) -> ControllerResult<PathBuf> {
         let meeting = self
-            .meetings_repo
+            .meetings
+            .repo
             .get_by_origin(id, OriginFilter::All)?
             .ok_or_else(|| ControllerError::NotFound("Meeting no longer available.".into()))?;
         if host_index::origin(meeting.metadata_json.as_deref()).is_none()
@@ -759,7 +789,7 @@ impl AppController {
     }
 
     fn build_meeting_detail(&self, m: DbMeeting) -> ControllerResult<UiMeetingDetail> {
-        self.meeting_detail_from(m, &self.meetings_repo, false)
+        self.meeting_detail_from(m, &self.meetings.repo, false)
     }
 
     pub(crate) fn meeting_detail_from(
@@ -851,8 +881,8 @@ impl AppController {
         };
 
         Ok(UiMeetingDetail {
-            capture: self.meeting_engine.capture_status(&card.id),
-            note_taker_message: self.meeting_engine.note_taker_message(&card.id),
+            capture: self.meetings.engine.capture_status(&card.id),
+            note_taker_message: self.meetings.engine.note_taker_message(&card.id),
             id: card.id,
             origin_device_id: card.origin_device_id,
             origin_device_name: card.origin_device_name,

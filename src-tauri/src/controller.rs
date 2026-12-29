@@ -46,19 +46,25 @@ pub(crate) use cleanup::{
 };
 use components::directory_size_bytes;
 pub(crate) use credentials::resolve_provider_api_key_from_store;
-use dictation::{ActiveDictation, DictationSlot};
+use dictation::ActiveDictation;
+pub(crate) use dictation::Dictation;
 pub use dtos::*;
 pub(crate) use history::db_history_to_ui;
+pub(crate) use meetings::Meetings;
+pub(crate) use personalization::Personalization;
 use personalization::PersonalizeUiMeta;
 pub use ports::{
     DynClipboard, DynSyntheticKeys, EventEmitter, NoopEventEmitter, RecordingEventEmitter,
 };
 pub use quick_record::UiRecordingProfile;
+pub(crate) use remote::PeerSessions;
 pub(crate) use remote::lan_interfaces;
 #[cfg(windows)]
 pub(crate) use settings::parse_recording_overlay_look;
 use settings::{core_settings_to_ui, overlay_look};
 use speech::{build_recorder_config, map_core_backend_to_ui};
+pub(crate) use updates::Updates;
+pub(crate) use walkthroughs::Walkthroughs;
 use walkthroughs::number_walkthroughs;
 
 use std::collections::{BTreeMap, HashMap};
@@ -351,17 +357,10 @@ pub struct AppController {
     pub(crate) database: Database,
     pub(crate) history_repo: HistoryRepository,
     pub(crate) stats_repo: StatsRepository,
-    pub(crate) personalize_repo: PersonalizeRepository,
-    context_capture: ContextCapture,
-    corrections: Arc<Mutex<ai_dict::CorrectionTracker>>,
-    pub(crate) meetings_repo: Arc<MeetingsRepository>,
     pub(crate) audio_backend: Arc<dyn AudioBackend>,
-    recorder: Mutex<AudioRecorder>,
-    recorder_callbacks: RecorderCallbacks,
     pub(crate) mic_test_stream: Mutex<Option<Box<dyn CaptureStream>>>,
     pub(crate) audio_player: AudioPlayer,
     pub(crate) playback_backend: Arc<dyn AudioPlaybackBackend>,
-    pub(crate) meeting_setup: Mutex<Option<crate::meeting_setup::SetupSession>>,
     cues: Arc<CuePlayer>,
     pub(crate) speech_router: Arc<SwitchableSpeechBackend>,
     pub(crate) speech_backend: Arc<dyn SpeechBackend>,
@@ -376,33 +375,12 @@ pub struct AppController {
     voice_route_judge: RwLock<Option<Arc<dyn FastJudge>>>,
     pub(crate) openai_speaker_uploader: RwLock<Option<Arc<dyn OpenAiSpeakerUploader>>>,
     pub calls: crate::call_watch::CallWatch,
-    pub(crate) updater_helper_launcher: RwLock<Option<UpdaterHelperLauncher>>,
-    streaming_preview: Arc<Mutex<StreamingPreviewMachine>>,
-    active_recording_id: Arc<Mutex<Option<String>>>,
-    active_preview_options: Arc<Mutex<TranscribeOptions>>,
-    dictation_state: Mutex<DictationStateMachine>,
-    active_dictation: Mutex<DictationSlot>,
-    pub(crate) recent_dictation: ow_db::last_dictation::RecentDictation,
     pub(crate) activity_state: Mutex<ActivityState>,
     event_bus: EventBus,
     pub(crate) action_runtime: Arc<ActionRuntime>,
     pub(crate) automation_actions: Mutex<Vec<AutomationActionItem>>,
     pub(crate) hooks: RwLock<Arc<crate::controller_hooks::HookEngines>>,
-    pub(crate) meeting_speech: crate::meeting_runtime::MeetingSpeechState,
-    pub(crate) meeting_engine: Arc<MeetingEngine>,
-    pub(crate) meeting_audio_port: Arc<dyn MeetingAudioPort>,
-    pub(crate) meeting_cpal_port: Option<Arc<CpalMeetingAudioPort>>,
-    pub(crate) meeting_consent_gate: Arc<dyn MeetingConsentGate>,
     desktop_consent_gate: Arc<DesktopConsentGate>,
-    pub(crate) refinalize_coordinator: Arc<RefinalizeCoordinator>,
-    pub(crate) meeting_insights_flags: Mutex<HashMap<String, bool>>,
-    meeting_engine_lease: Mutex<Option<EngineLease>>,
-    meeting_level_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    pub(crate) walkthroughs: Mutex<Vec<StoredWalkthrough>>,
-    pub(crate) walkthrough_publish: Mutex<()>,
-    walkthrough_paste: Arc<ow_platform::walkthrough_paste::WalkthroughPaste>,
-    walkthrough_ready: Arc<Mutex<Option<WalkthroughReady>>>,
-    walkthrough_writer: walkthrough_writing::Writer,
     upload_jobs: Mutex<Vec<(UiUploadJob, CancellationSource)>>,
     pub(crate) servers: BackgroundServers,
     pub(crate) hotkey_runtime: Arc<HotkeyRuntime>,
@@ -414,39 +392,35 @@ pub struct AppController {
     pub(crate) focus_context: Arc<dyn FocusContextPort>,
     pub(crate) screen_capture: Arc<dyn ScreenCapturePort>,
     pub(crate) file_picker: Arc<dyn FilePickerPort>,
-    pub(crate) peer_history_source: Arc<InMemoryHistorySource>,
-    pub(crate) peer_history_store: Arc<PeerHistorySessionStore>,
-    pub(crate) peer_history_custom_expiry: Mutex<Option<Instant>>,
-    pub(crate) peer_mcp_manager: Arc<PeerMcpSessionManager>,
-    pub(crate) peer_mcp_custom_expiry: Mutex<Option<Instant>>,
     pub(crate) remote_host_record_store: Arc<HostRecordStore>,
     pub(crate) manual_record_sync: Arc<ManualRecordSync>,
     pub(crate) pairing_saves: Mutex<pairing_save::PairingSaves>,
-    auto_paste: Arc<Mutex<AutoPasteEngine<DynClipboard, DynSyntheticKeys>>>,
     pub(crate) backup_gate: Arc<BackupLockGate>,
     backups: Mutex<ow_db::BackupManager>,
     pub(crate) component_store: ComponentStore,
-    update_schedule: UpdateSchedule,
     pub(crate) model_jobs: Arc<ow_remote::models::ModelJobs>,
     single_instance_guard: Mutex<Option<SingleInstanceGuard>>,
     single_instance_server: Mutex<Option<SingleInstanceServer>>,
     bootstrap_report: BootstrapReport,
     pub(crate) event_emitter: Arc<dyn EventEmitter>,
-    snippet_clipboard: Mutex<HashMap<String, i64>>,
-    app_style_labels: Mutex<HashMap<String, (String, String)>>,
-    cleanup_rule_sources: Mutex<HashMap<String, String>>,
     pub(crate) root_cancel_flag: Arc<AtomicBool>,
     pub(crate) root_speech_cancel: CancellationSource,
     pub(crate) root_platform_cancel: PlatformCancelToken,
     shutdown_plan: Mutex<ShutdownPlan>,
     quit_request: tokio::sync::Mutex<()>,
+    pub(crate) dictation: Dictation,
+    pub(crate) meetings: Meetings,
+    pub(crate) walkthroughs: Walkthroughs,
+    pub(crate) peers: PeerSessions,
+    pub(crate) updates: Updates,
+    pub(crate) personalization: Personalization,
 }
 
 impl AppController {
     /// Attach the profile's writer only after this process owns the desktop.
     #[must_use]
     pub fn with_diagnostics(mut self, diagnostics: Diagnostics) -> Self {
-        self.context_capture = self.context_capture.with_diagnostics(diagnostics.clone());
+        self.dictation.context = self.dictation.context.with_diagnostics(diagnostics.clone());
         self.diagnostics = diagnostics;
         self
     }
@@ -536,7 +510,7 @@ impl AppController {
                 ow_remote::nearby::pairing_targets(&lan_interfaces())
             }),
         });
-        ctrl.meeting_cpal_port = Some(cpal_meeting_port);
+        ctrl.meetings.cpal_port = Some(cpal_meeting_port);
         ctrl
     }
 
@@ -1035,6 +1009,64 @@ impl AppController {
         let backup_gate = BackupLockGate::new();
         let backups = ow_db::BackupManager::new(&deps.paths.data_dir, backup_gate.clone());
         let ctrl = Self {
+            dictation: Dictation {
+                recorder: Mutex::new(recorder),
+                recorder_callbacks,
+                preview: streaming_preview,
+                recording_id: active_recording_id,
+                preview_options: active_preview_options,
+                state: Mutex::new(DictationStateMachine::new()),
+                active: Mutex::default(),
+                recent: Default::default(),
+                context: ContextCapture::default(),
+                corrections: Arc::default(),
+                auto_paste: Arc::new(Mutex::new(auto_paste)),
+            },
+            meetings: Meetings {
+                repo: meetings_repo,
+                setup: Mutex::new(None),
+                speech: crate::meeting_runtime::MeetingSpeechState {
+                    speech: meeting_speech,
+                    swapped: Mutex::new(false),
+                    starting: tokio::sync::Mutex::new(()),
+                },
+                engine: meeting_engine,
+                audio_port: deps.meeting_audio_port,
+                cpal_port: None,
+                consent: deps.meeting_consent_gate,
+                refinalize: Arc::new(RefinalizeCoordinator::new()),
+                insights: Mutex::new(HashMap::new()),
+                engine_lease: Mutex::new(None),
+                level_task: Mutex::new(None),
+            },
+            walkthroughs: Walkthroughs {
+                library: Mutex::new(persisted_walkthroughs),
+                publish: Mutex::new(()),
+                paste: Arc::new(ow_platform::walkthrough_paste::WalkthroughPaste::new(
+                    deps.clipboard.clone(),
+                    deps.synthetic_keys.clone(),
+                    deps.focus_context.clone(),
+                )),
+                ready: Arc::default(),
+                writer: Default::default(),
+            },
+            peers: PeerSessions {
+                history_source: peer_history_source,
+                history: peer_history_store,
+                history_expiry: Mutex::new(None),
+                mcp: peer_mcp_manager,
+                mcp_expiry: Mutex::new(None),
+            },
+            updates: Updates {
+                schedule: UpdateSchedule::default(),
+                launcher: RwLock::new(None),
+            },
+            personalization: Personalization {
+                repo: personalize_repo,
+                snippet_clipboard: Mutex::new(persisted_ui_meta.snippet_clipboard),
+                style_labels: Mutex::new(persisted_ui_meta.app_style_labels),
+                rule_sources: Mutex::new(persisted_ui_meta.cleanup_rule_sources),
+            },
             diagnostics: Diagnostics::default(),
             paths: deps.paths,
             settings: settings_arc,
@@ -1044,17 +1076,10 @@ impl AppController {
             database: deps.database,
             history_repo,
             stats_repo,
-            personalize_repo,
-            context_capture: ContextCapture::default(),
-            corrections: Arc::default(),
-            meetings_repo,
             audio_backend: deps.audio_backend,
-            recorder: Mutex::new(recorder),
-            recorder_callbacks,
             mic_test_stream: Mutex::new(None),
             audio_player,
             playback_backend: deps.playback_backend,
-            meeting_setup: Mutex::new(None),
             cues,
             speech_router,
             speech_backend: routed_speech,
@@ -1068,41 +1093,12 @@ impl AppController {
             voice_route_judge: RwLock::new(None),
             openai_speaker_uploader: RwLock::new(None),
             calls: crate::call_watch::CallWatch::new(Arc::new(crate::call_watch::OsAudioActivity)),
-            updater_helper_launcher: RwLock::new(None),
-            streaming_preview,
-            active_recording_id,
-            active_preview_options,
-            dictation_state: Mutex::new(DictationStateMachine::new()),
-            active_dictation: Mutex::default(),
-            recent_dictation: Default::default(),
             activity_state: Mutex::new(activity),
             event_bus,
             action_runtime,
             automation_actions: Mutex::new(persisted_actions),
             hooks: RwLock::new(Arc::new(hooks)),
-            meeting_speech: crate::meeting_runtime::MeetingSpeechState {
-                speech: meeting_speech,
-                swapped: Mutex::new(false),
-                starting: tokio::sync::Mutex::new(()),
-            },
-            meeting_engine,
-            meeting_audio_port: deps.meeting_audio_port,
-            meeting_cpal_port: None,
-            meeting_consent_gate: deps.meeting_consent_gate,
             desktop_consent_gate,
-            refinalize_coordinator: Arc::new(RefinalizeCoordinator::new()),
-            meeting_insights_flags: Mutex::new(HashMap::new()),
-            meeting_engine_lease: Mutex::new(None),
-            meeting_level_task: Mutex::new(None),
-            walkthroughs: Mutex::new(persisted_walkthroughs),
-            walkthrough_publish: Mutex::new(()),
-            walkthrough_ready: Arc::default(),
-            walkthrough_writer: Default::default(),
-            walkthrough_paste: Arc::new(ow_platform::walkthrough_paste::WalkthroughPaste::new(
-                deps.clipboard.clone(),
-                deps.synthetic_keys.clone(),
-                deps.focus_context.clone(),
-            )),
             upload_jobs: Mutex::new(Vec::new()),
             servers,
             hotkey_runtime: Arc::new(HotkeyRuntime::new()),
@@ -1114,27 +1110,17 @@ impl AppController {
             focus_context: deps.focus_context,
             screen_capture,
             file_picker,
-            peer_history_source,
-            peer_history_store,
-            peer_history_custom_expiry: Mutex::new(None),
-            peer_mcp_manager,
-            peer_mcp_custom_expiry: Mutex::new(None),
             remote_host_record_store,
             manual_record_sync,
             pairing_saves: Mutex::default(),
-            auto_paste: Arc::new(Mutex::new(auto_paste)),
             backup_gate: Arc::new(backup_gate),
             backups: Mutex::new(backups),
             component_store: deps.component_store,
-            update_schedule: UpdateSchedule::default(),
             model_jobs: Arc::default(),
             single_instance_guard: Mutex::new(deps.single_instance_guard),
             single_instance_server: Mutex::new(None),
             bootstrap_report: deps.bootstrap_report,
             event_emitter: deps.event_emitter,
-            snippet_clipboard: Mutex::new(persisted_ui_meta.snippet_clipboard),
-            app_style_labels: Mutex::new(persisted_ui_meta.app_style_labels),
-            cleanup_rule_sources: Mutex::new(persisted_ui_meta.cleanup_rule_sources),
             root_cancel_flag: Arc::new(AtomicBool::new(false)),
             root_speech_cancel: CancellationSource::new(),
             root_platform_cancel: PlatformCancelToken::new(),
@@ -1191,12 +1177,12 @@ impl AppController {
 
     #[must_use]
     pub fn meeting_engine(&self) -> &Arc<MeetingEngine> {
-        &self.meeting_engine
+        &self.meetings.engine
     }
 
     #[must_use]
     pub fn refinalize_coordinator(&self) -> &Arc<RefinalizeCoordinator> {
-        &self.refinalize_coordinator
+        &self.meetings.refinalize
     }
 
     #[must_use]
@@ -1206,12 +1192,12 @@ impl AppController {
 
     #[must_use]
     pub fn peer_mcp_manager(&self) -> &Arc<PeerMcpSessionManager> {
-        &self.peer_mcp_manager
+        &self.peers.mcp
     }
 
     #[must_use]
     pub fn streaming_preview(&self) -> &Arc<Mutex<StreamingPreviewMachine>> {
-        &self.streaming_preview
+        &self.dictation.preview
     }
 
     /// Inject a custom [`InstalledAgentRunner`] (for deterministic E2E tests of `installed-agent` cleanup).
@@ -1241,7 +1227,8 @@ impl AppController {
     /// Inject a custom updater helper launcher (for deterministic E2E tests of `download_and_apply_update`).
     pub fn set_updater_helper_launcher(&self, launcher: Option<UpdaterHelperLauncher>) {
         *self
-            .updater_helper_launcher
+            .updates
+            .launcher
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = launcher;
     }
@@ -1286,7 +1273,7 @@ impl AppController {
 
     #[must_use]
     pub fn personalize_repo(&self) -> &PersonalizeRepository {
-        &self.personalize_repo
+        &self.personalization.repo
     }
 
     #[must_use]
@@ -1296,12 +1283,12 @@ impl AppController {
 
     #[must_use]
     pub fn meetings_repo(&self) -> &Arc<MeetingsRepository> {
-        &self.meetings_repo
+        &self.meetings.repo
     }
 
     #[must_use]
     pub fn meeting_consent_gate(&self) -> &Arc<dyn MeetingConsentGate> {
-        &self.meeting_consent_gate
+        &self.meetings.consent
     }
 
     #[must_use]
@@ -1426,7 +1413,7 @@ impl AppController {
     pub fn shutdown(&self) -> ShutdownReport {
         let started = Instant::now();
         self.cancel_meeting_setup();
-        self.walkthrough_paste.shutdown();
+        self.walkthroughs.paste.shutdown();
         {
             let mut activity = self
                 .activity_state
@@ -1450,7 +1437,7 @@ impl AppController {
                     if let Some(job) = self.walkthrough_writing() {
                         self.cancel_walkthrough_writeup(&job.id, &job.operation);
                     }
-                    self.update_schedule.stop();
+                    self.updates.schedule.stop();
                     self.root_speech_cancel.cancel();
                     self.root_platform_cancel.cancel();
                     self.desktop_consent_gate.cancel_all();
@@ -1468,8 +1455,8 @@ impl AppController {
                 }
                 ShutdownStep::MeetingRuntime => {
                     self.stop_meeting_live_monitor();
-                    if self.meeting_engine.is_active() {
-                        let engine = Arc::clone(&self.meeting_engine);
+                    if self.meetings.engine.is_active() {
+                        let engine = Arc::clone(&self.meetings.engine);
                         let cancel = self.root_speech_cancel.token();
                         let _ = run_future_sync(async move {
                             let _ =
@@ -1487,10 +1474,12 @@ impl AppController {
                 ShutdownStep::Recorder => {
                     let _ = self.stop_mic_test();
                     *self
-                        .active_recording_id
+                        .dictation
+                        .recording_id
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                     let mut recorder = self
+                        .dictation
                         .recorder
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1502,7 +1491,8 @@ impl AppController {
                 }
                 ShutdownStep::Streaming => {
                     let mut preview = self
-                        .streaming_preview
+                        .dictation
+                        .preview
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(rec_id) = preview.active_recording_id().map(ToOwned::to_owned) {
@@ -1511,13 +1501,14 @@ impl AppController {
                     Ok(())
                 }
                 ShutdownStep::RemoteEngine => {
-                    self.peer_history_store.close_session();
-                    self.peer_mcp_manager.revoke();
+                    self.peers.history.close_session();
+                    self.peers.mcp.revoke();
                     self.servers.stop_all_sync();
                     Ok(())
                 }
                 ShutdownStep::Persistence => {
-                    self.auto_paste
+                    self.dictation
+                        .auto_paste
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .complete_pending_restore();

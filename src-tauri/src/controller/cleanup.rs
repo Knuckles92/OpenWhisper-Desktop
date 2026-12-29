@@ -74,7 +74,7 @@ impl AppController {
             self.build_cleanup_client().map(Arc::new),
             Arc::new(PlatformCaretContextPort::new(
                 Arc::clone(&self.focus_context),
-                self.context_capture.clone(),
+                self.dictation.context.clone(),
                 self.core_settings_snapshot().paste,
             )),
             Arc::new(PlatformClipboardSelectionPort::new(
@@ -102,11 +102,11 @@ impl AppController {
             return;
         }
         let settings = Arc::downgrade(&self.settings);
-        let tracker = Arc::downgrade(&self.corrections);
+        let tracker = Arc::downgrade(&self.dictation.corrections);
         let port = Arc::downgrade(&self.focus_context);
-        let capture = self.context_capture.clone();
+        let capture = self.dictation.context.clone();
         let target = identity_only(target.clone());
-        let repo = self.personalize_repo.dictionary();
+        let repo = self.personalization.repo.dictionary();
         let emitter = Arc::clone(&self.event_emitter);
         crate::hotkeys_runtime::spawn_async(async move {
             tokio::time::sleep(std::time::Duration::from_secs_f64(ai_dict::LEARN_DELAY_S)).await;
@@ -165,8 +165,9 @@ impl AppController {
                 .snippets_enabled;
         let mut clipboard_ids = std::collections::HashSet::new();
         let snippets = if enabled {
-            let items = self.personalize_repo.snippets().list(true)?;
+            let items = self.personalization.repo.snippets().list(true)?;
             let allowed = self
+                .personalization
                 .snippet_clipboard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -188,7 +189,8 @@ impl AppController {
             Vec::new()
         };
         let rules = self
-            .personalize_repo
+            .personalization
+            .repo
             .cleanup_rules()
             .list(true)?
             .into_iter()
@@ -385,7 +387,7 @@ impl AppController {
             let mut db_style_applied =
                 profile.is_some() || !settings.personalize.app_styles_enabled;
             if !db_style_applied
-                && let Ok(db_styles) = self.personalize_repo.app_styles().list(true)
+                && let Ok(db_styles) = self.personalization.repo.app_styles().list(true)
             {
                 let app_name_l = f.app_name.to_ascii_lowercase();
                 let app_id_l = f.app_id.to_ascii_lowercase();
@@ -448,7 +450,7 @@ impl AppController {
 
         // Append enabled DB `cleanup_rules` instructions to the built-in LLM system prompt.
         if profile.is_none_or(|p| p.use_learned_rules)
-            && let Ok(db_rules) = self.personalize_repo.cleanup_rules().list(true)
+            && let Ok(db_rules) = self.personalization.repo.cleanup_rules().list(true)
         {
             let instructions: Vec<String> = db_rules
                 .into_iter()

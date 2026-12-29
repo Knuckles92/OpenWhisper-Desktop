@@ -401,7 +401,7 @@ impl AppController {
         let audio = entry.audio_path;
         let deleted = self.history_repo.delete(id)?;
         if deleted {
-            self.recent_dictation.forget(id);
+            self.dictation.recent.forget(id);
         }
         if deleted && let Some(path) = audio {
             self.history_repo.remove_unreferenced_recording(

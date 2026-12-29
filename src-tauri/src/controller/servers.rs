@@ -62,7 +62,7 @@ impl AppController {
         let trimmed = meeting_id.trim();
         if !trimmed.is_empty()
             && trimmed != "live"
-            && self.meeting_engine.active_meeting_id().as_deref() != Some(trimmed)
+            && self.meetings.engine.active_meeting_id().as_deref() != Some(trimmed)
         {
             let append_query = |url: &str| -> String {
                 let Ok(mut url) = tauri::Url::parse(url) else {

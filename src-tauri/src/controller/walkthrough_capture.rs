@@ -57,7 +57,7 @@ impl AppController {
         let _activity = self
             .backup_gate
             .try_acquire_activity(GateActivity::Dictation)?;
-        let _publish = self.walkthrough_publish.try_lock().map_err(|_| {
+        let _publish = self.walkthroughs.publish.try_lock().map_err(|_| {
             ControllerError::Busy(
                 "A walkthrough is being saved. Try again when it finishes.".into(),
             )
@@ -70,6 +70,7 @@ impl AppController {
         if !report.removed.is_empty() {
             let deleted: std::collections::HashSet<_> = report.removed.iter().collect();
             self.walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|item| !deleted.contains(&item.detail.id));
@@ -104,6 +105,7 @@ impl AppController {
         let mut shot = {
             let list = self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = list.iter().find(|w| w.detail.id == id)?;
@@ -330,6 +332,7 @@ impl AppController {
     ) -> ControllerResult<UiWalkthroughDetail> {
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = list
@@ -446,6 +449,7 @@ impl AppController {
     ) -> ControllerResult<UiWalkthroughDetail> {
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = list
@@ -491,12 +495,14 @@ impl AppController {
             ));
         }
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = self.walkthrough_folder(id);
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
@@ -523,6 +529,7 @@ impl AppController {
             detail.refresh_spoken(&spoken)?;
             if let Some(entry) = self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter_mut()
@@ -549,6 +556,7 @@ impl AppController {
     pub fn hold_walkthrough_note(&self, id: &str, held: bool) -> ControllerResult<()> {
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
@@ -588,6 +596,7 @@ impl AppController {
     ) -> ControllerResult<Option<UiWalkthroughDetail>> {
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
@@ -651,11 +660,13 @@ impl AppController {
 
     fn discard_walkthrough(&self, id: &str, recording_only: bool) -> ControllerResult<bool> {
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(pos) = list.iter().position(|w| w.detail.id == id) else {
@@ -753,6 +764,7 @@ impl AppController {
         let snapshot = {
             let list = self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             list.iter()
@@ -783,7 +795,8 @@ impl AppController {
             .to_owned();
         let (spoken, doc) = {
             let _publish = self
-                .walkthrough_publish
+                .walkthroughs
+                .publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let spoken = wt.result(&folder, Some(1), &prefs)?;
@@ -858,7 +871,8 @@ impl AppController {
             ));
         }
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.get_walkthrough_detail(id).as_ref() != Some(&wt) {
@@ -877,6 +891,7 @@ impl AppController {
         )?;
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
@@ -929,7 +944,8 @@ impl AppController {
         version: Option<u32>,
     ) -> ControllerResult<WalkthroughExportOutcome> {
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let detail = self

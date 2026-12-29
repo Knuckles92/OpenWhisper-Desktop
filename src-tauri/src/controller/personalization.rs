@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Saved words and rules, with the details only the desktop UI keeps about them.
+pub(crate) struct Personalization {
+    pub(crate) repo: PersonalizeRepository,
+    pub(super) snippet_clipboard: Mutex<HashMap<String, i64>>,
+    pub(super) style_labels: Mutex<HashMap<String, (String, String)>>,
+    pub(super) rule_sources: Mutex<HashMap<String, String>>,
+}
+
 /// Persisted metadata for UI-friendly app-style labels and cleanup rule sources.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct PersonalizeUiMeta {
@@ -95,17 +103,20 @@ impl AppController {
         }
         let meta = PersonalizeUiMeta {
             snippet_clipboard: self
+                .personalization
                 .snippet_clipboard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
             app_style_labels: self
-                .app_style_labels
+                .personalization
+                .style_labels
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
             cleanup_rule_sources: self
-                .cleanup_rule_sources
+                .personalization
+                .rule_sources
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
@@ -118,7 +129,8 @@ impl AppController {
 
     pub(super) fn dictionary_terms(&self) -> ControllerResult<Vec<CoreDictionaryEntry>> {
         Ok(self
-            .personalize_repo
+            .personalization
+            .repo
             .dictionary()
             .list()?
             .into_iter()
@@ -159,7 +171,7 @@ impl AppController {
     }
 
     pub fn list_dictionary(&self) -> ControllerResult<Vec<UiDictionaryEntry>> {
-        let terms = self.personalize_repo.dictionary().list()?;
+        let terms = self.personalization.repo.dictionary().list()?;
         Ok(terms.into_iter().map(db_dict_to_ui).collect())
     }
 
@@ -167,7 +179,7 @@ impl AppController {
         &self,
         input: UiDictionaryEntryInput,
     ) -> ControllerResult<UiDictionaryEntry> {
-        let repo = self.personalize_repo.dictionary();
+        let repo = self.personalization.repo.dictionary();
         let (replacement, heard) = ai_dict::validate_term_and_heard(
             &input.replacement,
             &ai_dict::parse_heard(&input.phrase),
@@ -209,22 +221,25 @@ impl AppController {
         id: &str,
         starred: bool,
     ) -> ControllerResult<UiDictionaryEntry> {
-        Ok(db_dict_to_ui(self.personalize_repo.dictionary().update(
-            id,
-            DictionaryTermUpdate {
-                starred: Some(starred),
-                ..Default::default()
-            },
-        )?))
+        Ok(db_dict_to_ui(
+            self.personalization.repo.dictionary().update(
+                id,
+                DictionaryTermUpdate {
+                    starred: Some(starred),
+                    ..Default::default()
+                },
+            )?,
+        ))
     }
 
     pub fn delete_dictionary_entry(&self, id: &str) -> ControllerResult<bool> {
-        Ok(self.personalize_repo.dictionary().delete(id)?)
+        Ok(self.personalization.repo.dictionary().delete(id)?)
     }
 
     pub fn list_snippets(&self) -> ControllerResult<Vec<UiSnippetEntry>> {
-        let items = self.personalize_repo.snippets().list(false)?;
+        let items = self.personalization.repo.snippets().list(false)?;
         let allowed = self
+            .personalization
             .snippet_clipboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -241,7 +256,7 @@ impl AppController {
         &self,
         input: UiSnippetEntryInput,
     ) -> ControllerResult<UiSnippetEntry> {
-        let repo = self.personalize_repo.snippets();
+        let repo = self.personalization.repo.snippets();
         let notes = Some(input.category);
         let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty())
             && repo.get(&id)?.is_some()
@@ -268,6 +283,7 @@ impl AppController {
         let granted = input.allow_clipboard && saved.expansion.contains("{{clipboard}}");
         let dirty = {
             let mut allowed = self
+                .personalization
                 .snippet_clipboard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -285,8 +301,9 @@ impl AppController {
     }
 
     pub fn delete_snippet_entry(&self, id: &str) -> ControllerResult<bool> {
-        let deleted = self.personalize_repo.snippets().delete(id)?;
+        let deleted = self.personalization.repo.snippets().delete(id)?;
         let dirty = self
+            .personalization
             .snippet_clipboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -299,9 +316,10 @@ impl AppController {
     }
 
     pub fn list_app_styles(&self) -> ControllerResult<Vec<UiAppStyleRule>> {
-        let items = self.personalize_repo.app_styles().list(false)?;
+        let items = self.personalization.repo.app_styles().list(false)?;
         let labels = self
-            .app_style_labels
+            .personalization
+            .style_labels
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(items
@@ -316,16 +334,21 @@ impl AppController {
     pub fn upsert_app_style(&self, input: UiAppStyleRuleInput) -> ControllerResult<UiAppStyleRule> {
         let db_category = ui_style_category_to_db(&input.category);
         let db_tone = ui_style_tone_to_db(&input.tone);
-        let saved = self.personalize_repo.app_styles().upsert(UpsertAppStyle {
-            app_pattern: input.app_name,
-            category: db_category.to_owned(),
-            tone: db_tone.to_owned(),
-            custom_prompt: Some(input.custom_instruction),
-            enabled: input.enabled,
-        })?;
+        let saved = self
+            .personalization
+            .repo
+            .app_styles()
+            .upsert(UpsertAppStyle {
+                app_pattern: input.app_name,
+                category: db_category.to_owned(),
+                tone: db_tone.to_owned(),
+                custom_prompt: Some(input.custom_instruction),
+                enabled: input.enabled,
+            })?;
         let label_pair = {
             let mut labels = self
-                .app_style_labels
+                .personalization
+                .style_labels
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             labels.insert(saved.id.clone(), (input.category, input.tone));
@@ -336,8 +359,9 @@ impl AppController {
     }
 
     pub fn delete_app_style(&self, id: &str) -> ControllerResult<bool> {
-        let deleted = self.personalize_repo.app_styles().delete(id)?;
-        self.app_style_labels
+        let deleted = self.personalization.repo.app_styles().delete(id)?;
+        self.personalization
+            .style_labels
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);
@@ -346,9 +370,10 @@ impl AppController {
     }
 
     pub fn list_cleanup_rules(&self) -> ControllerResult<Vec<UiCleanupRule>> {
-        let items = self.personalize_repo.cleanup_rules().list(false)?;
+        let items = self.personalization.repo.cleanup_rules().list(false)?;
         let sources = self
-            .cleanup_rule_sources
+            .personalization
+            .rule_sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(items
@@ -373,7 +398,7 @@ impl AppController {
         &self,
         input: UiCleanupRuleInput,
     ) -> ControllerResult<UiCleanupRule> {
-        let repo = self.personalize_repo.cleanup_rules();
+        let repo = self.personalization.repo.cleanup_rules();
         let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty()) {
             if repo.get(&id)?.is_some() {
                 repo.update(
@@ -406,7 +431,8 @@ impl AppController {
         } else {
             "user".to_owned()
         };
-        self.cleanup_rule_sources
+        self.personalization
+            .rule_sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(saved.id.clone(), source.clone());
@@ -421,8 +447,9 @@ impl AppController {
     }
 
     pub fn delete_cleanup_rule(&self, id: &str) -> ControllerResult<bool> {
-        let deleted = self.personalize_repo.cleanup_rules().delete(id)?;
-        self.cleanup_rule_sources
+        let deleted = self.personalization.repo.cleanup_rules().delete(id)?;
+        self.personalization
+            .rule_sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);

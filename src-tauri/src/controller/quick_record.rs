@@ -39,7 +39,8 @@ impl AppController {
     pub fn recording_profile(&self) -> Option<UiRecordingProfile> {
         let cleanup_enabled = self.standard_cleanup_enabled();
         let mut profile = self
-            .active_dictation
+            .dictation
+            .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .recording

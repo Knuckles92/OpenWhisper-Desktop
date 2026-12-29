@@ -673,6 +673,7 @@ impl AppController {
             }
             let restore_clip = guard.paste.restore_clipboard;
             let mut paste = self
+                .dictation
                 .auto_paste
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -846,13 +847,14 @@ impl AppController {
             if guard.updates.update_check_enabled != next.updates.update_check_enabled
                 || guard.updates.update_beta_track_enabled != next.updates.update_beta_track_enabled
             {
-                self.update_schedule.preferences_changed();
+                self.updates.schedule.preferences_changed();
             }
             let language_changed =
                 guard.speech.local_asr_language != next.speech.local_asr_language;
             *guard = next;
             let restore_clip = guard.paste.restore_clipboard;
             let mut paste = self
+                .dictation
                 .auto_paste
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1008,7 +1010,7 @@ impl AppController {
             *guard = next;
             (self.ui_settings(&guard), guard.clone())
         };
-        self.update_schedule.preferences_changed();
+        self.updates.schedule.preferences_changed();
         self.sync_recorder_device_from_settings(&core_snapshot);
         self.sync_speech_route_from_settings(&core_snapshot);
         self.reload_runtime_locked(true);

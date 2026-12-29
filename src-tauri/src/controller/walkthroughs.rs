@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Saved guides, the one being recorded, and work on publishing them.
+pub(crate) struct Walkthroughs {
+    pub(crate) library: Mutex<Vec<StoredWalkthrough>>,
+    pub(crate) publish: Mutex<()>,
+    pub(super) paste: Arc<ow_platform::walkthrough_paste::WalkthroughPaste>,
+    pub(super) ready: Arc<Mutex<Option<WalkthroughReady>>>,
+    pub(super) writer: super::walkthrough_writing::Writer,
+}
+
 /// Give walkthroughs from before there were references their numbers, oldest first.
 pub(super) fn number_walkthroughs(db: &Database, items: &mut [StoredWalkthrough]) {
     let refs = RefRepository::new(db.clone());
@@ -40,6 +49,7 @@ impl AppController {
     pub fn list_walkthroughs(&self) -> Vec<UiWalkthroughSummary> {
         let list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         list.iter()
@@ -51,6 +61,7 @@ impl AppController {
     pub fn get_walkthrough_detail(&self, id: &str) -> Option<UiWalkthroughDetail> {
         let list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         list.iter()
@@ -163,7 +174,7 @@ impl AppController {
                 "Finish the active dictation before starting a walkthrough.".to_owned(),
             ));
         }
-        if self.meeting_engine.is_active() {
+        if self.meetings.engine.is_active() {
             return Err(ControllerError::Busy(
                 "End the active meeting before starting a walkthrough.".to_owned(),
             ));
@@ -187,7 +198,8 @@ impl AppController {
         }
         let _ = self.stop_mic_test();
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.walkthrough_writing().is_some() {
@@ -296,7 +308,7 @@ impl AppController {
         // dictation preview or its speech worker.
         let mut recorder = AudioRecorder::new(Arc::clone(&self.audio_backend), config)
             .with_callbacks(RecorderCallbacks {
-                on_level: self.recorder_callbacks.on_level.clone(),
+                on_level: self.dictation.recorder_callbacks.on_level.clone(),
                 on_pcm_16k: None,
                 on_vad_event: None,
                 on_error: None,
@@ -354,6 +366,7 @@ impl AppController {
 
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let guard = self
@@ -446,6 +459,7 @@ impl AppController {
     fn replace_guide(&self, detail: &UiWalkthroughDetail) {
         if let Some(entry) = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter_mut()
@@ -473,7 +487,8 @@ impl AppController {
                 break;
             }
             let _publish = self
-                .walkthrough_publish
+                .walkthroughs
+                .publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let folder = self.walkthrough_folder(&item.id);
@@ -491,7 +506,8 @@ impl AppController {
         source: &Path,
     ) -> ControllerResult<UiWalkthroughDetail> {
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.prepare_walkthrough_audio(id, Some(source))
@@ -536,7 +552,8 @@ impl AppController {
         recovering: bool,
     ) -> ControllerResult<Option<UiWalkthroughDetail>> {
         let publishing = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = self.walkthrough_folder(id);
@@ -556,6 +573,7 @@ impl AppController {
         } else {
             let mut list = self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
@@ -740,7 +758,7 @@ impl AppController {
             detail.export_format = walkthrough_format_to_ui(format).to_owned();
             if format == WalkthroughCopyFormat::AgentTask && settings.paste.auto_paste {
                 // Capture the destination before notifying the desktop that the guide is ready.
-                if let Some(target) = self.walkthrough_paste.begin() {
+                if let Some(target) = self.walkthroughs.paste.begin() {
                     match self.walkthrough_for_copy(id, detail.active_writeup_version) {
                         Ok(result) => {
                             // Keep manual instructions available if the target rejects the attachment.
@@ -822,7 +840,8 @@ impl AppController {
         action: WalkthroughDocumentAction,
     ) -> ControllerResult<PathBuf> {
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let detail = self
@@ -837,7 +856,8 @@ impl AppController {
         version: Option<u32>,
     ) -> ControllerResult<ow_walkthrough::session::WalkthroughResult> {
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let detail = self
@@ -856,7 +876,8 @@ impl AppController {
         patch: Value,
     ) -> ControllerResult<Option<UiWalkthroughDetail>> {
         let _publish = self
-            .walkthrough_publish
+            .walkthroughs
+            .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(mut detail) = self.get_walkthrough_detail(id) else {
@@ -873,6 +894,7 @@ impl AppController {
         }
         let mut list = self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {

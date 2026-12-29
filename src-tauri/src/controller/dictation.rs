@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// The recorder and everything one recording needs until its text is delivered.
+pub(crate) struct Dictation {
+    pub(super) recorder: Mutex<AudioRecorder>,
+    pub(super) recorder_callbacks: RecorderCallbacks,
+    pub(super) preview: Arc<Mutex<StreamingPreviewMachine>>,
+    pub(super) recording_id: Arc<Mutex<Option<String>>>,
+    pub(super) preview_options: Arc<Mutex<TranscribeOptions>>,
+    pub(super) state: Mutex<DictationStateMachine>,
+    pub(super) active: Mutex<DictationSlot>,
+    pub(crate) recent: ow_db::last_dictation::RecentDictation,
+    pub(super) context: ContextCapture,
+    pub(super) corrections: Arc<Mutex<ai_dict::CorrectionTracker>>,
+    pub(super) auto_paste: Arc<Mutex<AutoPasteEngine<DynClipboard, DynSyntheticKeys>>>,
+}
+
 /// Deliver a reply to the original app only while that target still has focus.
 struct DesktopReply {
     emitter: Arc<dyn EventEmitter>,
@@ -180,6 +195,7 @@ impl AppController {
         };
         if let Some(ref raw) = last {
             let paste = self
+                .dictation
                 .auto_paste
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -224,7 +240,7 @@ impl AppController {
             emitter: Arc::clone(&self.event_emitter),
             target,
             focus: Arc::clone(&self.focus_context),
-            paste: Arc::clone(&self.auto_paste),
+            paste: Arc::clone(&self.dictation.auto_paste),
         }
     }
 
@@ -274,7 +290,8 @@ impl AppController {
 
     #[must_use]
     pub fn get_dictation_state(&self) -> DictationState {
-        self.dictation_state
+        self.dictation
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .state()
@@ -397,6 +414,7 @@ impl AppController {
         self.audio_player.stop();
         if self
             .walkthroughs
+            .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -428,7 +446,8 @@ impl AppController {
         // Transition dictation state machine Idle -> Recording
         {
             let mut sm = self
-                .dictation_state
+                .dictation
+                .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             sm.transition(DictationState::Recording)
@@ -459,7 +478,7 @@ impl AppController {
         };
         let target_action_id = target_action.map(|action| action.id);
 
-        let in_meeting = self.meeting_engine.is_active();
+        let in_meeting = self.meetings.engine.is_active();
         // Start live preview session if enabled, carrying the active dictation language.
         let (streaming_enabled, preview_lang, echo_enabled, prefetch) = {
             let s = self
@@ -495,7 +514,8 @@ impl AppController {
             ..Default::default()
         };
         *self
-            .active_preview_options
+            .dictation
+            .preview_options
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = options.clone();
         let remote = (router.active_route() == crate::speech_router::ActiveSpeechRoute::Remote)
@@ -508,7 +528,7 @@ impl AppController {
         if streaming_enabled {
             let emitter = Arc::clone(&self.event_emitter);
             StreamingPreviewMachine::start_live(
-                &self.streaming_preview,
+                &self.dictation.preview,
                 job_id.as_str(),
                 self.speech_router.preview_backend(),
                 move |snapshot| {
@@ -523,13 +543,15 @@ impl AppController {
                 },
             );
             *self
-                .active_recording_id
+                .dictation
+                .recording_id
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(job_id.as_str().to_owned());
         } else {
             *self
-                .active_recording_id
+                .dictation
+                .recording_id
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
@@ -537,8 +559,8 @@ impl AppController {
         let private_mic = (in_meeting
             && self.core_settings_snapshot().meetings.meeting_quick_record != "shared")
             .then(|| {
-                self.meeting_audio_port.set_mic_private(true);
-                PrivateMeetingMic(Arc::clone(&self.meeting_audio_port))
+                self.meetings.audio_port.set_mic_private(true);
+                PrivateMeetingMic(Arc::clone(&self.meetings.audio_port))
             });
 
         if in_meeting {
@@ -555,6 +577,7 @@ impl AppController {
         // Start audio recorder
         let start_res = {
             let mut recorder = self
+                .dictation
                 .recorder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -562,16 +585,19 @@ impl AppController {
             recorder.start()
         };
         if let Err(err) = start_res {
-            self.streaming_preview
+            self.dictation
+                .preview
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .release_recording(job_id.as_str());
             *self
-                .active_recording_id
+                .dictation
+                .recording_id
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             let mut sm = self
-                .dictation_state
+                .dictation
+                .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             sm.cancel();
@@ -580,11 +606,12 @@ impl AppController {
         self.play_cue(Cue::Start);
         let incremental = if can_follow {
             let reader = self
+                .dictation
                 .recorder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .recording_pcm();
-            let meeting = self.meeting_engine.clone();
+            let meeting = self.meetings.engine.clone();
             reader.and_then(|pcm| {
                 IncrementalDictation::start(
                     local,
@@ -601,7 +628,8 @@ impl AppController {
 
         {
             let mut active = self
-                .active_dictation
+                .dictation
+                .active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             active.recording = Some(ActiveDictation {
@@ -653,7 +681,8 @@ impl AppController {
         let requested_at = Instant::now();
         let (active, finish) = {
             let mut slot = self
-                .active_dictation
+                .dictation
+                .active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(active) = slot.recording.take() else {
@@ -667,6 +696,7 @@ impl AppController {
                 cancel_started: Default::default(),
                 job_id: active.job_id.clone(),
                 post_roll: self
+                    .dictation
                     .recorder
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -694,12 +724,14 @@ impl AppController {
         } else {
             result
         };
-        self.streaming_preview
+        self.dictation
+            .preview
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .release_recording(job_id.as_str());
         if result.is_err() {
-            self.recorder
+            self.dictation
+                .recorder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .preserve_journal_for_recovery()
@@ -729,7 +761,8 @@ impl AppController {
     /// while a history write commits or the paste is in flight.
     fn settle_dictation(&self, finish: &FinishingDictation) -> ControllerResult<()> {
         let mut slot = self
-            .active_dictation
+            .dictation
+            .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.finishing = None;
@@ -740,7 +773,8 @@ impl AppController {
     // listeners. Whichever arrives first announces cancellation before failure.
     fn announce_dictation_cancel(&self, finish: &FinishingDictation) {
         finish.cancel_notice.call_once(|| {
-            self.streaming_preview
+            self.dictation
+                .preview
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .cancel_recording(finish.job_id.as_str());
@@ -818,6 +852,7 @@ impl AppController {
 
         let recording = {
             let mut recorder = self
+                .dictation
                 .recorder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -825,7 +860,8 @@ impl AppController {
         };
         drop(active.private_mic.take());
         *self
-            .active_recording_id
+            .dictation
+            .recording_id
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let recording: RecordingResult = recording?;
@@ -841,14 +877,16 @@ impl AppController {
             if let Some(path) = recording.wav_path {
                 let _ = std::fs::remove_file(path);
             }
-            self.recorder
+            self.dictation
+                .recorder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .discard_journal()?;
             return Err(ow_engine::EngineError::Canceled.into());
         }
         let native = self
-            .streaming_preview
+            .dictation
+            .preview
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take_native(active.job_id.as_str());
@@ -859,7 +897,7 @@ impl AppController {
             .as_ref()
             .filter(|_| !active.command_mode)
             .and_then(|focus| {
-                self.context_capture.request(
+                self.dictation.context.request(
                     Arc::clone(&self.focus_context),
                     focus,
                     &self.core_settings_snapshot().paste,
@@ -910,7 +948,8 @@ impl AppController {
                 // The PCM journal is still intact and will be recovered on startup.
                 let _ = std::fs::remove_file(wav);
             })?;
-        self.recorder
+        self.dictation
+            .recorder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .acknowledge_recording()
@@ -928,17 +967,19 @@ impl AppController {
         };
         // A meeting holds the slot for as long as it runs, so its dictations go straight to the
         // recognizer, which takes one request at a time.
-        let in_meeting = self.meeting_engine.is_active();
+        let in_meeting = self.meetings.engine.is_active();
         let (lease, mut preview_outcome) = if in_meeting {
             let stopped = self
-                .streaming_preview
+                .dictation
+                .preview
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .stop_recording(active.job_id.as_str());
             (None, stopped)
         } else {
             let mut preview = self
-                .streaming_preview
+                .dictation
+                .preview
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match self.speech_scheduler.stop_recording_and_claim(
@@ -1103,13 +1144,14 @@ impl AppController {
             && let Some(lease) = &lease
         {
             let mut options = self
-                .active_preview_options
+                .dictation
+                .preview_options
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             options.cancel = lease.cancel_token().linked(&finish.speech);
             if let Some(text) = self.speech_scheduler.finish_empty_preview(
-                &self.streaming_preview,
+                &self.dictation.preview,
                 active.job_id.as_str(),
                 &options,
             ) {
@@ -1294,7 +1336,8 @@ impl AppController {
                     })
             })
             .and_then(|focus| {
-                self.context_capture
+                self.dictation
+                    .context
                     .request(Arc::clone(&self.focus_context), focus, &prefs, true)
             });
 
@@ -1316,6 +1359,7 @@ impl AppController {
                     warn!("Command Mode rewrite refused/failed: {reason}");
                     {
                         let mut recorder = self
+                            .dictation
                             .recorder
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1500,6 +1544,7 @@ impl AppController {
             )
         } else if copy_to_clipboard {
             let result = self
+                .dictation
                 .auto_paste
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1564,7 +1609,7 @@ impl AppController {
             },
         )?;
 
-        self.recent_dictation.saved(&saved);
+        self.dictation.recent.saved(&saved);
         let mut stat_input = StatRecordInput::from_history_entry(&saved);
         if cleanup_enabled {
             stat_input.cleanup_level = Some(cleanup_level_str(cleanup_level).to_owned());
@@ -1657,7 +1702,7 @@ impl AppController {
     /// Say what the recording just did, if the user wants to hear it. Silent during a meeting,
     /// which records this computer's sound.
     fn play_cue(&self, cue: Cue) {
-        if !self.core_settings_snapshot().audio.recording_sounds || self.meeting_engine.is_active()
+        if !self.core_settings_snapshot().audio.recording_sounds || self.meetings.engine.is_active()
         {
             return;
         }
@@ -1670,7 +1715,8 @@ impl AppController {
         let started = Instant::now();
         let active = {
             let mut slot = self
-                .active_dictation
+                .dictation
+                .active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(finish) = &slot.finishing {
@@ -1693,11 +1739,13 @@ impl AppController {
             active
         };
         *self
-            .active_recording_id
+            .dictation
+            .recording_id
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         {
             let mut recorder = self
+                .dictation
                 .recorder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1706,7 +1754,8 @@ impl AppController {
         drop(active.private_mic);
         self.play_cue(Cue::Cancel);
 
-        self.streaming_preview
+        self.dictation
+            .preview
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .release_recording(active.job_id.as_str());
@@ -1861,7 +1910,8 @@ impl AppController {
 
     fn transition_dictation(&self, next: DictationState) {
         let mut sm = self
-            .dictation_state
+            .dictation
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = sm.transition(next);
@@ -1872,7 +1922,8 @@ impl AppController {
     fn finish_dictation_idle(&self) {
         {
             let mut sm = self
-                .dictation_state
+                .dictation
+                .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             sm.cancel();
@@ -1892,7 +1943,8 @@ impl AppController {
     }
 
     fn emit_dictation_state(&self, state: DictationState) {
-        self.meeting_engine
+        self.meetings
+            .engine
             .set_dictating(state != DictationState::Idle);
         let state_val = serde_json::to_value(state).unwrap_or(Value::Null);
         self.event_emitter

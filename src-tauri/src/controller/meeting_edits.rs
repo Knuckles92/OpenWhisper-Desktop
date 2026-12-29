@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 impl AppController {
     pub fn pause_meeting(&self, id: &str) -> ControllerResult<Option<UiMeetingDetail>> {
-        if self.meeting_engine.active_meeting_id().as_deref() == Some(id) {
-            self.meeting_engine.pause()?;
+        if self.meetings.engine.active_meeting_id().as_deref() == Some(id) {
+            self.meetings.engine.pause()?;
             self.publish_event(
                 ow_core::AppEvent::MeetingPaused {
                     meeting_id: id.to_owned(),
@@ -35,8 +35,8 @@ impl AppController {
     }
 
     pub fn resume_meeting(&self, id: &str) -> ControllerResult<Option<UiMeetingDetail>> {
-        if self.meeting_engine.active_meeting_id().as_deref() == Some(id) {
-            self.meeting_engine.resume()?;
+        if self.meetings.engine.active_meeting_id().as_deref() == Some(id) {
+            self.meetings.engine.resume()?;
             self.publish_event(
                 ow_core::AppEvent::MeetingResumed {
                     meeting_id: id.to_owned(),
@@ -57,13 +57,13 @@ impl AppController {
         id: &str,
         enabled: bool,
     ) -> ControllerResult<SetMeetingInsightsResult> {
-        if self.meeting_engine.active_meeting_id().as_deref() != Some(id) {
+        if self.meetings.engine.active_meeting_id().as_deref() != Some(id) {
             return Err(ControllerError::InvalidInput(
                 "AI insights can only be toggled on the active live meeting.".to_owned(),
             ));
         }
         if !enabled {
-            self.meeting_engine.set_cloud_enabled(false)?;
+            self.meetings.engine.set_cloud_enabled(false)?;
             self.publish_meeting_insights(id, false);
             return Ok(SetMeetingInsightsResult {
                 enabled: false,
@@ -73,7 +73,8 @@ impl AppController {
 
         let dest = self.configured_meeting_insights_destination();
         match self
-            .meeting_engine
+            .meetings
+            .engine
             .enable_live_intelligence(dest, false)
             .await
         {
@@ -92,16 +93,17 @@ impl AppController {
     }
 
     pub(crate) fn publish_meeting_insights(&self, id: &str, enabled: bool) {
-        if self.meeting_engine.active_meeting_id().as_deref() != Some(id) {
+        if self.meetings.engine.active_meeting_id().as_deref() != Some(id) {
             return;
         }
-        let status = match self.meeting_engine.lifecycle_state() {
+        let status = match self.meetings.engine.lifecycle_state() {
             ow_core::MeetingState::Paused => "paused",
             ow_core::MeetingState::Ending | ow_core::MeetingState::Finalizing => "processing",
             ow_core::MeetingState::Ended => "completed",
             _ => "live",
         };
-        self.meeting_insights_flags
+        self.meetings
+            .insights
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.to_owned(), enabled);
@@ -119,13 +121,14 @@ impl AppController {
             ));
         }
         let known = self
-            .meetings_repo
+            .meetings
+            .repo
             .list_speakers(meeting)?
             .into_iter()
             .find(|s| s.display_name.eq_ignore_ascii_case(name));
         let speaker = match known {
             Some(speaker) => speaker,
-            None => self.meetings_repo.upsert_speaker(UpsertSpeaker {
+            None => self.meetings.repo.upsert_speaker(UpsertSpeaker {
                 meeting_id: meeting.to_owned(),
                 speaker_key: format!("p_{}", &Uuid::new_v4().simple().to_string()[..12]),
                 display_name: name.to_owned(),
@@ -134,7 +137,7 @@ impl AppController {
                 color: None,
             })?,
         };
-        self.meetings_repo.assign_segment_speaker(
+        self.meetings.repo.assign_segment_speaker(
             line,
             Some(&speaker.id),
             Some(&speaker.display_name),
@@ -149,15 +152,15 @@ impl AppController {
         id: &str,
         patch: MeetingUpdatePatch,
     ) -> ControllerResult<Option<UiMeetingDetail>> {
-        if self.refinalize_coordinator.is_busy(id) {
+        if self.meetings.refinalize.is_busy(id) {
             return Err(ControllerError::Busy(
                 "Wait for processing to finish before editing this meeting.".into(),
             ));
         }
-        let Some(saved) = self.meetings_repo.get(id)? else {
+        let Some(saved) = self.meetings.repo.get(id)? else {
             return Ok(None);
         };
-        let live = self.meeting_engine.active_meeting_id().as_deref() == Some(id);
+        let live = self.meetings.engine.active_meeting_id().as_deref() == Some(id);
         if let Some(edit) = patch.reader_edit {
             if live
                 || patch.title.is_some()
@@ -171,7 +174,7 @@ impl AppController {
                     "Reader edits require a saved meeting and a single draft.".into(),
                 ));
             }
-            ow_meeting::state::reader::save(&self.meetings_repo, &saved, &edit)?;
+            ow_meeting::state::reader::save(&self.meetings.repo, &saved, &edit)?;
             let detail = self.get_meeting_detail(id)?;
             self.event_emitter.emit(
                 "meeting:updated",
@@ -188,7 +191,7 @@ impl AppController {
             || patch.meeting_brief.is_some()
             || (live && patch.title.is_some())
         {
-            self.meeting_engine.edit_live_meeting(
+            self.meetings.engine.edit_live_meeting(
                 id,
                 patch.title.as_deref(),
                 patch.meeting_brief.as_deref(),
@@ -197,35 +200,36 @@ impl AppController {
         } else if let Some(title) = patch.title
             && !title.trim().is_empty()
         {
-            self.meetings_repo.rename(id, title.trim())?;
+            self.meetings.repo.rename(id, title.trim())?;
         }
         if let Some(notes) = patch.notes {
-            self.meetings_repo.save_user_notes(id, &notes)?;
+            self.meetings.repo.save_user_notes(id, &notes)?;
         }
 
         if let Some(rename) = patch.rename_speaker
             && !rename.from.trim().is_empty()
             && !rename.to.trim().is_empty()
         {
-            let speakers = self.meetings_repo.list_speakers(id).unwrap_or_default();
+            let speakers = self.meetings.repo.list_speakers(id).unwrap_or_default();
             for sp in speakers {
                 if sp.display_name.eq_ignore_ascii_case(rename.from.trim())
                     || sp.speaker_key.eq_ignore_ascii_case(rename.from.trim())
                 {
-                    let _ = self.meetings_repo.rename_speaker(&sp.id, rename.to.trim());
+                    let _ = self.meetings.repo.rename_speaker(&sp.id, rename.to.trim());
                 }
             }
         }
 
         if let Some(edit) = patch.edit_line {
-            let known = self.meetings_repo.list_segments(id)?;
+            let known = self.meetings.repo.list_segments(id)?;
             if !known.iter().any(|s| s.id == edit.id) {
                 return Err(ControllerError::NotFound(
                     "This meeting changed while you were editing. Reload it first.".to_owned(),
                 ));
             }
             if let Some(text) = edit.text {
-                self.meetings_repo
+                self.meetings
+                    .repo
                     .update_segment_text(&edit.id, text.trim())?;
             }
             if let Some(name) = edit.speaker.map(|s| s.trim().to_owned()) {
@@ -247,12 +251,12 @@ impl AppController {
 
     /// Delete a local meeting and its spool directory (`a28-delete-keeps-host-copy`).
     pub fn delete_meeting(&self, id: &str) -> ControllerResult<bool> {
-        if self.refinalize_coordinator.is_busy(id) {
+        if self.meetings.refinalize.is_busy(id) {
             return Err(ControllerError::Busy(
                 "Wait for processing to finish before deleting this meeting.".into(),
             ));
         }
-        if self.meeting_engine.active_meeting_id().as_deref() == Some(id) {
+        if self.meetings.engine.active_meeting_id().as_deref() == Some(id) {
             return Err(ControllerError::Busy(
                 "Stop the active meeting before deleting it.".to_owned(),
             ));
@@ -270,13 +274,13 @@ impl AppController {
         let _activity = self
             .backup_gate
             .try_acquire_activity(GateActivity::Meeting)?;
-        let _claim = self.refinalize_coordinator.claim(id)?;
-        let Some(meeting) = self.meetings_repo.get(id)? else {
+        let _claim = self.meetings.refinalize.claim(id)?;
+        let Some(meeting) = self.meetings.repo.get(id)? else {
             return Ok(false);
         };
         let deleted = delete_local_meeting(
             &self.meeting_folders()?,
-            &self.meetings_repo,
+            &self.meetings.repo,
             id,
             meeting
                 .spool_dir
@@ -294,7 +298,7 @@ impl AppController {
     }
 
     fn build_meeting_state_for_export(&self, m: &StoredMeeting) -> MeetingState {
-        let mut state = MeetingStateStore::open_from_db(Arc::clone(&self.meetings_repo), &m.id)
+        let mut state = MeetingStateStore::open_from_db(Arc::clone(&self.meetings.repo), &m.id)
             .map(|store| store.snapshot())
             .unwrap_or_else(|_| MeetingState::new(&m.id, &m.title));
         if state.rolling_summary.is_empty() {
@@ -305,8 +309,8 @@ impl AppController {
     }
 
     fn stored_segments_for_meeting(&self, id: &str) -> ControllerResult<Vec<StoredSegment>> {
-        let raw = self.meetings_repo.list_segments(id)?;
-        let keys = ow_meeting::state::speaker_keys(&self.meetings_repo, id)?;
+        let raw = self.meetings.repo.list_segments(id)?;
+        let keys = ow_meeting::state::speaker_keys(&self.meetings.repo, id)?;
         Ok(raw
             .into_iter()
             .enumerate()
@@ -333,7 +337,8 @@ impl AppController {
         output_path: Option<String>,
     ) -> ControllerResult<MeetingExportOutcome> {
         let m = self
-            .meetings_repo
+            .meetings
+            .repo
             .get_by_origin(id, ow_db::OriginFilter::All)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
         let segments = self.stored_segments_for_meeting(id)?;
@@ -399,7 +404,7 @@ impl AppController {
         let found = self.interrupted_meetings()?;
         let mut out = Vec::with_capacity(found.len());
         for item in found {
-            let row = self.meetings_repo.get(&item.meeting_id)?;
+            let row = self.meetings.repo.get(&item.meeting_id)?;
             let (title, started_at) = match row {
                 Some(m) => (m.title, m.started_at.to_rfc3339()),
                 None => (item.title, item.started_at),
@@ -426,13 +431,13 @@ impl AppController {
     fn interrupted_meetings(
         &self,
     ) -> ControllerResult<Vec<ow_meeting::recovery::InterruptedMeeting>> {
-        let mut found = scan_profile_meetings(&self.meeting_folders()?, &self.meetings_repo)?;
+        let mut found = scan_profile_meetings(&self.meeting_folders()?, &self.meetings.repo)?;
         // A live spool and a crashed spool both have an "active" manifest.
         // During startup the new ID may not yet be visible on the session.
-        if self.meeting_engine.lifecycle_state() == ow_core::MeetingState::Starting {
+        if self.meetings.engine.lifecycle_state() == ow_core::MeetingState::Starting {
             return Ok(Vec::new());
         }
-        if let Some(active) = self.meeting_engine.active_meeting_id() {
+        if let Some(active) = self.meetings.engine.active_meeting_id() {
             found.retain(|item| item.meeting_id != active);
         }
         Ok(found)
@@ -447,7 +452,7 @@ impl AppController {
         let _activity = self
             .backup_gate
             .try_acquire_activity(GateActivity::Meeting)?;
-        let _claim = self.refinalize_coordinator.claim(id)?;
+        let _claim = self.meetings.refinalize.claim(id)?;
         let found = self.interrupted_meetings()?;
         let Some(target) = found.into_iter().find(|m| m.meeting_id == id) else {
             return Ok(ResolveRecoverableMeetingResult {
@@ -461,7 +466,7 @@ impl AppController {
             "discard" => {
                 delete_local_meeting(
                     &self.meeting_folders()?,
-                    &self.meetings_repo,
+                    &self.meetings.repo,
                     id,
                     Some(&target.spool_dir),
                 )?;
@@ -480,7 +485,7 @@ impl AppController {
                 let cancel = self.root_speech_cancel.token();
                 let outcome = finalize_recovered_meeting(
                     &target,
-                    Arc::clone(&self.meetings_repo),
+                    Arc::clone(&self.meetings.repo),
                     &asr,
                     &cancel,
                 )?;

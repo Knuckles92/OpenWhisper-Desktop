@@ -15,6 +15,12 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+/// The update schedule and the helper that installs a download.
+pub(crate) struct Updates {
+    pub(super) schedule: UpdateSchedule,
+    pub(crate) launcher: RwLock<Option<UpdaterHelperLauncher>>,
+}
+
 impl AppController {
     fn update_feed() -> FeedConfig {
         let override_env = std::env::var(UPDATE_FEED_URL_ENV).ok();
@@ -24,7 +30,7 @@ impl AppController {
     pub(super) fn start_update_schedule(self: &Arc<Self>) {
         let settings = Arc::clone(&self.settings);
         let weak = Arc::downgrade(self);
-        if let Err(err) = self.update_schedule.start(
+        if let Err(err) = self.updates.schedule.start(
             &Self::update_feed(),
             move || {
                 settings
@@ -53,7 +59,7 @@ impl AppController {
     /// The explicit Check now action always runs, even with automatic checks off.
     pub fn check_for_updates(&self) -> ControllerResult<UpdateCheckOutcome> {
         let result = self.run_update_check();
-        self.update_schedule.manual_check_finished();
+        self.updates.schedule.manual_check_finished();
         result
     }
 
@@ -196,7 +202,8 @@ impl AppController {
         let emitter = Arc::clone(&self.event_emitter);
         let from_version = ow_core::AppInfo::current().version;
         let custom_launcher = self
-            .updater_helper_launcher
+            .updates
+            .launcher
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();

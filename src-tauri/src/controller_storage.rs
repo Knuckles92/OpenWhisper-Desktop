@@ -212,7 +212,7 @@ impl AppController {
             .backup_gate
             .try_acquire_backup(BackupOperation::Backup)
             .map_err(|_| busy())?;
-        if self.capture_active() || self.meeting_engine.lifecycle_state().is_busy() {
+        if self.capture_active() || self.meetings.engine.lifecycle_state().is_busy() {
             return Err(busy());
         }
         let gate = self.remote_host_record_store().gate();
@@ -290,6 +290,7 @@ impl AppController {
         if changes.iter().any(|c| c.kind == FolderKind::Captures) {
             let mut list = self
                 .walkthroughs
+                .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *list = Self::load_persisted_walkthroughs(&self.save_folders().captures);

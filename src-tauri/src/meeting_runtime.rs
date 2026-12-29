@@ -233,7 +233,7 @@ impl AppController {
     /// user chose one.
     pub(crate) async fn prepare_meeting_speech(&self, system_audio: bool) -> ControllerResult<()> {
         let settings = self.core_settings_snapshot();
-        let state = &self.meeting_speech;
+        let state = &self.meetings.speech;
         let chosen = catalog::resolve_meeting_speech(&settings);
         if settings.meetings.meeting_speech_separate
             && settings.meetings.meeting_asr_source == MeetingAsrSource::Remote
@@ -357,7 +357,7 @@ impl AppController {
 
     /// Give dictation its own model back.
     pub(crate) fn release_meeting_speech(&self) {
-        let state = &self.meeting_speech;
+        let state = &self.meetings.speech;
         state
             .speech
             .remote
@@ -378,14 +378,14 @@ impl AppController {
     /// Ask whoever takes the notes to change them. With the user's own assistant this waits for
     /// it to answer, so callers put a limit on it.
     pub async fn request_meeting_note(&self, text: &str) -> ControllerResult<()> {
-        let Some(external) = self.meeting_engine.external_notes() else {
-            self.meeting_engine.request_note_adjustment(text).await?;
+        let Some(external) = self.meetings.engine.external_notes() else {
+            self.meetings.engine.request_note_adjustment(text).await?;
             return Ok(());
         };
         let (request_id, done) = external.ask(text)?;
         self.publish_event(
             AppEvent::MeetingNoteAdjustmentRequested {
-                meeting_id: self.meeting_engine.active_meeting_id().unwrap_or_default(),
+                meeting_id: self.meetings.engine.active_meeting_id().unwrap_or_default(),
                 request_id: request_id.clone(),
                 text: text.trim().to_owned(),
             },

@@ -21,6 +21,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
+/// Short-lived access to a paired computer's history and MCP tools.
+pub(crate) struct PeerSessions {
+    pub(crate) history_source: Arc<InMemoryHistorySource>,
+    pub(crate) history: Arc<PeerHistorySessionStore>,
+    pub(crate) history_expiry: Mutex<Option<Instant>>,
+    pub(crate) mcp: Arc<PeerMcpSessionManager>,
+    pub(crate) mcp_expiry: Mutex<Option<Instant>>,
+}
+
 pub(crate) fn lan_interfaces() -> Vec<ow_remote::LanInterface> {
     ow_platform::network::ipv4_interfaces()
         .into_iter()
@@ -142,13 +151,14 @@ impl AppController {
         // Enforce custom history grant expiry if configured.
         let hist_custom_rem = {
             let mut exp = self
-                .peer_history_custom_expiry
+                .peers
+                .history_expiry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match *exp {
                 Some(deadline) if Instant::now() >= deadline => {
                     *exp = None;
-                    self.peer_history_store.close_session();
+                    self.peers.history.close_session();
                     None
                 }
                 Some(deadline) => Some(deadline.saturating_duration_since(Instant::now())),
@@ -156,7 +166,7 @@ impl AppController {
             }
         };
 
-        let history_grant = match self.peer_history_store.active_session() {
+        let history_grant = match self.peers.history.active_session() {
             Some(sess) => {
                 let rem = hist_custom_rem.unwrap_or(sess.remaining);
                 let expires_at =
@@ -179,13 +189,14 @@ impl AppController {
         // Enforce custom MCP grant expiry if configured.
         let mcp_custom_rem = {
             let mut exp = self
-                .peer_mcp_custom_expiry
+                .peers
+                .mcp_expiry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match *exp {
                 Some(deadline) if Instant::now() >= deadline => {
                     *exp = None;
-                    self.peer_mcp_manager.revoke();
+                    self.peers.mcp.revoke();
                     None
                 }
                 Some(deadline) => Some(deadline.saturating_duration_since(Instant::now())),
@@ -194,7 +205,8 @@ impl AppController {
         };
 
         let mcp_port = self
-            .peer_mcp_manager
+            .peers
+            .mcp
             .local_status()
             .get("port")
             .and_then(Value::as_u64)
@@ -202,7 +214,7 @@ impl AppController {
             .filter(|&p| p > 0)
             .unwrap_or(8768);
 
-        let mcp_grant = match self.peer_mcp_manager.active_grant() {
+        let mcp_grant = match self.peers.mcp.active_grant() {
             Some(g) => {
                 let rem = mcp_custom_rem.unwrap_or(g.remaining);
                 let expires_at =
@@ -214,7 +226,7 @@ impl AppController {
                     peer_id: Some(g.device_id),
                     port: mcp_port,
                     host_token: if host_mode_enabled {
-                        self.peer_mcp_manager.local_token()
+                        self.peers.mcp.local_token()
                     } else {
                         None
                     },
@@ -509,15 +521,17 @@ impl AppController {
         let mut saves = self.pairing_attempts();
         saves.forget();
         self.speech_router.clear_remote_pairing();
-        self.meeting_speech.speech.revoke_host();
-        self.peer_history_store.close_session();
+        self.meetings.speech.speech.revoke_host();
+        self.peers.history.close_session();
         *self
-            .peer_history_custom_expiry
+            .peers
+            .history_expiry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.peer_mcp_manager.revoke();
+        self.peers.mcp.revoke();
         *self
-            .peer_mcp_custom_expiry
+            .peers
+            .mcp_expiry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let service = AppIdentity::openwhisper().credential_service;
@@ -709,25 +723,28 @@ impl AppController {
                         title: entry.title,
                     })
                     .collect();
-                self.peer_history_source.replace_dictations(latest);
+                self.peers.history_source.replace_dictations(latest);
 
                 let existing_meeting_ids: std::collections::HashSet<String> = self
-                    .peer_history_source
+                    .peers
+                    .history_source
                     .meeting_metadata(100)
                     .into_iter()
                     .map(|m| m.id)
                     .collect();
-                if let Ok(meetings) = self.meetings_repo.list(&MeetingFilter::default()) {
+                if let Ok(meetings) = self.meetings.repo.list(&MeetingFilter::default()) {
                     for m in meetings.into_iter().take(20) {
                         if existing_meeting_ids.contains(&m.id) {
                             continue;
                         }
                         let seg_count = self
-                            .meetings_repo
+                            .meetings
+                            .repo
                             .list_segments(&m.id)
                             .map(|s| s.len())
                             .unwrap_or(0);
-                        self.peer_history_source
+                        self.peers
+                            .history_source
                             .push_meeting(PeerHistoryMeetingMeta {
                                 id: m.id,
                                 title: m.title,
@@ -740,17 +757,20 @@ impl AppController {
                 }
 
                 let _ = self
-                    .peer_history_store
+                    .peers
+                    .history
                     .open_session(&resolved_peer, &resolved_peer, None);
                 *self
-                    .peer_history_custom_expiry
+                    .peers
+                    .history_expiry
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(custom_deadline);
             }
             "mcp" => {
-                let _ = self.peer_mcp_manager.grant(&resolved_peer);
+                let _ = self.peers.mcp.grant(&resolved_peer);
                 *self
-                    .peer_mcp_custom_expiry
+                    .peers
+                    .mcp_expiry
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(custom_deadline);
             }
@@ -767,16 +787,18 @@ impl AppController {
     pub fn revoke_remote_session(&self, kind: &str) -> ControllerResult<RemoteStatusSummary> {
         match kind.trim().to_ascii_lowercase().as_str() {
             "history" => {
-                self.peer_history_store.close_session();
+                self.peers.history.close_session();
                 *self
-                    .peer_history_custom_expiry
+                    .peers
+                    .history_expiry
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
             "mcp" => {
-                self.peer_mcp_manager.revoke();
+                self.peers.mcp.revoke();
                 *self
-                    .peer_mcp_custom_expiry
+                    .peers
+                    .mcp_expiry
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
@@ -794,24 +816,26 @@ impl AppController {
         // Enforce custom duration expiry before querying.
         {
             let mut exp = self
-                .peer_history_custom_expiry
+                .peers
+                .history_expiry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(deadline) = *exp
                 && Instant::now() >= deadline
             {
                 *exp = None;
-                self.peer_history_store.close_session();
+                self.peers.history.close_session();
             }
         }
-        let Some(sess) = self.peer_history_store.active_session() else {
+        let Some(sess) = self.peers.history.active_session() else {
             return Ok(Vec::new());
         };
         let cap = limit
             .unwrap_or(PEER_HISTORY_MAX_DICTATIONS)
             .min(PEER_HISTORY_MAX_DICTATIONS);
         let val = self
-            .peer_history_store
+            .peers
+            .history
             .query(&sess.device_id, "transcriptions", &json!({ "limit": cap }))
             .map_err(ControllerError::InvalidInput)?;
         let items = val
@@ -932,6 +956,7 @@ impl AppController {
             let payload = if kind_norm == "walkthrough" {
                 let ready = self
                     .walkthroughs
+                    .library
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()
@@ -947,10 +972,10 @@ impl AppController {
                     .prepare_walkthrough(&self.save_folders().captures, &rid)
             } else {
                 let export = if kind_norm == "meeting" {
-                    let Some(m) = self.meetings_repo.get(&rid)? else {
+                    let Some(m) = self.meetings.repo.get(&rid)? else {
                         continue;
                     };
-                    ow_db::remote_records::meeting(&self.meetings_repo, &m, include_audio)?
+                    ow_db::remote_records::meeting(&self.meetings.repo, &m, include_audio)?
                 } else {
                     let Some(entry) = self.history_repo.get(&rid)? else {
                         continue;

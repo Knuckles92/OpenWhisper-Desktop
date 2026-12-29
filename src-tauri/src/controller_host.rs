@@ -123,7 +123,7 @@ impl AppController {
         let Ok(_runtime) = self.runtime_change.try_lock() else {
             return busy();
         };
-        let Ok(_meeting) = self.meeting_speech.starting.try_lock() else {
+        let Ok(_meeting) = self.meetings.speech.starting.try_lock() else {
             return busy();
         };
         let activity = self

@@ -109,7 +109,7 @@ impl AppController {
         let recall = s
             .meetings
             .meeting_past_recall_enabled
-            .then(|| Arc::new(MeetingRecallService::new(Arc::clone(&self.meetings_repo))));
+            .then(|| Arc::new(MeetingRecallService::new(Arc::clone(&self.meetings.repo))));
         let knowledge = Some(s.meetings.meeting_context_folder_path.trim())
             .filter(|path| s.meetings.meeting_context_folder_enabled && !path.is_empty())
             .map(PathBuf::from)
@@ -231,7 +231,8 @@ impl AppController {
             ));
         }
         let m = self
-            .meetings_repo
+            .meetings
+            .repo
             .get(id)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting {id} not found")))?;
         let dest = ow_meeting::consent::saved_destination(&self.core_settings_snapshot(), &m)
@@ -240,7 +241,8 @@ impl AppController {
             })?;
         if dest.requires_external_approval() {
             let decision = self
-                .meeting_consent_gate
+                .meetings
+                .consent
                 .request_insights_consent(&InsightsConsentRequest {
                     meeting_id: m.id,
                     meeting_title: m.title,
@@ -259,13 +261,14 @@ impl AppController {
         // Consent can take time. A queued request may have been deleted or the
         // meeting may have ended while the approval dialog was open.
         let store = match self
-            .meeting_engine
+            .meetings
+            .engine
             .active_store()
             .filter(|store| store.snapshot().meeting_id == id)
         {
             Some(store) => store,
             None => Arc::new(MeetingStateStore::open_from_db(
-                self.meetings_repo.clone(),
+                self.meetings.repo.clone(),
                 id,
             )?),
         };
@@ -289,17 +292,18 @@ impl AppController {
         step: &str,
     ) -> ControllerResult<RerunMeetingStepResult> {
         let m = self
-            .meetings_repo
+            .meetings
+            .repo
             .get(id)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
-        if self.refinalize_coordinator.is_busy(id) {
+        if self.meetings.refinalize.is_busy(id) {
             return Ok(RerunMeetingStepResult {
                 ok: false,
                 message: "This meeting is already being processed.".into(),
                 detail: None,
             });
         }
-        if self.meeting_engine.active_meeting_id().as_deref() == Some(id) {
+        if self.meetings.engine.active_meeting_id().as_deref() == Some(id) {
             return Ok(RerunMeetingStepResult {
                 ok: false,
                 message: "End the active meeting before re-running post-meeting steps.".to_owned(),
@@ -314,7 +318,7 @@ impl AppController {
             });
         }
 
-        let coordinator = &self.refinalize_coordinator;
+        let coordinator = &self.meetings.refinalize;
         match step.trim().to_ascii_lowercase().as_str() {
             "openai_speakers" => {
                 // `a25-openai-speakers-desktop-only` / `a31-speaker-pass-explicit`:
@@ -336,7 +340,7 @@ impl AppController {
                     });
                 };
                 let grant = match confirm_desktop_openai_speaker_pass(
-                    self.meeting_consent_gate.as_ref(),
+                    self.meetings.consent.as_ref(),
                     &m.id,
                     &m.title,
                     &system_audio_path,
@@ -376,7 +380,7 @@ impl AppController {
                 };
 
                 let store =
-                    MeetingStateStore::open_from_db(Arc::clone(&self.meetings_repo), &m.id)?;
+                    MeetingStateStore::open_from_db(Arc::clone(&self.meetings.repo), &m.id)?;
                 match run_explicit_openai_speaker_pass(
                     &grant,
                     &store,
@@ -411,7 +415,7 @@ impl AppController {
                     .unwrap_or_else(|| self.save_folders().meetings.join(&m.id));
                 let asr = self.saved_meeting_worker();
                 let cancel = self.root_speech_cancel.token();
-                let repo = Arc::clone(&self.meetings_repo);
+                let repo = Arc::clone(&self.meetings.repo);
                 let meeting_id = m.id.clone();
                 let worker = coordinator.clone();
                 let result = tokio::task::spawn_blocking(move || {
@@ -463,10 +467,10 @@ impl AppController {
                         let read_sources = self.build_meeting_read_sources(&m.id);
                         match coordinator
                             .rerun_insights(
-                                Arc::clone(&self.meetings_repo),
+                                Arc::clone(&self.meetings.repo),
                                 &m.id,
                                 &dest,
-                                self.meeting_consent_gate.as_ref(),
+                                self.meetings.consent.as_ref(),
                                 false,
                                 core,
                                 read_sources,
@@ -524,12 +528,13 @@ impl AppController {
             ));
         }
         let m = self
-            .meetings_repo
+            .meetings
+            .repo
             .get(id)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
 
-        let segments = self.meetings_repo.list_segments(id)?;
-        let recall = MeetingRecallService::new(Arc::clone(&self.meetings_repo));
+        let segments = self.meetings.repo.list_segments(id)?;
+        let recall = MeetingRecallService::new(Arc::clone(&self.meetings.repo));
         let local_judge = self
             .core_settings_snapshot()
             .meetings
