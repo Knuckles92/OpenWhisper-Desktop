@@ -14,6 +14,7 @@ use crate::backup::{
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ImportFolders {
     pub recordings: Option<PathBuf>,
     pub meetings: Option<PathBuf>,

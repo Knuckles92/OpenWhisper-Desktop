@@ -14,6 +14,7 @@ const MAX_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteActivity {
     pub busy: bool,
     pub waiting_for_room: bool,

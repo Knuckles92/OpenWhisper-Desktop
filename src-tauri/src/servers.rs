@@ -57,6 +57,7 @@ use crate::phase8_dtos::{RemoteConnectedClient, RemotePendingApproval};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ServerEndpointStatus {
     pub running: bool,
     pub url: String,
@@ -64,6 +65,7 @@ pub struct ServerEndpointStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteHostEndpointStatus {
     pub running: bool,
     pub url: String,
@@ -73,6 +75,7 @@ pub struct RemoteHostEndpointStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingDashboardEndpointStatus {
     pub running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,6 +86,7 @@ pub struct MeetingDashboardEndpointStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ServerStatuses {
     pub history_api: ServerEndpointStatus,
     pub mcp_server: ServerEndpointStatus,
@@ -92,6 +96,7 @@ pub struct ServerStatuses {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SetServerEnabledResult {
     pub running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,6 +107,7 @@ pub struct SetServerEnabledResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingDashboardLinks {
     pub host_url: String,
     pub guest_url: String,

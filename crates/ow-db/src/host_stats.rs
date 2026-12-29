@@ -103,6 +103,7 @@ pub struct NewHostStat {
 
 /// One piece of work, for a list of the latest.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostWorkRow {
     pub at: String,
     pub kind: String,
@@ -113,6 +114,7 @@ pub struct HostWorkRow {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostServiceStats {
     pub key: String,
     pub count: u64,
@@ -125,6 +127,7 @@ pub struct HostServiceStats {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ClientUsage {
     pub name: String,
     pub words: u64,
@@ -138,6 +141,7 @@ pub struct ClientUsage {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostPeriodStats {
     pub key: String,
     pub days: Option<u64>,
@@ -166,6 +170,7 @@ pub struct HostPeriodStats {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostStatsSummary {
     pub words_all_time: u64,
     pub requests_all_time: u64,

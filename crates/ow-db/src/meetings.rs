@@ -22,6 +22,7 @@ pub use recovery::PythonChunk;
 /// A persisted meeting session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Meeting {
     pub id: String,
     pub title: String,

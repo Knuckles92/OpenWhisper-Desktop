@@ -6,6 +6,7 @@ pub const MAX_SECONDS: u64 = 999_999_999;
 pub const HEADER_BYTES: usize = 24;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingScreenshot {
     pub id: String,
     pub seconds: u64,

@@ -149,6 +149,7 @@ pub fn agent_prompt(url: &str, host_name: Option<&str>, token: Option<&str>) -> 
 /// from the active listener's credential at the time the user presses Copy.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum McpSetupKind {
     Prompt,
     Claude,
@@ -196,6 +197,7 @@ impl McpSetupKind {
 /// paired read-only session is insufficient for posting notes.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingAgentAccess {
     pub running: bool,
     pub url: String,
@@ -209,6 +211,7 @@ pub struct MeetingAgentAccess {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum MeetingAgentAction {
     CopyPrompt,
     AllowWrites,

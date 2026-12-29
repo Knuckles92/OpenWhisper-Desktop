@@ -493,6 +493,7 @@ async fn blocking<T: Send + 'static>(
 /// components or probe the credential store to retrieve the update warning.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct DesktopState {
     info: AppInfo,
     state: DictationState,
@@ -1246,6 +1247,7 @@ pub async fn start_walkthrough(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum WalkthroughDraftAction {
     Attach,
     Resume,
@@ -1668,6 +1670,7 @@ pub async fn stage_backup_restore(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ImportPreview {
     history_entries: u64,
     suggested_folders: ow_db::import::ImportFolders,

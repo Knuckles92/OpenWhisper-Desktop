@@ -12,6 +12,7 @@ const RECENT_FOLDERS: usize = 6;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Destination {
     pub target: String,
     pub folder: String,
@@ -25,6 +26,7 @@ pub struct Destination {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SendOptions {
     pub agents: Vec<String>,
     pub t3: bool,

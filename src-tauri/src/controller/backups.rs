@@ -5,6 +5,7 @@ use ow_db::{BackupFrequency, BackupManager, BackupSchedule};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiBackupStatus {
     pub frequency: BackupFrequency,
     pub destination: PathBuf,

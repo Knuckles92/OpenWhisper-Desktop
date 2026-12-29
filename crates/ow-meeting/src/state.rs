@@ -191,6 +191,7 @@ pub struct InboxQuestion {
 
 /// One step inside a meeting's post-meeting finalization checklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct FinalizationStepState {
     pub key: String,
     pub label: String,
@@ -201,6 +202,7 @@ pub struct FinalizationStepState {
 
 /// Finalization status embedded inside `MeetingState`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct FinalizationDocument {
     /// `"idle"`, `"running"`, `"complete"`, `"incomplete"`, `"failed"`.
     pub status: String,

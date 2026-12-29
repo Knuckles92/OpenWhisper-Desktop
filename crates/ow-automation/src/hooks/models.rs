@@ -43,6 +43,7 @@ pub fn new_hook_id() -> String {
 /// Pipeline stage where a text filter executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum FilterStage {
     BeforeCleanup,
     AfterCleanup,
@@ -71,6 +72,7 @@ impl FilterStage {
 /// Kind of saved text filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum FilterKind {
     Http,
     Program,
@@ -78,6 +80,7 @@ pub enum FilterKind {
 
 /// A saved webhook subscription (Settings > Hooks).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct WebhookConfig {
     pub id: String,
     pub name: String,
@@ -90,6 +93,7 @@ pub struct WebhookConfig {
 
 /// A saved program hook (Settings > Hooks).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ProgramHookConfig {
     pub id: String,
     pub name: String,
@@ -106,6 +110,7 @@ pub struct ProgramHookConfig {
 
 /// A saved text filter (Settings > Hooks).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct TextFilterConfig {
     pub id: String,
     pub name: String,

@@ -14,6 +14,7 @@ use crate::{AppSettings, catalog};
 /// join a pending "Send all" request and storage is not a routable job.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RouteChange {
     pub fingerprint: String,
     pub to_host: bool,
@@ -25,6 +26,7 @@ pub struct RouteChange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MeetingServices {
     pub notes: bool,
     pub speakers: bool,
@@ -203,6 +205,7 @@ pub const REMOTE_HOST: &str = "remote_host";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum HostJob {
     TextCleanup,
     FastJudgments,

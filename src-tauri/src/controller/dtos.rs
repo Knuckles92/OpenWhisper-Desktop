@@ -5,6 +5,7 @@ use super::*;
 /// Mirrors `OverlayLabelPartsConfig` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiOverlayLabelParts {
     pub dot: bool,
     pub status: bool,
@@ -14,6 +15,7 @@ pub struct UiOverlayLabelParts {
 /// Mirrors `AppSettings` in `ui/src/lib/ipc.ts` 1:1 (camelCase).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiAppSettings {
     // General
     pub auto_paste: bool,
@@ -129,6 +131,7 @@ fn deserialize_device_choice<'de, D: serde::Deserializer<'de>>(
 /// Partial patch mirroring `Partial<AppSettings>` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiAppSettingsPatch {
     pub auto_paste: Option<bool>,
     pub copy_to_clipboard: Option<bool>,
@@ -144,6 +147,7 @@ pub struct UiAppSettingsPatch {
         deserialize_with = "deserialize_device_choice",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(feature = "bindings", specta(type = Option<String>))]
     pub audio_input_device_id: Option<Option<String>>,
     pub audio_input_priority: Option<Vec<String>>,
     pub echo_cancellation: Option<bool>,
@@ -224,6 +228,7 @@ pub struct UiAppSettingsPatch {
 /// Mirrors `HistoryEntry` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiHistoryEntry {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +269,7 @@ pub struct UiHistoryEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiDictationStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<UiRecordingProfile>,
@@ -279,6 +285,7 @@ pub struct UiDictationStats {
 /// Mirrors `HistoryQuery` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiHistoryQuery {
     pub local_only: bool,
     pub search: Option<String>,
@@ -292,6 +299,7 @@ pub struct UiHistoryQuery {
 /// Mirrors `Partial<Pick<HistoryEntry, "title" | "tags" | "starred" | "annotations" | "version">>` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiHistoryEntryPatch {
     pub version: Option<ow_db::history::TranscriptVersion>,
     pub title: Option<String>,
@@ -303,6 +311,7 @@ pub struct UiHistoryEntryPatch {
 /// Mirrors `stop_dictation` return shape `{ state, entry? }` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct StopDictationResponse {
     pub state: DictationState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,6 +321,7 @@ pub struct StopDictationResponse {
 /// Mirrors `StatsSummary` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiStatsSummary {
     pub total_dictations: i64,
     pub today_words: i64,
@@ -325,6 +335,7 @@ pub struct UiStatsSummary {
 /// Mirrors `MeetingSpeakerSegment` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiMeetingSpeakerSegment {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,6 +352,7 @@ pub struct UiMeetingSpeakerSegment {
 /// Mirrors `MeetingInsight` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiMeetingInsight {
     pub id: String,
     pub kind: String,
@@ -354,6 +366,7 @@ pub struct UiMeetingInsight {
 /// Mirrors `MeetingSummary` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiMeetingSummary {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,6 +395,7 @@ pub struct UiMeetingSummary {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum MeetingAnnotationEdit {
     Save {
         summary: String,
@@ -394,6 +408,7 @@ pub enum MeetingAnnotationEdit {
 /// Mirrors `MeetingDetail` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiMeetingDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<ow_meeting::capture::CaptureStatus>,
@@ -448,6 +463,7 @@ pub struct UiMeetingDetail {
 /// Mirrors `DictionaryEntry` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiDictionaryEntry {
     pub starred: bool,
     pub learned: bool,
@@ -462,6 +478,7 @@ pub struct UiDictionaryEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiDictionaryEntryInput {
     pub id: Option<String>,
     pub phrase: String,
@@ -474,6 +491,7 @@ pub struct UiDictionaryEntryInput {
 /// Mirrors `SnippetEntry` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiSnippetEntry {
     pub allow_clipboard: bool,
     pub formatted: bool,
@@ -486,6 +504,7 @@ pub struct UiSnippetEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiSnippetEntryInput {
     #[serde(default)]
     pub allow_clipboard: bool,
@@ -507,6 +526,7 @@ fn default_snippet_category() -> String {
 /// Mirrors `AppStyleRule` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiAppStyleRule {
     pub id: String,
     pub app_name: String,
@@ -518,6 +538,7 @@ pub struct UiAppStyleRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiAppStyleRuleInput {
     pub id: Option<String>,
     pub app_name: String,
@@ -532,6 +553,7 @@ pub struct UiAppStyleRuleInput {
 /// Mirrors `CleanupRule` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiCleanupRule {
     pub id: String,
     pub name: String,
@@ -542,6 +564,7 @@ pub struct UiCleanupRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiCleanupRuleInput {
     pub id: Option<String>,
     pub name: String,
@@ -559,6 +582,7 @@ fn default_rule_source() -> String {
 /// Mirrors `AudioDevice` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiAudioDevice {
     pub id: String,
     pub name: String,
@@ -572,6 +596,7 @@ pub struct UiAudioDevice {
 /// Mirrors `SpeechModelInfo` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiSpeechModelInfo {
     pub id: String,
     pub name: String,
@@ -590,6 +615,7 @@ pub struct UiSpeechModelInfo {
 /// Mirrors `RuntimeStatus` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiRuntimeStatus {
     pub recognition_hints: bool,
     pub live_preview_supported: bool,
@@ -607,6 +633,7 @@ pub struct UiRuntimeStatus {
 /// Mirrors `UploadJob` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiUploadJob {
     pub id: String,
     pub file_name: String,
@@ -629,6 +656,7 @@ pub struct UiUploadJob {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiUploadFileInput {
     /// A fresh client UUID lets progress and cancellation address the row before IPC returns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -642,6 +670,7 @@ pub struct UiUploadFileInput {
 /// Result of staging a backup restore for next launch (legacy / detailed form).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RestoreStageOutcome {
     pub stage_name: String,
     pub stage_dir: String,
@@ -652,6 +681,7 @@ pub struct RestoreStageOutcome {
 /// Mirrors `stage_backup_restore` return shape `{ staged, message }` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct StageBackupRestoreResponse {
     pub staged: bool,
     pub message: String,
@@ -660,6 +690,7 @@ pub struct StageBackupRestoreResponse {
 /// Mirrors `import_openwhisper_data` return shape in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ImportOpenWhisperDataResponse {
     pub imported_entries: u64,
     pub imported_meetings: u64,
@@ -670,6 +701,7 @@ pub struct ImportOpenWhisperDataResponse {
 /// Mirrors `ApiKeyStatus` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ApiKeyStatus {
     pub provider: String,
     pub configured: bool,
@@ -679,6 +711,7 @@ pub struct ApiKeyStatus {
 /// Mirrors `ApiKeyMutationResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ApiKeyMutationResult {
     pub ok: bool,
 }
@@ -686,6 +719,7 @@ pub struct ApiKeyMutationResult {
 /// Mirrors `ApiKeyVerifyResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ApiKeyVerifyResult {
     pub valid: bool,
     pub message: String,
@@ -696,6 +730,7 @@ pub struct ApiKeyVerifyResult {
 /// Mirrors `AudioPlaybackPlayResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AudioPlaybackPlayResult {
     pub playing: bool,
     pub duration_ms: u64,
@@ -706,6 +741,7 @@ pub struct AudioPlaybackPlayResult {
 /// Mirrors `AudioPlaybackPauseResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AudioPlaybackPauseResult {
     pub playing: bool,
     pub position_ms: u64,
@@ -714,6 +750,7 @@ pub struct AudioPlaybackPauseResult {
 /// Mirrors `AudioPlaybackSeekResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AudioPlaybackSeekResult {
     pub position_ms: u64,
 }
@@ -721,6 +758,7 @@ pub struct AudioPlaybackSeekResult {
 /// Mirrors `AudioPlaybackStopResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AudioPlaybackStopResult {
     pub stopped: bool,
 }
@@ -728,6 +766,7 @@ pub struct AudioPlaybackStopResult {
 /// Mirrors `AudioPlaybackState` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct AudioPlaybackState {
     pub playing: bool,
     pub path: Option<String>,
@@ -738,6 +777,7 @@ pub struct AudioPlaybackState {
 /// Mirrors `RespondConsentResult` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RespondConsentResult {
     pub ok: bool,
 }
@@ -746,6 +786,7 @@ pub struct RespondConsentResult {
 /// `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct CleanupProfileLibrary {
     pub profiles: Vec<CleanupProfile>,
     pub selected_id: String,

@@ -18,6 +18,7 @@ pub const TRANSFORM_NAME_MAX_CHARS: usize = 80;
 
 /// A saved rewrite transform instruction with an optional global shortcut.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct TextTransform {
     pub id: String,
     pub name: String,

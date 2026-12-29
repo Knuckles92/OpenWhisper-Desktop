@@ -67,6 +67,7 @@ impl Point {
 
 /// Floating-point 2D point in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PointF {
     pub x: f64,
     pub y: f64,
@@ -100,6 +101,7 @@ impl Size {
 
 /// Half-open integer rectangle `[x, x + width) × [y, y + height)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -649,6 +651,7 @@ pub fn window_targets(screen_bounds: Rect, windows_front_to_back: &[WindowInfo])
 
 /// RGBA8 color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Color {
     pub r: u8,
     pub g: u8,

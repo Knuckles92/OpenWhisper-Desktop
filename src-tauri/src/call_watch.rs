@@ -50,6 +50,7 @@ impl AudioActivity for OsAudioActivity {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum CallCard {
     Offer {
         id: u64,
@@ -70,6 +71,7 @@ pub enum CallCard {
 
 /// A call app or site and its rule. Mirrors `CallAppRule` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct CallAppRule {
     pub key: String,
     pub label: String,

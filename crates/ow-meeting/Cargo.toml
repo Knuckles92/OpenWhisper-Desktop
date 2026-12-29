@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Describe the types the desktop UI uses, for generating its TypeScript.
+bindings = ["dep:specta", "ow-ai/bindings", "ow-core/bindings", "ow-db/bindings", "ow-engine/bindings"]
+
 [dependencies]
+specta = { workspace = true, optional = true }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

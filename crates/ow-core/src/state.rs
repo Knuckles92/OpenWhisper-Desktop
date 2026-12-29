@@ -17,6 +17,7 @@ use crate::error::{CoreError, CoreResult};
 /// Top-level dictation lifecycle state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum DictationState {
     #[default]
     Idle,

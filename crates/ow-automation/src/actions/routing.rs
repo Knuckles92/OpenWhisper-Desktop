@@ -1064,6 +1064,7 @@ pub struct RouteDecision {
 
 /// Readiness status shown in Settings > Actions > Route by voice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RoutingStatus {
     pub enabled: bool,
     pub ready: bool,

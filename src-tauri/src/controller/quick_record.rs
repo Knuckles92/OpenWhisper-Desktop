@@ -3,6 +3,7 @@ use super::*;
 /// Only the visible recording format travels to Quick Record. The prompt
 /// and app targets stay with the original snapshot in the controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiRecordingProfile {
     pub id: String,
     pub name: String,

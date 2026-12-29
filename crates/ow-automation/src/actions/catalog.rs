@@ -67,6 +67,7 @@ pub fn new_action_id() -> String {
 /// Serializes to OpenWhisper's canonical wire strings (`clipboard`, `webhook`, `open_link`,
 /// `program`, `agent`, `channel`, `scripts`) while accepting descriptive Rust aliases on input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ActionKind {
     #[serde(rename = "clipboard", alias = "copy_only")]
     CopyOnly,
@@ -231,6 +232,7 @@ impl<'de> Deserialize<'de> for ActionShaping {
 
 /// A saved OpenWhisper Action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct Action {
     pub id: String,
     pub name: String,
@@ -240,6 +242,7 @@ pub struct Action {
     #[serde(default)]
     pub hotkey: String,
     #[serde(default)]
+    #[cfg_attr(feature = "bindings", specta(type = String))]
     pub shaping: ActionShaping,
     #[serde(default)]
     pub spoken_names: Vec<String>,
@@ -379,6 +382,7 @@ pub struct PublicAction {
 
 /// Built-in action gallery preset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ActionPreset {
     pub id: String,
     pub name: String,
@@ -386,6 +390,7 @@ pub struct ActionPreset {
     pub params: BTreeMap<String, Value>,
     pub description: String,
     pub icon: String,
+    #[cfg_attr(feature = "bindings", specta(type = String))]
     pub shaping: ActionShaping,
     pub note: String,
 }

@@ -63,6 +63,7 @@ pub async fn update_log_review(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ReviewAction {
     Copy,
     Save,

@@ -217,6 +217,7 @@ impl TryFrom<String> for CleanupLevel {
 /// Reasoning / thinking effort level for cleanup and meeting AI models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum ReasoningEffort {
     #[default]
     Off,
@@ -338,6 +339,7 @@ pub enum WalkthroughPageSize {
 /// Default clipboard/copy output format for finished walkthroughs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum WalkthroughCopyFormat {
     #[default]
     Pdf,
@@ -350,6 +352,7 @@ pub enum WalkthroughCopyFormat {
 /// How the Redact tool permanently covers pixels in a kept screenshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum SnapRedactStyle {
     #[default]
     Blackout,
@@ -360,6 +363,7 @@ pub enum SnapRedactStyle {
 /// Screenshot capture mode for walkthroughs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum WalkthroughSnapMode {
     #[default]
     Region,
@@ -1055,6 +1059,7 @@ pub struct AppSettings {
 /// Meeting Mode needs a one-time acknowledgement on preview and unsupported desktops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum MeetingModeNotice {
     LinuxPreview,
     Unsupported,

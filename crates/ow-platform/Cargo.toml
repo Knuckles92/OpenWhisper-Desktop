@@ -5,10 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+bindings = ["dep:specta", "ow-core/bindings"]
 # Tauri already runs the GTK main loop. Keep headless tools independent of GTK.
 gtk-clipboard = ["dep:gtk"]
 
 [dependencies]
+specta = { workspace = true, optional = true }
 chrono = "0.4"
 tar = { version = "0.4.46", default-features = false }
 flate2 = "1"

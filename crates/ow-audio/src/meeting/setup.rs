@@ -16,6 +16,7 @@ const TONE_RATE: u32 = 48_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum Signal {
     Detected,
     Quiet,
@@ -28,6 +29,7 @@ pub enum Signal {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct CheckResult {
     pub microphone: Signal,
     pub microphone_name: String,

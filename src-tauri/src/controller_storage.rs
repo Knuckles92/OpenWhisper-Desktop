@@ -15,6 +15,7 @@ use crate::controller::{AppController, ControllerError, ControllerResult};
 /// Mirrors `SaveFolderInfo` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SaveFolderInfo {
     /// `recordings`, `meetings` or `captures`.
     pub kind: &'static str,
@@ -28,6 +29,7 @@ pub struct SaveFolderInfo {
 /// Mirrors `SaveFoldersState` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SaveFoldersState {
     /// The main save folder, or "" for the data folder.
     pub main: String,
@@ -40,6 +42,7 @@ pub struct SaveFoldersState {
 /// What one paired computer keeps here. Mirrors `HostStorage` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostStorage {
     pub device_id: String,
     pub name: String,

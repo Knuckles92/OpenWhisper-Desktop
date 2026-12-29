@@ -37,6 +37,7 @@ pub const BINDING_CYCLE_LANGUAGE: &str = "cycle_language";
 /// The two actions the Hotkeys page can test without recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum RecordingShortcut {
     RecordToggle,
     Cancel,

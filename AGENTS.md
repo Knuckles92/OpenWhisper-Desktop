@@ -30,6 +30,7 @@ Read the relevant area spec in `docs/port/` before porting a feature, and preser
 - Frontend typecheck: `npm run ui:typecheck`
 - Frontend build: `npm run ui:build`
 - Run Tauri desktop app in dev mode: `npm run dev`
+- Update the UI's command types after changing a command: `npm run bindings`
 - Run headless CLI: `cargo run -p ow-cli`
 
 ## Crate Architecture & Boundaries
@@ -59,5 +60,5 @@ Keep crates small and strictly layered so `cargo check -p <crate>` stays fast:
 3. **Keep `unsafe` strictly isolated.** Only use `unsafe` in `ow-engine` (C ABI FFI) and `ow-platform` / `ow-audio` (OS APIs), wrapped in small safe abstractions with safety comments.
 4. **Never link speech runtimes statically.** Load `NeMo-Speech.cpp` / `transcribe.cpp` / `onnxruntime` dynamically by path at runtime so users can switch CPU/CUDA/Vulkan builds without reinstalling. Note: never `FreeLibrary` `NeMo-Speech.cpp` 0.1.0 before process exit, and keep recognizer calls serialized on a dedicated speech worker thread.
 5. **Never run interactive desktop tests unasked.** Tests that install global hooks, inject keystrokes, overwrite clipboard, capture live screens, or open real audio devices must be marked `#[ignore = "interactive"]` and covered with fakes in normal unit tests.
-6. **Keep Rust ↔ TypeScript contracts typed.** Every Tauri command payload and event type must mirror cleanly in `ui/src/lib/ipc.ts` (and adopt `tauri-specta` once commands grow).
+6. **Keep Rust ↔ TypeScript contracts typed.** Add a command to `src-tauri/src/commands.rs`, then run `npm run bindings` to update `ui/src/lib/bindings.ts`. The UI type check compares every call in `ui/src/lib/ipc.ts` with it. Event payloads are not generated: keep `AppEventMap` in `ipc.ts` in step by hand.
 7. **Always verify before reporting done:** run `cargo test -p <crate>` (or `--workspace`), `cargo clippy --workspace -- -D warnings`, and `npm run ui:build` when touching `ui/`.

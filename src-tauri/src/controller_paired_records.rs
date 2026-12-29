@@ -12,6 +12,7 @@ use crate::controller::{
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PairedRecordList {
     pub scope: String,
     pub host: String,
@@ -22,6 +23,7 @@ pub struct PairedRecordList {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct PairedMeeting {
     pub detail: UiMeetingDetail,
     pub has_audio: bool,

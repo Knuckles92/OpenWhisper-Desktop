@@ -323,6 +323,7 @@ pub fn is_legacy_history_name(name: &str) -> bool {
 
 /// Per-member checksum record stored in `manifest.json` and returned in [`BackupInspection`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct MemberChecksum {
     pub path: String,
     pub size: u64,
@@ -335,6 +336,7 @@ pub struct MemberChecksum {
 /// and legacy snake_case keys during deserialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct BackupInspection {
     pub path: PathBuf,
     #[serde(default, alias = "file_name")]
@@ -384,6 +386,7 @@ fn default_true() -> bool {
 /// UI-facing backup archive summary DTO matching `ui/src/lib/ipc.ts::BackupArchiveInfo`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct BackupArchiveInfo {
     pub file_path: String,
     pub file_name: String,
@@ -3924,6 +3927,7 @@ where
 /// Scheduled automatic backup cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum BackupFrequency {
     #[default]
     Off,

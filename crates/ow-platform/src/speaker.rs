@@ -33,6 +33,7 @@ pub struct SpeakerFiles {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SpeakerSetup {
     pub model_ready: bool,
     pub runtime_ready: bool,

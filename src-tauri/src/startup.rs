@@ -98,6 +98,7 @@ struct Pending(Mutex<Option<Launch>>);
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum Phase {
     Mounted,
     Painted,

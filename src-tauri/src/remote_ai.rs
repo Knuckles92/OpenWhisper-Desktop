@@ -490,6 +490,7 @@ impl SpeakerEmbedder for RoutedEmbedder {
 /// One job the paired host could do. Mirrors `RemoteJob` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteJobInfo {
     pub id: HostJob,
     pub on_host: bool,
@@ -504,6 +505,7 @@ pub struct RemoteJobInfo {
 /// Mirrors `RemoteJobs` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RemoteJobsInfo {
     /// Why the host could not say what it does, if it couldn't.
     pub problem: Option<String>,
