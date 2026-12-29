@@ -52,6 +52,7 @@
 [CmdletBinding()]
 param(
     [string]$Version,
+    [ValidateSet('full', 'client')][string]$Edition = 'full',
     [string]$TargetDir,
     [string]$StageDir,
     [string]$WebView2Loader,
@@ -169,6 +170,8 @@ if (-not $AllowExternalStage) {
     $StageDir = Assert-InsideOutDir -Path $StageDir -OutRoot $OutRoot
 }
 
+$Edition = $Edition.ToLowerInvariant()
+$ArtifactPrefix = if ($Edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
 $RequiredBins = @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe')
 
 if ($RefreshManifest) {
@@ -232,6 +235,17 @@ if ($RefreshManifest) {
     }
 }
 
+$Marker = Join-Path $StageDir 'edition.json'
+if ($RefreshManifest) {
+    $existing = Get-Content -LiteralPath $Marker -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($existing.schema_version -ne 1 -or $existing.edition -cne $Edition) {
+        throw "Cannot refresh a different edition. Stage the $Edition edition first."
+    }
+} else {
+    $markerJson = [ordered]@{ schema_version = 1; edition = $Edition } | ConvertTo-Json -Compress
+    Write-Utf8NoBom -Path $Marker -Content ($markerJson + "`n")
+}
+
 # Reject debug runtime DLLs so release installs never depend on VS debug CRTs.
 $DebugDlls = @(Get-ChildItem -LiteralPath $StageDir -Recurse -File -Filter '*.dll' -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^(vcruntime\d+.*d|msvcp\d+.*d|ucrtbased|concrt\d+d)\.dll$' })
@@ -281,6 +295,7 @@ foreach ($file in $StagedFiles) {
 
 $Manifest = [ordered]@{
     schema_version          = 1
+    edition                 = $Edition
     product                 = 'OpenWhisper'
     app_id                  = $AppId
     version                 = $Version
@@ -295,7 +310,7 @@ Write-Host "    manifest records $($FileMap.Count) file(s)"
 if ($CreateArchive) {
     Write-Step 'Packing win64 update archive'
     New-Item -ItemType Directory -Force -Path $ArchiveOutDir | Out-Null
-    $ArchivePath = Join-Path $ArchiveOutDir "OpenWhisper-$Version-win64.zip"
+    $ArchivePath = Join-Path $ArchiveOutDir "$ArtifactPrefix-$Version-win64.zip"
     if (Test-Path -LiteralPath $ArchivePath) {
         Remove-Item -LiteralPath $ArchivePath -Force
     }

@@ -60,6 +60,7 @@ param(
     [string]$OutputDir,
     [string]$StageDir,
     [string]$Version,
+    [ValidateSet('full', 'client')][string]$Edition,
     [string]$Commit,
     [string]$SigningReport,
     [ValidateSet('passed', 'not-run')]
@@ -130,6 +131,14 @@ function Test-SafeRelativeEntry {
     return $true
 }
 
+function Test-Edition($manifest, $marker) {
+    if ($manifest.schema_version -ne 1 -or $manifest.edition -cne $Edition -or
+        $marker.schema_version -ne 1 -or $marker.edition -cne $Edition -or
+        -not $manifest.files.PSObject.Properties['edition.json']) {
+        throw "Package manifest and edition.json must both identify the $Edition edition"
+    }
+}
+
 function Test-StageLayout {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -138,7 +147,7 @@ function Test-StageLayout {
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
         throw "Staging directory does not exist: $Path"
     }
-    foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', '.openwhisper-update.json')) {
+    foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', 'edition.json', '.openwhisper-update.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Path $required) -PathType Leaf)) {
             throw "Staged layout missing required file '$required' in $Path"
         }
@@ -151,6 +160,8 @@ function Test-StageLayout {
 
     $manifestPath = Join-Path $Path '.openwhisper-update.json'
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $marker = Get-Content -LiteralPath (Join-Path $Path 'edition.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Test-Edition $manifest $marker
     if ($manifest.schema_version -ne 1) {
         throw "Unsupported .openwhisper-update.json schema_version: $($manifest.schema_version)"
     }
@@ -225,7 +236,7 @@ function Test-Win64ArchiveLayout {
             }
             $entries[$entry.FullName] = $entry
         }
-        foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', '.openwhisper-update.json')) {
+        foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', 'edition.json', '.openwhisper-update.json')) {
             if (-not $entries.ContainsKey($required)) {
                 throw "Archive $(Split-Path $ArchivePath -Leaf) is missing required member '$required'"
             }
@@ -236,6 +247,13 @@ function Test-Win64ArchiveLayout {
         } finally {
             $reader.Dispose()
         }
+        $reader = New-Object System.IO.StreamReader($entries['edition.json'].Open(), [Text.Encoding]::UTF8)
+        try {
+            $marker = $reader.ReadToEnd() | ConvertFrom-Json
+        } finally {
+            $reader.Dispose()
+        }
+        Test-Edition $manifest $marker
         if ($manifest.app_id -ne '{8F4E2D1A-5B3C-4E7A-9C1D-2E3F4A5B6C7D}') {
             throw "Archive manifest has unexpected app_id '$($manifest.app_id)'"
         }
@@ -344,6 +362,9 @@ function Test-ReleaseCandidate {
     if ($meta.schema_version -ne $MetadataSchemaVersion) {
         throw "Unsupported BUILD-METADATA.json schema_version: $($meta.schema_version)"
     }
+    if ($meta.edition -cne $Edition) {
+        throw "Expected $Edition edition, found '$($meta.edition)'"
+    }
     if ($meta.product -ne 'OpenWhisper') {
         throw "Unexpected BUILD-METADATA.json product: '$($meta.product)'"
     }
@@ -372,7 +393,12 @@ function Test-ReleaseCandidate {
         throw 'Windows build is unsigned, but -RequireWindowsSigned was specified.'
     }
 
-    $winZip = Join-Path $Directory "OpenWhisper-$($meta.version)-win64.zip"
+    $winZip = Join-Path $Directory "$ArtifactPrefix-$($meta.version)-win64.zip"
+    foreach ($archive in Get-ChildItem -LiteralPath $Directory -File -Filter 'OpenWhisper-*-win64.zip') {
+        if ($archive.Name -cne (Split-Path $winZip -Leaf)) {
+            throw "Unexpected archive for $Edition edition and version $($meta.version): $($archive.Name)"
+        }
+    }
     if (Test-Path -LiteralPath $winZip -PathType Leaf) {
         Test-Win64ArchiveLayout -ArchivePath $winZip -ExpectedVersion $meta.version
     }
@@ -384,6 +410,17 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $OutRoot = Join-Path $RepoRoot 'out'
 if (-not $OutputDir) { $OutputDir = Join-Path $OutRoot 'installer' }
 $OutputDir = [IO.Path]::GetFullPath([IO.Path]::Combine($RepoRoot, $OutputDir))
+
+if (-not $Edition) {
+    if ($VerifyOnly) {
+        $candidate = Get-Content -LiteralPath (Join-Path $OutputDir $MetadataFileName) -Raw -Encoding UTF8 | ConvertFrom-Json
+        $Edition = $candidate.edition
+    } else {
+        $Edition = 'full'
+    }
+}
+$Edition = $Edition.ToLowerInvariant()
+$ArtifactPrefix = if ($Edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
 
 if ($VerifyOnly) {
     Write-Step "Verifying release candidate in $OutputDir"
@@ -440,7 +477,7 @@ if ($StageDir) {
     Test-StageLayout -Path $resolvedStage -ExpectedVersion $Version
 }
 
-$WinZipPath = Join-Path $OutputDir "OpenWhisper-$Version-win64.zip"
+$WinZipPath = Join-Path $OutputDir "$ArtifactPrefix-$Version-win64.zip"
 if (Test-Path -LiteralPath $WinZipPath -PathType Leaf) {
     Test-Win64ArchiveLayout -ArchivePath $WinZipPath -ExpectedVersion $Version
 }
@@ -495,6 +532,7 @@ $ArtifactList = @($ArtifactFiles | ForEach-Object {
 
 $Metadata = [ordered]@{
     schema_version       = $MetadataSchemaVersion
+    edition              = $Edition
     product              = 'OpenWhisper'
     version              = $Version
     commit_sha           = $Commit

@@ -110,18 +110,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $meta = Get-Content -LiteralPath 'candidate\BUILD-METADATA.json' -Raw -Encoding UTF8 | ConvertFrom-Json
-          $zipPath = Join-Path 'candidate' "OpenWhisper-$($meta.version)-win64.zip"
+          $prefix = if ($meta.edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
+          $zipPath = Join-Path 'candidate' "$prefix-$($meta.version)-win64.zip"
           $extractDir = Join-Path $env:RUNNER_TEMP 'openwhisper-win64-qualify'
           if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
           Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir
-          .\packaging\windows\qualify-release.ps1 -VerifyOnly -OutputDir candidate -StageDir $extractDir -Version $meta.version
+          .\packaging\windows\qualify-release.ps1 -VerifyOnly -OutputDir candidate -StageDir $extractDir -Version $meta.version -Edition $meta.edition
           $updater = Join-Path $extractDir 'openwhisper-updater.exe'
           & $updater --verify-archive $zipPath --version $meta.version
           if ($LASTEXITCODE -ne 0) { throw "Updater rejected the Windows candidate" }
           $cli = Join-Path $extractDir 'openwhisper-cli.exe'
           & $cli --version
           if ($LASTEXITCODE -ne 0) { throw "openwhisper-cli --version failed ($LASTEXITCODE)" }
-          & $cli --self-test --installed
+          & $cli --self-test --installed --expect-edition $meta.edition
           if ($LASTEXITCODE -ne 0) { throw "openwhisper-cli --self-test --installed failed ($LASTEXITCODE)" }
 
   qualify-linux:
@@ -144,12 +145,18 @@ jobs:
           set -euo pipefail
           (cd candidate && sha256sum -c SHA256SUMS)
           version="$(python3 -c 'import json; print(json.load(open("candidate/BUILD-METADATA.json"))["version"])')"
+          edition="$(python3 -c 'import json; print(json.load(open("candidate/BUILD-METADATA.json"))["edition"])')"
+          case "$edition" in
+            full) prefix=OpenWhisper ;;
+            client) prefix=OpenWhisper-Client ;;
+            *) echo "Unknown candidate edition" >&2; exit 1 ;;
+          esac
           if [[ -n "$EXPECTED_VERSION" && "$version" != "$EXPECTED_VERSION" ]]; then
             echo "Expected version '$EXPECTED_VERSION', got '$version'" >&2
             exit 1
           fi
-          deb="candidate/OpenWhisper-${version}-linux-amd64.deb"
-          tarball="candidate/OpenWhisper-${version}-linux-amd64.tar.gz"
+          deb="candidate/${prefix}-${version}-linux-amd64.deb"
+          tarball="candidate/${prefix}-${version}-linux-amd64.tar.gz"
           dpkg-deb --info "$deb"
           contents="$(dpkg-deb --contents "$deb")"
           grep -q '\./usr/bin/openwhisper -> \.\./lib/openwhisper/openwhisper$' <<<"$contents"
@@ -159,11 +166,14 @@ jobs:
           grep -q '\./usr/share/mime/packages/openwhisper-invite\.xml$' <<<"$contents"
           stage="$(mktemp -d)"
           trap 'rm -rf -- "$stage"' EXIT
-          tar -xzf "$tarball" -C "$stage"
-          cli="$(find "$stage" -type f -name 'openwhisper-cli' | head -n 1)"
+          dpkg-deb -x "$deb" "$stage/deb"
+          "$stage/deb/usr/lib/openwhisper/openwhisper-cli" --self-test --installed --expect-edition "$edition"
+          mkdir "$stage/tar"
+          tar -xzf "$tarball" -C "$stage/tar"
+          cli="$(find "$stage/tar" -type f -name 'openwhisper-cli' | head -n 1)"
           [[ -x "$cli" ]] || { echo "openwhisper-cli missing from Linux tarball" >&2; exit 1; }
           "$cli" --version
-          "$cli" --self-test --installed
+          "$cli" --self-test --installed --expect-edition "$edition"
 
   qualify-macos:
     name: Qualify macOS arm64 candidate
@@ -185,11 +195,17 @@ jobs:
           set -euo pipefail
           (cd candidate && shasum -a 256 -c SHA256SUMS)
           version="$(python3 -c 'import json; print(json.load(open("candidate/BUILD-METADATA.json"))["version"])')"
+          edition="$(python3 -c 'import json; print(json.load(open("candidate/BUILD-METADATA.json"))["edition"])')"
+          case "$edition" in
+            full) prefix=OpenWhisper ;;
+            client) prefix=OpenWhisper-Client ;;
+            *) echo "Unknown candidate edition" >&2; exit 1 ;;
+          esac
           if [[ -n "$EXPECTED_VERSION" && "$version" != "$EXPECTED_VERSION" ]]; then
             echo "Expected version '$EXPECTED_VERSION', got '$version'" >&2
             exit 1
           fi
-          dmg="candidate/OpenWhisper-${version}-macos-arm64.dmg"
+          dmg="candidate/${prefix}-${version}-macos-arm64.dmg"
           mount_point="$(mktemp -d)"
           trap 'hdiutil detach "$mount_point" -force >/dev/null 2>&1 || true; rm -rf -- "$mount_point"' EXIT
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" >/dev/null
@@ -204,4 +220,4 @@ jobs:
           cli="$app/Contents/MacOS/openwhisper-cli"
           [[ -x "$cli" ]] || { echo "openwhisper-cli missing from OpenWhisper.app" >&2; exit 1; }
           "$cli" --version
-          "$cli" --self-test --installed
+          "$cli" --self-test --installed --expect-edition "$edition"

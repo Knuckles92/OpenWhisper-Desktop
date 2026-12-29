@@ -16,8 +16,17 @@
 #endif
 
 #define AppName "OpenWhisper Rust"
+#ifndef Edition
+  #define Edition "full"
+#endif
 #ifndef OutputPrefix
-  #define OutputPrefix "OpenWhisper"
+  #if Edition == "client"
+    #define OutputPrefix "OpenWhisper-Client"
+  #elif Edition == "full"
+    #define OutputPrefix "OpenWhisper"
+  #else
+    #error Unknown OpenWhisper edition
+  #endif
 #endif
 #define AppPublisher "Fiori Labs"
 #define AppURL "https://openwhisper.app"
@@ -307,6 +316,22 @@ begin
     RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Rebuilt);
 end;
 
+function UpdateEditionMatches(): Boolean;
+var
+  MarkerPath: String;
+  Marker: AnsiString;
+begin
+  MarkerPath := ExpandConstant('{app}\edition.json');
+  if not FileExists(MarkerPath) then
+  begin
+    { Releases predating edition markers were always full. }
+    Result := '{#Edition}' = 'full';
+    Exit;
+  end;
+  Result := LoadStringFromFile(MarkerPath, Marker) and
+    (Trim(String(Marker)) = '{"schema_version":1,"edition":"{#Edition}"}');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
@@ -314,6 +339,11 @@ begin
      not FileExists(ExpandConstant('{app}\{#UpdaterExeName}')) then
   begin
     Result := 'This folder already contains OpenWhisper. Choose a separate folder for OpenWhisper Rust.';
+    Exit;
+  end;
+  if IsInAppUpdate() and not UpdateEditionMatches() then
+  begin
+    Result := 'The update package does not match the installed OpenWhisper edition.';
     Exit;
   end;
   { Re-check named app and updater mutexes right before touching files. }

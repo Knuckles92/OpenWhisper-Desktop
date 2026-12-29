@@ -8,6 +8,12 @@ name: Release Build
 on:
   workflow_dispatch:
     inputs:
+      edition:
+        description: Edition to build
+        type: choice
+        options: [full, client]
+        default: full
+        required: true
       source_ref:
         description: Commit, branch, or tag to build (default selected ref)
         required: false
@@ -24,11 +30,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-build-${{ inputs.source_ref || github.ref_name }}
+  group: release-build-${{ inputs.source_ref || github.ref_name }}-${{ inputs.edition || 'full' }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
+  EDITION: ${{ inputs.edition || 'full' }}
+  ASSET_PREFIX: ${{ inputs.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
 
 jobs:
   source:
@@ -164,7 +172,7 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.source.outputs.version }}
-        run: .\packaging\windows\stage-windows.ps1 -Version $env:VERSION
+        run: .\packaging\windows\stage-windows.ps1 -Edition $env:EDITION -Version $env:VERSION
 
       - name: Sign staged Windows executables (optional)
         shell: pwsh
@@ -181,14 +189,14 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.source.outputs.version }}
-        run: .\packaging\windows\stage-windows.ps1 -Version $env:VERSION -RefreshManifest -CreateArchive
+        run: .\packaging\windows\stage-windows.ps1 -Edition $env:EDITION -Version $env:VERSION -RefreshManifest -CreateArchive
 
       - name: Verify the release payload with the native updater
         shell: pwsh
         env:
           VERSION: ${{ needs.source.outputs.version }}
         run: |
-          .\out\stage\win64\openwhisper-updater.exe --verify-archive "out\installer\OpenWhisper-$env:VERSION-win64.zip" --version $env:VERSION
+          .\out\stage\win64\openwhisper-updater.exe --verify-archive "out\installer\$env:ASSET_PREFIX-$env:VERSION-win64.zip" --version $env:VERSION
           if ($LASTEXITCODE -ne 0) { throw 'The desktop updater rejected the release archive' }
 
       - name: Build Inno Setup installer
@@ -215,6 +223,7 @@ jobs:
           $args = @(
             '/Q',
             "/DAppVersion=$env:VERSION",
+            "/DEdition=$env:EDITION",
             "/DSourceDir=$stageFull",
             "/DOutputDir=$outFull"
           ) + $innoSignArgs + @('packaging\windows\OpenWhisper.iss')
@@ -231,7 +240,7 @@ jobs:
             'out\stage\win64\openwhisper.exe',
             'out\stage\win64\openwhisper-cli.exe',
             'out\stage\win64\openwhisper-updater.exe',
-            "out\installer\OpenWhisper-Setup-$env:VERSION.exe"
+            "out\installer\$env:ASSET_PREFIX-Setup-$env:VERSION.exe"
           )
           .\packaging\windows\sign-windows.ps1 -Action verify -Files $files -ReportPath out\installer\windows-signing.json
 
@@ -250,6 +259,7 @@ jobs:
             -OutputDir out\installer `
             -StageDir out\stage\win64 `
             -Version $env:VERSION `
+            -Edition $env:EDITION `
             -Commit $env:COMMIT `
             -SigningReport out\installer\windows-signing.json `
             -SourceQualification passed
@@ -313,6 +323,7 @@ jobs:
         run: |
           ./packaging/linux/build-deb.sh \
             --version "$VERSION" \
+            --edition "$EDITION" \
             --target-dir target/release \
             --output-dir out/linux \
             --notices out/THIRD-PARTY-NOTICES.txt \
@@ -382,6 +393,7 @@ jobs:
           fi
           ./packaging/macos/build-dmg.sh \
             --version "$VERSION" \
+            --edition "$EDITION" \
             --target-dir target/release \
             --output-dir out/macos \
             --notices out/THIRD-PARTY-NOTICES.txt
@@ -426,13 +438,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist-candidate
-          cp candidate/windows/OpenWhisper-Setup-*.exe dist-candidate/
-          cp candidate/windows/OpenWhisper-*-win64.zip dist-candidate/
+          cp "candidate/windows/$ASSET_PREFIX-Setup-$VERSION.exe" dist-candidate/
+          cp "candidate/windows/$ASSET_PREFIX-$VERSION-win64.zip" dist-candidate/
           cp candidate/windows/windows-signing.json dist-candidate/
-          cp candidate/linux/OpenWhisper-*.deb dist-candidate/
-          cp candidate/linux/OpenWhisper-*.tar.gz dist-candidate/
+          cp "candidate/linux/$ASSET_PREFIX-$VERSION-linux-amd64.deb" dist-candidate/
+          cp "candidate/linux/$ASSET_PREFIX-$VERSION-linux-amd64.tar.gz" dist-candidate/
           cp candidate/linux/PKGBUILD dist-candidate/
-          cp candidate/macos/OpenWhisper-*-macos-arm64.dmg dist-candidate/
+          cp "candidate/macos/$ASSET_PREFIX-$VERSION-macos-arm64.dmg" dist-candidate/
 
           python3 - <<'PY'
           import datetime
@@ -463,6 +475,7 @@ jobs:
           meta = {
               "schema_version": 1,
               "product": "OpenWhisper",
+              "edition": os.environ["EDITION"],
               "version": os.environ["VERSION"],
               "commit_sha": os.environ["COMMIT"],
               "built_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

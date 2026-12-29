@@ -58,6 +58,8 @@ package() {
         install -Dm755 "$stage_dir/lib/openwhisper/openwhisper-updater" \
             "$pkgdir/usr/lib/openwhisper/openwhisper-updater"
     fi
+    install -Dm644 "$stage_dir/lib/openwhisper/edition.json" \
+        "$pkgdir/usr/lib/openwhisper/edition.json"
     if [[ -f "$stage_dir/lib/openwhisper/.openwhisper-update.json" ]]; then
         install -Dm644 "$stage_dir/lib/openwhisper/.openwhisper-update.json" \
             "$pkgdir/usr/lib/openwhisper/.openwhisper-update.json"

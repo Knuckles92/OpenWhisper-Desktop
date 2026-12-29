@@ -10,6 +10,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
 VERSION=""
+EDITION="full"
 TARGET_DIR="$REPO_ROOT/target/release"
 OUTPUT_DIR="$REPO_ROOT/out/linux"
 NOTICES_PATH=""
@@ -21,6 +22,7 @@ usage() {
     cat <<'EOF'
 Usage: ./packaging/linux/build-deb.sh [options]
 
+  --edition <name>     Package full (default) or client
   --version <X.Y.Z>        Product version (default: [workspace.package] in Cargo.toml)
   --target-dir <dir>       Directory holding built openwhisper & openwhisper-cli binaries
                            (default: target/release)
@@ -44,6 +46,14 @@ step() {
 
 while (($#)); do
     case "$1" in
+        --edition)
+            shift
+            (($#)) || fail "Missing value for --edition"
+            EDITION="$1"
+            ;;
+        --edition=*)
+            EDITION="${1#*=}"
+            ;;
         --version)
             shift
             (($#)) || fail "Missing value for --version"
@@ -101,6 +111,12 @@ while (($#)); do
     esac
     shift
 done
+
+case "$EDITION" in
+    full) PREFIX="OpenWhisper" ;;
+    client) PREFIX="OpenWhisper-Client" ;;
+    *) fail "Unknown edition '$EDITION' (expected full or client)" ;;
+esac
 
 read_workspace_version() {
     awk '
@@ -186,6 +202,7 @@ write_linux_manifest() {
     {
         printf '{\n'
         printf '  "schema_version": 1,\n'
+        printf '  "edition": "%s",\n' "$EDITION"
         printf '  "product": "OpenWhisper",\n'
         printf '  "app_id": "{8F4E2D1A-5B3C-4E7A-9C1D-2E3F4A5B6C7D}",\n'
         printf '  "version": "%s",\n' "$VERSION"
@@ -205,6 +222,8 @@ write_linux_manifest() {
     } > "$manifest_path"
     chmod 0644 "$manifest_path"
 }
+printf '{"schema_version":1,"edition":"%s"}\n' "$EDITION" >"$DEB_ROOT/usr/lib/openwhisper/edition.json"
+chmod 0644 "$DEB_ROOT/usr/lib/openwhisper/edition.json"
 write_linux_manifest "$DEB_ROOT/usr/lib/openwhisper"
 
 # Symlinks in /usr/bin so both desktop launcher and headless CLI are on PATH.
@@ -266,7 +285,7 @@ chmod 0644 "$DEB_ROOT/DEBIAN/control"
 
 find "$DEB_ROOT" -print0 | xargs -0 touch -h -d "@$SOURCE_DATE_EPOCH"
 
-DEB_ARTIFACT="$OUTPUT_DIR/OpenWhisper-${VERSION}-linux-${ARCH}.deb"
+DEB_ARTIFACT="$OUTPUT_DIR/${PREFIX}-${VERSION}-linux-${ARCH}.deb"
 rm -f -- "$DEB_ARTIFACT"
 
 step "Building Debian package: $DEB_ARTIFACT"
@@ -297,16 +316,16 @@ echo "    .deb   : $DEB_ARTIFACT"
 echo "    sha256 : $DEB_SHA"
 
 if (( BUILD_TARBALL )); then
-    TAR_STAGE="$WORKDIR/OpenWhisper-${VERSION}-linux-${ARCH}"
+    TAR_STAGE="$WORKDIR/${PREFIX}-${VERSION}-linux-${ARCH}"
     mkdir -p "$TAR_STAGE"
     cp -a "$DEB_ROOT/usr/." "$TAR_STAGE/"
     find "$TAR_STAGE" -print0 | xargs -0 touch -h -d "@$SOURCE_DATE_EPOCH"
 
-    TAR_ARTIFACT="$OUTPUT_DIR/OpenWhisper-${VERSION}-linux-${ARCH}.tar.gz"
+    TAR_ARTIFACT="$OUTPUT_DIR/${PREFIX}-${VERSION}-linux-${ARCH}.tar.gz"
     rm -f -- "$TAR_ARTIFACT"
     step "Building portable tarball: $TAR_ARTIFACT"
     tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-        -C "$WORKDIR" -czf "$TAR_ARTIFACT" "OpenWhisper-${VERSION}-linux-${ARCH}"
+        -C "$WORKDIR" -czf "$TAR_ARTIFACT" "${PREFIX}-${VERSION}-linux-${ARCH}"
     TAR_SHA="$(sha256sum "$TAR_ARTIFACT" | awk '{print $1}')"
     echo "    tar.gz : $TAR_ARTIFACT"
     echo "    sha256 : $TAR_SHA"

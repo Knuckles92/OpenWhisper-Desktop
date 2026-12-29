@@ -17,6 +17,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
 VERSION=""
+EDITION="full"
 TARGET_DIR="$REPO_ROOT/target/release"
 OUTPUT_DIR="$REPO_ROOT/out/macos"
 NOTICES_PATH=""
@@ -28,6 +29,7 @@ usage() {
     cat <<'EOF'
 Usage: ./packaging/macos/build-dmg.sh [options]
 
+  --edition <name>     Package full (default) or client
   --version <X.Y.Z>    Product version (default: [workspace.package] in Cargo.toml)
   --target-dir <dir>   Cargo release target dir holding openwhisper & openwhisper-cli
                        (default: target/release)
@@ -62,6 +64,14 @@ trap cleanup EXIT
 
 while (($#)); do
     case "$1" in
+        --edition)
+            shift
+            (($#)) || fail "Missing value for --edition"
+            EDITION="$1"
+            ;;
+        --edition=*)
+            EDITION="${1#*=}"
+            ;;
         --version)
             shift
             (($#)) || fail "Missing value for --version"
@@ -107,6 +117,12 @@ while (($#)); do
     esac
     shift
 done
+
+case "$EDITION" in
+    full) PREFIX="OpenWhisper" ;;
+    client) PREFIX="OpenWhisper-Client" ;;
+    *) fail "Unknown edition '$EDITION' (expected full or client)" ;;
+esac
 
 read_workspace_version() {
     awk '
@@ -168,7 +184,7 @@ WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/openwhisper-macos.XXXXXX")"
 mkdir -p "$OUTPUT_DIR"
 
 APP_BUNDLE="$OUTPUT_DIR/${APP_NAME}.app"
-DMG_ARTIFACT="$OUTPUT_DIR/${APP_NAME}-${VERSION}-macos-arm64.dmg"
+DMG_ARTIFACT="$OUTPUT_DIR/${PREFIX}-${VERSION}-macos-arm64.dmg"
 ENTITLEMENTS="$SCRIPT_DIR/OpenWhisper.entitlements"
 
 step "Assembling ${APP_NAME}.app ($VERSION, arm64)"
@@ -176,6 +192,8 @@ rm -rf -- "$APP_BUNDLE"
 mkdir -p \
     "$APP_BUNDLE/Contents/MacOS" \
     "$APP_BUNDLE/Contents/Resources"
+printf '{"schema_version":1,"edition":"%s"}\n' "$EDITION" >"$APP_BUNDLE/Contents/Resources/edition.json"
+chmod 0644 "$APP_BUNDLE/Contents/Resources/edition.json"
 
 install -m 0755 "$APP_BIN_SRC" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 install -m 0755 "$CLI_BIN_SRC" "$APP_BUNDLE/Contents/MacOS/openwhisper-cli"
