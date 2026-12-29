@@ -1342,6 +1342,7 @@ button.ow-action-card:disabled { opacity: .62; cursor: default; }
   border-color: #aa50d845;
 }
 .ow-action-agent > :not(.ow-action-head, .ow-action-links) { margin-inline-start: 43px; }
+.ow-action-inline { display: flex; flex-direction: column; min-width: 0; gap: 10px; }
 .ow-action-icon--agent, .ow-action-agents button:nth-child(3) b { color: #a779ed; }
 .ow-action-icon--clipboard { color: var(--ow-text-tertiary); }
 .ow-action-agents { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11em), 1fr)); }

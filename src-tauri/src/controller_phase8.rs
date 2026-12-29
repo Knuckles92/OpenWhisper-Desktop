@@ -80,8 +80,8 @@ use uuid::Uuid;
 use crate::adapters::{decode_base64, discover_installed_agents_list, encode_base64};
 use crate::bootstrap::save_settings_atomic;
 use crate::controller::{
-    AppController, ControllerError, ControllerResult, PendingClientPairState, StoredWalkthrough,
-    UiHistoryEntry, UiMeetingDetail, UiUploadFileInput, UiWalkthroughDetail, UiWalkthroughShot,
+    AppController, ControllerError, ControllerResult, StoredWalkthrough, UiHistoryEntry,
+    UiMeetingDetail, UiUploadFileInput, UiWalkthroughDetail, UiWalkthroughShot,
     WalkthroughExportOutcome, build_local_fast_judge_from, cleanup_is_an_agent, run_future_sync,
 };
 use crate::phase8_dtos::{
@@ -1040,11 +1040,7 @@ impl AppController {
             .remote
             .remote_engine_client
             .as_ref()
-            .and_then(|m| m.get("host_name").or_else(|| m.get("host")))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+            .and_then(ow_remote::pairing::saved_host_name);
         let paired_host_address = settings
             .remote
             .remote_engine_client
@@ -1234,6 +1230,7 @@ impl AppController {
 
     pub(crate) fn persist_client_pairing(
         &self,
+        request_id: &str,
         host_name: &str,
         address: &str,
         result: &ow_remote::PairResult,
@@ -1242,7 +1239,7 @@ impl AppController {
             .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
         let mut pairing = result.clone().into_client_pairing(host, port);
         pairing.host_name = host_name.to_owned();
-        self.save_approved_pairing(pairing, result.token.clone())
+        self.save_approved_pairing(request_id, pairing, result.token.clone())
     }
 
     pub(crate) fn load_active_remote_pairing_and_token(&self) -> Option<(ClientPairing, String)> {
@@ -1266,31 +1263,33 @@ impl AppController {
         }
         let (host, port) = parse_address(&clean_addr, REMOTE_DEFAULT_PORT)
             .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
-        let request_id = format!("pair-{}", Uuid::new_v4());
         let client = RemoteClient::new("OpenWhisper").with_timeout(Duration::from_secs(6));
         let device_name = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "OpenWhisper Client".to_owned());
 
         // Code pairing and an opted-in personal Tailscale device return directly.
-        let raw_code = pair_code
+        let code = pair_code
             .as_deref()
             .map(str::trim)
-            .filter(|c| !c.is_empty());
-        let trusted = if raw_code.is_none() && via_tailscale == Some(true) {
+            .filter(|c| !c.is_empty())
+            .map(clean_pairing_code)
+            .transpose()
+            .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
+        let request_id = self.pairing_attempts().begin();
+        let trusted = if code.is_none() && via_tailscale == Some(true) {
             ow_remote::nearby::trusted_host(&self.servers.tailnet, &host, port).await
         } else {
             None
         };
-        let direct = if let Some(raw) = raw_code {
-            let code = clean_pairing_code(raw)
-                .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
+        let direct = if let Some(code) = code {
             let result = client
                 .pair_with_code(&host, port, &code, &device_name)
                 .await
                 .map_err(|e| ControllerError::InvalidInput(format!("Code pairing failed: {e}")))?;
             Some((result, format_sas(&code)))
         } else if let Some(fp) = trusted {
+            self.pairing_attempts().request(&request_id)?;
             let result = client
                 .pair_with_discovered_peer(&host, port, &device_name, fp)
                 .await
@@ -1306,7 +1305,12 @@ impl AppController {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| result.host_name.clone());
             let host_id = result.fingerprint.clone();
-            self.persist_client_pairing(&resolved_name, &format_address(&host, port), &result)?;
+            self.persist_client_pairing(
+                &request_id,
+                &resolved_name,
+                &format_address(&host, port),
+                &result,
+            )?;
             let _ = self.emit_remote_status();
             return Ok(RemotePairChallenge {
                 request_id,
@@ -1320,22 +1324,10 @@ impl AppController {
             });
         }
 
-        // Cancel any previously pending SAS pairing attempt cleanly before starting a new one.
-        {
-            let mut pending = self
-                .pending_client_pair
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(prev) = pending.take()
-                && let Some(tx) = prev.cancel_tx
-            {
-                let _ = tx.send(());
-            }
-        }
-
         // Path B: Real TLS commit-reveal SAS pairing via `RemoteClient::request_pairing`.
         let (sas_tx, sas_rx) = tokio::sync::oneshot::channel::<(String, String)>();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        self.pairing_attempts().request(&request_id)?.cancel_tx = Some(cancel_tx);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel::<
             Result<ow_remote::client::PairResult, ow_remote::RemoteError>,
         >();
@@ -1370,6 +1362,7 @@ impl AppController {
             match tokio::time::timeout(Duration::from_secs(8), sas_rx).await {
                 Ok(Ok(pair)) => pair,
                 Ok(Err(_)) => {
+                    self.pairing_attempts().cancel(&request_id);
                     let message = match result_rx.await {
                         Ok(Err(err)) => format!("Remote pairing failed: {err}"),
                         _ => "Remote host closed the pairing request.".to_owned(),
@@ -1377,7 +1370,7 @@ impl AppController {
                     return Err(ControllerError::InvalidInput(message));
                 }
                 Err(_) => {
-                    let _ = cancel_tx.send(());
+                    self.pairing_attempts().cancel(&request_id);
                     return Err(ControllerError::InvalidInput(
                         "Timed out waiting for the host to show a pairing code.".to_owned(),
                     ));
@@ -1391,17 +1384,11 @@ impl AppController {
         let sas_code = format_sas(&sas_raw);
 
         {
-            let mut pending = self
-                .pending_client_pair
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *pending = Some(PendingClientPairState {
-                request_id: request_id.clone(),
-                host_name: resolved_name.clone(),
-                address: format_address(&host, port),
-                cancel_tx: Some(cancel_tx),
-                result_rx: Some(result_rx),
-            });
+            let mut attempts = self.pairing_attempts();
+            let request = attempts.request(&request_id)?;
+            request.host_name.clone_from(&resolved_name);
+            request.address = format_address(&host, port);
+            request.result_rx = Some(result_rx);
         }
 
         Ok(RemotePairChallenge {
@@ -1422,51 +1409,48 @@ impl AppController {
         request_id: &str,
         approve: bool,
     ) -> ControllerResult<RemoteStatusSummary> {
-        let pending = || {
-            self.pending_client_pair
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
         let canceled =
             || ControllerError::InvalidInput("This pairing request is no longer active.".into());
         if !approve {
-            let request = pending().take_if(|p| p.request_id == request_id);
-            if let Some(tx) = request.and_then(|p| p.cancel_tx) {
-                let _ = tx.send(());
-            }
+            self.pairing_attempts().cancel(request_id);
             return Ok(self.emit_remote_status());
         }
         // The host owner makes the decision. Keep cancellation available for
         // the entire wait, including while the user is looking at the other PC.
-        let rx = pending()
-            .as_mut()
-            .filter(|p| p.request_id == request_id)
-            .and_then(|p| p.result_rx.take())
-            .ok_or_else(canceled)?;
-        let result = run_future_sync(rx);
-        let request = pending()
-            .take_if(|p| p.request_id == request_id)
-            .ok_or_else(canceled)?;
-        let pair = result
+        let (rx, host_name, address) = {
+            let mut attempts = self.pairing_attempts();
+            let request = attempts.request(request_id)?;
+            let rx = request.result_rx.take().ok_or_else(canceled)?;
+            (rx, request.host_name.clone(), request.address.clone())
+        };
+        let result = run_future_sync(rx)
             .and_then(Result::ok)
-            .ok_or_else(canceled)?
-            .map_err(|err| ControllerError::InvalidInput(format!("Pairing failed: {err}")))?;
+            .ok_or_else(canceled)
+            .and_then(|reply| {
+                reply.map_err(|err| ControllerError::InvalidInput(format!("Pairing failed: {err}")))
+            });
+        let pair = match result {
+            Ok(pair) => pair,
+            Err(error) => {
+                let mut attempts = self.pairing_attempts();
+                attempts.request(request_id)?;
+                attempts.cancel(request_id);
+                return Err(error);
+            }
+        };
         let name = if pair.host_name.trim().is_empty() {
-            &request.host_name
+            &host_name
         } else {
             &pair.host_name
         };
-        self.persist_client_pairing(name, &request.address, &pair)?;
+        self.persist_client_pairing(request_id, name, &address, &pair)?;
         Ok(self.emit_remote_status())
     }
 
     /// Forget the paired remote host, clear its keyring token, and revoke active peer sessions.
     pub fn forget_remote_host(&self) -> ControllerResult<RemoteStatusSummary> {
-        let mut saves = self
-            .pairing_saves
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *saves = Default::default();
+        let mut saves = self.pairing_attempts();
+        saves.forget();
         self.speech_router.clear_remote_pairing();
         self.meeting_speech.speech.revoke_host();
         self.peer_history_store.close_session();

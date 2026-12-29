@@ -4,19 +4,50 @@ use std::path::Path;
 use std::process::Command;
 
 /// Never pass a path or shell fragment to the OS opener.
-pub fn validate_action_link(uri: &str) -> Result<(), String> {
+fn parse_link(uri: &str) -> Result<url::Url, String> {
     if uri.chars().any(|c| {
         c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '\x60' | '\\')
     }) {
         return Err("The link contains invalid characters.".into());
     }
-    let url = url::Url::parse(uri).map_err(|_| "Enter a valid link.")?;
+    url::Url::parse(uri).map_err(|_| "Enter a valid link.".into())
+}
+
+pub fn validate_action_link(uri: &str) -> Result<(), String> {
+    let url = parse_link(uri)?;
     match (url.scheme(), url.host_str()) {
         ("https" | "http", Some(_)) => Ok(()),
         ("claude", Some("claude.ai")) if url.path() == "/new" => Ok(()),
         ("codex", Some("new")) if url.path().is_empty() || url.path() == "/" => Ok(()),
         _ => Err("Choose a web address, a Claude chat or a Codex chat.".into()),
     }
+}
+
+// Only the agent handoff builder may request a working folder or launch a CLI.
+fn validate_agent_link(uri: &str) -> Result<(), String> {
+    let url = parse_link(uri)?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+        || !matches!(
+            (url.scheme(), url.host_str(), url.path()),
+            ("claude", Some("code"), "/new")
+                | ("claude-cli", Some("open"), "")
+                | ("codex", Some("new"), "")
+        )
+    {
+        return Err("Unsupported coding agent link.".into());
+    }
+    Ok(())
+}
+
+pub fn open_agent_link(uri: &str) -> Result<(), String> {
+    validate_agent_link(uri)?;
+    open_target(
+        OsStr::new(uri),
+        "Couldn't open the agent app. Try Terminal.",
+    )
 }
 
 pub fn open_action_link(uri: &str) -> Result<(), String> {
@@ -140,6 +171,27 @@ mod tests {
         assert!(!is_document(&directory));
         assert!(!is_document(&dir.path().join("missing.pdf")));
         assert!(!is_document(Path::new("relative.pdf")));
+    }
+
+    #[test]
+    fn coding_agent_links_have_separate_destinations() {
+        for uri in [
+            "claude://code/new?q=a%20b&folder=%2Ftmp",
+            "claude-cli://open?q=t&cwd=%2Ftmp",
+        ] {
+            validate_agent_link(uri).unwrap();
+            assert!(validate_action_link(uri).is_err());
+        }
+        validate_agent_link("codex://new?prompt=hello&path=%2Ftmp").unwrap();
+        for uri in [
+            "claude://claude.ai/new?q=t",
+            "claude-cli://open/else",
+            "claude://foo@code/new",
+            "codex://new\n",
+            "https://example.com",
+        ] {
+            assert!(validate_agent_link(uri).is_err());
+        }
     }
 
     #[test]

@@ -219,6 +219,7 @@ pub fn load_client_pairing(settings: &Value) -> Option<ClientPairing> {
     let host_name = raw
         .get("host_name")
         .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(host)
         .to_owned();
@@ -457,6 +458,18 @@ pub fn profile_credential(paths: &ow_core::AppPaths) -> String {
     }
     let suffix = hex_encode_upper(&Sha256::digest(data.as_bytes()));
     format!("{TOKEN_CREDENTIAL}_{}", &suffix[..12])
+}
+
+/// Python falls back to the saved host when an older pairing has no display
+/// name. The settings and status surfaces must agree with load_client_pairing.
+#[must_use]
+pub fn saved_host_name(client: &BTreeMap<String, Value>) -> Option<String> {
+    ["host_name", "host"]
+        .into_iter()
+        .filter_map(|key| client.get(key)?.as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 /// Python stores host and port separately. Earlier desktop builds also
@@ -1168,6 +1181,36 @@ impl ApprovalPairingManager {
 mod tests {
     use super::*;
     use crate::wire::certificate_fingerprint;
+
+    #[test]
+    fn unnamed_python_pairing_keeps_its_saved_host_visible() {
+        for name in [
+            Value::Null,
+            Value::from(""),
+            Value::from("   "),
+            Value::from("Studio"),
+        ] {
+            let settings = serde_json::json!({"remote_engine_client":{
+                "host":"devbox.local", "port":48000, "host_name":name,
+                "fingerprint":"AB".repeat(32), "device_id":"laptop"
+            }});
+            let pairing = load_client_pairing(&settings).unwrap();
+            let saved = serde_json::from_value(settings["remote_engine_client"].clone()).unwrap();
+            assert_eq!(
+                saved_host_name(&saved).as_deref(),
+                Some(pairing.host_name.as_str())
+            );
+            assert_eq!(saved_address(&saved).as_deref(), Some("devbox.local:48000"));
+            assert_eq!(
+                pairing.host_name,
+                if name == "Studio" {
+                    "Studio"
+                } else {
+                    "devbox.local"
+                }
+            );
+        }
+    }
 
     #[test]
     fn device_registry_constant_time_auth_and_lifecycle() {

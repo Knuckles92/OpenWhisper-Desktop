@@ -21,7 +21,8 @@ pub const ACTION_DESCRIPTION_MAX_CHARS: usize = 300;
 pub const MAX_SPOKEN_NAMES: usize = 8;
 pub const SPOKEN_NAME_MAX_CHARS: usize = 40;
 pub const LINK_TEMPLATE_MAX_CHARS: usize = 2000;
-pub const CLAUDE_APP_TEXT_MAX: usize = 32_000;
+pub const CLAUDE_APP_TEXT_MAX: usize = 14_000;
+pub(super) const LINK_MAX_CHARS: usize = 30_000;
 pub const AGENT_ACTION_ID: &str = "agent";
 
 /// Fixed frame around selected text passed to an installed coding agent (`<context source="OpenWhisper">`).

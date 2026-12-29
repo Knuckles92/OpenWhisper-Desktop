@@ -424,13 +424,28 @@ fn actions_agents_links_argv_npm_shim_and_parsers_golden_vectors() {
     let words = "Fix the build & ship it? 100% #now / \u{00fc}n\u{00ef}c\u{00f6}d\u{00e9} \u{65e5}\u{672c}\nline two";
     let home = "C:\\Users\\someone";
 
-    // app_links: Claude respects 32k limit, Codex encodes prompt/cwd, OpenCode returns empty
+    // Desktop defaults to no folder permission. Only the CLI link uses home.
     let claude_links = app_links("claude_code", words, "", home);
-    assert_eq!(claude_links.len(), 1);
+    assert_eq!(claude_links.len(), 2);
     assert_eq!(claude_links[0].0, "claude");
-    assert!(claude_links[0].1.starts_with("claude://claude.ai/new?q="));
-    assert!(claude_links[0].1.contains("&cwd="));
-    assert!(!app_links("claude_code", &"a".repeat(5000), "", home).is_empty());
+    assert!(claude_links[0].1.starts_with("claude://code/new?q="));
+    assert!(!claude_links[0].1.contains('&'));
+    assert!(claude_links[1].1.starts_with("claude-cli://open?q="));
+    assert!(claude_links[1].1.ends_with("&cwd=C%3A%5CUsers%5Csomeone"));
+    assert_eq!(
+        app_links("claude_code", &"a".repeat(5000), "", home).len(),
+        2
+    );
+    assert_eq!(
+        app_links("claude_code", &"a".repeat(5001), "", home).len(),
+        1
+    );
+    assert_eq!(
+        app_links("claude_code", &"a".repeat(14000), "", home).len(),
+        1
+    );
+    assert!(app_links("claude_code", &"a".repeat(14001), "", home).is_empty());
+    assert!(app_links("codex", &"ü".repeat(5000), "", home).is_empty());
     assert!(app_links("claude_code", &"word ".repeat(6000), "", home).is_empty());
     assert_eq!(
         app_links("codex", words, "D:\\proj\\new folder", home)[0].0,
@@ -441,7 +456,7 @@ fn actions_agents_links_argv_npm_shim_and_parsers_golden_vectors() {
     // terminal_argv
     assert_eq!(
         terminal_argv("claude_code", &["C:\\agents\\claude.exe"], "purge"),
-        vec!["C:\\agents\\claude.exe", "--", "purge"]
+        vec!["C:\\agents\\claude.exe", "--", "purge "]
     );
     assert_eq!(
         terminal_argv("claude_code", &["C:\\agents\\claude.exe"], ""),
@@ -457,7 +472,7 @@ fn actions_agents_links_argv_npm_shim_and_parsers_golden_vectors() {
     );
     assert_eq!(
         terminal_argv("opencode_cli", &["C:\\agents\\opencode.exe"], "hi there"),
-        vec!["C:\\agents\\opencode.exe", "--prompt", "hi there"]
+        vec!["C:\\agents\\opencode.exe", "--prompt=hi there"]
     );
 
     // npm_shim_command (colocated node.exe, node on PATH, vendored exe, rejects powershell/sh)

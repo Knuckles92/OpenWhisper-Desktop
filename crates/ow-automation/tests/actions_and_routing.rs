@@ -729,7 +729,7 @@ fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
         "--test a & b",
         dir.path(),
         |uri| {
-            assert!(uri.starts_with("codex://new?prompt=--test%20a%20%26%20b&cwd="));
+            assert!(uri.starts_with("codex://new?prompt=--test%20a%20%26%20b&path="));
             Ok(())
         },
         |_, _, _| panic!("already opened"),
@@ -750,4 +750,52 @@ fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn explicit_agent_app_tries_cli_link_but_never_opens_terminal() {
+    use ow_automation::actions::agents::handoff;
+    let dir = tempfile::tempdir().unwrap();
+    let mut action = sample_claude_action();
+    action.params = params(&[
+        ("agent", json!("claude_code")),
+        ("mode", json!("handoff")),
+        ("surface", json!("app")),
+        ("folder", json!(dir.path())),
+    ]);
+    let calls = std::cell::RefCell::new(Vec::new());
+    handoff(
+        &action,
+        "hello",
+        dir.path(),
+        |uri| {
+            calls.borrow_mut().push(uri.to_owned());
+            if uri.starts_with("claude-cli:") {
+                Ok(())
+            } else {
+                Err("No desktop".into())
+            }
+        },
+        |_, _, _| panic!("explicit app"),
+    )
+    .unwrap();
+    let calls = calls.into_inner();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0]
+            .strip_prefix("claude://code/new?q=hello&folder=")
+            .unwrap(),
+        calls[1]
+            .strip_prefix("claude-cli://open?q=hello&cwd=")
+            .unwrap()
+    );
+    let error = handoff(
+        &action,
+        "hello",
+        dir.path(),
+        |_| Err("No handler".into()),
+        |_, _, _| panic!("explicit app"),
+    )
+    .unwrap_err();
+    assert_eq!(error, "No handler");
 }

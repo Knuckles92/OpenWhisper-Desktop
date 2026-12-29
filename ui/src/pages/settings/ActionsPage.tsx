@@ -23,6 +23,42 @@ const agents = [
   ["claude_code", "Claude Code", "CC"], ["codex", "Codex", "Cx"], ["opencode_cli", "OpenCode", "OC"],
 ] as const;
 const agentName = (id?: string) => agents.find(([key]) => key === id)?.[1] ?? "Coding agent";
+const agentSample = "Say hello in one short sentence.";
+const availableAgent = (found: InstalledAgentInfo[], id: string) =>
+  found.some((a) => (a.id === id || a.id === id + "-cli") && a.available);
+
+export function preferredAgent(found: InstalledAgentInfo[], previous: string) {
+  const available = agents.filter(([id]) => availableAgent(found, id));
+  return available.find(([id]) => id === previous)?.[0] ?? available[0]?.[0] ?? "";
+}
+
+export function changeAgentFields(a: SavedAction, changes: ActionParams): SavedAction {
+  const params = { ...a.params, ...changes };
+  if (params.agent === "opencode_cli" && params.surface === "app") params.surface = "auto";
+  const next = { ...a, params };
+  if (a.id === "agent" && params.agent !== a.params.agent) {
+    const before = agentName(a.params.agent);
+    const after = agentName(params.agent);
+    if (a.description === "Coding tasks for " + before) next.description = "Coding tasks for " + after;
+    if (a.spoken_names.length === 1 && a.spoken_names[0] === before) next.spoken_names = [after];
+  }
+  return next;
+}
+
+export function presetDraft(preset: ActionPreset, actions: SavedAction[], agent: string): SavedAction {
+  const used = new Set(actions.flatMap((a) => [a.name, ...a.spoken_names]).map((v) => v.trim().toLowerCase()));
+  let name = preset.name;
+  for (let n = 2; used.has(name.toLowerCase()); n++) name = preset.name + " " + n;
+  const identified = preset.id === "agent";
+  const selected = agent || preset.params.agent;
+  const label = agentName(selected);
+  return {
+    id: identified ? "agent" : "", name, kind: preset.kind, enabled: true,
+    shaping: preset.shaping, params: preset.kind === "agent" ? { ...preset.params, agent: selected } : preset.params,
+    description: identified ? "Coding tasks for " + label : "", hotkey: "",
+    spoken_names: identified && !used.has(label.toLowerCase()) ? [label] : [],
+  };
+}
 const outputs = { none: "Nowhere", paste: "Paste it where I was", scratchpad: "Scratchpad", notice: "A notice", clipboard: "Clipboard" };
 const normal = "ow-btn ow-btn--neutral ow-btn--sm";
 const primary = "ow-btn ow-btn--primary ow-btn--sm";
@@ -58,7 +94,8 @@ function linkPreview(template: string, sample: string) {
   return "Opens " + template.replaceAll("{text}", value);
 }
 
-function Shortcut({ id, label, value, change, error }: {
+function Shortcut({ id, label, value, change, error, capture }: {
+  capture?: boolean;
   id?: string; label: string; value: string; change: (s: string) => void; error: (s: string) => void;
 }) {
   const check = async (text: string) => {
@@ -71,7 +108,7 @@ function Shortcut({ id, label, value, change, error }: {
     } catch (e) { error(String(e)); }
   };
   return <div className="ow-action-shortcut">
-    <HotkeyCaptureInput bindingId={id} label={label} value={value} onChange={(s) => void check(s)} />
+    <HotkeyCaptureInput bindingId={id} label={label} value={value} captureOnMount={capture} onChange={(s) => void check(s)} />
     <button className={normal} disabled={!value} onClick={() => { error(""); change(""); }}>Clear</button>
   </div>;
 }
@@ -81,12 +118,54 @@ function AgentChoices({ selected, found, choose }: {
 }) {
   return <div className="ow-action-agents">
     {agents.map(([id, name, mark]) => {
-      const available = found?.some((a) => (a.id === id || a.id === id + "-cli") && a.available);
+      const available = found && availableAgent(found, id);
       return <button key={id} aria-pressed={id === selected} disabled={!available} onClick={() => choose(id)}>
         <b>{mark}</b><span>{name}<small>{!found ? "Checking…" : available ? "Found" : "Not found"}</small></span>
       </button>;
     })}
   </div>;
+}
+
+function AgentFields({ a, found, awareness, params, chooseFolder, inline }: {
+  a: SavedAction; found: InstalledAgentInfo[] | null; awareness: boolean;
+  params: (p: ActionParams) => void; chooseFolder: () => void; inline?: boolean;
+}) {
+  const p = a.params;
+  const textInput = (key: "model" | "folder") => inline
+    ? { defaultValue: p[key] ?? "", onBlur: (e: React.FocusEvent<HTMLInputElement>) => {
+        const value = e.target.value.trim();
+        if (value !== (p[key] ?? "")) params({ [key]: value });
+      } }
+    : { value: p[key] ?? "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => params({ [key]: e.target.value }) };
+  return <>
+      <AgentChoices selected={p.agent ?? ""} found={found} choose={(agent) => params({ agent })} />
+      <strong>When you finish speaking</strong>
+      <SegmentedControl ariaLabel="Agent mode" value={p.mode ?? "handoff"} options={[
+        { value: "handoff", label: "Open a session" }, { value: "ask", label: "Quick answer" },
+      ]} onChange={(mode) => params({ mode })} />
+      {p.mode === "ask" ? <div className="ow-action-fields">
+        <label>Answer goes to<select className="ow-select" value={p.output ?? "scratchpad"}
+          onChange={(e) => params({ output: e.target.value as ActionOutput })}>
+          {Object.entries(outputs).filter(([id]) => id !== "none").map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+        </select></label>
+        <label>Model (optional)<input className="ow-input" maxLength={120} {...textInput("model")} /></label>
+      </div> : <>
+        <SegmentedControl ariaLabel="Opens in" value={p.surface ?? "auto"} options={[
+          { value: "auto", label: "Auto" }, { value: "app", label: "App", disabled: p.agent === "opencode_cli" },
+          { value: "terminal", label: "Terminal" },
+        ]} onChange={(surface) => params({ surface })} />
+        <div className="ow-row ow-row--between">Create a new folder for each request
+          <Switch label="Create a new folder" checked={!!p.new_folder} onChange={(new_folder) => params({ new_folder })} />
+        </div>
+        {!p.new_folder && <div className="ow-action-path"><label>Working folder<input className="ow-input"
+          placeholder="Optional" {...textInput("folder")} /></label>
+          <button className={normal} onClick={chooseFolder}>Choose…</button></div>}
+      </>}
+      <div className="ow-row ow-row--between">Include what I’ve selected
+        <Switch label="Include selected text" checked={!!p.include_selection} onChange={(include_selection) => params({ include_selection })} />
+      </div>
+      {p.include_selection && !awareness && <small className="ow-action-warning">Turn on app awareness in Apps &amp; styles to include selections.</small>}
+  </>;
 }
 
 function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
@@ -97,7 +176,7 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
   const p = a.params;
   const patch = (part: Partial<SavedAction>) => set((current) => ({ ...current, ...part }));
   const params = (part: ActionParams) => set((current) => ({ ...current, params: { ...current.params, ...part } }));
-  const [sample, setSample] = useState(a.id === "agent" ? "Say hello in one short sentence." : "What's on my calendar tomorrow?");
+  const [sample, setSample] = useState(a.id === "agent" ? agentSample : "What's on my calendar tomorrow?");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -169,17 +248,8 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
   });
   const output = (label: string) => <label>{label}<select className="ow-select" value={p.output}
     onChange={(e) => params({ output: e.target.value as ActionOutput })}>
-    {Object.entries(outputs).filter(([id]) => id !== "none" || a.kind !== "agent").map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+    {Object.entries(outputs).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
   </select></label>;
-  const changeAgent = (id: string) => {
-    const before = agentName(p.agent);
-    const after = agentName(id);
-    if (a.id === "agent") {
-      if (a.description === "Coding tasks for " + before) patch({ description: "Coding tasks for " + after });
-      if (a.spoken_names.join() === before) patch({ spoken_names: [after] });
-    }
-    params({ agent: id, surface: id === "opencode_cli" && p.surface === "app" ? "auto" : p.surface });
-  };
   return <div className="ow-action-card ow-action-editor">
     <div className="ow-action-head"><KindIcon kind={a.kind} /><div>
       <strong>{action.baseline ? "Edit " + action.baseline.name : "New action"}</strong>
@@ -218,32 +288,8 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
           value={p.timeout_s || ""} onChange={(e) => params({ timeout_s: Number(e.target.value) })} /></label>
       </div>
     </>}
-    {a.kind === "agent" && <>
-      <AgentChoices selected={p.agent ?? ""} found={found} choose={changeAgent} />
-      <strong>When you finish speaking</strong>
-      <SegmentedControl ariaLabel="Agent mode" value={p.mode ?? "ask"} options={[
-        { value: "handoff", label: "Open a session" }, { value: "ask", label: "Quick answer" },
-      ]} onChange={(mode) => params({ mode })} />
-      {p.mode === "ask" ? <div className="ow-action-fields">
-        {output("Answer goes to")}
-        <label>Model (optional)<input className="ow-input" maxLength={120} value={p.model} onChange={(e) => params({ model: e.target.value })} /></label>
-      </div> : <>
-        <SegmentedControl ariaLabel="Opens in" value={p.surface ?? "auto"} options={[
-          { value: "auto", label: "Auto" }, { value: "app", label: "App", disabled: p.agent === "opencode_cli" },
-          { value: "terminal", label: "Terminal" },
-        ]} onChange={(surface) => params({ surface })} />
-        <div className="ow-row ow-row--between">Create a new folder for each request
-          <Switch label="Create a new folder" checked={!!p.new_folder} onChange={(new_folder) => params({ new_folder })} />
-        </div>
-        {!p.new_folder && <div className="ow-action-path"><label>Working folder<input className="ow-input"
-          placeholder="Optional" value={p.folder} onChange={(e) => params({ folder: e.target.value })} /></label>
-          <button className={normal} onClick={() => choose(false)}>Choose…</button></div>}
-      </>}
-      <div className="ow-row ow-row--between">Include what I’ve selected
-        <Switch label="Include selected text" checked={!!p.include_selection} onChange={(include_selection) => params({ include_selection })} />
-      </div>
-      {p.include_selection && !ctx.core.app_context_enabled && <small className="ow-action-warning">Turn on app awareness in Apps &amp; styles to include selections.</small>}
-    </>}
+    {a.kind === "agent" && <AgentFields a={a} found={found} awareness={ctx.core.app_context_enabled}
+      params={(changes) => set((current) => changeAgentFields(current, changes))} chooseFolder={() => choose(false)} />}
     <strong>Your words</strong>
     <SegmentedControl ariaLabel="Your words" value={mode} options={[
       { value: "cleanup", label: "Cleaned up" }, { value: "raw", label: "Raw" },
@@ -258,7 +304,7 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
     <small>{mode === "raw" ? "Use only your dictionary and snippets." : mode === "cleanup" ? "Use your usual AI cleanup whenever it’s on." :
       mode === "profile" ? "Format your words with this cleanup profile." : "Apply this transform after cleanup."}</small>
     <strong>How you start it</strong>
-    <Shortcut id={a.id || undefined} label="Shortcut (optional)" value={a.hotkey} change={(hotkey) => patch({ hotkey })} error={setError} />
+    <Shortcut id={a.id ? "action:" + a.id : undefined} label="Shortcut (optional)" value={a.hotkey} change={(hotkey) => patch({ hotkey })} error={setError} />
     <label>Spoken names (comma separated)<input className="ow-input" placeholder="Claude, ask Claude" value={a.spoken_names.join(",")}
       onChange={(e) => patch({ spoken_names: e.target.value.split(",") })} /></label>
     <label>What it’s for<input className="ow-input" maxLength={300} value={a.description} placeholder="Helps Route by voice choose this action"
@@ -299,7 +345,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
     setFound(null);
     void listInstalledAgents().then((list) => {
       setFound(list);
-      setAgent((list.find((v) => v.available)?.id ?? "").replace("-cli", ""));
+      setAgent((previous) => preferredAgent(list, previous));
     }).catch((e) => { setFound([]); setError(String(e)); });
   };
   useEffect(() => { void refresh(); scan(); }, []);
@@ -319,24 +365,58 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
   const special = data.actions.find((a) => a.id === "agent" && a.kind === "agent");
   const actions = data.actions.filter((a) => a !== special);
   const full = data.actions.length >= 50;
-  const add = (preset: ActionPreset) => {
-    const used = new Set(data.actions.flatMap((a) => [a.name, ...a.spoken_names]).map((v) => v.toLowerCase()));
-    let name = preset.name;
-    for (let n = 2; used.has(name.toLowerCase()); n++) name = preset.name + " " + n;
-    const identified = preset.id === "agent";
-    const selected = agent || preset.params.agent;
-    const label = agentName(selected);
-    setView({ baseline: null, draft: {
-      id: identified ? "agent" : "", name, kind: preset.kind, enabled: true,
-      shaping: preset.shaping, params: preset.kind === "agent" ? { ...preset.params, agent: selected } : preset.params,
-      description: identified ? "Coding tasks for " + label : "", hotkey: "",
-      spoken_names: identified && !used.has(label.toLowerCase()) ? [label] : [],
-    } });
+  const add = (preset: ActionPreset) => setView({ baseline: null, draft: presetDraft(preset, data.actions, agent) });
+  const [saving, setSaving] = useState(false);
+  const [capture, setCapture] = useState(false);
+  const [message, setMessage] = useState("");
+  const [trial, setTrial] = useState<AbortController | null>(null);
+  useEffect(() => () => trial?.abort(), [trial, view, special]);
+  useEffect(() => { if (capture) setCapture(false); }, [capture]);
+
+  const saveAgent = async (draft: SavedAction) => {
+    if (saving || trial) return;
+    setSaving(true);
+    setMessage("");
+    setError("");
+    try {
+      const saved = await saveActionEdit({ baseline: special ?? null, draft });
+      setData((current) => ({ ...current, actions: [saved, ...current.actions.filter((a) => a.id !== saved.id)] }));
+      if (!special) {
+        setCapture(true);
+        setMessage("Now press the shortcut you’d like to use.");
+      } else if (saved.hotkey !== special.hotkey) {
+        setMessage(saved.hotkey ? "Press " + saved.hotkey + ", say what you need, and press it again." :
+          "Shortcut removed. Route by voice and the API can still use it.");
+      }
+    } catch (e) {
+      setError(String(e));
+      // Restore failed inline edits, including uncontrolled folder/model fields.
+      await refresh();
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const tryAgent = async (action: SavedAction) => {
+    const controller = new AbortController();
+    setTrial(controller);
+    setError("");
+    setMessage("Trying…");
+    try {
+      const result = await tryActionEdit({ baseline: action, draft: action }, agentSample, controller.signal);
+      setMessage([result.message, result.output].filter(Boolean).join("\n").slice(0, 500));
+    } catch (e) {
+      setMessage("");
+      setError(String(e));
+    } finally {
+      setTrial(null);
+    }
+  };
+
   const toggle = (a: SavedAction, enabled: boolean) => {
     void setActionEnabled(a.id, enabled).then(refresh).catch((e) => setError(String(e)));
   };
-  const card = (a: SavedAction) => <div key={a.id} className={`ow-action-card ${a === special ? "ow-action-agent" : ""}`}>
+  const card = (a: SavedAction) => <div key={a.id} className="ow-action-card">
     <div className="ow-action-head">
       <KindIcon kind={a.kind} /><div><strong>{a.name}</strong><small>{actionSummary(a)}</small></div>
       <Switch checked={a.enabled} label={a.name + " on"} onChange={(v) => toggle(a, v)} />
@@ -356,14 +436,41 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
     onClick={() => setView("gallery")}><Plus size={14} />{actions.length ? "Add action" : "Add an action"}</button>;
 
   return <div ref={top} className="ow-actions">
-    {view === "list" && (special ? card(special) : <div className="ow-action-card ow-action-agent">
+    {view === "list" && (special ? <div className="ow-action-card ow-action-agent ow-action-editor" aria-busy={saving}>
+      <div className="ow-action-head" inert={saving || !!trial}>
+        <KindIcon kind="agent" /><div><strong>{special.name}</strong><small>{actionSummary(special)}</small></div>
+        <Switch checked={special.enabled} label={special.name + " on"} onChange={(v) => toggle(special, v)} />
+      </div>
+      <div className="ow-action-inline" inert={saving || !!trial}>
+        <AgentFields inline a={special} found={found} awareness={ctx.core.app_context_enabled}
+          key={JSON.stringify([special.params.folder, special.params.model, error])}
+          params={(changes) => void saveAgent(changeAgentFields(special, changes))}
+          chooseFolder={() => void pickFolder().then((folder) => {
+            if (folder) return saveAgent(changeAgentFields(special, { folder }));
+          }).catch((e) => setError(String(e)))} />
+        <Shortcut id={"action:" + special.id} label="Agent shortcut" value={special.hotkey} capture={capture}
+          change={(hotkey) => void saveAgent({ ...special, hotkey })} error={setError} />
+      </div>
+      <div className="ow-row ow-row--wrap">
+        {trial ? <button className={normal} onClick={() => trial.abort()}>Stop test</button> :
+          <button className={normal} disabled={saving} title={"Sends “" + agentSample + "” to the agent"}
+            onClick={() => void tryAgent(special)}>Try it</button>}
+        <button className={normal} disabled={saving || !!trial}
+          onClick={() => { setMessage(""); setError(""); setView({ baseline: special, draft: special }); }}>Customize</button>
+        <button className="ow-sd-link" disabled={saving || !!trial} onClick={() => setRemove(special)}>Remove</button>
+        <button className="ow-sd-link" disabled={!found || saving || !!trial} onClick={scan}>Look again</button>
+        {special.spoken_names[0] && <span className="ow-action-chip">Say “{special.spoken_names[0]}”</span>}
+      </div>
+      {message && <small role="status">{message}</small>}
+    </div> : <div className="ow-action-card ow-action-agent" inert={saving}>
       <div className="ow-action-head"><KindIcon kind="agent" /><div>
         <strong>Agent hotkey</strong>
         <small>Press a shortcut, say what you need, and your coding agent takes it from there.</small>
       </div></div>
       <AgentChoices selected={agent} found={found} choose={setAgent} />
       <div className="ow-row ow-row--wrap">
-        <button className={normal} disabled={!preset || !agent || full} onClick={() => preset && add(preset)}>Set it up</button>
+        <button className={normal} disabled={!preset || !agent || full || !found}
+          onClick={() => preset && void saveAgent(presetDraft(preset, data.actions, agent))}>Set it up</button>
         <button className="ow-sd-link" disabled={!found} onClick={scan}>Look again</button>
         {found && !agent && <small>Install Claude Code, Codex or OpenCode to get started.</small>}
       </div>
@@ -405,6 +512,7 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
         <button className={primary} onClick={() => {
           if (remove) void deleteAutomationAction(remove.id).then((ok) => {
             if (!ok) setError("Couldn’t delete " + remove.name);
+            else if (remove.id === "agent") setAgent(preferredAgent(found ?? [], remove.params.agent ?? ""));
             return refresh();
           }).catch((e) => setError(String(e)));
           setRemove(null);

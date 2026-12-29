@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
-use crate::actions::catalog::{CLAUDE_APP_TEXT_MAX, agent_display_name};
+use crate::actions::catalog::{CLAUDE_APP_TEXT_MAX, LINK_MAX_CHARS, agent_display_name};
+
+const CLAUDE_CLI_TEXT_MAX: usize = 5_000;
 
 const URI_UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -40,6 +42,12 @@ pub fn handoff(
 ) -> Result<(), String> {
     let agent = action.param_str("agent");
     let surface = action.param_str("surface");
+    if !matches!(agent.as_str(), "claude_code" | "codex" | "opencode_cli")
+        || !matches!(surface.as_str(), "" | "auto" | "app" | "terminal")
+        || text.trim().is_empty()
+    {
+        return Err("Choose a coding agent, a destination and a prompt.".into());
+    }
     let configured = action.param_str("folder");
     let fresh = action.param_bool("new_folder");
     let folder = if fresh {
@@ -66,13 +74,21 @@ pub fn handoff(
         } else {
             folder.to_str().ok_or("Invalid working folder.")?
         };
+        let mut failure = None;
         for (_, uri) in app_links(&agent, text, cwd, &home.to_string_lossy()) {
-            if open(&uri).is_ok() {
-                return Ok(());
+            match open(&uri) {
+                Ok(()) => return Ok(()),
+                Err(message) => failure = Some(message),
             }
         }
         if surface == "app" {
-            return Err("Couldn't open the agent app. Try Terminal.".into());
+            return Err(failure.unwrap_or_else(|| {
+                if agent == "opencode_cli" {
+                    "OpenCode has no app link. Choose Terminal instead.".into()
+                } else {
+                    "That's too long for an app link. Choose Terminal for long requests.".into()
+                }
+            }));
         }
     }
     terminal(&agent, &terminal_argv(&agent, &[], text), &folder)
@@ -81,39 +97,43 @@ pub fn handoff(
 /// Build desktop deep-link `(scheme, uri)` candidates for an installed coding agent handoff.
 #[must_use]
 pub fn app_links(agent_id: &str, text: &str, folder: &str, home: &str) -> Vec<(String, String)> {
+    let words = utf8_percent_encode(text, URI_UNRESERVED);
+    let place = utf8_percent_encode(folder, URI_UNRESERVED);
+    let mut links = Vec::new();
     match agent_id {
         "claude_code" => {
-            let encoded_text = utf8_percent_encode(text, URI_UNRESERVED).to_string();
-            if encoded_text.len() > CLAUDE_APP_TEXT_MAX {
-                return Vec::new();
+            let chars = text.chars().count();
+            if chars <= CLAUDE_APP_TEXT_MAX {
+                // The desktop app asks for access. Never supply a default folder here.
+                let mut uri = format!("claude://code/new?q={words}");
+                if !folder.is_empty() {
+                    uri.push_str(&format!("&folder={place}"));
+                }
+                links.push(("claude".to_owned(), uri));
             }
-            let effective_folder = if folder.trim().is_empty() {
-                home.trim()
-            } else {
-                folder.trim()
-            };
-            let mut query = format!("q={encoded_text}");
-            if !effective_folder.is_empty() {
-                let encoded_dir = utf8_percent_encode(effective_folder, URI_UNRESERVED).to_string();
-                query.push_str(&format!("&cwd={encoded_dir}"));
+            if chars <= CLAUDE_CLI_TEXT_MAX {
+                let cwd = if folder.is_empty() {
+                    utf8_percent_encode(home, URI_UNRESERVED)
+                } else {
+                    place
+                };
+                links.push((
+                    "claude-cli".to_owned(),
+                    format!("claude-cli://open?q={words}&cwd={cwd}"),
+                ));
             }
-            vec![(
-                "claude".to_owned(),
-                format!("claude://claude.ai/new?{query}"),
-            )]
         }
         "codex" => {
-            let encoded_text = utf8_percent_encode(text, URI_UNRESERVED).to_string();
-            let mut query = format!("prompt={encoded_text}");
-            let trimmed_folder = folder.trim();
-            if !trimmed_folder.is_empty() {
-                let encoded_dir = utf8_percent_encode(trimmed_folder, URI_UNRESERVED).to_string();
-                query.push_str(&format!("&cwd={encoded_dir}"));
+            let mut uri = format!("codex://new?prompt={words}");
+            if !folder.is_empty() {
+                uri.push_str(&format!("&path={place}"));
             }
-            vec![("codex".to_owned(), format!("codex://new?{query}"))]
+            links.push(("codex".to_owned(), uri));
         }
-        _ => Vec::new(),
+        _ => {}
     }
+    links.retain(|(_, uri)| uri.len() <= LINK_MAX_CHARS);
+    links
 }
 
 /// Build the argv launched in a terminal handoff for `agent_id`.
@@ -125,17 +145,20 @@ pub fn terminal_argv(agent_id: &str, program: &[&str], text: &str) -> Vec<String
     }
     match agent_id {
         "claude_code" => {
-            // Leading "--" protects prompts starting with "-" and avoids accidental subcommands.
+            // Claude still treats lone words like "purge" as subcommands after "--".
             argv.push("--".to_owned());
-            argv.push(text.to_owned());
+            argv.push(if text.chars().any(char::is_whitespace) {
+                text.to_owned()
+            } else {
+                format!("{text} ")
+            });
         }
         "codex" => {
             argv.push("--".to_owned());
             argv.push(text.to_owned());
         }
         "opencode_cli" => {
-            argv.push("--prompt".to_owned());
-            argv.push(text.to_owned());
+            argv.push(format!("--prompt={text}"));
         }
         _ => {
             argv.push(text.to_owned());

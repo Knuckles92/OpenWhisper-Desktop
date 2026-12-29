@@ -292,11 +292,15 @@ impl AppController {
         replace: bool,
     ) -> ControllerResult<RemoteStatusSummary> {
         let invite = read(text)?;
-        if let Some(name) = self.other_host(&invite).filter(|_| !replace) {
-            return Err(ControllerError::InvalidInput(format!(
-                "This computer is paired with {name}. Confirm to replace it."
-            )));
-        }
+        let request_id = {
+            let mut attempts = self.pairing_attempts();
+            if let Some(name) = self.other_host(&invite).filter(|_| !replace) {
+                return Err(ControllerError::InvalidInput(format!(
+                    "This computer is paired with {name}. Confirm to replace it."
+                )));
+            }
+            attempts.begin()
+        };
         let device = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "OpenWhisper Client".to_owned());
@@ -305,6 +309,7 @@ impl AppController {
             .await
             .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
         self.persist_client_pairing(
+            &request_id,
             &paired.host_name,
             &ow_remote::wire::format_address(&host, invite.port),
             &paired,
@@ -314,14 +319,57 @@ impl AppController {
 
     /// The paired host's name, when it isn't the one in the invite.
     fn other_host(&self, invite: &InviteLink) -> Option<String> {
-        let (pairing, _) = self.load_active_remote_pairing_and_token()?;
-        (!pairing
-            .fingerprint
-            .eq_ignore_ascii_case(&invite.fingerprint))
-        .then_some(pairing.host_name)
+        replacement_name(&self.core_settings_snapshot(), &invite.fingerprint)
     }
+}
+
+/// A locked credential store must not hide the existing pairing or suppress
+/// the replacement prompt. Checking an invite needs only the saved identity.
+fn replacement_name(settings: &ow_core::AppSettings, fingerprint: &str) -> Option<String> {
+    if settings
+        .paired_fingerprint()?
+        .eq_ignore_ascii_case(fingerprint)
+    {
+        return None;
+    }
+    let saved = settings.remote.remote_engine_client.as_ref()?;
+    Some(ow_remote::pairing::saved_host_name(saved).unwrap_or_else(|| "another computer".into()))
 }
 
 fn read(text: &str) -> ControllerResult<InviteLink> {
     InviteLink::parse(text).map_err(|err| ControllerError::InvalidInput(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_replacement_uses_saved_identity_even_without_a_credential() {
+        let mut settings = ow_core::AppSettings::default();
+        let fingerprint = "ab".repeat(32);
+        assert_eq!(replacement_name(&settings, &fingerprint), None);
+        settings.remote.remote_engine_client = Some(
+            [
+                ("host_name".to_owned(), Value::from("Studio")),
+                ("host".to_owned(), Value::from("192.0.2.8")),
+                (
+                    "fingerprint".to_owned(),
+                    Value::from(fingerprint.to_uppercase()),
+                ),
+            ]
+            .into(),
+        );
+        assert_eq!(replacement_name(&settings, &fingerprint), None);
+        assert_eq!(
+            replacement_name(&settings, &"cd".repeat(32)).as_deref(),
+            Some("Studio")
+        );
+        let saved = settings.remote.remote_engine_client.as_mut().unwrap();
+        saved.insert("host_name".to_owned(), Value::from(""));
+        assert_eq!(
+            replacement_name(&settings, &"cd".repeat(32)).as_deref(),
+            Some("192.0.2.8")
+        );
+    }
 }

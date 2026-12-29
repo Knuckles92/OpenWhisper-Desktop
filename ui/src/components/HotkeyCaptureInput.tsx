@@ -11,6 +11,7 @@ import {
 export interface HotkeyCaptureInputProps {
   label: string;
   captureLabel?: string;
+  captureOnMount?: boolean;
   /** Recheck a saved shortcut when a different binding is reset or cleared. */
   conflictContext?: object;
   bindingId?: string;
@@ -149,6 +150,7 @@ export function detectHotkeyConflict(
 export function HotkeyCaptureInput({
   label,
   captureLabel,
+  captureOnMount = false,
   conflictContext,
   bindingId,
   value,
@@ -157,7 +159,7 @@ export function HotkeyCaptureInput({
   otherHotkeys = [],
   onChange,
 }: HotkeyCaptureInputProps) {
-  const [capturing, setCapturing] = useState(false);
+  const [capturing, setCapturing] = useState(captureOnMount);
   const [backendConflicts, setBackendConflicts] = useState<HotkeyConflictItem[]>([]);
   const rowRef = useRef<HTMLDivElement | null>(null);
 

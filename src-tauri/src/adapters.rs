@@ -239,7 +239,7 @@ impl AgentDispatcher for CliAgentDispatcher {
                             action,
                             prompt,
                             &home,
-                            ow_platform::launch::open_action_link,
+                            ow_platform::launch::open_agent_link,
                             launch_agent_terminal,
                         )
                     });

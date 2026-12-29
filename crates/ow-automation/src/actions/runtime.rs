@@ -787,12 +787,18 @@ impl ActionRuntime {
                 };
             }
         };
-        if link_scheme(&uri) == "claude" && text.chars().count() > CLAUDE_APP_TEXT_MAX {
+        let too_long_for_claude =
+            link_scheme(&uri) == "claude" && text.chars().count() > CLAUDE_APP_TEXT_MAX;
+        if too_long_for_claude || uri.chars().count() > super::catalog::LINK_MAX_CHARS {
             return ActionOutcome {
                 ok: false,
-                message: format!(
-                    "That's too long for the Claude app ({CLAUDE_APP_TEXT_MAX} characters at most)"
-                ),
+                message: if too_long_for_claude {
+                    format!(
+                        "That's too long for the Claude app ({CLAUDE_APP_TEXT_MAX} characters at most)"
+                    )
+                } else {
+                    "That's too long to open as a link.".to_owned()
+                },
                 output: None,
                 output_target: ActionOutput::None,
                 copied_fallback: false,

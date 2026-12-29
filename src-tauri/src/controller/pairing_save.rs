@@ -1,6 +1,6 @@
 //! Recovery after a host has consumed its invite or approved our device. Only
 //! the original pairing can be committed, without another request to the host.
-use super::{AppController, ControllerError, ControllerResult};
+use super::{AppController, ControllerError, ControllerResult, PendingClientPairState};
 use crate::bootstrap::save_settings_atomic;
 use crate::phase8_dtos::{RemotePairingSave, RemoteStatusSummary};
 use ow_core::{AppIdentity, AppSettings};
@@ -19,6 +19,7 @@ struct Approved {
 
 #[derive(Default)]
 pub(crate) struct PairingSaves {
+    active: Option<PendingClientPairState>,
     pending: Option<Approved>,
 }
 
@@ -27,6 +28,58 @@ fn inactive() -> ControllerError {
 }
 
 impl PairingSaves {
+    /// Reserve the attempt before any network wait. An older window may
+    /// still be waiting for comparison digits or a host's final decision.
+    pub(crate) fn begin(&mut self) -> String {
+        self.stop_active();
+        let request_id = format!("pair-{}", Uuid::new_v4());
+        self.active = Some(PendingClientPairState {
+            request_id: request_id.clone(),
+            host_name: String::new(),
+            address: String::new(),
+            cancel_tx: None,
+            result_rx: None,
+        });
+        request_id
+    }
+
+    pub(crate) fn request(&mut self, id: &str) -> ControllerResult<&mut PendingClientPairState> {
+        self.active
+            .as_mut()
+            .filter(|p| p.request_id == id)
+            .ok_or_else(|| {
+                ControllerError::InvalidInput("This pairing request is no longer active.".into())
+            })
+    }
+
+    pub(crate) fn cancel(&mut self, id: &str) {
+        if self.active.as_ref().is_some_and(|p| p.request_id == id) {
+            self.stop_active();
+        }
+    }
+
+    fn stop_active(&mut self) {
+        if let Some(tx) = self.active.take().and_then(|p| p.cancel_tx) {
+            let _ = tx.send(());
+        }
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.stop_active();
+        self.pending = None;
+    }
+
+    fn approve(
+        &mut self,
+        id: &str,
+        pairing: ClientPairing,
+        token: String,
+    ) -> ControllerResult<Uuid> {
+        self.request(id)?;
+        self.active = None;
+        Ok(self.stage(pairing, token))
+    }
+
     pub(crate) fn summary(&self) -> Option<RemotePairingSave> {
         let item = self.pending.as_ref()?;
         Some(RemotePairingSave {
@@ -92,12 +145,19 @@ impl PairingSaves {
 }
 
 impl AppController {
+    pub(crate) fn pairing_attempts(&self) -> std::sync::MutexGuard<'_, PairingSaves> {
+        self.pairing_saves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn save_approved_pairing(
         &self,
+        request_id: &str,
         pairing: ClientPairing,
         token: String,
     ) -> ControllerResult<()> {
-        self.commit_pairing(|saves| Ok(saves.stage(pairing, token)))
+        self.commit_pairing(|saves| saves.approve(request_id, pairing, token))
     }
 
     pub fn resolve_pairing_save(
@@ -110,14 +170,12 @@ impl AppController {
                 if saves.pending.as_ref().is_none_or(|p| p.id != id) {
                     return Err(inactive());
                 }
+                saves.stop_active();
                 self.credential_store.retry_access();
                 Ok(id)
             })?;
         } else {
-            self.pairing_saves
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .discard(id)?;
+            self.pairing_attempts().discard(id)?;
         }
         Ok(self.emit_remote_status())
     }
@@ -128,10 +186,7 @@ impl AppController {
     ) -> ControllerResult<()> {
         // Serialize the key write, settings replacement and route change with
         // Forget. A late button press cannot commit a newer host's approval.
-        let mut saves = self
-            .pairing_saves
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut saves = self.pairing_attempts();
         let id = select(&mut saves)?;
         let mut settings = self
             .settings
@@ -185,6 +240,64 @@ mod tests {
             via: "approval".into(),
         }
         .into_client_pairing("192.0.2.5", 47821)
+    }
+
+    #[test]
+    fn only_the_latest_pairing_can_install_a_key_after_a_late_host_reply() {
+        let mut saves = PairingSaves::default();
+        let mut settings = AppSettings::default();
+        let credentials = MemoryCredentialStore::new();
+        let service = AppIdentity::openwhisper().credential_service;
+        let first = saves.begin();
+        let (cancel, mut canceled) = tokio::sync::oneshot::channel();
+        saves.request(&first).unwrap().cancel_tx = Some(cancel);
+
+        // A code or invite starts in a second window while the first is
+        // still showing comparison digits. Its late Cancel is harmless.
+        let next = saves.begin();
+        assert_eq!(canceled.try_recv(), Ok(()));
+        assert!(saves.request(&first).is_err());
+        saves.cancel(&first);
+        let approved = saves
+            .approve(&next, approval("New", "B"), "new-key".into())
+            .unwrap();
+        saves
+            .commit(approved, &mut settings, &credentials, "key", None)
+            .unwrap();
+        assert!(
+            saves
+                .approve(&first, approval("Old", "A"), "old-key".into())
+                .is_err()
+        );
+        assert!(
+            saves
+                .approve(&next, approval("New", "B"), "duplicate".into())
+                .is_err()
+        );
+        assert!(saves.summary().is_none());
+        assert_eq!(settings.paired_fingerprint(), Some("B".repeat(64).as_str()));
+        assert_eq!(
+            credentials.get(service, "key").unwrap().as_deref(),
+            Some("new-key")
+        );
+    }
+
+    #[test]
+    fn forgetting_while_waiting_cancels_the_prompt_and_blocks_late_key_storage() {
+        let mut saves = PairingSaves::default();
+        let previous = saves.stage(approval("Pending", "A"), "pending-key".into());
+        let request = saves.begin();
+        let (cancel, mut canceled) = tokio::sync::oneshot::channel();
+        saves.request(&request).unwrap().cancel_tx = Some(cancel);
+        saves.forget();
+        assert_eq!(canceled.try_recv(), Ok(()));
+        assert!(saves.discard(previous).is_err());
+        assert!(
+            saves
+                .approve(&request, approval("Late", "B"), "late-key".into())
+                .is_err()
+        );
+        assert!(saves.summary().is_none());
     }
 
     #[test]

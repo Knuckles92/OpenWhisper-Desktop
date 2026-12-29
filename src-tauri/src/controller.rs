@@ -1439,7 +1439,6 @@ pub struct AppController {
     pub(crate) peer_mcp_custom_expiry: Mutex<Option<Instant>>,
     pub(crate) remote_host_record_store: Arc<HostRecordStore>,
     pub(crate) manual_record_sync: Arc<ManualRecordSync>,
-    pub(crate) pending_client_pair: Mutex<Option<PendingClientPairState>>,
     pub(crate) pairing_saves: Mutex<pairing_save::PairingSaves>,
     auto_paste: Arc<Mutex<AutoPasteEngine<DynClipboard, DynSyntheticKeys>>>,
     pub(crate) backup_gate: Arc<BackupLockGate>,
@@ -2139,7 +2138,6 @@ impl AppController {
             peer_mcp_custom_expiry: Mutex::new(None),
             remote_host_record_store,
             manual_record_sync,
-            pending_client_pair: Mutex::new(None),
             pairing_saves: Mutex::default(),
             auto_paste: Arc::new(Mutex::new(auto_paste)),
             backup_gate: Arc::new(backup_gate),
@@ -9401,9 +9399,7 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
         .remote
         .remote_engine_client
         .as_ref()
-        .and_then(|m| m.get("host_name").or_else(|| m.get("host")))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+        .and_then(ow_remote::pairing::saved_host_name);
     let remote_host_address = s
         .remote
         .remote_engine_client
