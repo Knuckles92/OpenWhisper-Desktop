@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use ow_core::AppSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -73,13 +74,9 @@ pub fn starter_transforms() -> Vec<TextTransform> {
 /// Load saved transforms from settings (`text_transforms`).
 /// Absent (`None` / `null`) returns [`starter_transforms`]; an empty list returns empty.
 #[must_use]
-pub fn load_transforms(settings: &Value) -> Vec<TextTransform> {
-    let raw = settings.get("text_transforms");
-    if raw.is_none() || raw.is_some_and(Value::is_null) {
+pub fn load_transforms(settings: &AppSettings) -> Vec<TextTransform> {
+    let Some(arr) = &settings.ai.text_transforms else {
         return starter_transforms();
-    }
-    let Some(arr) = raw.and_then(Value::as_array) else {
-        return Vec::new();
     };
     let mut out = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -127,7 +124,7 @@ pub fn load_transforms(settings: &Value) -> Vec<TextTransform> {
 
 /// Find a transform by ID.
 #[must_use]
-pub fn find_transform(settings: &Value, transform_id: &str) -> Option<TextTransform> {
+pub fn find_transform(settings: &AppSettings, transform_id: &str) -> Option<TextTransform> {
     let id = transform_id.trim();
     if id.is_empty() {
         return None;
@@ -136,12 +133,12 @@ pub fn find_transform(settings: &Value, transform_id: &str) -> Option<TextTransf
 }
 
 #[must_use]
-pub fn transform_hotkey_conflict(hotkey: &str, settings: &Value, exclude_id: &str) -> String {
+pub fn transform_hotkey_conflict(hotkey: &str, settings: &AppSettings, exclude_id: &str) -> String {
     shortcut_conflict(hotkey, settings, ShortcutOwner::Transform(exclude_id))
 }
 
 /// Validate a transform before saving.
-pub fn validate_transform(transform: &TextTransform, settings: &Value) -> AiResult<()> {
+pub fn validate_transform(transform: &TextTransform, settings: &AppSettings) -> AiResult<()> {
     let name = transform.name.trim();
     if name.is_empty() {
         return Err(AiError::Validation(
@@ -175,7 +172,7 @@ pub fn validate_transform(transform: &TextTransform, settings: &Value) -> AiResu
 }
 
 /// Add or replace (by ID) a transform in settings.
-pub fn save_transform(settings: &mut Value, transform: &TextTransform) -> AiResult<()> {
+pub fn save_transform(settings: &mut AppSettings, transform: &TextTransform) -> AiResult<()> {
     if transform.id.trim().is_empty() {
         return Err(AiError::Validation("This transform has no id.".to_owned()));
     }
@@ -192,29 +189,13 @@ pub fn save_transform(settings: &mut Value, transform: &TextTransform) -> AiResu
     } else {
         existing.push(cleaned);
     }
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "text_transforms".to_owned(),
-            Value::Array(existing.iter().map(transform_to_json).collect()),
-        );
-    }
+    settings.ai.text_transforms = Some(existing.iter().map(transform_to_json).collect());
     Ok(())
 }
 
 /// Remove a transform by ID and rewrite `text_transforms`.
-pub fn delete_transform(settings: &mut Value, transform_id: &str) {
+pub fn delete_transform(settings: &mut AppSettings, transform_id: &str) {
     let mut existing = load_transforms(settings);
     existing.retain(|t| t.id != transform_id);
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "text_transforms".to_owned(),
-            Value::Array(existing.iter().map(transform_to_json).collect()),
-        );
-    }
+    settings.ai.text_transforms = Some(existing.iter().map(transform_to_json).collect());
 }

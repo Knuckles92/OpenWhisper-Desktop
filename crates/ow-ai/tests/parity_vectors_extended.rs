@@ -55,6 +55,11 @@ use ow_ai::text::transforms::{
 use ow_core::{AppCategory, AppSurface, ReasoningEffort, WritingTone};
 use serde_json::json;
 
+/// Load a fixture the way the app loads its settings file.
+fn settings_from(saved: serde_json::Value) -> ow_core::AppSettings {
+    ow_core::AppSettings::from_json_str(&saved.to_string()).expect("settings fixture")
+}
+
 #[test]
 fn correction_tracker_edit_alignment_and_dictionary_mutations_parity() {
     // 1. Single interior word substitution learned cleanly, ignoring leading/trailing user typing
@@ -154,21 +159,15 @@ fn correction_tracker_edit_alignment_and_dictionary_mutations_parity() {
         vec!["sonia", "senya", "ksenia"]
     );
 
-    let mut settings = json!({
+    let mut settings = settings_from(json!({
         "transcript_cleanup_rules": [
             "Spell it \"Ksenia\", not \"Sonia\".",
             "Keep sentences concise."
         ]
-    });
+    }));
     let moved = move_spelling_rules(&mut settings);
     assert_eq!(moved, 1);
-    assert_eq!(
-        settings["transcript_cleanup_rules"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(settings.personalize.transcript_cleanup_rules.len(), 1);
 
     let added = add_term(
         &mut settings,
@@ -205,7 +204,7 @@ fn app_styles_surface_rules_and_tone_overrides_parity() {
         }
     }
 
-    let settings = json!({
+    let settings = settings_from(json!({
         "app_styles_enabled": true,
         "app_style_tones": {
             "email": "formal",
@@ -217,7 +216,7 @@ fn app_styles_surface_rules_and_tone_overrides_parity() {
             { "match": "notion", "category": "work" },
             { "match": "Gmail", "category": "personal" }
         ]
-    });
+    }));
 
     let tones = resolve_tones(&settings);
     assert_eq!(tones.get("email"), Some(&WritingTone::Formal));
@@ -255,11 +254,11 @@ fn app_styles_surface_rules_and_tone_overrides_parity() {
     assert!(style_for(Some(&own), &settings).is_none());
 
     // Disabled app styles suppresses style_for
-    let disabled = json!({ "app_styles_enabled": false });
+    let disabled = settings_from(json!({ "app_styles_enabled": false }));
     assert!(style_for(Some(&chrome_gmail), &disabled).is_none());
 
     // Mutators: set_tone, set_override (blank rejected, long truncated to 120 chars, case-insensitive upsert), remove_override
-    let mut mutable = json!({});
+    let mut mutable = settings_from(json!({}));
     assert!(set_tone(&mut mutable, AppCategory::Email, WritingTone::Casual).is_ok());
     assert!(set_override(&mut mutable, "   ", AppCategory::Work).is_err());
     set_override(&mut mutable, &"x".repeat(130), AppCategory::Work).expect("long match truncates");
@@ -288,27 +287,29 @@ fn cleanup_profiles_and_text_transforms_golden_vectors() {
     assert_eq!(normalize_hotkey("windows+f9"), "win+f9");
 
     // cleanup_may_run vectors from services.cleanup_profiles.py
-    assert!(!cleanup_may_run(&json!({})));
-    assert!(cleanup_may_run(
-        &json!({ "transcript_cleanup_enabled": true })
-    ));
-    assert!(cleanup_may_run(&json!({ "quick_record_profile": "email" })));
-    assert!(cleanup_may_run(
-        &json!({ "hotkeys": { "command_mode": "ctrl+alt+k" } })
-    ));
-    assert!(cleanup_may_run(&json!({
+    assert!(!cleanup_may_run(&settings_from(json!({}))));
+    assert!(cleanup_may_run(&settings_from(
+        json!({ "transcript_cleanup_enabled": true })
+    )));
+    assert!(cleanup_may_run(&settings_from(
+        json!({ "quick_record_profile": "email" })
+    )));
+    assert!(cleanup_may_run(&settings_from(
+        json!({ "hotkeys": { "command_mode": "ctrl+alt+k" } })
+    )));
+    assert!(cleanup_may_run(&settings_from(json!({
         "transcript_cleanup_profiles": [
             { "id": "memo", "name": "Memo", "instructions": "Tidy.", "hotkey": "ctrl+alt+m" }
         ]
-    })));
-    assert!(cleanup_may_run(&json!({
+    }))));
+    assert!(cleanup_may_run(&settings_from(json!({
         "text_transforms": [
             { "id": "a", "name": "A", "instruction": "B", "hotkey": "f9" }
         ]
-    })));
+    }))));
 
     // Cross-feature hotkey conflicts (standard, profile, transform) + exclude_id
-    let mut settings = json!({
+    let mut settings = settings_from(json!({
         "hotkeys": { "record_toggle": "ctrl+alt+r", "command_mode": "ctrl+alt+k" },
         "transcript_cleanup_profiles": [
             { "id": "ticket", "name": "Ticket", "instructions": "Format.", "hotkey": "ctrl+alt+t", "use_learned_rules": true }
@@ -316,7 +317,7 @@ fn cleanup_profiles_and_text_transforms_golden_vectors() {
         "text_transforms": [
             { "id": "tidy", "name": "Tidy", "instruction": "Tidy.", "hotkey": "ctrl+alt+y" }
         ]
-    });
+    }));
     assert!(!profile_hotkey_conflict("alt+ctrl+k", &settings, "").is_empty());
     assert!(!profile_hotkey_conflict("ctrl+alt+t", &settings, "").is_empty());
     assert!(profile_hotkey_conflict("ctrl+alt+t", &settings, "ticket").is_empty());
@@ -379,7 +380,7 @@ fn cleanup_profiles_and_text_transforms_golden_vectors() {
     let full_rows: Vec<_> = (0..50)
         .map(|i| json!({ "id": format!("t{i}"), "name": format!("T{i}"), "instruction": "Do it.", "hotkey": "" }))
         .collect();
-    let full_settings = json!({ "text_transforms": full_rows });
+    let full_settings = settings_from(json!({ "text_transforms": full_rows }));
     assert!(validate_transform(&new_tf, &full_settings).is_err());
 }
 
@@ -424,19 +425,19 @@ fn recognition_context_and_thinking_levels_catalog_parity() {
     assert_eq!(vocabulary_prompt(&two, 19), "Ksenia, Kubernetes.");
     assert_eq!(vocabulary_prompt(&two, 7), "Ksenia.");
 
-    let rc_settings = json!({
+    let rc_settings = settings_from(json!({
         "dictation_dictionary": [
             { "id": "1", "term": "Ksenia", "starred": true, "heard": [] }
         ],
         "dictionary_steer_recognition": true
-    });
+    }));
     let ctx = RecognitionContext::from_settings(&rc_settings, Some("pt-BR"));
     assert_eq!(ctx.language.as_deref(), Some("pt"));
     assert_eq!(ctx.keywords(), vec!["Ksenia"]);
     assert_eq!(ctx.vocabulary_prompt(), "Ksenia.");
 
     // Golden vectors from tools/parity/cases/services.thinking_levels.py
-    let custom_settings = json!({
+    let custom_settings = settings_from(json!({
         "text_llm_profiles": [
             {
                 "id": "custom_resp",
@@ -452,11 +453,11 @@ fn recognition_context_and_thinking_levels_catalog_parity() {
                 "api_key_env": ""
             }
         ]
-    });
-    assert!(!levels_for("claude_code", "haiku", &json!({})).is_empty());
-    assert!(!levels_for("openai", "gpt-5", &json!({})).is_empty());
-    assert!(!levels_for("openai", "o3-mini", &json!({})).is_empty());
-    assert!(levels_for("openai", "gpt-4.1", &json!({})).is_empty());
+    }));
+    assert!(!levels_for("claude_code", "haiku", &ow_core::AppSettings::default()).is_empty());
+    assert!(!levels_for("openai", "gpt-5", &ow_core::AppSettings::default()).is_empty());
+    assert!(!levels_for("openai", "o3-mini", &ow_core::AppSettings::default()).is_empty());
+    assert!(levels_for("openai", "gpt-4.1", &ow_core::AppSettings::default()).is_empty());
     assert!(!levels_for("custom_resp", "o3-mini", &custom_settings).is_empty());
     assert!(levels_for("custom_missing", "x", &custom_settings).is_empty());
 
@@ -480,7 +481,7 @@ fn recognition_context_and_thinking_levels_catalog_parity() {
 
     // Provider catalog CRUD & helpers
     assert!(!builtin_profiles().is_empty());
-    assert!(get_profile(Some("openrouter"), &json!({})).is_some());
+    assert!(get_profile(Some("openrouter"), &ow_core::AppSettings::default()).is_some());
     assert_eq!(
         server_root("http://127.0.0.1:11434/v1/"),
         "http://127.0.0.1:11434"
@@ -497,7 +498,7 @@ fn recognition_context_and_thinking_levels_catalog_parity() {
     assert!(!filtered.contains(&"whisper-1".to_owned()));
     assert!(!filtered.contains(&"text-embedding-3-large".to_owned()));
 
-    let mut prof_settings = json!({});
+    let mut prof_settings = settings_from(json!({}));
     let created = upsert_custom_profile(
         &mut prof_settings,
         "Local Gateway",
@@ -867,7 +868,7 @@ async fn text_llm_profiles_snapshots_credentials_and_catalog_client_parity() {
     assert_eq!(parsed_custom.base_url.as_deref(), Some("http://h/v1"));
     assert_eq!(parsed_custom.api_key_env, "KEY");
 
-    let custom_settings = json!({
+    let custom_settings = settings_from(json!({
         "vllm_base_url": "http://192.168.1.50:8000/v1/",
         "llama_cpp_api_key_env": "LLAMA_SERVER_KEY",
         "text_llm_profiles": [
@@ -875,7 +876,7 @@ async fn text_llm_profiles_snapshots_credentials_and_catalog_client_parity() {
             {"id": "custom_abcd1234", "name": "Duplicate", "base_url": "http://127.0.0.1:9999/v1", "api_key_env": ""},
             {"id": "custom_deadbeef", "name": "Work gateway", "base_url": "https://llm.example.com/v1", "api_key_env": "WORK_LLM_KEY", "protocol": "responses"}
         ]
-    });
+    }));
     let ids = known_profile_ids(&custom_settings);
     assert!(ids.contains(&"custom_abcd1234".to_owned()));
     assert!(ids.contains(&"custom_deadbeef".to_owned()));
@@ -984,29 +985,36 @@ async fn text_llm_profiles_snapshots_credentials_and_catalog_client_parity() {
             "base_url": "http://10.0.0.8:8080/v1", "api_key_env": "LAB_KEY"
         }
     });
-    let ms = snapshot_from_meeting(Some(&meeting_ep), &json!({}), "openrouter");
+    let ms = snapshot_from_meeting(
+        Some(&meeting_ep),
+        &ow_core::AppSettings::default(),
+        "openrouter",
+    );
     assert_eq!(ms.profile_id, "custom_deadbeef");
     let deleted_fallback = snapshot_from_meeting(
         Some(&json!({"agent_provider": "custom_deleted"})),
-        &json!({"meeting_llm_provider": "ollama", "meeting_llm_model": "llama3.2"}),
+        &settings_from(json!({"meeting_llm_provider": "ollama", "meeting_llm_model": "llama3.2"})),
         "custom_deleted",
     );
     assert_eq!(deleted_fallback.profile_id, "ollama");
     let from_cfg = profile_from_agent_config(
         "custom_deleted",
         None,
-        &json!({"meeting_llm_provider": "ollama", "meeting_llm_model": "m"}),
+        &settings_from(json!({"meeting_llm_provider": "ollama", "meeting_llm_model": "m"})),
     );
     assert_eq!(from_cfg.id, "ollama");
 
     // Display names, credentials, consent, headers, chat_request_options
     assert_eq!(
-        profile_display_name(Some("claude_code"), &json!({})),
+        profile_display_name(Some("claude_code"), &ow_core::AppSettings::default()),
         "Claude Code"
     );
-    assert_eq!(profile_display_name(Some("codex"), &json!({})), "Codex");
     assert_eq!(
-        profile_display_name(Some("opencode_cli"), &json!({})),
+        profile_display_name(Some("codex"), &ow_core::AppSettings::default()),
+        "Codex"
+    );
+    assert_eq!(
+        profile_display_name(Some("opencode_cli"), &ow_core::AppSettings::default()),
         "OpenCode"
     );
     assert_eq!(
@@ -1014,7 +1022,7 @@ async fn text_llm_profiles_snapshots_credentials_and_catalog_client_parity() {
         "Local"
     );
     assert_eq!(
-        profile_display_name(Some("  spaced  "), &json!({})),
+        profile_display_name(Some("  spaced  "), &ow_core::AppSettings::default()),
         "spaced"
     );
 
@@ -1691,13 +1699,13 @@ async fn text_rewrite_and_transcript_cleanup_golden_vectors() {
     assert_eq!(cleanup_attempt_budget(8.0, None, Some(5.0)), (5.0, 1));
     assert_eq!(cleanup_attempt_budget(8.0, Some(0.0), None), (1.0, 2));
 
-    let env_settings = json!({
+    let env_settings = settings_from(json!({
         "lm_studio_api_key_env": "LMSTUDIO_KEY",
         "text_llm_profiles": [
             {"id": "custom_abcd1234", "name": "Gateway", "base_url": "https://gateway.test/v1", "api_key_env": "GATEWAY_KEY"},
             {"id": "custom_local01", "name": "Local", "base_url": "http://127.0.0.1:1234/v1", "api_key_env": ""}
         ]
-    });
+    }));
     assert_eq!(provider_env_key("openai", &env_settings), "OPENAI_API_KEY");
     assert_eq!(
         provider_env_key("openrouter", &env_settings),
@@ -1947,16 +1955,19 @@ async fn typesafe_and_text_judge_golden_vectors() {
     assert!(v_good.ok);
 
     // route_from_settings & key_phrase
-    assert_eq!(route_from_settings(&json!({})).id, "typesafe");
     assert_eq!(
-        route_from_settings(&json!({"typesafe_provider": "openrouter"})).id,
+        route_from_settings(&settings_from(json!({}))).id,
+        "typesafe"
+    );
+    assert_eq!(
+        route_from_settings(&settings_from(json!({"typesafe_provider": "openrouter"}))).id,
         "openrouter"
     );
-    let local_route = route_from_settings(&json!({
+    let local_route = route_from_settings(&settings_from(json!({
         "typesafe_provider": "text_model",
         "meeting_llm_provider": "ollama",
         "meeting_llm_model": "qwen3:4b"
-    }));
+    })));
     assert!(local_route.is_local());
     assert_eq!(local_route.key_phrase(), "an Ollama API key");
 

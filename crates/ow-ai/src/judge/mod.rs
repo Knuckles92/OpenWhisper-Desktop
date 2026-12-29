@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ow_core::host_jobs::REMOTE_HOST;
+use ow_core::{AppSettings, TypeSafeProvider, TypeSafeTextModel};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -182,12 +183,8 @@ fn decode_answers(route: &JudgeRoute, body: &Value, questions: &Value) -> Option
 
 /// Resolve the text-model judge route from settings (`meeting` or `cleanup` profile).
 #[must_use]
-pub fn text_model_route(settings: &Value) -> JudgeRoute {
-    let which = settings
-        .get("typesafe_text_model")
-        .and_then(Value::as_str)
-        .unwrap_or("meeting");
-    let (profile, model) = if which == "cleanup" {
+pub fn text_model_route(settings: &AppSettings) -> JudgeRoute {
+    let (profile, model) = if settings.meetings.typesafe_text_model == TypeSafeTextModel::Cleanup {
         let provider = resolve_transcript_cleanup_provider(settings);
         let profile = crate::llm::profiles::get_profile(Some(&provider), settings)
             .or_else(|| builtin_profile("openrouter"))
@@ -219,16 +216,13 @@ pub fn text_model_route(settings: &Value) -> JudgeRoute {
 
 /// Resolve the configured [`JudgeRoute`] from settings (`typesafe`, `openrouter`, or `text_model`).
 #[must_use]
-pub fn route_from_settings(settings: &Value) -> JudgeRoute {
-    match settings
-        .get("typesafe_provider")
-        .and_then(Value::as_str)
-        .unwrap_or("typesafe")
-    {
-        "openrouter" => openrouter_route(),
-        "openai" => openai_route(),
-        "text_model" => text_model_route(settings),
-        REMOTE_HOST => JudgeRoute {
+pub fn route_from_settings(settings: &AppSettings) -> JudgeRoute {
+    match settings.meetings.typesafe_provider {
+        TypeSafeProvider::TypeSafe => typesafe_route(),
+        TypeSafeProvider::OpenRouter => openrouter_route(),
+        TypeSafeProvider::OpenAi => openai_route(),
+        TypeSafeProvider::TextModel => text_model_route(settings),
+        TypeSafeProvider::RemoteHost => JudgeRoute {
             id: REMOTE_HOST.to_owned(),
             name: "Paired computer".to_owned(),
             endpoint: String::new(),
@@ -238,13 +232,12 @@ pub fn route_from_settings(settings: &Value) -> JudgeRoute {
             timeout_s: 30.0,
             profile: None,
         },
-        _ => typesafe_route(),
     }
 }
 
 /// Returns `true` when the configured judge route stays on this computer.
 #[must_use]
-pub fn route_is_local(settings: &Value) -> bool {
+pub fn route_is_local(settings: &AppSettings) -> bool {
     route_from_settings(settings).is_local()
 }
 
@@ -1262,12 +1255,12 @@ impl FastJudge for TextModelJudge {
 ///
 /// `lookup_key` resolves a credential from its environment-variable name.
 pub fn judge_from_settings(
-    settings: &Value,
+    settings: &AppSettings,
     transport: Arc<dyn LlmTransport>,
     llm: Option<Arc<dyn TextLlmClient>>,
     lookup_key: &dyn Fn(&JudgeRoute) -> Option<String>,
 ) -> Option<Arc<dyn FastJudge>> {
-    if settings.get("typesafe_enabled").and_then(Value::as_bool) != Some(true) {
+    if !settings.meetings.typesafe_enabled {
         return None;
     }
     let route = route_from_settings(settings);

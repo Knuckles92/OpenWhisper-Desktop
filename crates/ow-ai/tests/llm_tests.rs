@@ -27,6 +27,11 @@ use ow_ai::llm::sse::SseParser;
 use ow_core::ReasoningEffort;
 use serde_json::json;
 
+/// Load a fixture the way the app loads its settings file.
+fn settings_from(saved: serde_json::Value) -> ow_core::AppSettings {
+    ow_core::AppSettings::from_json_str(&saved.to_string()).expect("settings fixture")
+}
+
 #[test]
 fn provider_catalog_custom_limits_and_openwhisper_attribution() {
     let builtins = builtin_profiles();
@@ -81,7 +86,7 @@ fn provider_catalog_custom_limits_and_openwhisper_attribution() {
     assert!(normalize_local_server_url("http://user:pass@127.0.0.1:11434").is_err());
 
     // Custom endpoints capped at 50.
-    let mut settings = json!({});
+    let mut settings = settings_from(json!({}));
     for i in 0..MAX_CUSTOM_PROFILES {
         let p = upsert_custom_profile(
             &mut settings,
@@ -104,7 +109,7 @@ fn provider_catalog_custom_limits_and_openwhisper_attribution() {
     );
     assert!(overflow.is_err());
 
-    let first_id = settings["text_llm_profiles"][0]["id"]
+    let first_id = settings.ai.text_llm_profiles[0]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -118,7 +123,10 @@ fn provider_catalog_custom_limits_and_openwhisper_attribution() {
         "OLLAMA_KEY",
     )
     .unwrap();
-    assert_eq!(settings["ollama_base_url"], "http://127.0.0.1:22434/v1");
+    assert_eq!(
+        settings.extra["ollama_base_url"],
+        "http://127.0.0.1:22434/v1"
+    );
 }
 
 #[test]

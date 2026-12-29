@@ -206,9 +206,8 @@ pub(crate) fn notes_model(
     settings: &AppSettings,
     credentials: &dyn CredentialStore,
 ) -> Result<(TextLlmProfile, String), MeetingError> {
-    let all = serde_json::to_value(settings).unwrap_or(Value::Null);
     let provider = dest.provider_id.trim();
-    let profile = llm_profiles::get_profile(Some(provider), &all)
+    let profile = llm_profiles::get_profile(Some(provider), settings)
         .ok_or_else(|| MeetingError::Agent(format!("Unknown meeting LLM provider: {provider}")))?;
     if !dest.is_remote && !profile.is_local() {
         return Err(MeetingError::Agent(

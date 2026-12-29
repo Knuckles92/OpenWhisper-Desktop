@@ -192,12 +192,26 @@ pub enum StreamingOverlayLayout {
 
 /// Post-ASR AI transcript cleanup aggressiveness preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum CleanupLevel {
     Light,
     #[default]
     Medium,
     High,
+}
+
+/// Accepts what OpenWhisper does in a hand-edited file: any letter case, and the levels' labels.
+impl TryFrom<String> for CleanupLevel {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        match name.trim().to_lowercase().as_str() {
+            "light" | "basic" => Ok(Self::Light),
+            "medium" | "balanced" => Ok(Self::Medium),
+            "high" | "thorough" => Ok(Self::High),
+            _ => Err(format!("unknown cleanup level: {name}")),
+        }
+    }
 }
 
 /// Reasoning / thinking effort level for cleanup and meeting AI models.

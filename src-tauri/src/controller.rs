@@ -1585,10 +1585,8 @@ impl AppController {
         let personalize_repo = PersonalizeRepository::new(deps.database.clone());
         let lists = &deps.settings.personalize;
         if !lists.dictation_dictionary.is_empty() || !lists.dictation_snippets.is_empty() {
-            let words = ai_dict::parse_terms(&Value::Array(lists.dictation_dictionary.clone()));
-            let snippets = ai_snippets::load_snippets(
-                &json!({"dictation_snippets": lists.dictation_snippets}),
-            );
+            let words = ai_dict::load_dictionary(&deps.settings);
+            let snippets = ai_snippets::load_snippets(&deps.settings);
             if let Err(err) = personalize_repo.import_python_lists(&words, &snippets) {
                 warn!("Could not import the Python dictionary and snippets: {err}");
             }
@@ -3108,49 +3106,42 @@ impl AppController {
         Ok(())
     }
 
-    /// Edit the settings document with the `ow-ai` helpers that work on JSON.
-    pub(crate) fn commit_settings_json(
+    /// Save an edit made by the `ow-ai` personalization helpers. An error leaves the settings as
+    /// they were.
+    pub(crate) fn edit_settings(
         &self,
-        edit: impl FnOnce(&mut Value) -> Result<(), ow_ai::error::AiError>,
+        edit: impl FnOnce(&mut AppSettings) -> Result<(), ow_ai::error::AiError>,
     ) -> ControllerResult<()> {
         self.commit_and_publish_settings(
             |current| {
-                let mut doc = serde_json::to_value(current)
-                    .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
-                edit(&mut doc).map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
-                serde_json::from_value(doc)
-                    .map_err(|err| ControllerError::InvalidInput(err.to_string()))
+                let mut next = current.clone();
+                edit(&mut next).map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
+                Ok(next)
             },
             true,
         )
     }
 
-    /// Command Mode reads a Python-shaped dictionary. Use the live library, including deletions.
-    fn command_settings(&self) -> Value {
-        let mut doc = self.settings_json();
-        doc["dictation_dictionary"] = Value::Array(
-            self.dictionary_terms()
-                .unwrap_or_default()
-                .iter()
-                .map(ai_dict::term_to_json)
-                .collect(),
-        );
-        doc
-    }
-
-    fn settings_json(&self) -> Value {
-        serde_json::to_value(self.core_settings_snapshot()).unwrap_or(Value::Null)
+    /// Settings for Command Mode, with the dictionary from the live library rather than the copy
+    /// saved in the settings file. That copy can still list deleted words.
+    fn command_settings(&self) -> AppSettings {
+        let mut settings = self.core_settings_snapshot();
+        settings.personalize.dictation_dictionary = self
+            .dictionary_terms()
+            .unwrap_or_default()
+            .iter()
+            .map(ai_dict::term_to_json)
+            .collect();
+        settings
     }
 
     /// Saved cleanup profiles and the one Start uses ("" for none).
     #[must_use]
     pub fn list_cleanup_profiles(&self) -> CleanupProfileLibrary {
-        let settings = self.settings_json();
-        let selected_id = settings["quick_record_profile"]
-            .as_str()
+        let settings = self.core_settings_snapshot();
+        let selected_id = Some(settings.hotkeys.quick_record_profile.clone())
             .filter(|id| find_cleanup_profile(&settings, id).is_some())
-            .unwrap_or_default()
-            .to_owned();
+            .unwrap_or_default();
         CleanupProfileLibrary {
             profiles: load_cleanup_profiles(&settings),
             selected_id,
@@ -3180,15 +3171,20 @@ impl AppController {
         use_for_start: Option<bool>,
         expected_hotkey: Option<&str>,
     ) -> ControllerResult<CleanupProfileLibrary> {
-        self.commit_settings_json(|doc| {
-            ow_ai::text::profiles::save_profile_edit(doc, profile, use_for_start, expected_hotkey)
+        self.edit_settings(|settings| {
+            ow_ai::text::profiles::save_profile_edit(
+                settings,
+                profile,
+                use_for_start,
+                expected_hotkey,
+            )
         })?;
         Ok(self.list_cleanup_profiles())
     }
 
     pub fn delete_cleanup_profile(&self, id: &str) -> ControllerResult<CleanupProfileLibrary> {
-        self.commit_settings_json(|doc| {
-            ow_ai::text::profiles::delete_cleanup_profile(doc, id);
+        self.edit_settings(|settings| {
+            ow_ai::text::profiles::delete_cleanup_profile(settings, id);
             Ok(())
         })?;
         Ok(self.list_cleanup_profiles())
@@ -3196,26 +3192,28 @@ impl AppController {
 
     /// Select plain dictation, standard cleanup, or a saved format.
     pub fn select_cleanup_profile(&self, id: &str) -> ControllerResult<CleanupProfileLibrary> {
-        self.commit_settings_json(|doc| ow_ai::text::profiles::choose_start_profile(doc, id))?;
+        self.edit_settings(|settings| ow_ai::text::profiles::choose_start_profile(settings, id))?;
         Ok(self.list_cleanup_profiles())
     }
 
     #[must_use]
     pub fn list_transforms(&self) -> Vec<TextTransform> {
-        load_transforms(&self.settings_json())
+        load_transforms(&self.core_settings_snapshot())
     }
 
     pub fn save_transform(
         &self,
         transform: &TextTransform,
     ) -> ControllerResult<Vec<TextTransform>> {
-        self.commit_settings_json(|doc| ow_ai::text::transforms::save_transform(doc, transform))?;
+        self.edit_settings(|settings| {
+            ow_ai::text::transforms::save_transform(settings, transform)
+        })?;
         Ok(self.list_transforms())
     }
 
     pub fn delete_transform(&self, id: &str) -> ControllerResult<Vec<TextTransform>> {
-        self.commit_settings_json(|doc| {
-            ow_ai::text::transforms::delete_transform(doc, id);
+        self.edit_settings(|settings| {
+            ow_ai::text::transforms::delete_transform(settings, id);
             Ok(())
         })?;
         Ok(self.list_transforms())
@@ -3243,8 +3241,8 @@ impl AppController {
 
     /// Record once from a profile tile or shortcut. Leave Start unchanged.
     pub fn start_profile_dictation(&self, profile_id: &str) -> ControllerResult<DictationState> {
-        let profile =
-            RecordingProfile::resolve(&self.settings_json(), profile_id).ok_or_else(|| {
+        let profile = RecordingProfile::resolve(&self.core_settings_snapshot(), profile_id)
+            .ok_or_else(|| {
                 ControllerError::NotFound("Cleanup profile no longer exists.".to_owned())
             });
         profile
@@ -3258,19 +3256,14 @@ impl AppController {
         &self,
         focus: Option<&FocusSnapshot>,
     ) -> (Option<RecordingProfile>, Option<String>) {
-        let settings = self.settings_json();
-        let chosen = settings["quick_record_profile"]
-            .as_str()
-            .unwrap_or_default();
+        let settings = self.core_settings_snapshot();
+        let chosen = &settings.hotkeys.quick_record_profile;
         if let Some(profile) = find_cleanup_profile(&settings, chosen) {
             return (Some(RecordingProfile::Named(profile)), None);
         }
         // Plain dictation opts out of automatic app profiles. An explicit
         // profile selection or its shortcut still authorizes that one format.
-        if !settings["transcript_cleanup_enabled"]
-            .as_bool()
-            .unwrap_or(false)
-        {
+        if !settings.ai.transcript_cleanup_enabled {
             return (None, None);
         }
         let matched = focus.and_then(|focus| {
@@ -3326,7 +3319,7 @@ impl AppController {
         text: &str,
         cancel: AiCancelToken,
     ) -> ControllerResult<String> {
-        let settings = self.settings_json();
+        let settings = self.core_settings_snapshot();
         let transform = ow_ai::text::transforms::find_transform(&settings, transform_id)
             .ok_or_else(|| ControllerError::NotFound("That transform no longer exists.".into()))?;
         let cleaner = self.build_cleanup_client().ok_or_else(|| {
@@ -4441,7 +4434,9 @@ impl AppController {
             .take()
             .filter(|profile| profile.enabled(cleanup_enabled));
         let named = match shaping {
-            Some(ActionShaping::Profile(id)) => find_cleanup_profile(&self.settings_json(), id),
+            Some(ActionShaping::Profile(id)) => {
+                find_cleanup_profile(&self.core_settings_snapshot(), id)
+            }
             _ => None,
         };
         let profile = named
@@ -5064,8 +5059,7 @@ impl AppController {
         if provider_id.is_empty() {
             return None;
         }
-        let settings_val = serde_json::to_value(settings).unwrap_or(Value::Null);
-        let profile = llm_profiles::get_profile(Some(&provider_id), &settings_val)
+        let profile = llm_profiles::get_profile(Some(&provider_id), settings)
             .or_else(|| llm_profiles::builtin_profile(&provider_id))?;
 
         let api_key = if profile.requires_api_key() {
@@ -5130,17 +5124,11 @@ impl AppController {
         if prepared.plan.whole.is_some() {
             return None;
         }
-        let settings_val = serde_json::to_value(&settings).unwrap_or(Value::Null);
         let mut system_prompt = if let Some(profile) = profile {
             // Learned rules are added below, never for an installed agent (`a04-agent-cleanup-scope`).
             compose_profile_prompt(profile, &[])
         } else {
-            let eff = match level {
-                CleanupLevel::Light => ai_prompts::EffectiveCleanupLevel::Light,
-                CleanupLevel::Medium => ai_prompts::EffectiveCleanupLevel::Medium,
-                CleanupLevel::High => ai_prompts::EffectiveCleanupLevel::High,
-            };
-            ai_prompts::base_prompt(&settings_val, eff)
+            ai_prompts::base_prompt(&settings, level.into())
         };
 
         // Installed CLI agent cleanup path (`a04-agent-cleanup-scope`, `a13-cleanup-agent-apply-and-consent`).
@@ -5244,7 +5232,7 @@ impl AppController {
             }
 
             if !db_style_applied {
-                let style = ai_styles::style_for(Some(&ai_focus), &settings_val);
+                let style = ai_styles::style_for(Some(&ai_focus), &settings);
                 let guidance = ai_styles::prompt_block(style.as_ref());
                 if !guidance.trim().is_empty() {
                     system_prompt.push_str("\n\n");
@@ -5333,12 +5321,12 @@ impl AppController {
         cancel: AiCancelToken,
     ) -> Result<String, String> {
         let pipeline = self.command_pipeline();
-        let settings_val = self.command_settings();
+        let settings = self.command_settings();
         let instruction_owned = spoken_instruction.to_owned();
 
         let res = run_future_sync(async move {
             pipeline
-                .run_command_mode(&instruction_owned, &settings_val, &cancel)
+                .run_command_mode(&instruction_owned, &settings, &cancel)
                 .await
         })
         .ok_or_else(|| "Async runtime unavailable for Command Mode.".to_owned())?;
@@ -5418,8 +5406,7 @@ impl AppController {
                     .to_owned(),
             );
         }
-        let route =
-            ow_ai::judge::route_from_settings(&serde_json::to_value(&core).unwrap_or(Value::Null));
+        let route = ow_ai::judge::route_from_settings(&core);
         let injected = self
             .voice_route_judge
             .read()
@@ -8265,7 +8252,7 @@ impl AppController {
         let profile = match options.profile_id.trim() {
             "" | "standard-cleanup" => None,
             id => Some(
-                find_cleanup_profile(&self.settings_json(), id).ok_or_else(|| {
+                find_cleanup_profile(&self.core_settings_snapshot(), id).ok_or_else(|| {
                     ControllerError::NotFound("Cleanup profile no longer exists.".to_owned())
                 })?,
             ),
@@ -9419,9 +9406,7 @@ fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages) -> UiAppS
     };
 
     let cleanup_preset = cleanup_level_str(s.ai.transcript_cleanup_level).to_owned();
-    let cleanup_custom_prompt = ai_prompts::custom_prompt(&json!({
-        "transcript_cleanup_prompt": s.ai.transcript_cleanup_prompt
-    }));
+    let cleanup_custom_prompt = ai_prompts::custom_prompt(s);
     let cleanup_level = if cleanup_custom_prompt.is_empty() {
         cleanup_preset.clone()
     } else {
@@ -9808,8 +9793,9 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
         s.ai.transcript_cleanup_model = v;
     }
     if let Some(v) = p.cleanup_custom_prompt {
-        s.ai.transcript_cleanup_prompt =
-            ai_prompts::custom_prompt(&json!({"transcript_cleanup_prompt": v}));
+        s.ai.transcript_cleanup_prompt = v;
+        // A copy of a built-in prompt is not a custom one.
+        s.ai.transcript_cleanup_prompt = ai_prompts::custom_prompt(s);
     }
     if let Some(v) = p.meeting_mode_intro_seen {
         s.meetings.meeting_mode_intro_seen = v;
@@ -10313,9 +10299,8 @@ fn build_fast_judge_from(
     if let Some(judge) = crate::remote_ai::judge_for(s, remote) {
         return Some(judge);
     }
-    let settings = serde_json::to_value(s).ok()?;
     let transport = Arc::new(ow_ai::llm::client::ReqwestLlmTransport::new().ok()?);
-    ow_ai::judge::judge_from_settings(&settings, transport, llm_client.cloned(), &|route| {
+    ow_ai::judge::judge_from_settings(s, transport, llm_client.cloned(), &|route| {
         let provider = route.profile.as_ref().map_or(route.id.as_str(), |p| &p.id);
         resolve_provider_api_key_from_store(credentials, provider, Some(&route.credential_env))
     })
@@ -10328,8 +10313,7 @@ pub(crate) fn build_local_fast_judge_from(
     remote: &Arc<RemoteAi>,
     s: &AppSettings,
 ) -> Option<Arc<dyn FastJudge>> {
-    let settings = serde_json::to_value(s).ok()?;
-    if !ow_ai::judge::route_is_local(&settings) {
+    if !ow_ai::judge::route_is_local(s) {
         return None;
     }
     build_fast_judge_from(llm_client, credentials, remote, s)

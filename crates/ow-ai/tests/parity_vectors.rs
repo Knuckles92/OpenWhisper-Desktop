@@ -38,6 +38,11 @@ use ow_ai::text::snippets::{expand, normalize_trigger, plan_expansion, prompt_gu
 use ow_core::{DictionaryEntry, JobSource, SnippetEntry};
 use serde_json::json;
 
+/// Load a fixture the way the app loads its settings file.
+fn settings_from(saved: serde_json::Value) -> ow_core::AppSettings {
+    ow_core::AppSettings::from_json_str(&saved.to_string()).expect("settings fixture")
+}
+
 fn dict_entry(term: &str, heard: &[&str], starred: bool, learned: bool) -> DictionaryEntry {
     DictionaryEntry {
         id: term.to_lowercase(),
@@ -101,21 +106,21 @@ fn dictionary_whole_word_longest_first_and_sounds_like_parity() {
     );
 
     // Settings load + recognition_phrases ordering (starred first) and toggle
-    let settings = json!({
+    let settings = settings_from(json!({
         "dictation_dictionary": [
             { "id": "a", "term": "Alpha", "starred": false, "heard": [] },
             { "id": "b", "term": "Bravo", "starred": true, "heard": [] },
             { "id": "c", "term": "  ", "starred": false, "heard": [] }
         ]
-    });
+    }));
     let loaded = load_dictionary(&settings);
     assert_eq!(loaded.len(), 2);
     assert_eq!(recognition_phrases(&settings), vec!["Bravo", "Alpha"]);
 
-    let steer_off = json!({
+    let steer_off = settings_from(json!({
         "dictation_dictionary": [{ "id": "a", "term": "Alpha" }],
         "dictionary_steer_recognition": false
-    });
+    }));
     assert!(recognition_phrases(&steer_off).is_empty());
 
     let block = prompt_block(&loaded);
@@ -197,27 +202,32 @@ fn snippets_placeholder_guards_and_markdown_expansion_parity() {
 #[test]
 fn cleanup_level_prompts_and_inline_lists_block_parity() {
     // Golden vectors from tools/parity/cases/services.cleanup_prompts.py
-    assert_eq!(resolve_level(&json!({})), EffectiveCleanupLevel::None);
     assert_eq!(
-        resolve_level(
-            &json!({ "transcript_cleanup_enabled": false, "transcript_cleanup_level": "high" })
-        ),
+        resolve_level(&settings_from(json!({}))),
         EffectiveCleanupLevel::None
     );
     assert_eq!(
-        resolve_level(&json!({ "transcript_cleanup_enabled": true })),
+        resolve_level(&settings_from(
+            json!({ "transcript_cleanup_enabled": false, "transcript_cleanup_level": "high" })
+        )),
+        EffectiveCleanupLevel::None
+    );
+    assert_eq!(
+        resolve_level(&settings_from(
+            json!({ "transcript_cleanup_enabled": true })
+        )),
         EffectiveCleanupLevel::Medium
     );
     assert_eq!(
-        resolve_level(
-            &json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "light" })
-        ),
+        resolve_level(&settings_from(
+            json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "light" })
+        )),
         EffectiveCleanupLevel::Light
     );
     assert_eq!(
-        resolve_level(
-            &json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "HIGH" })
-        ),
+        resolve_level(&settings_from(
+            json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "HIGH" })
+        )),
         EffectiveCleanupLevel::High
     );
 
@@ -226,30 +236,30 @@ fn cleanup_level_prompts_and_inline_lists_block_parity() {
     assert!(!is_built_in_prompt("Write like a pirate."));
 
     // Legacy built-in prompt saved as transcript_cleanup_prompt does not count as custom
-    let legacy_saved = json!({
+    let legacy_saved = settings_from(json!({
         "transcript_cleanup_enabled": true,
         "transcript_cleanup_level": "high",
         "transcript_cleanup_prompt": LEGACY_DEFAULT_PROMPT
-    });
+    }));
     assert!(custom_prompt(&legacy_saved).is_empty());
     assert_eq!(
         base_prompt(&legacy_saved, EffectiveCleanupLevel::High),
         PRESET_HIGH_PROMPT
     );
     assert_eq!(
-        base_prompt(&json!({}), EffectiveCleanupLevel::Light),
+        base_prompt(&settings_from(json!({})), EffectiveCleanupLevel::Light),
         PRESET_LIGHT_PROMPT
     );
     assert_eq!(
-        base_prompt(&json!({}), EffectiveCleanupLevel::Medium),
+        base_prompt(&settings_from(json!({})), EffectiveCleanupLevel::Medium),
         PRESET_MEDIUM_PROMPT
     );
 
-    let custom_saved = json!({
+    let custom_saved = settings_from(json!({
         "transcript_cleanup_enabled": true,
         "transcript_cleanup_level": "high",
         "transcript_cleanup_prompt": "  Bullet points only. "
-    });
+    }));
     assert_eq!(custom_prompt(&custom_saved), "Bullet points only.");
     assert_eq!(
         base_prompt(&custom_saved, EffectiveCleanupLevel::High),
@@ -257,10 +267,12 @@ fn cleanup_level_prompts_and_inline_lists_block_parity() {
     );
 
     // inline_lists_block: unknown app & terminal get single-line rules at Medium/High, not Light or custom
-    let med_on =
-        json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "medium" });
-    let light_on =
-        json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "light" });
+    let med_on = settings_from(
+        json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "medium" }),
+    );
+    let light_on = settings_from(
+        json!({ "transcript_cleanup_enabled": true, "transcript_cleanup_level": "light" }),
+    );
     let terminal_snap = FocusSnapshot {
         identity: Some(FocusIdentity {
             app_id: "windowsterminal.exe".to_owned(),
@@ -435,20 +447,22 @@ fn require_local_judge_and_installed_agent_minimal_cleanup_scope() {
         assert_eq!(err_none.to_string(), expected_msg);
     }
 
-    assert!(!route_is_local(&json!({ "typesafe_provider": "typesafe" })));
-    assert!(!route_is_local(
-        &json!({ "typesafe_provider": "openrouter" })
-    ));
-    let ollama_settings = json!({
+    assert!(!route_is_local(&settings_from(
+        json!({ "typesafe_provider": "typesafe" })
+    )));
+    assert!(!route_is_local(&settings_from(
+        json!({ "typesafe_provider": "openrouter" })
+    )));
+    let ollama_settings = settings_from(json!({
         "typesafe_provider": "text_model",
         "typesafe_text_model": "meeting",
         "meeting_llm_provider": "ollama",
         "meeting_llm_model": "llama3.2"
-    });
+    }));
     assert!(route_from_settings(&ollama_settings).is_local());
 
     // a13-cleanup-agent-apply-and-consent + a04-agent-cleanup-scope
-    let mut settings = json!({});
+    let mut settings = settings_from(json!({}));
     assert!(matches!(
         apply_cleanup_runner(&mut settings, "claude_code", "haiku", None),
         Err(AiError::ConsentRequired(_))

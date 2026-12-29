@@ -6,10 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use ow_core::SnippetEntry;
 use ow_core::domain::{
     MAX_SNIPPET_TEXT_CHARS, MAX_SNIPPET_TRIGGER_CHARS, MAX_SNIPPETS, MIN_SNIPPET_TRIGGER_CHARS,
 };
+use ow_core::{AppSettings, SnippetEntry};
 use regex::Regex;
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -233,15 +233,12 @@ fn tokenize_with_spans(text: &str) -> Vec<WordSpan> {
 /// Load valid snippets from settings (`dictation_snippets`), skipping malformed rows,
 /// duplicate IDs, and duplicate normalized triggers, capped at [`MAX_SNIPPETS`].
 #[must_use]
-pub fn load_snippets(settings: &Value) -> Vec<SnippetEntry> {
-    let Some(arr) = settings.get("dictation_snippets").and_then(Value::as_array) else {
-        return Vec::new();
-    };
+pub fn load_snippets(settings: &AppSettings) -> Vec<SnippetEntry> {
     let mut out = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut seen_triggers = HashSet::new();
 
-    for item in arr {
+    for item in &settings.personalize.dictation_snippets {
         if out.len() >= MAX_SNIPPETS {
             break;
         }
@@ -392,7 +389,7 @@ fn edit_distance_at_most_one(a: &str, b: &str) -> bool {
 }
 
 /// Validate a snippet before saving to settings.
-pub fn validate_snippet(snippet: &SnippetEntry, settings: &Value) -> AiResult<()> {
+pub fn validate_snippet(snippet: &SnippetEntry, settings: &AppSettings) -> AiResult<()> {
     let trigger = snippet.trigger.trim();
     if trigger.is_empty() {
         return Err(AiError::Snippet("Add a trigger phrase to say.".to_owned()));
@@ -430,7 +427,7 @@ pub fn validate_snippet(snippet: &SnippetEntry, settings: &Value) -> AiResult<()
 }
 
 /// Add or replace (by ID) a snippet in settings.
-pub fn save_snippet(settings: &mut Value, snippet: &SnippetEntry) -> AiResult<()> {
+pub fn save_snippet(settings: &mut AppSettings, snippet: &SnippetEntry) -> AiResult<()> {
     validate_snippet(snippet, settings)?;
     let mut existing = load_snippets(settings);
     let cleaned = SnippetEntry {
@@ -448,31 +445,15 @@ pub fn save_snippet(settings: &mut Value, snippet: &SnippetEntry) -> AiResult<()
     } else {
         existing.push(cleaned);
     }
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "dictation_snippets".to_owned(),
-            Value::Array(existing.iter().map(snippet_to_json).collect()),
-        );
-    }
+    settings.personalize.dictation_snippets = existing.iter().map(snippet_to_json).collect();
     Ok(())
 }
 
 /// Remove a snippet by ID and rewrite the saved list from valid entries.
-pub fn delete_snippet(settings: &mut Value, snippet_id: &str) {
+pub fn delete_snippet(settings: &mut AppSettings, snippet_id: &str) {
     let mut existing = load_snippets(settings);
     existing.retain(|s| s.id != snippet_id);
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "dictation_snippets".to_owned(),
-            Value::Array(existing.iter().map(snippet_to_json).collect()),
-        );
-    }
+    settings.personalize.dictation_snippets = existing.iter().map(snippet_to_json).collect();
 }
 
 fn contains_placeholder_token(text: &str) -> bool {

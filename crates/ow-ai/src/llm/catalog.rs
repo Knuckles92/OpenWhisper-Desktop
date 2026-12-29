@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
-use ow_core::ReasoningEffort;
+use ow_core::{AppSettings, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -456,7 +456,7 @@ pub fn endpoint_levels(profile: Option<&TextLlmProfile>, model: &str) -> Vec<Rea
 
 /// Thinking levels offered by a cleanup provider (endpoint profile or installed agent).
 #[must_use]
-pub fn levels_for(provider: &str, model: &str, settings: &Value) -> Vec<ReasoningEffort> {
+pub fn levels_for(provider: &str, model: &str, settings: &AppSettings) -> Vec<ReasoningEffort> {
     if crate::agents::is_installed_cleanup_agent(provider) {
         return agent_levels(provider, model);
     }

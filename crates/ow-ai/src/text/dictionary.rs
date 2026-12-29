@@ -6,10 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ow_core::DictionaryEntry;
 use ow_core::domain::{
     MAX_DICTIONARY_HEARD_VARIANTS, MAX_DICTIONARY_TERM_CHARS, MAX_DICTIONARY_TERMS,
 };
+use ow_core::{AppSettings, DictionaryEntry};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 use similar::{Algorithm, DiffOp, capture_diff_slices};
@@ -67,13 +67,10 @@ pub fn term_to_json(entry: &DictionaryEntry) -> Value {
     Value::Object(obj)
 }
 
-/// Parse valid dictionary entries from a raw JSON array, tolerantly skipping malformed items,
+/// Parse valid dictionary entries from saved rows, tolerantly skipping malformed items,
 /// deduplicating by case-folded term (keeping first), and capping at [`MAX_DICTIONARY_TERMS`].
 #[must_use]
-pub fn parse_terms(raw: &Value) -> Vec<DictionaryEntry> {
-    let Some(items) = raw.as_array() else {
-        return Vec::new();
-    };
+pub fn parse_terms(items: &[Value]) -> Vec<DictionaryEntry> {
     let mut out = Vec::new();
     let mut seen_terms = HashSet::new();
     let mut seen_ids = HashSet::new();
@@ -152,23 +149,17 @@ pub fn parse_terms(raw: &Value) -> Vec<DictionaryEntry> {
     out
 }
 
-/// Load dictionary entries from a raw settings JSON object (`dictation_dictionary`).
+/// Load dictionary entries from settings (`dictation_dictionary`).
 #[must_use]
-pub fn load_dictionary(settings: &Value) -> Vec<DictionaryEntry> {
-    settings
-        .get("dictation_dictionary")
-        .map(parse_terms)
-        .unwrap_or_default()
+pub fn load_dictionary(settings: &AppSettings) -> Vec<DictionaryEntry> {
+    parse_terms(&settings.personalize.dictation_dictionary)
 }
 
 /// Extract speech-model vocabulary hints from settings: starred terms first, capped at
 /// [`MAX_RECOGNITION_PHRASES`]. Empty when `dictionary_steer_recognition` is explicitly `false`.
 #[must_use]
-pub fn recognition_phrases(settings: &Value) -> Vec<String> {
-    let steer = settings
-        .get("dictionary_steer_recognition")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+pub fn recognition_phrases(settings: &AppSettings) -> Vec<String> {
+    let steer = settings.personalize.dictionary_steer_recognition;
     if !steer {
         return Vec::new();
     }
@@ -431,7 +422,7 @@ pub fn prompt_block(terms: &[DictionaryEntry]) -> String {
 
 /// Short summary string for the Settings rail (e.g. `"12 words · 2 new"`, or `"No words yet"`).
 #[must_use]
-pub fn summary(settings: &Value) -> String {
+pub fn summary(settings: &AppSettings) -> String {
     let terms = load_dictionary(settings);
     if terms.is_empty() {
         return "No words yet".to_owned();
@@ -487,28 +478,32 @@ pub fn validate_term_and_heard(
     Ok((term, heard))
 }
 
-fn store_terms(settings: &mut Value, terms: &[DictionaryEntry]) {
-    if !settings.is_object() {
-        *settings = Value::Object(Map::new());
-    }
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert(
-            "dictation_dictionary".to_owned(),
-            Value::Array(terms.iter().map(term_to_json).collect()),
-        );
-    }
+fn store_terms(settings: &mut AppSettings, terms: &[DictionaryEntry]) {
+    settings.personalize.dictation_dictionary = terms.iter().map(term_to_json).collect();
 }
 
 /// Add a term at the top of the dictionary, or merge into an existing case-insensitive match.
 pub fn add_term(
-    settings: &mut Value,
+    settings: &mut AppSettings,
+    term: &str,
+    heard: &[String],
+    starred: bool,
+) -> AiResult<DictionaryEntry> {
+    let mut terms = load_dictionary(settings);
+    let entry = add_entry(&mut terms, term, heard, starred)?;
+    store_terms(settings, &terms);
+    Ok(entry)
+}
+
+/// [`add_term`] for a dictionary that is already loaded. An error leaves `terms` unchanged.
+pub fn add_entry(
+    terms: &mut Vec<DictionaryEntry>,
     term: &str,
     heard: &[String],
     starred: bool,
 ) -> AiResult<DictionaryEntry> {
     let (cleaned_term, cleaned_heard) = validate_term_and_heard(term, heard)?;
     let folded = cleaned_term.to_lowercase();
-    let mut terms = load_dictionary(settings);
 
     if let Some(existing) = terms.iter_mut().find(|e| e.term.to_lowercase() == folded) {
         let mut merged_heard = existing.heard.clone();
@@ -530,18 +525,14 @@ pub fn add_term(
             || existing.learned
             || existing.new;
         if !changed {
-            return Err(AiError::Dictionary(format!(
-                "\"{cleaned_term}\" is already in your dictionary."
-            )));
+            return Err(AiError::AlreadyInDictionary(cleaned_term));
         }
         existing.term = cleaned_term;
         existing.heard = merged_heard;
         existing.starred = existing.starred || starred;
         existing.learned = false;
         existing.new = false;
-        let updated = existing.clone();
-        store_terms(settings, &terms);
-        return Ok(updated);
+        return Ok(existing.clone());
     }
 
     if terms.len() >= MAX_DICTIONARY_TERMS {
@@ -560,13 +551,12 @@ pub fn add_term(
         protected: false,
     };
     terms.insert(0, entry.clone());
-    store_terms(settings, &terms);
     Ok(entry)
 }
 
 /// Replace an existing term's spelling and `"sounds like"` variants.
 pub fn update_term(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     term_id: &str,
     term: &str,
     heard: &[String],
@@ -585,9 +575,7 @@ pub fn update_term(
         .enumerate()
         .any(|(i, e)| i != pos && e.term.to_lowercase() == folded)
     {
-        return Err(AiError::Dictionary(format!(
-            "\"{cleaned_term}\" is already in your dictionary."
-        )));
+        return Err(AiError::AlreadyInDictionary(cleaned_term));
     }
 
     terms[pos].term = cleaned_term;
@@ -601,7 +589,7 @@ pub fn update_term(
 
 /// Update starred state of a term (also drops the `new` badge).
 pub fn set_starred(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     term_id: &str,
     starred: bool,
 ) -> AiResult<DictionaryEntry> {
@@ -619,7 +607,7 @@ pub fn set_starred(
 }
 
 /// Delete a term by ID, returning the removed term if present.
-pub fn delete_term(settings: &mut Value, term_id: &str) -> Option<DictionaryEntry> {
+pub fn delete_term(settings: &mut AppSettings, term_id: &str) -> Option<DictionaryEntry> {
     let mut terms = load_dictionary(settings);
     let pos = terms.iter().position(|e| e.id == term_id)?;
     let removed = terms.remove(pos);
@@ -628,7 +616,7 @@ pub fn delete_term(settings: &mut Value, term_id: &str) -> Option<DictionaryEntr
 }
 
 /// Undo a learned entry; user-added or edited words are kept.
-pub fn undo_learned(settings: &mut Value, term_id: &str) -> Option<DictionaryEntry> {
+pub fn undo_learned(settings: &mut AppSettings, term_id: &str) -> Option<DictionaryEntry> {
     let mut terms = load_dictionary(settings);
     let pos = terms.iter().position(|e| e.id == term_id && e.learned)?;
     let removed = terms.remove(pos);
@@ -637,7 +625,7 @@ pub fn undo_learned(settings: &mut Value, term_id: &str) -> Option<DictionaryEnt
 }
 
 /// Mark all new learned terms as reviewed, returning how many badges were cleared.
-pub fn clear_new(settings: &mut Value) -> usize {
+pub fn clear_new(settings: &mut AppSettings) -> usize {
     let mut terms = load_dictionary(settings);
     let mut cleared = 0;
     for entry in &mut terms {
@@ -654,14 +642,11 @@ pub fn clear_new(settings: &mut Value) -> usize {
 
 /// Record a word learned from a user's manual correction.
 pub fn add_learned(
-    settings: &mut Value,
+    settings: &mut AppSettings,
     word: &str,
     is_protected: bool,
 ) -> Option<DictionaryEntry> {
-    let learn_enabled = settings
-        .get("dictionary_learn_enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let learn_enabled = settings.personalize.dictionary_learn_enabled;
     if !learn_enabled {
         return None;
     }
@@ -699,7 +684,7 @@ pub fn add_learned(
 
 /// Find a saved dictionary entry by spelling (case-insensitive, collapsed whitespace).
 #[must_use]
-pub fn find_term(settings: &Value, text: &str) -> Option<DictionaryEntry> {
+pub fn find_term(settings: &AppSettings, text: &str) -> Option<DictionaryEntry> {
     let key = fold_key(text);
     if key.is_empty() {
         return None;
@@ -774,14 +759,11 @@ pub fn spelling_rule(rule: &str) -> Option<(String, Vec<String>)> {
 
 /// Return all stored learned cleanup rules that are plain spellings.
 #[must_use]
-pub fn spelling_rules(settings: &Value) -> Vec<String> {
-    let Some(arr) = settings
-        .get("transcript_cleanup_rules")
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-    arr.iter()
+pub fn spelling_rules(settings: &AppSettings) -> Vec<String> {
+    settings
+        .personalize
+        .transcript_cleanup_rules
+        .iter()
         .filter_map(Value::as_str)
         .map(str::trim)
         .filter(|r| spelling_rule(r).is_some())
@@ -791,19 +773,16 @@ pub fn spelling_rules(settings: &Value) -> Vec<String> {
 
 /// Migrate plain spelling rules from `transcript_cleanup_rules` into `dictation_dictionary`.
 /// Returns how many rules were migrated.
-pub fn move_spelling_rules(settings: &mut Value) -> usize {
+pub fn move_spelling_rules(settings: &mut AppSettings) -> usize {
     let existing_rules: Vec<String> = settings
-        .get("transcript_cleanup_rules")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+        .personalize
+        .transcript_cleanup_rules
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|rule| !rule.is_empty())
+        .map(str::to_owned)
+        .collect();
 
     let mut kept_rules = Vec::new();
     let mut moved = 0;
@@ -824,13 +803,9 @@ pub fn move_spelling_rules(settings: &mut Value) -> usize {
         }
     }
 
-    if moved > 0
-        && let Some(obj) = settings.as_object_mut()
-    {
-        obj.insert(
-            "transcript_cleanup_rules".to_owned(),
-            Value::Array(kept_rules.into_iter().map(Value::String).collect()),
-        );
+    if moved > 0 {
+        settings.personalize.transcript_cleanup_rules =
+            kept_rules.into_iter().map(Value::String).collect();
     }
     moved
 }

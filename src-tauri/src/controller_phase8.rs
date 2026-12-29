@@ -469,8 +469,7 @@ impl AppController {
             });
         }
 
-        let settings = serde_json::to_value(&core).unwrap_or(Value::Null);
-        for p in ow_ai::text::profiles::load_cleanup_profiles(&settings) {
+        for p in ow_ai::text::profiles::load_cleanup_profiles(&core) {
             if !p.hotkey.is_empty() {
                 existing.push(ConflictBinding {
                     kind: ConflictKind::Profile,
@@ -480,7 +479,7 @@ impl AppController {
                 });
             }
         }
-        for t in ow_ai::text::transforms::load_transforms(&settings) {
+        for t in ow_ai::text::transforms::load_transforms(&core) {
             if !t.hotkey.is_empty() {
                 existing.push(ConflictBinding {
                     kind: ConflictKind::Transform,
@@ -661,19 +660,20 @@ impl AppController {
             }
             check.normalized
         };
-        self.commit_settings_json(|doc| {
+        self.edit_settings(|settings| {
             if kind == ConflictKind::Profile {
-                let mut profile = profiles::find_cleanup_profile(doc, id).ok_or_else(|| {
-                    ow_ai::error::AiError::Validation("Profile no longer exists.".into())
-                })?;
+                let mut profile =
+                    profiles::find_cleanup_profile(settings, id).ok_or_else(|| {
+                        ow_ai::error::AiError::Validation("Profile no longer exists.".into())
+                    })?;
                 profile.hotkey = hotkey;
-                profiles::save_cleanup_profile(doc, &profile)
+                profiles::save_cleanup_profile(settings, &profile)
             } else {
-                let mut transform = transforms::find_transform(doc, id).ok_or_else(|| {
+                let mut transform = transforms::find_transform(settings, id).ok_or_else(|| {
                     ow_ai::error::AiError::Validation("Transform no longer exists.".into())
                 })?;
                 transform.hotkey = hotkey;
-                transforms::save_transform(doc, &transform)
+                transforms::save_transform(settings, &transform)
             }
         })
     }
@@ -701,17 +701,16 @@ impl AppController {
             let action = edit
                 .save(&mut next, &local)
                 .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
-            let doc = serde_json::to_value(&next).unwrap_or_default();
             match &action.shaping {
                 ActionShaping::Profile(id)
-                    if ow_ai::text::profiles::find_cleanup_profile(&doc, id).is_none() =>
+                    if ow_ai::text::profiles::find_cleanup_profile(&next, id).is_none() =>
                 {
                     return Err(ControllerError::InvalidInput(
                         "That cleanup profile no longer exists. Choose another.".into(),
                     ));
                 }
                 ActionShaping::Transform(id)
-                    if ow_ai::text::transforms::find_transform(&doc, id).is_none() =>
+                    if ow_ai::text::transforms::find_transform(&next, id).is_none() =>
                 {
                     return Err(ControllerError::InvalidInput(
                         "That transform no longer exists. Choose another.".into(),

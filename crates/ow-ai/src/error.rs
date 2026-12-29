@@ -22,6 +22,10 @@ pub enum AiError {
     #[error("{0}")]
     Dictionary(String),
 
+    /// Adding this word would change nothing, or would repeat another entry.
+    #[error("\"{0}\" is already in your dictionary.")]
+    AlreadyInDictionary(String),
+
     /// Snippet validation or expansion failure.
     #[error("{0}")]
     Snippet(String),

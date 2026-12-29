@@ -10,6 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
+use ow_core::AppSettings;
 use ow_core::host_jobs::REMOTE_HOST;
 use serde_json::{Value, json};
 
@@ -1456,7 +1457,7 @@ pub fn cleanup_attempt_budget(
 /// Return the API key environment variable name for a cleanup provider ID (`""` for agents,
 /// auth-free local servers, or unknown providers).
 #[must_use]
-pub fn provider_env_key(provider: &str, settings: &Value) -> String {
+pub fn provider_env_key(provider: &str, settings: &AppSettings) -> String {
     let trimmed = provider.trim();
     if trimmed.is_empty() || crate::agents::is_installed_cleanup_agent(trimmed) {
         return String::new();
