@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use ow_db::meetings::{SegmentAssignment, SegmentEdit, TranscriptChange};
 
+mod apply;
+mod op;
 pub mod reader;
 pub(crate) mod redecode;
 use ow_db::{
@@ -21,6 +23,12 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::error::{MeetingError, MeetingResult};
+pub use apply::apply_single_op;
+use apply::apply_tracked_op;
+pub use op::{
+    AuthorType, CardKey, Change, ItemStatus, MeetingOp, ParticipantKind, QuestionStatus,
+    ReportStatus, ReportUpdate, ReviewItemUpdate,
+};
 
 /// Canonical dashboard card keys.
 pub const CARD_KEYS: &[&str] = &[
@@ -104,7 +112,7 @@ pub struct CardItem {
     pub card: String,
     pub text: String,
     #[serde(default = "default_item_status")]
-    pub status: String,
+    pub status: ItemStatus,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
@@ -116,15 +124,15 @@ pub struct CardItem {
     #[serde(default)]
     pub data: Value,
     #[serde(default)]
-    pub author_type: String,
+    pub author_type: AuthorType,
     #[serde(default)]
     pub author_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-fn default_item_status() -> String {
-    "proposed".to_owned()
+fn default_item_status() -> ItemStatus {
+    ItemStatus::Proposed
 }
 
 fn default_revision() -> u64 {
@@ -138,8 +146,12 @@ impl CardItem {
     pub fn is_protected(&self) -> bool {
         self.pinned
             || self.confirmed
-            || matches!(self.status.as_str(), "edited" | "confirmed" | "removed")
-            || (self.author_type == "system" && self.author_id.as_deref() == Some("voice_command"))
+            || matches!(
+                self.status,
+                ItemStatus::Edited | ItemStatus::Confirmed | ItemStatus::Removed
+            )
+            || (self.author_type == AuthorType::System
+                && self.author_id.as_deref() == Some("voice_command"))
     }
 }
 
@@ -148,8 +160,7 @@ impl CardItem {
 pub struct Participant {
     pub id: String,
     pub display_name: String,
-    /// `"me"`, `"others_cluster"`, `"guest"`.
-    pub kind: String,
+    pub kind: ParticipantKind,
     #[serde(default)]
     pub is_provisional: bool,
     #[serde(default)]
@@ -161,8 +172,7 @@ pub struct Participant {
 pub struct InboxQuestion {
     pub id: String,
     pub text: String,
-    /// `"open"`, `"resolved"`, `"dismissed"`.
-    pub status: String,
+    pub status: QuestionStatus,
     #[serde(default)]
     pub answer_text: Option<String>,
     #[serde(default)]
@@ -219,8 +229,7 @@ pub struct CustomReportRecord {
     pub id: String,
     pub request: String,
     pub title: String,
-    /// `"pending"`, `"running"`, `"ready"`, `"failed"`.
-    pub status: String,
+    pub status: ReportStatus,
     #[serde(default)]
     pub markdown: String,
     #[serde(default)]
@@ -695,7 +704,7 @@ pub fn live_note_ids(state: &MeetingState) -> Vec<String> {
         .get("live_notes")
         .into_iter()
         .flatten()
-        .filter(|item| item.status != "removed" && !item.id.is_empty())
+        .filter(|item| item.status != ItemStatus::Removed && !item.id.is_empty())
         .map(|item| item.id.clone())
         .collect();
     ids.sort();
@@ -723,1286 +732,6 @@ pub fn valid_segment_fingerprint(fp: &str) -> bool {
 
 fn normalize_text_for_dedupe(text: &str) -> String {
     normalize_item_text(text)
-}
-
-fn parse_evidence_field(op: &Map<String, Value>) -> Result<Vec<String>, &'static str> {
-    let Some(raw) = op.get("evidence") else {
-        return Ok(Vec::new());
-    };
-    if raw.is_null() {
-        return Ok(Vec::new());
-    }
-    let Some(arr) = raw.as_array() else {
-        return Err("invalid_evidence");
-    };
-    if arr.len() > MAX_EVIDENCE_IDS {
-        return Err("too_many_evidence_ids");
-    }
-    let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let Some(s) = entry.as_str() else {
-            return Err("invalid_evidence");
-        };
-        let trimmed = s.trim();
-        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
-            out.push(trimmed.to_owned());
-        }
-    }
-    Ok(out)
-}
-
-fn parse_non_negative_f64(val: &Value) -> Option<f64> {
-    match val {
-        Value::Bool(_) => None,
-        Value::Number(n) => n.as_f64().filter(|f| f.is_finite() && *f >= 0.0),
-        Value::String(s) => s
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|f| f.is_finite() && *f >= 0.0),
-        _ => None,
-    }
-}
-
-fn parse_confidence(val: &Value) -> Option<f64> {
-    match val {
-        Value::Bool(_) => None,
-        Value::Number(n) => n
-            .as_f64()
-            .filter(|f| f.is_finite() && (0.0..=1.0).contains(f)),
-        Value::String(s) => s
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|f| f.is_finite() && (0.0..=1.0).contains(f)),
-        _ => None,
-    }
-}
-
-fn validate_occurrence_correction_data(
-    data: &Map<String, Value>,
-    evidence: &[String],
-) -> Result<(), &'static str> {
-    let selected = data
-        .get("selected_text")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if selected.is_empty() || selected.chars().count() > 120 {
-        return Err("invalid_occurrence_correction");
-    }
-    let replacement = data
-        .get("replacement")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if replacement.is_empty() || replacement.chars().count() > 120 {
-        return Err("invalid_occurrence_correction");
-    }
-    let occ_val = data
-        .get("occurrence_index")
-        .ok_or("invalid_occurrence_correction")?;
-    if occ_val.is_boolean() || occ_val.is_f64() && occ_val.as_u64().is_none() {
-        return Err("invalid_occurrence_correction");
-    }
-    let Some(idx) = occ_val.as_u64() else {
-        return Err("invalid_occurrence_correction");
-    };
-    if idx > 1000 {
-        return Err("invalid_occurrence_correction");
-    }
-    let fp = data
-        .get("base_fingerprint")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if !valid_segment_fingerprint(fp) {
-        return Err("invalid_occurrence_correction");
-    }
-    if evidence.len() != 1 || evidence[0].trim().is_empty() {
-        return Err("invalid_occurrence_correction");
-    }
-    Ok(())
-}
-
-/// Apply one JSON-encoded op to `state` and `segments`, enforcing OpenWhisper actor permissions,
-/// duplicate rejection, revision checks, and card limits.
-pub fn apply_single_op(
-    state: &mut MeetingState,
-    segments: &mut [StoredSegment],
-    actor_type: ActorType,
-    actor_id: Option<&str>,
-    op_val: &Value,
-) -> OpResult {
-    apply_tracked_op(
-        state,
-        segments,
-        actor_type,
-        actor_id,
-        op_val,
-        &mut |_, _| {},
-    )
-}
-
-// The store snapshots only rows that actually receive a write. Most meeting
-// operations (notes, cards, questions) never need a copy of the transcript.
-fn apply_tracked_op(
-    state: &mut MeetingState,
-    segments: &mut [StoredSegment],
-    actor_type: ActorType,
-    actor_id: Option<&str>,
-    op_val: &Value,
-    before_edit: &mut impl FnMut(usize, &StoredSegment),
-) -> OpResult {
-    let Some(op) = op_val.as_object() else {
-        return OpResult::rejected("unknown", "op_not_object");
-    };
-    let Some(op_name) = op.get("op").and_then(Value::as_str) else {
-        return OpResult::rejected("unknown", "missing_op");
-    };
-
-    state.ensure_canonical_cards();
-    let now = Utc::now().to_rfc3339();
-    let evidence = match parse_evidence_field(op) {
-        Ok(ev) => ev,
-        Err(reason) => return OpResult::rejected(op_name, reason),
-    };
-
-    match op_name {
-        "add_item" => {
-            let Some(card) = op.get("card").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_card");
-            };
-            if !CARD_KEYS.contains(&card) {
-                return OpResult::rejected(op_name, "unknown_card");
-            }
-            if actor_type == ActorType::Guest && card != "user_notes" {
-                return OpResult::rejected(op_name, "guest_forbidden_card");
-            }
-            if actor_type == ActorType::Agent && card == "user_notes" {
-                return OpResult::rejected(op_name, "agent_cannot_write_user_notes");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let text = match op.get("text") {
-                Some(v) => match check_text(v, MAX_ITEM_TEXT_LEN) {
-                    Ok(t) => t,
-                    Err(reason) => return OpResult::rejected(op_name, reason),
-                },
-                None => return OpResult::rejected(op_name, "empty_text"),
-            };
-            let data = match op.get("data") {
-                None | Some(Value::Null) => json!({}),
-                Some(v @ Value::Object(_)) => {
-                    if !check_data_size(v) {
-                        return OpResult::rejected(op_name, "data_too_large");
-                    }
-                    v.clone()
-                }
-                Some(_) => return OpResult::rejected(op_name, "invalid_data"),
-            };
-            if card == "timeline" {
-                if let Some(raw_start) = data.get("start_s") {
-                    if parse_non_negative_f64(raw_start).is_none() {
-                        return OpResult::rejected(op_name, "timeline_invalid_start_s");
-                    }
-                } else if actor_type == ActorType::Agent {
-                    return OpResult::rejected(op_name, "timeline_missing_start_s");
-                }
-            }
-            if card == "user_notes"
-                && let Some(data_obj) = data.as_object()
-                && data_obj.get("kind").and_then(Value::as_str) == Some("occurrence_correction")
-            {
-                if actor_type == ActorType::System {
-                    return OpResult::rejected(op_name, "host_required");
-                }
-                if let Err(reason) = validate_occurrence_correction_data(data_obj, &evidence) {
-                    return OpResult::rejected(op_name, reason);
-                }
-            }
-            let items = state.cards.entry(card.to_owned()).or_default();
-            if items.len() >= MAX_ITEMS_PER_CARD {
-                return OpResult::rejected(op_name, "card_limit_reached");
-            }
-            let norm = normalize_text_for_dedupe(&text);
-            if actor_type == ActorType::Agent {
-                let is_dup = items.iter().any(|existing| {
-                    if existing.status == "removed" {
-                        return false;
-                    }
-                    if card == "live_notes" {
-                        normalize_text_for_dedupe(&existing.text) == norm
-                    } else {
-                        item_text_too_similar(&existing.text, &text, 0.6, 0.75)
-                    }
-                });
-                if is_dup {
-                    return OpResult::rejected(op_name, "duplicate_item");
-                }
-            }
-            let id = op
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| new_prefixed_id("it"));
-            let status = if matches!(actor_type, ActorType::Host | ActorType::Guest) {
-                "confirmed"
-            } else {
-                "proposed"
-            };
-            let item = CardItem {
-                id: id.clone(),
-                card: card.to_owned(),
-                text,
-                status: status.to_owned(),
-                pinned: false,
-                confirmed: status == "confirmed",
-                revision: 1,
-                evidence,
-                data,
-                author_type: actor_type.as_str().to_owned(),
-                author_id: actor_id.map(str::to_owned),
-                created_at: now.clone(),
-                updated_at: now,
-            };
-            items.push(item.clone());
-            OpResult::ok(op_name, Some(json!({ "item": item })))
-        }
-        "update_item" => {
-            let Some(id) = op.get("id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            if let Some(raw_set) = op.get("set")
-                && !raw_set.is_object()
-            {
-                return OpResult::rejected(op_name, "invalid_set");
-            }
-            if let Some(raw_rev) = op.get("base_revision")
-                && (raw_rev.is_boolean() || raw_rev.as_u64().is_none())
-            {
-                return OpResult::rejected(op_name, "invalid_base_revision");
-            }
-            let base_rev = op.get("base_revision").and_then(Value::as_u64);
-            let force = op.get("force").and_then(Value::as_bool).unwrap_or(false)
-                && matches!(actor_type, ActorType::Host | ActorType::System);
-            let set_obj = op.get("set").and_then(Value::as_object);
-            let raw_text_val = set_obj
-                .and_then(|s| s.get("text"))
-                .or_else(|| op.get("text"));
-            let new_text = match raw_text_val {
-                Some(v) => match check_text(v, MAX_ITEM_TEXT_LEN) {
-                    Ok(t) => Some(t),
-                    Err(reason) => return OpResult::rejected(op_name, reason),
-                },
-                None => None,
-            };
-            let raw_data_val = set_obj
-                .and_then(|s| s.get("data"))
-                .or_else(|| op.get("data"));
-            let new_data = match raw_data_val {
-                None => None,
-                Some(v @ Value::Object(_)) => {
-                    if !check_data_size(v) {
-                        return OpResult::rejected(op_name, "data_too_large");
-                    }
-                    Some(v.clone())
-                }
-                Some(_) => return OpResult::rejected(op_name, "invalid_data"),
-            };
-            let restore_status = op
-                .get("restore_status")
-                .and_then(Value::as_str)
-                .filter(|_| matches!(actor_type, ActorType::Host | ActorType::System));
-
-            for (card_key, items) in &mut state.cards {
-                if let Some(item) = items.iter_mut().find(|i| i.id == id) {
-                    if actor_type == ActorType::Guest && card_key != "user_notes" {
-                        return OpResult::rejected(op_name, "guest_forbidden_card");
-                    }
-                    if actor_type == ActorType::Agent && card_key == "user_notes" {
-                        return OpResult::rejected(op_name, "agent_cannot_write_user_notes");
-                    }
-                    if actor_type == ActorType::Agent && item.is_protected() {
-                        return OpResult::rejected(op_name, "item_locked_by_human");
-                    }
-                    if let Some(expected) = base_rev
-                        && item.revision != expected
-                    {
-                        return OpResult::rejected(op_name, "revision_conflict");
-                    }
-                    if let Some(t) = new_text {
-                        item.text = t;
-                    }
-                    if let Some(mut d) = new_data {
-                        if card_key == "live_notes"
-                            && !force
-                            && let (Some(old_map), Some(new_map)) =
-                                (item.data.as_object(), d.as_object_mut())
-                        {
-                            for keep_key in ["heading", "start_s"] {
-                                if !new_map.contains_key(keep_key)
-                                    && let Some(prev_val) = old_map.get(keep_key)
-                                {
-                                    new_map.insert(keep_key.to_owned(), prev_val.clone());
-                                }
-                            }
-                        }
-                        item.data = d;
-                    }
-                    if let Some(st) = restore_status {
-                        item.status = st.to_owned();
-                        item.confirmed = st == "confirmed";
-                    }
-                    if !evidence.is_empty() {
-                        if force {
-                            item.evidence = evidence;
-                        } else {
-                            for seg_id in evidence {
-                                if item.evidence.len() >= MAX_EVIDENCE_IDS {
-                                    break;
-                                }
-                                if !item.evidence.contains(&seg_id) {
-                                    item.evidence.push(seg_id);
-                                }
-                            }
-                        }
-                    }
-                    item.revision += 1;
-                    item.updated_at = now;
-                    return OpResult::ok(op_name, Some(json!({ "item": item })));
-                }
-            }
-            OpResult::rejected(op_name, "item_not_found")
-        }
-        "remove_item" => {
-            let Some(id) = op.get("id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let base_rev = op.get("base_revision").and_then(Value::as_u64);
-            for (card_key, items) in &mut state.cards {
-                if let Some(pos) = items.iter().position(|i| i.id == id) {
-                    if actor_type == ActorType::Guest && card_key != "user_notes" {
-                        return OpResult::rejected(op_name, "guest_forbidden_card");
-                    }
-                    if actor_type == ActorType::Agent
-                        && (card_key == "user_notes" || items[pos].is_protected())
-                    {
-                        return OpResult::rejected(op_name, "item_locked_by_human");
-                    }
-                    if let Some(expected) = base_rev
-                        && items[pos].revision != expected
-                    {
-                        return OpResult::rejected(op_name, "revision_conflict");
-                    }
-                    let removed = items.remove(pos);
-                    state.citation_checks.remove(&removed.id);
-                    return OpResult::ok(op_name, Some(json!({ "removed": removed })));
-                }
-            }
-            OpResult::rejected(op_name, "item_not_found")
-        }
-        "pin_item" | "unpin_item" | "confirm_item" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(id) = op.get("id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            let flag = match op_name {
-                "unpin_item" => false,
-                "pin_item" => op.get("pinned").and_then(Value::as_bool).unwrap_or(true),
-                _ => op.get("confirmed").and_then(Value::as_bool).unwrap_or(true),
-            };
-            for items in state.cards.values_mut() {
-                if let Some(item) = items.iter_mut().find(|i| i.id == id) {
-                    if op_name == "pin_item" || op_name == "unpin_item" {
-                        item.pinned = flag;
-                    } else {
-                        item.confirmed = flag;
-                        item.status = if flag {
-                            "confirmed".to_owned()
-                        } else {
-                            "proposed".to_owned()
-                        };
-                    }
-                    item.revision += 1;
-                    item.updated_at = now;
-                    return OpResult::ok(op_name, Some(json!({ "item": item })));
-                }
-            }
-            OpResult::rejected(op_name, "item_not_found")
-        }
-        "set_topic" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let text = match op.get("text") {
-                Some(v) => match check_text(v, MAX_TOPIC_LEN) {
-                    Ok(t) => t,
-                    Err(reason) => return OpResult::rejected(op_name, reason),
-                },
-                None => return OpResult::rejected(op_name, "empty_text"),
-            };
-            state.topic = text;
-            OpResult::ok(op_name, Some(json!({ "topic": state.topic })))
-        }
-        "set_rolling_summary" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let Some(val) = op.get("text") else {
-                return OpResult::rejected(op_name, "missing_text");
-            };
-            let Some(raw) = val.as_str() else {
-                return OpResult::rejected(op_name, "invalid_text");
-            };
-            let trimmed = raw.trim();
-            if trimmed.is_empty() && actor_type != ActorType::System {
-                return OpResult::rejected(op_name, "empty_text");
-            }
-            if trimmed.chars().count() > MAX_ROLLING_SUMMARY_LEN {
-                return OpResult::rejected(op_name, "text_too_long");
-            }
-            state.rolling_summary = trimmed.to_owned();
-            state.rolling_summary_evidence = evidence;
-            OpResult::ok(
-                op_name,
-                Some(json!({ "rolling_summary": state.rolling_summary })),
-            )
-        }
-        "set_title" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let text = op
-                .get("text")
-                .or_else(|| op.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if text.is_empty()
-                || text.chars().count() > MAX_TITLE_LEN
-                || text.chars().any(char::is_control)
-            {
-                return OpResult::rejected(op_name, "invalid_title");
-            }
-            state.title = text.to_owned();
-            OpResult::ok(op_name, Some(json!({ "title": state.title })))
-        }
-        "set_intent" | "set_meeting_intent" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let text = match op.get("text") {
-                None | Some(Value::Null) => String::new(),
-                Some(v) => match v.as_str() {
-                    Some(s) => {
-                        let t = s.trim();
-                        if t.chars().count() > MAX_INTENT_LEN {
-                            return OpResult::rejected(op_name, "text_too_long");
-                        }
-                        t.to_owned()
-                    }
-                    None => return OpResult::rejected(op_name, "invalid_text"),
-                },
-            };
-            state.meeting_brief = text;
-            OpResult::ok(
-                op_name,
-                Some(json!({ "meeting_brief": state.meeting_brief })),
-            )
-        }
-        "set_cloud_enabled" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(enabled) = op.get("enabled").and_then(Value::as_bool) else {
-                return OpResult::rejected(op_name, "invalid_enabled");
-            };
-            state.cloud_enabled = enabled;
-            OpResult::ok(
-                op_name,
-                Some(json!({ "cloud_enabled": state.cloud_enabled })),
-            )
-        }
-        "upsert_participant" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let display_name = match op.get("display_name") {
-                Some(v) => match check_text(v, MAX_PARTICIPANT_NAME_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_display_name"),
-                },
-                None => return OpResult::rejected(op_name, "empty_display_name"),
-            };
-            let kind = match op.get("kind") {
-                None | Some(Value::Null) => "others_cluster".to_owned(),
-                Some(Value::String(s))
-                    if matches!(s.as_str(), "me" | "others_cluster" | "guest") =>
-                {
-                    s.clone()
-                }
-                Some(_) => return OpResult::rejected(op_name, "invalid_participant_kind"),
-            };
-            if actor_type == ActorType::Agent && kind == "me" {
-                return OpResult::rejected(op_name, "agent_cannot_create_me");
-            }
-            let is_provisional = op
-                .get("is_provisional")
-                .and_then(Value::as_bool)
-                .unwrap_or(kind == "others_cluster");
-            if let Some(raw_id) = op.get("id")
-                && !raw_id.is_null()
-                && !raw_id.is_string()
-            {
-                return OpResult::rejected(op_name, "invalid_participant_id");
-            }
-            if let Some(pid) = op.get("id").and_then(Value::as_str)
-                && let Some(existing) = state.participants.iter_mut().find(|p| p.id == pid)
-            {
-                if actor_type == ActorType::Agent && !existing.is_provisional {
-                    return OpResult::rejected(op_name, "participant_locked_by_human");
-                }
-                existing.display_name = display_name.clone();
-                existing.is_provisional = is_provisional;
-                for (index, seg) in segments.iter_mut().enumerate() {
-                    if seg.speaker_participant_id.as_deref() == Some(pid)
-                        && seg.speaker_label.as_ref() != Some(&display_name)
-                    {
-                        before_edit(index, seg);
-                        seg.speaker_label = Some(display_name.clone());
-                    }
-                }
-                return OpResult::ok(op_name, Some(json!({ "participant": existing })));
-            }
-            if state.participants.len() >= 200 {
-                return OpResult::rejected(op_name, "participant_limit_reached");
-            }
-            let id = op
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| new_prefixed_id("p"));
-            let participant = Participant {
-                id,
-                display_name,
-                kind,
-                is_provisional,
-                suggested_name: None,
-            };
-            state.participants.push(participant.clone());
-            OpResult::ok(op_name, Some(json!({ "participant": participant })))
-        }
-        "rename_participant" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(pid) = op
-                .get("participant_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_participant_id");
-            };
-            let display_name = match op.get("display_name") {
-                Some(v) => match check_text(v, MAX_PARTICIPANT_NAME_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_display_name"),
-                },
-                None => return OpResult::rejected(op_name, "empty_display_name"),
-            };
-            let Some(existing) = state.participants.iter_mut().find(|p| p.id == pid) else {
-                return OpResult::rejected(op_name, "participant_not_found");
-            };
-            existing.display_name = display_name.clone();
-            existing.is_provisional = op.get("_name_source").and_then(Value::as_str)
-                == Some("default")
-                && actor_type == ActorType::System;
-            for (index, seg) in segments.iter_mut().enumerate() {
-                if seg.speaker_participant_id.as_deref() == Some(pid)
-                    && seg.speaker_label.as_ref() != Some(&display_name)
-                {
-                    before_edit(index, seg);
-                    seg.speaker_label = Some(display_name.clone());
-                }
-            }
-            OpResult::ok(op_name, Some(json!({ "participant": existing })))
-        }
-        "suggest_participant_name" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let Some(pid) = op
-                .get("participant_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_participant_id");
-            };
-            let name = match op.get("display_name") {
-                Some(v) => match check_text(v, MAX_PARTICIPANT_NAME_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_display_name"),
-                },
-                None => return OpResult::rejected(op_name, "empty_display_name"),
-            };
-            let Some(p) = state.participants.iter_mut().find(|p| p.id == pid) else {
-                return OpResult::rejected(op_name, "participant_not_found");
-            };
-            if actor_type == ActorType::Agent && !p.is_provisional {
-                return OpResult::rejected(op_name, "participant_locked_by_human");
-            }
-            p.suggested_name = Some(name);
-            OpResult::ok(op_name, Some(json!({ "participant": p })))
-        }
-        "ask_question" => {
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let text = match op.get("text") {
-                Some(v) => match check_text(v, MAX_ITEM_TEXT_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_question"),
-                },
-                None => return OpResult::rejected(op_name, "empty_question"),
-            };
-            if state.questions.len() >= MAX_QUESTIONS {
-                return OpResult::rejected(op_name, "question_limit_reached");
-            }
-            let norm = normalize_text_for_dedupe(&text);
-            if state
-                .questions
-                .iter()
-                .any(|q| q.status == "open" && normalize_text_for_dedupe(&q.text) == norm)
-            {
-                return OpResult::rejected(op_name, "duplicate_question");
-            }
-            let q = InboxQuestion {
-                id: new_prefixed_id("q"),
-                text,
-                status: "open".to_owned(),
-                answer_text: None,
-                suggested_answer: None,
-                confidence: None,
-                evidence,
-                created_at: now,
-                resolved_at: None,
-                resolved_by: None,
-            };
-            state.questions.push(q.clone());
-            OpResult::ok(op_name, Some(json!({ "question": q })))
-        }
-        "resolve_question" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            if actor_type == ActorType::Agent && evidence.is_empty() {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let Some(qid) = op
-                .get("question_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_question_id");
-            };
-            let answer = match op.get("answer_text") {
-                Some(v) => match check_text(v, MAX_ITEM_TEXT_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_answer"),
-                },
-                None => return OpResult::rejected(op_name, "empty_answer"),
-            };
-            let confidence = match op.get("confidence") {
-                Some(val) => match parse_confidence(val) {
-                    Some(c) => c,
-                    None if actor_type == ActorType::Agent => {
-                        return OpResult::rejected(op_name, "invalid_confidence");
-                    }
-                    None => 1.0,
-                },
-                None => {
-                    if actor_type == ActorType::Host {
-                        1.0
-                    } else {
-                        return OpResult::rejected(op_name, "invalid_confidence");
-                    }
-                }
-            };
-            if actor_type == ActorType::Agent && confidence < SUGGEST_CONFIDENCE {
-                return OpResult::rejected(op_name, "confidence_too_low");
-            }
-            let Some(q) = state.questions.iter_mut().find(|q| q.id == qid) else {
-                return OpResult::rejected(op_name, "question_not_found");
-            };
-            if actor_type == ActorType::Agent && q.status != "open" {
-                return OpResult::rejected(op_name, "question_not_open");
-            }
-            if actor_type == ActorType::Agent && confidence < RESOLVE_CONFIDENCE {
-                q.suggested_answer = Some(answer);
-                q.confidence = Some(confidence);
-                if !evidence.is_empty() {
-                    q.evidence = evidence;
-                }
-                return OpResult::ok(op_name, Some(json!({ "question": q, "suggested": true })));
-            }
-            q.status = "resolved".to_owned();
-            q.answer_text = Some(answer);
-            q.confidence = Some(confidence);
-            q.resolved_at = Some(now);
-            q.resolved_by = actor_id
-                .map(str::to_owned)
-                .or_else(|| Some(actor_type.as_str().to_owned()));
-            if !evidence.is_empty() {
-                q.evidence = evidence;
-            }
-            OpResult::ok(op_name, Some(json!({ "question": q })))
-        }
-        "answer_question" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(qid) = op
-                .get("question_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_question_id");
-            };
-            let answer = match op.get("answer_text") {
-                Some(v) => match check_text(v, MAX_ITEM_TEXT_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_answer"),
-                },
-                None => return OpResult::rejected(op_name, "empty_answer"),
-            };
-            let Some(q) = state.questions.iter_mut().find(|q| q.id == qid) else {
-                return OpResult::rejected(op_name, "question_not_found");
-            };
-            q.status = "resolved".to_owned();
-            q.answer_text = Some(answer);
-            q.confidence = Some(1.0);
-            q.resolved_at = Some(now);
-            q.resolved_by = actor_id
-                .map(str::to_owned)
-                .or_else(|| Some(actor_type.as_str().to_owned()));
-            OpResult::ok(op_name, Some(json!({ "question": q })))
-        }
-        "reopen_question" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(qid) = op
-                .get("question_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_question_id");
-            };
-            let Some(q) = state.questions.iter_mut().find(|q| q.id == qid) else {
-                return OpResult::rejected(op_name, "question_not_found");
-            };
-            if q.status == "open" {
-                return OpResult::rejected(op_name, "already_open");
-            }
-            q.status = "open".to_owned();
-            q.answer_text = None;
-            q.resolved_at = None;
-            q.resolved_by = None;
-            OpResult::ok(op_name, Some(json!({ "question": q })))
-        }
-        "dismiss_question" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(qid) = op
-                .get("question_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_question_id");
-            };
-            let Some(q) = state.questions.iter_mut().find(|q| q.id == qid) else {
-                return OpResult::rejected(op_name, "question_not_found");
-            };
-            if q.status == "dismissed" {
-                return OpResult::rejected(op_name, "already_dismissed");
-            }
-            q.status = "dismissed".to_owned();
-            q.resolved_at = Some(now);
-            q.resolved_by = actor_id.map(str::to_owned);
-            OpResult::ok(op_name, Some(json!({ "question": q })))
-        }
-        "revise_segment_text" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            let Some(seg_id) = op.get("segment_id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_segment_id");
-            };
-            if actor_type == ActorType::Agent && !evidence.iter().any(|ev| ev == seg_id) {
-                return OpResult::rejected(op_name, "missing_evidence");
-            }
-            let text = match op.get("text") {
-                Some(v) => match check_text(v, MAX_ITEM_TEXT_LEN) {
-                    Ok(t) => t,
-                    Err(reason) => return OpResult::rejected(op_name, reason),
-                },
-                None => return OpResult::rejected(op_name, "empty_text"),
-            };
-            let Some((index, seg)) = segments
-                .iter_mut()
-                .enumerate()
-                .find(|(_, s)| s.id == seg_id)
-            else {
-                return OpResult::rejected(op_name, "segment_not_found");
-            };
-            before_edit(index, seg);
-            let original = seg.text.clone();
-            seg.text = text.clone();
-            // Invalidate citations that referenced this edited segment.
-            for items in state.cards.values() {
-                for item in items {
-                    if item.evidence.iter().any(|e| e == seg_id)
-                        && let Some(check) = state.citation_checks.get_mut(&item.id)
-                    {
-                        check.invalidated = true;
-                    }
-                }
-            }
-            let correction = ScopedCorrection {
-                id: new_prefixed_id("sc"),
-                segment_id: seg_id.to_owned(),
-                original_text: original,
-                revised_text: text,
-                reverted: false,
-                author: actor_id.unwrap_or(actor_type.as_str()).to_owned(),
-                created_at: now,
-            };
-            state.scoped_corrections.push(correction.clone());
-            OpResult::ok(
-                op_name,
-                Some(json!({ "segment": seg, "correction": correction })),
-            )
-        }
-        "revert_scoped_correction" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(cid) = op.get("id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            let Some(corr) = state.scoped_corrections.iter_mut().find(|c| c.id == cid) else {
-                return OpResult::rejected(op_name, "correction_not_found");
-            };
-            if corr.reverted {
-                return OpResult::rejected(op_name, "already_reverted");
-            }
-            if let Some((index, seg)) = segments
-                .iter_mut()
-                .enumerate()
-                .find(|(_, s)| s.id == corr.segment_id)
-            {
-                before_edit(index, seg);
-                seg.text = corr.original_text.clone();
-            }
-            corr.reverted = true;
-            OpResult::ok(op_name, Some(json!({ "correction": corr })))
-        }
-        "reassign_segment_speaker" => {
-            if actor_type == ActorType::Guest || actor_type == ActorType::Agent {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            let Some(seg_id) = op.get("segment_id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_segment_id");
-            };
-            if seg_id.trim().is_empty() {
-                return OpResult::rejected(op_name, "missing_segment_id");
-            }
-            let Some(pid) = op.get("participant_id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_participant_id");
-            };
-            let Some(participant_name) = state
-                .participants
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| p.display_name.clone())
-            else {
-                return OpResult::rejected(op_name, "participant_not_found");
-            };
-            let Some((index, seg)) = segments
-                .iter_mut()
-                .enumerate()
-                .find(|(_, s)| s.id == seg_id)
-            else {
-                return OpResult::rejected(op_name, "segment_not_found");
-            };
-            let force = op.get("force").and_then(Value::as_bool).unwrap_or(false)
-                && actor_type == ActorType::System;
-            if seg.speaker_pinned && actor_type != ActorType::Host && !force {
-                return OpResult::rejected(op_name, "segment_speaker_pinned");
-            }
-            before_edit(index, seg);
-            seg.speaker_participant_id = Some(pid.to_owned());
-            seg.speaker_label = Some(participant_name);
-            if actor_type == ActorType::Host {
-                seg.speaker_pinned = true;
-                seg.speaker_source = "human".to_owned();
-            } else {
-                seg.speaker_source = op
-                    .get("_source")
-                    .and_then(Value::as_str)
-                    .unwrap_or("diarizer")
-                    .to_owned();
-            }
-            OpResult::ok(op_name, Some(json!({ "segment": seg })))
-        }
-        "add_term_correction" => {
-            if actor_type == ActorType::Guest {
-                return OpResult::rejected(op_name, "guest_forbidden");
-            }
-            let heard = op
-                .get("heard")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let replacement = op
-                .get("replacement")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if heard.is_empty()
-                || replacement.is_empty()
-                || heard.chars().count() > 120
-                || replacement.chars().count() > 120
-            {
-                return OpResult::rejected(op_name, "empty_term_correction");
-            }
-            if state.term_corrections.len() >= MAX_TERM_RULES {
-                return OpResult::rejected(op_name, "term_rule_limit_reached");
-            }
-            let rule = TermCorrectionRule {
-                id: new_prefixed_id("tc"),
-                heard: heard.to_owned(),
-                replacement: replacement.to_owned(),
-                author: actor_id.unwrap_or(actor_type.as_str()).to_owned(),
-                evidence,
-                created_at: now,
-            };
-            state.term_corrections.push(rule.clone());
-            OpResult::ok(op_name, Some(json!({ "rule": rule })))
-        }
-        "remove_term_correction" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(rid) = op.get("id").and_then(Value::as_str) else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            let before = state.term_corrections.len();
-            state.term_corrections.retain(|r| r.id != rid);
-            if state.term_corrections.len() == before {
-                return OpResult::rejected(op_name, "rule_not_found");
-            }
-            OpResult::ok(op_name, Some(json!({ "removed_id": rid })))
-        }
-        "add_custom_report" | "request_custom_report" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let request = match op.get("request") {
-                Some(v) => match check_text(v, MAX_INTENT_LEN) {
-                    Ok(t) => t,
-                    Err(_) => return OpResult::rejected(op_name, "empty_report_request"),
-                },
-                None => return OpResult::rejected(op_name, "empty_report_request"),
-            };
-            if state.custom_reports.len() >= MAX_CUSTOM_REPORTS {
-                return OpResult::rejected(op_name, "report_limit_reached");
-            }
-            if op_name == "request_custom_report"
-                && state.custom_reports.iter().any(|r| r.status == "running")
-            {
-                return OpResult::rejected(op_name, "report_already_running");
-            }
-            let id = op
-                .get("id")
-                .or_else(|| op.get("report_id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| new_prefixed_id("r"));
-            let title = op
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Custom report")
-                .chars()
-                .take(MAX_TITLE_LEN)
-                .collect();
-            let status = op
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or(if op_name == "request_custom_report" {
-                    "running"
-                } else {
-                    "pending"
-                })
-                .to_owned();
-            let markdown = op
-                .get("markdown")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let report = CustomReportRecord {
-                id,
-                request,
-                title,
-                status,
-                markdown,
-                error: None,
-                sources: Vec::new(),
-                created_at: now.clone(),
-                updated_at: now,
-            };
-            state.custom_reports.push(report.clone());
-            OpResult::ok(op_name, Some(json!({ "report": report })))
-        }
-        "update_custom_report" | "finish_custom_report" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(rid) = op
-                .get("id")
-                .or_else(|| op.get("report_id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            let Some(rep) = state.custom_reports.iter_mut().find(|r| r.id == rid) else {
-                return OpResult::rejected(op_name, "report_not_found");
-            };
-            if op_name == "finish_custom_report" && rep.status != "running" {
-                return OpResult::rejected(op_name, "stale_report");
-            }
-            if let Some(status) = op.get("status").and_then(Value::as_str) {
-                if op_name == "finish_custom_report" && !matches!(status, "ready" | "failed") {
-                    return OpResult::rejected(op_name, "invalid_report_status");
-                }
-                if op_name == "finish_custom_report" && status == "ready" {
-                    let md_ok = op
-                        .get("markdown")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !md_ok {
-                        return OpResult::rejected(op_name, "empty_report_markdown");
-                    }
-                }
-                rep.status = status.to_owned();
-            } else if op_name == "finish_custom_report" {
-                return OpResult::rejected(op_name, "invalid_report_status");
-            }
-            if let Some(title) = op.get("title").and_then(Value::as_str) {
-                let trimmed = title.trim();
-                if !trimmed.is_empty() {
-                    rep.title = trimmed.chars().take(MAX_TITLE_LEN).collect();
-                }
-            }
-            if let Some(md) = op.get("markdown").and_then(Value::as_str) {
-                rep.markdown = md.chars().take(60_000).collect();
-            }
-            if let Some(err) = op.get("error").or_else(|| op.get("message")) {
-                rep.error = err
-                    .as_str()
-                    .map(|s| s.chars().take(500).collect::<String>())
-                    .filter(|s| !s.is_empty());
-            }
-            if let Some(sources) = op.get("sources").and_then(Value::as_array) {
-                rep.sources = sources
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-            }
-            rep.updated_at = now;
-            OpResult::ok(op_name, Some(json!({ "report": rep })))
-        }
-        "remove_custom_report" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let Some(rid) = op
-                .get("id")
-                .or_else(|| op.get("report_id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            else {
-                return OpResult::rejected(op_name, "missing_id");
-            };
-            let before = state.custom_reports.len();
-            state.custom_reports.retain(|r| r.id != rid);
-            if state.custom_reports.len() == before {
-                return OpResult::rejected(op_name, "report_not_found");
-            }
-            OpResult::ok(op_name, Some(json!({ "removed_id": rid })))
-        }
-        "publish_highlights" => {
-            if actor_type != ActorType::System {
-                return OpResult::rejected(op_name, "system_required");
-            }
-            let Some(arr) = op
-                .get("highlights")
-                .or_else(|| op.get("pulses"))
-                .and_then(Value::as_array)
-            else {
-                return OpResult::rejected(op_name, "missing_highlights");
-            };
-            let mut added = 0usize;
-            for item in arr {
-                if let Ok(h) = serde_json::from_value::<HighlightPulse>(item.clone()) {
-                    if let Some(existing) = state.highlights.iter_mut().find(|x| x.id == h.id) {
-                        *existing = h;
-                    } else {
-                        state.highlights.push(h);
-                        added += 1;
-                    }
-                }
-            }
-            if state.highlights.len() > MAX_HIGHLIGHT_PULSES {
-                let excess = state.highlights.len() - MAX_HIGHLIGHT_PULSES;
-                state.highlights.drain(..excess);
-            }
-            OpResult::ok(op_name, Some(json!({ "added": added })))
-        }
-        "citation_check" => {
-            if actor_type != ActorType::System {
-                return OpResult::rejected(op_name, "system_required");
-            }
-            let Some(item_id) = op
-                .get("item_id")
-                .or_else(|| op.get("id"))
-                .and_then(Value::as_str)
-            else {
-                return OpResult::rejected(op_name, "missing_item_id");
-            };
-            let supported = op
-                .get("supported")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let score = op.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-            let rec = CitationCheckRecord {
-                item_id: item_id.to_owned(),
-                supported,
-                score,
-                checked_at: now,
-                invalidated: false,
-            };
-            state
-                .citation_checks
-                .insert(item_id.to_owned(), rec.clone());
-            OpResult::ok(op_name, Some(json!({ "citation_check": rec })))
-        }
-        "invalidate_citations" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            let target_segments: Option<HashSet<&str>> = match op.get("segment_ids") {
-                None | Some(Value::Null) => None,
-                Some(Value::Array(arr)) => Some(arr.iter().filter_map(Value::as_str).collect()),
-                Some(_) => return OpResult::rejected(op_name, "invalid_segment_ids"),
-            };
-            let mut count = 0usize;
-            if let Some(seg_filter) = target_segments {
-                let matching_items: HashSet<String> = state
-                    .cards
-                    .values()
-                    .flat_map(|items| items.iter())
-                    .filter(|item| {
-                        item.evidence
-                            .iter()
-                            .any(|e| seg_filter.contains(e.as_str()))
-                    })
-                    .map(|item| item.id.clone())
-                    .collect();
-                for (item_id, rec) in &mut state.citation_checks {
-                    if matching_items.contains(item_id) && !rec.invalidated {
-                        rec.invalidated = true;
-                        count += 1;
-                    }
-                }
-            } else {
-                for rec in state.citation_checks.values_mut() {
-                    if !rec.invalidated {
-                        rec.invalidated = true;
-                        count += 1;
-                    }
-                }
-            }
-            OpResult::ok(op_name, Some(json!({ "invalidated": count })))
-        }
-        "voice_feedback" => {
-            if actor_type != ActorType::System {
-                return OpResult::rejected(op_name, "system_required");
-            }
-            let feedback = op.get("feedback").cloned().unwrap_or_else(|| json!({}));
-            state.voice_feedback = Some(feedback.clone());
-            OpResult::ok(op_name, Some(json!({ "voice_feedback": feedback })))
-        }
-        "update_review" => {
-            if !matches!(actor_type, ActorType::Host | ActorType::System) {
-                return OpResult::rejected(op_name, "host_required");
-            }
-            if let Some(status) = op.get("status").and_then(Value::as_str) {
-                state.review.status = status.to_owned();
-            }
-            if let Some(message) = op.get("message").and_then(Value::as_str) {
-                state.review.message = message.to_owned();
-            }
-            if let Some(items) = op.get("items").and_then(Value::as_array) {
-                let parsed: Vec<InsightReviewItem> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                state.review.items = parsed;
-            }
-            if let Some(item_id) = op.get("review_item_id").and_then(Value::as_str)
-                && let Some(item) = state.review.items.iter_mut().find(|i| i.id == item_id)
-            {
-                if let Some(st) = op.get("item_status").and_then(Value::as_str) {
-                    item.status = st.to_owned();
-                }
-                if let Some(note) = op.get("note").and_then(Value::as_str) {
-                    item.note = Some(note.to_owned());
-                }
-            }
-            OpResult::ok(op_name, Some(json!({ "review": state.review })))
-        }
-        other => OpResult::rejected(other, "unknown_op"),
-    }
 }
 
 /// Apply a deterministic repair pass over `state`:
@@ -2634,7 +1363,7 @@ impl MeetingStateStore {
                 state.participants.push(Participant {
                     id: speaker.speaker_key,
                     display_name: speaker.display_name,
-                    kind: speaker.role,
+                    kind: speaker.role.as_str().into(),
                     is_provisional: speaker.is_provisional,
                     suggested_name: None,
                 });
@@ -3279,7 +2008,7 @@ impl MeetingStateStore {
                 meeting_id: meeting_id.clone(),
                 speaker_key: p.id.clone(),
                 display_name: p.display_name.clone(),
-                role: p.kind.clone(),
+                role: p.kind.to_string(),
                 is_provisional: p.is_provisional,
                 color: None,
             })
@@ -3294,8 +2023,8 @@ impl MeetingStateStore {
                 title: item.text.chars().take(120).collect(),
                 body: item.text.clone(),
                 data_json: serde_json::to_string(&item.data).ok(),
-                status: Some(item.status.clone()),
-                author_type: Some(item.author_type.clone()),
+                status: Some(item.status.to_string()),
+                author_type: Some(item.author_type.to_string()),
                 pinned: item.pinned,
                 evidence_json: serde_json::to_string(&item.evidence).ok(),
             })
@@ -3560,7 +2289,10 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
     };
     let count = |key: &str| {
         state.and_then(|s| s.cards.get(key)).map_or(0, |items| {
-            items.iter().filter(|c| c.status != "removed").count()
+            items
+                .iter()
+                .filter(|c| c.status != ItemStatus::Removed)
+                .count()
         })
     };
     let mut row = json!({
@@ -3592,7 +2324,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
             .iter()
             .filter(|p| !p.id.is_empty())
             .collect();
-        people.sort_by_key(|p| (p.kind != "me", &p.id));
+        people.sort_by_key(|p| (p.kind != ParticipantKind::Me, &p.id));
         let participants: Vec<_> = people
             .iter()
             .take(6)
@@ -3605,7 +2337,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
         row["digest"] = json!({
             "participants":participants, "participant_count":people.len(),
             "decisions":count("decisions"), "action_items":count("action_items"), "risks":count("risks"),
-            "open_questions":state.questions.iter().filter(|q|q.status=="open").count(),
+            "open_questions":state.questions.iter().filter(|q|q.status==QuestionStatus::Open).count(),
         });
     }
     row

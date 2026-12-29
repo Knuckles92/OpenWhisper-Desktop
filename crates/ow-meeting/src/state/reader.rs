@@ -140,7 +140,7 @@ pub fn save(repo: &MeetingsRepository, row: &Meeting, edit: &ReaderEdit) -> Meet
             meeting_id: row.id.clone(),
             speaker_key: person.id,
             display_name: person.display_name,
-            role: person.kind,
+            role: person.kind.to_string(),
             is_provisional: person.is_provisional,
             color: None,
         })

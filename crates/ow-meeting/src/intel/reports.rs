@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::agent::charter::{format_segment_line, render_compact_state};
 use crate::error::{MeetingError, MeetingResult};
-use crate::state::{ActorType, MeetingState, MeetingStateStore, StoredSegment};
+use crate::state::{ActorType, MeetingState, MeetingStateStore, ReportStatus, StoredSegment};
 
 /// Maximum characters accepted in a user custom report request (`meeting_api.py`).
 pub const MAX_REPORT_REQUEST_CHARS: usize = 2_000;
@@ -211,7 +211,7 @@ impl CustomReportRunner {
         let index = state
             .custom_reports
             .iter()
-            .position(|r| r.id == id && r.status == "running")
+            .position(|r| r.id == id && r.status == ReportStatus::Running)
             .ok_or_else(|| MeetingError::InvalidState("No pending report.".into()))?;
         // An in-flight request should not appear to be a second pending job on the paired host.
         let job = state.custom_reports.remove(index);
@@ -409,13 +409,13 @@ pub fn submit_external(
     let state = store.snapshot();
     let pending = state.custom_reports.iter().find(|r| {
         if id.is_empty() {
-            r.status == "running"
+            r.status == ReportStatus::Running
         } else {
             r.id == id
         }
     });
     let report_id = match pending {
-        Some(r) if r.status == "running" => r.id.clone(),
+        Some(r) if r.status == ReportStatus::Running => r.id.clone(),
         Some(_) => return Err(MeetingError::InvalidState("stale_report".into())),
         None if !id.is_empty() => return Err(MeetingError::InvalidState("unknown_report".into())),
         None => request_report(

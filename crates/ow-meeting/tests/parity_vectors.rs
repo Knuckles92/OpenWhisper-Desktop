@@ -343,13 +343,13 @@ fn state_patches_text_data_evidence_similarity_and_card_protection_parity() {
         id: "it_1".to_owned(),
         card: "key_points".to_owned(),
         text: "Budget approved".to_owned(),
-        status: "proposed".to_owned(),
+        status: "proposed".into(),
         pinned: false,
         confirmed: false,
         revision: 1,
         evidence: vec!["sg_1".to_owned()],
         data: json!({}),
-        author_type: "agent".to_owned(),
+        author_type: "agent".into(),
         author_id: Some("agent".to_owned()),
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
@@ -364,28 +364,28 @@ fn state_patches_text_data_evidence_similarity_and_card_protection_parity() {
     );
     assert!(
         CardItem {
-            status: "edited".to_owned(),
+            status: "edited".into(),
             ..base_item.clone()
         }
         .is_protected()
     );
     assert!(
         CardItem {
-            status: "confirmed".to_owned(),
+            status: "confirmed".into(),
             ..base_item.clone()
         }
         .is_protected()
     );
     assert!(
         CardItem {
-            status: "removed".to_owned(),
+            status: "removed".into(),
             ..base_item.clone()
         }
         .is_protected()
     );
     assert!(
         CardItem {
-            author_type: "system".to_owned(),
+            author_type: "system".into(),
             author_id: Some("voice_command".to_owned()),
             ..base_item.clone()
         }
@@ -393,7 +393,7 @@ fn state_patches_text_data_evidence_similarity_and_card_protection_parity() {
     );
     assert!(
         !CardItem {
-            author_type: "system".to_owned(),
+            author_type: "system".into(),
             author_id: Some("state_repair".to_owned()),
             ..base_item
         }
@@ -769,7 +769,7 @@ fn state_patches_op_script_validation_edges_parity() {
     assert!(apply_single_op(&mut state, &mut segs, ActorType::Agent, Some("a"), &json!({
         "op": "resolve_question", "question_id": qid, "answer_text": "Maybe Friday", "confidence": "0.5", "evidence": ["sg_2"]
     })).ok);
-    assert_eq!(state.questions[0].status, "open");
+    assert_eq!(state.questions[0].status.as_str(), "open");
     assert_eq!(
         state.questions[0].suggested_answer.as_deref(),
         Some("Maybe Friday")
@@ -786,7 +786,7 @@ fn state_patches_op_script_validation_edges_parity() {
         )
         .ok
     );
-    assert_eq!(state.questions[0].status, "resolved");
+    assert_eq!(state.questions[0].status.as_str(), "resolved");
     assert!(
         apply_single_op(
             &mut state,
@@ -799,7 +799,7 @@ fn state_patches_op_script_validation_edges_parity() {
         )
         .ok
     );
-    assert_eq!(state.questions[0].status, "open");
+    assert_eq!(state.questions[0].status.as_str(), "open");
 
     // Custom reports op contract (`meeting.state.custom_reports.py:101-144`)
     assert!(apply_single_op(&mut state, &mut segs, ActorType::Host, Some("h"), &json!({
@@ -1630,13 +1630,13 @@ fn export_clock_demote_headings_markdown_txt_sanitize_and_bulk_zip_parity() {
         id: "it_gone".to_owned(),
         card: "user_notes".to_owned(),
         text: "scratch".to_owned(),
-        status: "removed".to_owned(),
+        status: "removed".into(),
         pinned: false,
         confirmed: false,
         revision: 1,
         evidence: vec![],
         data: json!({}),
-        author_type: "host".to_owned(),
+        author_type: "host".into(),
         author_id: None,
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
@@ -1645,7 +1645,7 @@ fn export_clock_demote_headings_markdown_txt_sanitize_and_bulk_zip_parity() {
         id: "rep_1".to_owned(),
         request: "commitments".to_owned(),
         title: "Commitments".to_owned(),
-        status: "ready".to_owned(),
+        status: "ready".into(),
         markdown: "# Top\n\n```\n# Code\n```".to_owned(),
         error: None,
         sources: vec![],
@@ -1656,7 +1656,7 @@ fn export_clock_demote_headings_markdown_txt_sanitize_and_bulk_zip_parity() {
         id: "rep_2".to_owned(),
         request: "failed".to_owned(),
         title: "Failed".to_owned(),
-        status: "failed".to_owned(),
+        status: "failed".into(),
         markdown: "partial".to_owned(),
         error: Some("err".to_owned()),
         sources: vec![],
@@ -2509,7 +2509,7 @@ fn meeting_content_and_stored_row_loading_parity() {
         id: "rp_ready".to_owned(),
         title: "Owners".to_owned(),
         request: "List owners".to_owned(),
-        status: "ready".to_owned(),
+        status: "ready".into(),
         markdown: "Done".to_owned(),
         error: None,
         sources: Vec::new(),
@@ -2737,11 +2737,11 @@ fn meeting_export_json_export_parity() {
         text: "Ship béta 😀".to_owned(),
         evidence: vec!["sg_1".to_owned()],
         data: json!({"n": 1.0, "big": 1_000_000_000_000_000i64, "neg": -0.5, "e": 1e-7}),
-        status: "proposed".to_owned(),
+        status: "proposed".into(),
         pinned: false,
         confirmed: false,
         revision: 1,
-        author_type: "agent".to_owned(),
+        author_type: "agent".into(),
         author_id: Some("agent".to_owned()),
         created_at: "2026-03-15T14:30:00Z".to_owned(),
         updated_at: "2026-03-15T14:30:00Z".to_owned(),

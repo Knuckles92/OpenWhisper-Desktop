@@ -11,7 +11,7 @@ use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 use crate::error::{MeetingError, MeetingResult};
-use crate::state::{MeetingState, StoredSegment};
+use crate::state::{ItemStatus, MeetingState, QuestionStatus, ReportStatus, StoredSegment};
 
 /// Placeholder shown when a meeting timestamp cannot be parsed.
 pub const UNKNOWN_DATE: &str = "Unknown date";
@@ -327,7 +327,7 @@ fn append_report(out: &mut String, state: &MeetingState) {
         if let Some(items) = state.cards.get(*key) {
             let visible: Vec<_> = items
                 .iter()
-                .filter(|item| item.status != "removed" && !item.text.trim().is_empty())
+                .filter(|item| item.status != ItemStatus::Removed && !item.text.trim().is_empty())
                 .collect();
             if !visible.is_empty() {
                 out.push_str(&format!("## {heading}\n\n"));
@@ -356,7 +356,7 @@ fn append_report(out: &mut String, state: &MeetingState) {
     let visible_questions: Vec<_> = state
         .questions
         .iter()
-        .filter(|q| q.status != "dismissed" && !q.text.trim().is_empty())
+        .filter(|q| q.status != QuestionStatus::Dismissed && !q.text.trim().is_empty())
         .collect();
     if !visible_questions.is_empty() {
         out.push_str("## Questions\n\n");
@@ -378,7 +378,7 @@ fn append_report(out: &mut String, state: &MeetingState) {
     let ready_reports: Vec<_> = state
         .custom_reports
         .iter()
-        .filter(|r| r.status == "ready" && !r.markdown.trim().is_empty())
+        .filter(|r| r.status == ReportStatus::Ready && !r.markdown.trim().is_empty())
         .collect();
     if !ready_reports.is_empty() {
         out.push_str("## Custom Reports\n\n");

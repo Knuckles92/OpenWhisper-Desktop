@@ -136,10 +136,10 @@ fn cards_questions_highlights_and_summary_follow_replaced_rows_and_survive_cache
         .unwrap()
         .snapshot();
     assert_eq!(saved.cards["decisions"][0].evidence, ["sg_new"]);
-    assert_eq!(saved.cards["risks"][0].status, "removed");
-    assert_eq!(saved.cards["decisions"][1].status, "edited");
+    assert_eq!(saved.cards["risks"][0].status.as_str(), "removed");
+    assert_eq!(saved.cards["decisions"][1].status.as_str(), "edited");
     for key in ["live_notes", "user_notes", "action_items", "key_points"] {
-        assert_eq!(saved.cards[key][0].status, "proposed");
+        assert_eq!(saved.cards[key][0].status.as_str(), "proposed");
         assert!(saved.cards[key][0].evidence.is_empty());
     }
     assert_eq!(saved.questions[0].evidence, ["sg_b", "sg_new"]);

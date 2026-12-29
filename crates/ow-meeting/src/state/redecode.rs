@@ -36,11 +36,11 @@ fn remap_evidence(state: &mut MeetingState, ids: &HashMap<&str, String>, now: &s
             remap(&mut item.evidence);
             // Preserve human work and live notes for final consolidation.
             if !matches!(key, "user_notes" | "live_notes")
-                && item.status == "proposed"
+                && item.status == super::ItemStatus::Proposed
                 && !item.is_protected()
                 && item.evidence.is_empty()
             {
-                item.status = "removed".into();
+                item.status = super::ItemStatus::Removed;
                 item.revision += 1;
                 item.updated_at = now.into();
             }
@@ -146,7 +146,7 @@ fn reconcile(
             state.participants.push(Participant {
                 id: pid.clone(),
                 display_name: name.clone(),
-                kind: "others_cluster".into(),
+                kind: super::ParticipantKind::OthersCluster,
                 is_provisional: true,
                 suggested_name: None,
             });

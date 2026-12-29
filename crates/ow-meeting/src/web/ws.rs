@@ -257,7 +257,10 @@ impl WsHub {
         let (state, segments, mut transcript_rx) = store.dashboard_snapshot(200);
         let hello_seq = state.seq;
         if role == AuthRole::Host
-            && let Some(me) = state.participants.iter().find(|p| p.kind == "me")
+            && let Some(me) = state
+                .participants
+                .iter()
+                .find(|p| p.kind == crate::state::ParticipantKind::Me)
         {
             actor_id.clone_from(&me.id);
         }
