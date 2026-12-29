@@ -1,0 +1,207 @@
+# Validate a staged OpenWhisper release candidate produced by release-build.yml:
+#   - Verifies run provenance, BUILD-METADATA.json, and SHA256SUMS.
+#   - Verifies Windows archive manifest checksums and runs `openwhisper-cli --self-test --installed`.
+#   - Verifies Linux .deb / tarball layout and runs `openwhisper-cli --self-test --installed`.
+#   - Verifies macOS arm64 .dmg bundle metadata and runs `openwhisper-cli --self-test --installed`.
+#
+# Read-only qualification workflow: never uploads, pushes, tags, or publishes a release.
+name: Qualify Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful release-build.yml workflow run ID to qualify
+        required: true
+        type: string
+      expected_version:
+        description: Optional expected X.Y.Z version to assert against BUILD-METADATA.json
+        required: false
+        type: string
+      require_windows_signed:
+        description: Fail qualification if Windows artifacts are unsigned
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: qualify-release-${{ inputs.candidate_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  provenance:
+    name: Verify candidate run provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - name: Inspect release-build.yml run via GitHub API
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || {
+            echo "candidate_run_id must be a positive integer" >&2
+            exit 1
+          }
+          gh api "repos/$REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" > candidate-run.json
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          run = json.load(open("candidate-run.json", encoding="utf-8"))
+          assert run["conclusion"] == "success", f"Candidate run conclusion is {run['conclusion']!r}"
+          assert run["path"] == ".github/workflows/release-build.yml", f"Unexpected workflow {run['path']!r}"
+          assert run["repository"]["full_name"] == os.environ["REPOSITORY"], "Repository mismatch"
+          print(f"commit={run['head_sha']}")
+          PY
+
+  qualify-windows:
+    name: Qualify Windows candidate
+    needs: provenance
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.provenance.outputs.commit }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwhisper-release-candidate
+          path: candidate
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify BUILD-METADATA.json, SHA256SUMS, and win64 ZIP layout
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ needs.provenance.outputs.commit }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+          REQUIRE_SIGNED: ${{ inputs.require_windows_signed }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $params = @{
+            VerifyOnly                 = $true
+            OutputDir                  = 'candidate'
+            RequireSourceQualification = $true
+            ExpectedCommit             = $env:EXPECTED_COMMIT
+            ExpectedRunId              = $env:CANDIDATE_RUN_ID
+          }
+          if ($env:REQUIRE_SIGNED -eq 'true') {
+            $params.RequireWindowsSigned = $true
+          }
+          .\packaging\windows\qualify-release.ps1 @params
+          $meta = Get-Content -LiteralPath 'candidate\BUILD-METADATA.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($env:EXPECTED_VERSION -and $meta.version -ne $env:EXPECTED_VERSION) {
+            throw "Expected version '$($env:EXPECTED_VERSION)', got '$($meta.version)'"
+          }
+
+      - name: Extract win64 archive and run openwhisper-cli --self-test --installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = Get-Content -LiteralPath 'candidate\BUILD-METADATA.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $zipPath = Join-Path 'candidate' "OpenWhisper-$($meta.version)-win64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP 'openwhisper-win64-qualify'
+          if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir
+          .\packaging\windows\qualify-release.ps1 -VerifyOnly -OutputDir candidate -StageDir $extractDir -Version $meta.version
+          $updater = Join-Path $extractDir 'openwhisper-updater.exe'
+          & $updater --verify-archive $zipPath --version $meta.version
+          if ($LASTEXITCODE -ne 0) { throw "Updater rejected the Windows candidate" }
+          $cli = Join-Path $extractDir 'openwhisper-cli.exe'
+          & $cli --version
+          if ($LASTEXITCODE -ne 0) { throw "openwhisper-cli --version failed ($LASTEXITCODE)" }
+          & $cli --self-test --installed
+          if ($LASTEXITCODE -ne 0) { throw "openwhisper-cli --self-test --installed failed ($LASTEXITCODE)" }
+
+  qualify-linux:
+    name: Qualify Linux candidate
+    needs: provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwhisper-release-candidate
+          path: candidate
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify SHA256SUMS, .deb structure, and CLI self-test
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+        run: |
+          set -euo pipefail
+          (cd candidate && sha256sum -c SHA256SUMS)
+          version="$(python3 -c 'import json; print(json.load(open("candidate/BUILD-METADATA.json"))["version"])')"
+          if [[ -n "$EXPECTED_VERSION" && "$version" != "$EXPECTED_VERSION" ]]; then
+            echo "Expected version '$EXPECTED_VERSION', got '$version'" >&2
+            exit 1
+          fi
+          deb="candidate/OpenWhisper-${version}-linux-amd64.deb"
+          tarball="candidate/OpenWhisper-${version}-linux-amd64.tar.gz"
+          dpkg-deb --info "$deb"
+          contents="$(dpkg-deb --contents "$deb")"
+          grep -q '\./usr/bin/openwhisper -> \.\./lib/openwhisper/openwhisper$' <<<"$contents"
+          grep -q '\./usr/bin/openwhisper-cli -> \.\./lib/openwhisper/openwhisper-cli$' <<<"$contents"
+          grep -q '\./usr/share/applications/openwhisper\.desktop$' <<<"$contents"
+
+          grep -q '\./usr/share/mime/packages/openwhisper-invite\.xml$' <<<"$contents"
+          stage="$(mktemp -d)"
+          trap 'rm -rf -- "$stage"' EXIT
+          tar -xzf "$tarball" -C "$stage"
+          cli="$(find "$stage" -type f -name 'openwhisper-cli' | head -n 1)"
+          [[ -x "$cli" ]] || { echo "openwhisper-cli missing from Linux tarball" >&2; exit 1; }
+          "$cli" --version
+          "$cli" --self-test --installed
+
+  qualify-macos:
+    name: Qualify macOS arm64 candidate
+    needs: provenance
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwhisper-release-candidate
+          path: candidate
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify SHA256SUMS, DMG bundle, and CLI self-test
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+        run: |
+          set -euo pipefail
+          (cd candidate && shasum -a 256 -c SHA256SUMS)
+          version="$(python3 -c 'import json; print(json.load(open("candidate/BUILD-METADATA.json"))["version"])')"
+          if [[ -n "$EXPECTED_VERSION" && "$version" != "$EXPECTED_VERSION" ]]; then
+            echo "Expected version '$EXPECTED_VERSION', got '$version'" >&2
+            exit 1
+          fi
+          dmg="candidate/OpenWhisper-${version}-macos-arm64.dmg"
+          mount_point="$(mktemp -d)"
+          trap 'hdiutil detach "$mount_point" -force >/dev/null 2>&1 || true; rm -rf -- "$mount_point"' EXIT
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" >/dev/null
+          app="$mount_point/OpenWhisper.app"
+          [[ -d "$app" ]] || { echo "OpenWhisper.app missing from DMG" >&2; exit 1; }
+          plist="$app/Contents/Info.plist"
+          plutil -lint "$plist"
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" == "app.openwhisper.desktop" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$plist")" == "openwhisper" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' "$plist")" == "app.openwhisper.invite" ]]
+          codesign --verify --deep --strict "$app"
+          cli="$app/Contents/MacOS/openwhisper-cli"
+          [[ -x "$cli" ]] || { echo "openwhisper-cli missing from OpenWhisper.app" >&2; exit 1; }
+          "$cli" --version
+          "$cli" --self-test --installed

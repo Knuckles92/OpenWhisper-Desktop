@@ -1,0 +1,53 @@
+[package]
+name = "openwhisper-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OpenWhisper desktop application (Tauri v2 host)"
+
+[lib]
+name = "openwhisper_app_lib"
+# Desktop-only Tauri host: omit mobile-only `staticlib` / `cdylib` targets so dev/release
+# builds do not archive a ~1.7 GB staticlib and link an unused DLL+PDB on every rebuild.
+crate-type = ["rlib"]
+
+[[bin]]
+name = "openwhisper"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+chrono = { version = "0.4", features = ["serde"] }
+ow-core.workspace = true
+ow-db.workspace = true
+ow-audio.workspace = true
+ow-engine.workspace = true
+ow-ai.workspace = true
+ow-meeting.workspace = true
+ow-walkthrough.workspace = true
+ow-automation.workspace = true
+ow-remote.workspace = true
+ow-platform = { workspace = true, features = ["gtk-clipboard"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,63 @@
+# OpenWhisper (Rust + Tauri v2)
+
+Agent instructions for developing `openwhisper-rs`, a cross-platform Rust + Tauri v2 + React/TypeScript rewrite of OpenWhisper.
+
+## Reference Sources
+
+- **Behavioral reference (Python + PyQt6):** the current working tree at `D:\coding\whisper_local`. See [the parity guide](docs/PARITY.md) for comparing revisions and recording evidence.
+- **Typed C++23 port & architecture reference:** `D:\coding\fiorivoce_cpp`
+- **Copied specs & harnesses in this repo:**
+  - `docs/port/ARCHITECTURE.md` — C++ architecture reference and shared invariants. Rust crate boundaries are listed below.
+  - `docs/port/differences.md` — deliberate differences from upstream Python OpenWhisper
+  - [Area index](docs/port/README.md) — the original 34 behavior inventories and historical C++ evidence. Check the current Python source for additions and changes.
+  - [Parity tests](tools/parity/README.md) — Rust regression tests, Python peers, golden vectors and UI comparisons
+  - `tools/perf/` — OpenWhisper performance baselines and budgets
+  - `tools/gen/` — schema/catalog/table generators (adapt to emit Rust/TS as needed)
+
+Read the relevant area spec in `docs/port/` before porting a feature, and preserve intentional contracts documented in `docs/port/differences.md`.
+
+## Commands
+
+### Fast inner loop (prefer targeted crate commands!)
+- Check one crate: `cargo check -p ow-core`
+- Test one crate: `cargo test -p ow-core`
+- Clippy on one crate: `cargo clippy -p ow-core --all-targets -- -D warnings`
+- Format Rust: `cargo fmt --all`
+
+### Workspace & UI
+- Check entire Rust workspace: `cargo check --workspace`
+- Test entire Rust workspace: `cargo test --workspace`
+- Frontend typecheck: `npm run ui:typecheck`
+- Frontend build: `npm run ui:build`
+- Run Tauri desktop app in dev mode: `npm run dev`
+- Run headless CLI: `cargo run -p ow-cli`
+
+## Crate Architecture & Boundaries
+
+Keep crates small and strictly layered so `cargo check -p <crate>` stays fast:
+
+| Crate | Responsibility | Allowed Internal Dependencies |
+| :--- | :--- | :--- |
+| `ow-core` | Domain types, settings schema, errors, state machines, events | None (zero OS, UI, DB, or network deps) |
+| `ow-db` | SQLite + FTS5 persistence (history, meetings, stats, dictionary) | `ow-core` |
+| `ow-audio` | Mic capture, system audio loopback, VAD, resampling/DSP, WAV I/O | `ow-core` |
+| `ow-engine` | Speech inference runtimes (`NeMo-Speech.cpp`, `transcribe.cpp`, ONNX) | `ow-core` |
+| `ow-ai` | Text cleanup, LLM/CLI runners, personalization rules, Command Mode | `ow-core` |
+| `ow-meeting` | Meeting orchestration, diarization, notes, insights, export | `ow-core`, `ow-db`, `ow-engine`, `ow-ai` |
+| `ow-walkthrough` | Walkthrough sessions, screenshot markup state, PDF/DOCX/MD export | `ow-core` |
+| `ow-automation` | Local HTTP/SSE Agent API, MCP server, actions, webhooks | `ow-core`, `ow-db` |
+| `ow-remote` | Remote Engine pairing, TLS transport, audio streaming, record sync | `ow-core`, `ow-engine` |
+| `ow-platform` | OS hooks (hotkeys, mouse buttons, auto-paste, focus, clipboard, keyring, capture) | `ow-core` |
+| `ow-cli` | Headless CLI (`openwhisper-cli`) | Core/service crates (no Tauri/UI) |
+| `src-tauri` | Thin Tauri v2 desktop shell wiring crates to `ui/` over typed IPC | All crates |
+| `ui/` | React + TypeScript + Vite desktop UI | Talks to Rust exclusively via `ui/src/lib/ipc.ts` |
+
+## Rust Style & Agent Rules
+
+1. **Write boring, obvious Rust.** Prefer owned types (`String`, `Vec`, `Arc`), simple structs, and `tokio` channels over clever lifetimes, self-referential types, or heavy proc-macro magic.
+2. **Never put business logic in `src-tauri`.** Keep `src-tauri/src/` as thin IPC handlers, window/tray wiring, and state bridges; put testable logic in `crates/*`.
+3. **Keep `unsafe` strictly isolated.** Only use `unsafe` in `ow-engine` (C ABI FFI) and `ow-platform` / `ow-audio` (OS APIs), wrapped in small safe abstractions with safety comments.
+4. **Never link speech runtimes statically.** Load `NeMo-Speech.cpp` / `transcribe.cpp` / `onnxruntime` dynamically by path at runtime so users can switch CPU/CUDA/Vulkan builds without reinstalling. Note: never `FreeLibrary` `NeMo-Speech.cpp` 0.1.0 before process exit, and keep recognizer calls serialized on a dedicated speech worker thread.
+5. **Never run interactive desktop tests unasked.** Tests that install global hooks, inject keystrokes, overwrite clipboard, capture live screens, or open real audio devices must be marked `#[ignore = "interactive"]` and covered with fakes in normal unit tests.
+6. **Keep Rust ↔ TypeScript contracts typed.** Every Tauri command payload and event type must mirror cleanly in `ui/src/lib/ipc.ts` (and adopt `tauri-specta` once commands grow).
+7. **Always verify before reporting done:** run `cargo test -p <crate>` (or `--workspace`), `cargo clippy --workspace -- -D warnings`, and `npm run ui:build` when touching `ui/`.

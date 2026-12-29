@@ -1,0 +1,30 @@
+.redact-styles {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #85899426;
+}
+.redact-styles button, .ink-bar .redact-styles button {
+  padding: 0 6px;
+  font: 600 12px/1.1 "Segoe UI", system-ui, sans-serif;
+  height: 28px;
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  background: transparent;
+}
+.redact-styles button:hover { background: #85899442; }
+.redact-styles button[aria-pressed=true], .ink-bar .redact-styles button[aria-pressed=true] {
+  background: #176ac7;
+  color: white;
+}
+.ink-bar:has(.redact-styles) button span { display: none; }
+@media (max-width: 570px) {
+  .ink-bar:has(.redact-styles) button, .ink-bar:has(.redact-styles) label {
+    height: 23px;
+    padding: 0 3px;
+    min-width: 24px;
+  }
+}

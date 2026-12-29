@@ -1,0 +1,65 @@
+.ow-ready {
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 15px;
+}
+.ow-ready-body {
+  padding: 14px 16px;
+  border: 1px solid var(--ow-border-strong);
+  border-radius: inherit;
+  color: var(--ow-text);
+  background: var(--ow-surface);
+  font-size: 0.93rem;
+}
+.ow-ready-header, .ow-ready-actions, .ow-ready-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ow-ready-header > svg { flex: none; color: var(--ow-success); }
+.ow-ready-header strong { font-size: 1.05rem; margin-right: auto; }
+.ow-ready-header .ow-btn { padding: 4px 6px; }
+.ow-ready-header .ow-ready-ref { background: var(--ow-accent-tint); color: var(--ow-accent); }
+.ow-ready-summary { margin: 10px 0 6px; gap: 12px; font-weight: 600; }
+.ow-ready-summary > div { min-width: 0; }
+.ow-ready-summary > div > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ow-ready-summary img { width: 76px; height: 48px; object-fit: cover; border-radius: 6px; }
+.ow-ready-summary span { font-size: 0.91em; font-weight: 400; color: var(--ow-text-secondary); }
+.ow-ready-body p { margin: 4px 0; overflow-wrap: anywhere; }
+.ow-ready-body p.ow-ready-error { color: var(--ow-danger-text-soft); }
+.ow-ready-actions { margin-top: 14px; flex-wrap: wrap; }
+.ow-ready-actions > button { min-height: 31px; flex: auto; }
+.ow-ready-actions > button:last-child { flex: none; }
+.ow-ready-actions .ow-wt-send, .ow-ready-more {
+  order: -1;
+  position: static;
+  flex: 1 0 100%;
+  width: 100%;
+  max-height: 20rem;
+  box-shadow: none;
+  overflow-y: auto;
+  background: var(--ow-bg);
+}
+.ow-ready-more {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  margin-top: 8px;
+  border: 1px solid var(--ow-border);
+  border-radius: 12px;
+}
+.ow-ready-more button {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.ow-ready-more button:hover, .ow-ready-more button:focus-visible { background: var(--ow-accent-tint); }
+
+.ow-ready .ow-ready-file:not(:disabled) { cursor: grab; user-select: none; }
+.ow-ready .ow-ready-file:not(:disabled):active { cursor: grabbing; }

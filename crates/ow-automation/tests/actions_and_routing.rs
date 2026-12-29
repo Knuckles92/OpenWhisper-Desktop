@@ -1,0 +1,753 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::task::Poll;
+
+use ow_automation::actions::{
+    Action, ActionExecutionContext, ActionKind, ActionOutcome, ActionRuntime, ActionShaping,
+    AgentDispatcher, AlwaysConfirmGate, FailClosedConsentGate, FakeAgentDispatcher,
+    FakeClipboardSink, FakeLinkOpener, FakeVoiceRouteJudge, RoutePlan, RouteTrigger,
+    RoutingFailure, ScriptedConsentGate, VoiceRouter, action_presets, action_secret_name,
+    build_webhook_action_payload, expand_link_template, gate, phonetic_sound, routing_status,
+    runtime::ActionRun, shape_agent_prompt, validate_action, words_sound_alike,
+};
+use ow_automation::hooks::webhooks::BoxFuture;
+use ow_automation::hooks::{
+    EventBus, FakeProgramLauncher, InMemorySecretStore, LABEL_CLAUDE_CHANNEL, MockHttpTransport,
+    ProgramOutput, SecretStore, new_secret, verify_signature,
+};
+use ow_core::{AppSettings, JobId, JobSource};
+use serde_json::{Value, json};
+
+fn params(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+fn sample_claude_action() -> Action {
+    Action {
+        id: "act-claude".to_owned(),
+        name: "Ask Claude".to_owned(),
+        kind: ActionKind::InstalledAgent,
+        params: params(&[
+            ("agent", json!("claude")),
+            ("mode", json!("ask")),
+            ("surface", json!("code")),
+            ("output", json!("show")),
+            ("include_selection", json!(true)),
+        ]),
+        hotkey: String::new(),
+        shaping: ActionShaping::Raw,
+        spoken_names: vec!["Claude".to_owned(), "ask Claude".to_owned()],
+        description: "Ask Claude to help".to_owned(),
+        enabled: true,
+    }
+}
+
+fn sample_webhook_action() -> Action {
+    Action {
+        id: "act-hook".to_owned(),
+        name: "Post Note".to_owned(),
+        kind: ActionKind::Webhook,
+        params: params(&[
+            ("url", json!("https://example.test/note")),
+            ("timeout_s", json!(5)),
+            ("output", json!("show")),
+        ]),
+        hotkey: String::new(),
+        shaping: ActionShaping::Raw,
+        spoken_names: vec!["post note".to_owned()],
+        description: "Send note to webhook".to_owned(),
+        enabled: true,
+    }
+}
+
+fn sample_copy_action() -> Action {
+    Action {
+        id: "act-copy".to_owned(),
+        name: "Copy Only".to_owned(),
+        kind: ActionKind::CopyOnly,
+        params: BTreeMap::new(),
+        hotkey: String::new(),
+        shaping: ActionShaping::Raw,
+        spoken_names: vec!["copy only".to_owned()],
+        description: "Copy to clipboard".to_owned(),
+        enabled: true,
+    }
+}
+
+#[test]
+fn action_catalog_validation_redaction_links_and_prompt_shaping() {
+    let presets = action_presets();
+    assert!(presets.len() >= 8);
+
+    // Valid link template expands percent-encoded text.
+    let expanded = expand_link_template("claude://new?q={text}", "hello & world?").expect("expand");
+    assert_eq!(expanded, "claude://new?q=hello%20%26%20world%3F");
+
+    // Refused dangerous schemes.
+    assert!(expand_link_template("javascript:alert({text})", "x").is_err());
+    assert!(expand_link_template("file:///etc/passwd?q={text}", "x").is_err());
+
+    // Spoken name collision rejected across sibling actions.
+    let a1 = sample_claude_action();
+    let mut a2 = sample_webhook_action();
+    a2.spoken_names = vec!["claude".to_owned()];
+    assert!(validate_action(&a2, &[a1]).is_err());
+
+    // PublicAction redacts sensitive params (URLs, paths, args).
+    let public_hook = sample_webhook_action().public_view();
+    let public_json = serde_json::to_value(&public_hook).expect("serialize");
+    assert!(!public_json.to_string().contains("example.test"));
+
+    // Context shaping wraps OpenWhisper context block cleanly.
+    let shaped = shape_agent_prompt("explain this error", Some("fn main() {}"));
+    assert!(shaped.contains("<context source=\"OpenWhisper\">"));
+    assert!(shaped.contains("fn main() {}"));
+    assert!(shaped.contains("explain this error"));
+
+    let payload =
+        build_webhook_action_payload(&sample_webhook_action(), "hi", "job-1", "hotkey", None);
+    assert_eq!(payload["action"]["id"], "act-hook");
+    assert_eq!(payload["text"], "hi");
+}
+
+#[test]
+fn voice_routing_gate_phonetics_and_plan_parsing() {
+    assert_eq!(phonetic_sound("Claude"), phonetic_sound("cloud"));
+    assert!(words_sound_alike("Claude", "cloud"));
+
+    let actions = vec![sample_claude_action(), sample_webhook_action()];
+
+    // Lead-in + phonetic match ("hey cloud, summarize this") matches Ask Claude.
+    let matches = gate(
+        "Hey cloud, summarize this diff",
+        &actions,
+        RouteTrigger::Auto,
+    );
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].action_id, "act-claude");
+    assert!(matches[0].leading);
+
+    // Trailing match only activates on Hotkey, not Auto.
+    assert!(
+        gate(
+            "summarize this diff with Claude",
+            &actions,
+            RouteTrigger::Auto
+        )
+        .is_empty()
+    );
+    let trailing = gate(
+        "summarize this diff with Claude",
+        &actions,
+        RouteTrigger::Hotkey,
+    );
+    assert_eq!(trailing.len(), 1);
+    assert_eq!(trailing[0].action_id, "act-claude");
+
+    // Plan building produces a choice for the matched action.
+    let plan = RoutePlan::build("Hey Claude, refactor this", RouteTrigger::Hotkey, &actions)
+        .expect("route plan");
+    assert!(plan.candidates.iter().any(|c| c == "act-claude"));
+}
+
+#[tokio::test]
+async fn voice_router_respects_explicit_routing_and_consent_gate() {
+    let actions = vec![sample_claude_action()];
+    let mut settings = AppSettings::default();
+    settings.automation.voice_routing_enabled = true;
+    settings.automation.voice_routing_on_dictation = false; // explicit-routing default
+    settings.automation.actions = vec![serde_json::to_value(&actions[0]).unwrap()];
+
+    let judge = Arc::new(FakeVoiceRouteJudge::returning_action(
+        "act-claude",
+        0.95,
+        Some("refactor this".to_owned()),
+    ));
+    let bus = EventBus::new(16, 0);
+
+    // 1. Auto-routing on normal dictation is disabled by default (`a19-explicit-routing`).
+    let status = routing_status(&settings, true, true);
+    assert!(status.enabled);
+    assert!(status.ready);
+    settings.automation.voice_routing_on_dictation = true;
+    assert!(!routing_status(&settings, true, false).ready);
+
+    let router = VoiceRouter::new(
+        judge.clone(),
+        Arc::new(AlwaysConfirmGate {
+            allow_auto_routing: false,
+            ..AlwaysConfirmGate::default()
+        }),
+        bus.clone(),
+    );
+    let skipped = router
+        .decide(
+            &JobId::from("job-auto"),
+            "Hey Claude, refactor this",
+            RouteTrigger::Auto,
+            &actions,
+        )
+        .await;
+    assert!(skipped.is_none());
+
+    // 2. Hotkey trigger + FailClosedConsentGate returns ConsentDeclined (fail-closed safety).
+    let fail_closed_router =
+        VoiceRouter::new(judge.clone(), Arc::new(FailClosedConsentGate), bus.clone());
+    let declined = fail_closed_router
+        .decide(
+            &JobId::from("job-declined"),
+            "Hey Claude, refactor this",
+            RouteTrigger::Hotkey,
+            &actions,
+        )
+        .await
+        .expect("decision");
+    assert!(declined.action_id.is_none());
+    assert_eq!(declined.failure, Some(RoutingFailure::ConsentDeclined));
+
+    // 3. Hotkey trigger + Approved consent routes to Ask Claude with stripped payload.
+    let approved_router = VoiceRouter::new(
+        judge.clone(),
+        Arc::new(ScriptedConsentGate::new(true, true)),
+        bus.clone(),
+    );
+    let routed = approved_router
+        .decide(
+            &JobId::from("job-routed"),
+            "Hey Claude, refactor this",
+            RouteTrigger::Hotkey,
+            &actions,
+        )
+        .await
+        .expect("decision");
+    assert_eq!(routed.action_id.as_deref(), Some("act-claude"));
+    assert_eq!(routed.payload, "Refactor this");
+    assert!(routed.confidence >= 0.9);
+    assert!(routed.failure.is_none());
+
+    // route.decided events were published to the bus.
+    assert!(
+        bus.recent(10, None)
+            .iter()
+            .any(|e| e.event_type == "route.decided")
+    );
+}
+
+struct WaitingAgent(tokio::sync::Notify);
+impl AgentDispatcher for WaitingAgent {
+    fn dispatch<'a>(
+        &'a self,
+        _: &'a Action,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> BoxFuture<'a, ActionOutcome> {
+        Box::pin(async move {
+            self.0.notify_one();
+            std::future::pending().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancel_drops_an_inflight_quick_answer_without_copying_or_delivering_it() {
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let agent = Arc::new(WaitingAgent(tokio::sync::Notify::new()));
+    let runtime = ActionRuntime::new(
+        Arc::new(MockHttpTransport::new()),
+        Arc::new(FakeProgramLauncher::new()),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(FakeLinkOpener::new()),
+        clipboard.clone(),
+        agent.clone(),
+        Arc::new(AlwaysConfirmGate::default()),
+        EventBus::new(16, 0),
+    );
+    let run = ActionRun::default();
+    let ctx = ActionExecutionContext::user_dictated("quick-answer", "private words");
+    let settings = AppSettings::default();
+    let action = sample_claude_action();
+    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(
+            runtime.execute_controlled(&action, &ctx, &settings, None, &run),
+            async {
+                agent.0.notified().await;
+                assert!(run.cancel());
+                assert!(!run.cancel());
+            }
+        )
+    })
+    .await
+    .expect("Cancel releases the waiting agent");
+    assert!(outcome.stopped);
+    assert!(!outcome.copied_fallback);
+    assert!(outcome.output.is_none());
+    assert!(clipboard.copied_texts().is_empty());
+
+    let next = ActionRun::default();
+    let delivered = runtime
+        .execute_controlled(&sample_copy_action(), &ctx, &settings, None, &next)
+        .await;
+    assert!(delivered.ok);
+    assert!(!next.cancel(), "copy has committed");
+    assert_eq!(clipboard.copied_texts(), ["private words"]);
+}
+
+#[tokio::test]
+async fn leaving_settings_stops_only_its_trial_then_idle_cancel_stops_both_api_answers() {
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let bus = EventBus::new(16, 16);
+    let runtime = ActionRuntime::new(
+        Arc::new(MockHttpTransport::new()),
+        Arc::new(FakeProgramLauncher::new()),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(FakeLinkOpener::new()),
+        clipboard.clone(),
+        Arc::new(WaitingAgent(tokio::sync::Notify::new())),
+        Arc::new(AlwaysConfirmGate::default()),
+        bus.clone(),
+    );
+    let action = sample_claude_action();
+    let mut settings = AppSettings::default();
+    settings.automation.api_agent_prompts = true;
+    let mut ctx = ActionExecutionContext::user_dictated("api", "Private words");
+    ctx.source = JobSource::Mcp;
+    let sample = ActionExecutionContext::user_dictated("test", "Sample words");
+    let early = runtime.reserve_trial(&action.name).unwrap();
+    runtime.cancel_trial(early);
+    assert!(runtime.begin_trial(early).is_none());
+    {
+        let id = runtime.reserve_trial(&action.name).unwrap();
+        let trial = runtime.begin_trial(id).unwrap();
+        assert!(runtime.begin_trial(id).is_none());
+        let a = runtime.begin_background(&action.name).unwrap();
+        let b = runtime.begin_background(&action.name).unwrap();
+        let mut test =
+            Box::pin(runtime.execute_controlled(&action, &sample, &settings, None, &trial.run));
+        let mut one = Box::pin(runtime.execute_controlled(&action, &ctx, &settings, None, &a.run));
+        let mut two = Box::pin(runtime.execute_controlled(&action, &ctx, &settings, None, &b.run));
+        assert!(futures_util::poll!(&mut test).is_pending());
+        assert!(futures_util::poll!(&mut one).is_pending());
+        assert!(futures_util::poll!(&mut two).is_pending());
+        runtime.cancel_trial(id);
+        assert!(matches!(futures_util::poll!(&mut test), Poll::Ready(out) if out.stopped));
+        assert!(futures_util::poll!(&mut one).is_pending());
+        assert!(futures_util::poll!(&mut two).is_pending());
+        assert_eq!(runtime.cancel_background(), "Canceled 2 actions");
+        assert!(matches!(futures_util::poll!(&mut one), Poll::Ready(out) if out.stopped));
+        assert!(matches!(futures_util::poll!(&mut two), Poll::Ready(out) if out.stopped));
+    }
+    assert_eq!(runtime.cancel_background(), "Nothing to cancel");
+    assert!(clipboard.copied_texts().is_empty());
+    let events = bus.recent(10, None);
+    assert_eq!(events.len(), 3);
+    assert!(
+        events
+            .iter()
+            .all(|e| e.event_type == "action.ran" && e.data["ok"] == false)
+    );
+}
+
+#[tokio::test]
+async fn cancel_before_worker_start_prevents_copy_and_a_failed_trial_never_copies_samples() {
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let runtime = ActionRuntime::new(
+        Arc::new(MockHttpTransport::new()),
+        Arc::new(FakeProgramLauncher::new()),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(FakeLinkOpener::new()),
+        clipboard.clone(),
+        Arc::new(FakeAgentDispatcher::new()),
+        Arc::new(AlwaysConfirmGate::default()),
+        EventBus::new(16, 0),
+    );
+    let ctx = ActionExecutionContext::user_dictated("test", "Sample");
+    let settings = AppSettings::default();
+    let copy = sample_copy_action();
+    let queued = runtime.begin_background(&copy.name).unwrap();
+    assert_eq!(runtime.cancel_background(), "Canceled Copy Only");
+    assert!(
+        runtime
+            .execute_controlled(&copy, &ctx, &settings, None, &queued.run)
+            .await
+            .stopped
+    );
+    let mut broken = sample_copy_action();
+    broken.kind = ActionKind::ClaudeChannel;
+    let id = runtime.reserve_trial("Test").unwrap();
+    let trial = runtime.begin_trial(id).unwrap();
+    let outcome = runtime
+        .execute_controlled(&broken, &ctx, &settings, None, &trial.run)
+        .await;
+    assert!(!outcome.ok);
+    assert!(!outcome.copied_fallback);
+    assert!(clipboard.copied_texts().is_empty());
+}
+
+#[tokio::test]
+async fn cancel_after_a_post_reports_too_late_and_suppresses_the_answer() {
+    let transport = Arc::new(MockHttpTransport::new());
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let bus = EventBus::new(16, 0);
+    let runtime = Arc::new(ActionRuntime::new(
+        transport.clone(),
+        Arc::new(FakeProgramLauncher::new()),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(FakeLinkOpener::new()),
+        clipboard.clone(),
+        Arc::new(FakeAgentDispatcher::new()),
+        Arc::new(AlwaysConfirmGate::default()),
+        bus.clone(),
+    ));
+    let weak = Arc::downgrade(&runtime);
+    transport.set_handler(move |_| {
+        assert_eq!(
+            weak.upgrade().unwrap().cancel_background(),
+            "Too late to stop Post Note"
+        );
+        Ok(ow_automation::hooks::webhooks::HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: br#"{"text":"Private answer"}"#.to_vec(),
+        })
+    });
+    let action = sample_webhook_action();
+    let active = runtime.begin_background(&action.name).unwrap();
+    let ctx = ActionExecutionContext::user_dictated("post", "Private words");
+    let outcome = runtime
+        .execute_controlled(&action, &ctx, &AppSettings::default(), None, &active.run)
+        .await;
+    assert!(outcome.stopped && outcome.output.is_none());
+    assert!(clipboard.copied_texts().is_empty());
+    assert_eq!(transport.captured_requests().len(), 1);
+    let events = bus.recent(10, None);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["ok"], true);
+    assert_eq!(events[0].data["output"], "none");
+}
+
+#[tokio::test]
+async fn action_runtime_enforces_consent_executes_kinds_and_copies_fallback() {
+    let transport = Arc::new(MockHttpTransport::new());
+    let launcher = Arc::new(FakeProgramLauncher::new());
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let links = Arc::new(FakeLinkOpener::new());
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let agents = Arc::new(FakeAgentDispatcher::new());
+    let bus = EventBus::new(32, 0);
+
+    let mut settings = AppSettings::default();
+    settings.automation.api_agent_prompts = false;
+
+    // Fail-closed consent gate allows CopyOnly but blocks Webhook.
+    let fail_closed = ActionRuntime::new(
+        transport.clone(),
+        launcher.clone(),
+        secrets.clone(),
+        links.clone(),
+        clipboard.clone(),
+        agents.clone(),
+        Arc::new(FailClosedConsentGate),
+        bus.clone(),
+    );
+
+    let copy_ctx = ActionExecutionContext::user_dictated("job-copy", "copied text");
+    let copy_out = fail_closed
+        .execute(&sample_copy_action(), &copy_ctx, &settings)
+        .await;
+    assert!(copy_out.ok);
+    assert_eq!(
+        clipboard.copied_texts().last().map(String::as_str),
+        Some("copied text")
+    );
+
+    let hook_action = sample_webhook_action();
+    let blocked = fail_closed
+        .execute(&hook_action, &copy_ctx, &settings)
+        .await;
+    assert!(!blocked.ok);
+    assert!(blocked.stopped);
+    assert!(!blocked.copied_fallback);
+
+    // Approved runtime executes Webhook, InstalledAgent, RunProgram, OpenUrl, ClaudeChannel.
+    let runtime = ActionRuntime::new(
+        transport.clone(),
+        launcher.clone(),
+        secrets.clone(),
+        links.clone(),
+        clipboard.clone(),
+        agents.clone(),
+        Arc::new(AlwaysConfirmGate::default()),
+        bus.clone(),
+    );
+
+    // 1. Webhook with signed POST + JSON reply parsing.
+    let sec = new_secret();
+    secrets
+        .set_secret(&action_secret_name(&hook_action.id), &sec)
+        .expect("store action secret");
+    transport.push_status(200, br#"{"text":"saved!"}"#.to_vec());
+    let hook_out = runtime.execute(&hook_action, &copy_ctx, &settings).await;
+    assert!(hook_out.ok);
+    assert_eq!(hook_out.output.as_deref(), Some("saved!"));
+    let req = transport.captured_requests().pop().expect("webhook req");
+    let ts: i64 = req.headers["webhook-timestamp"].parse().unwrap();
+    assert!(verify_signature(
+        &sec,
+        &req.headers,
+        &req.body,
+        300,
+        Some(ts)
+    ));
+
+    // 2. InstalledAgent forwards shaped prompt with selection to AgentDispatcher.
+    let mut agent_ctx = ActionExecutionContext::user_dictated("job-agent", "fix borrow error");
+    agent_ctx.selection = Some("let x = &mut y;".to_owned());
+    agents.set_reply(Some("Use a narrower scope.".to_owned()));
+    let agent_out = runtime
+        .execute(&sample_claude_action(), &agent_ctx, &settings)
+        .await;
+    assert!(agent_out.ok);
+    assert_eq!(agent_out.output.as_deref(), Some("Use a narrower scope."));
+    let prompts = agents.recorded_prompts();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].0, "act-claude");
+    assert!(prompts[0].1.contains("let x = &mut y;"));
+    assert!(prompts[0].1.contains("fix borrow error"));
+
+    // 3. RunProgram with stdout reply.
+    let prog_action = Action {
+        id: "act-prog".to_owned(),
+        name: "Run Tool".to_owned(),
+        kind: ActionKind::RunProgram,
+        params: params(&[
+            ("program", json!("/usr/bin/echo")),
+            ("args", json!([])),
+            ("timeout_s", json!(5)),
+            ("output", json!("show")),
+        ]),
+        hotkey: String::new(),
+        shaping: ActionShaping::Raw,
+        spoken_names: vec![],
+        description: String::new(),
+        enabled: true,
+    };
+    launcher.push_output(ProgramOutput {
+        exit_code: Some(0),
+        stdout: b"tool stdout reply".to_vec(),
+        elapsed_ms: 4,
+        error: None,
+    });
+    let prog_out = runtime.execute(&prog_action, &copy_ctx, &settings).await;
+    assert!(prog_out.ok);
+    assert_eq!(prog_out.output.as_deref(), Some("tool stdout reply"));
+
+    // 4. OpenUrl.
+    let link_action = Action {
+        id: "act-link".to_owned(),
+        name: "Open Search".to_owned(),
+        kind: ActionKind::OpenUrl,
+        params: params(&[("template", json!("https://example.test/search?q={text}"))]),
+        hotkey: String::new(),
+        shaping: ActionShaping::Raw,
+        spoken_names: vec![],
+        description: String::new(),
+        enabled: true,
+    };
+    let link_out = runtime.execute(&link_action, &copy_ctx, &settings).await;
+    assert!(link_out.ok);
+    assert_eq!(
+        links.opened_urls().last().map(String::as_str),
+        Some("https://example.test/search?q=copied%20text")
+    );
+
+    // 5. ClaudeChannel requires a connected claude-channel SSE listener, and program_words rule
+    //    blocks program-supplied words unless api_agent_prompts is enabled.
+    let channel_action = Action {
+        id: "act-chan".to_owned(),
+        name: "Claude Channel".to_owned(),
+        kind: ActionKind::ClaudeChannel,
+        params: BTreeMap::new(),
+        hotkey: String::new(),
+        shaping: ActionShaping::Raw,
+        spoken_names: vec![],
+        description: String::new(),
+        enabled: true,
+    };
+    let no_listener = runtime.execute(&channel_action, &copy_ctx, &settings).await;
+    assert!(!no_listener.ok);
+    // User-started failure falls back to clipboard so dictation is never lost.
+    assert!(no_listener.copied_fallback);
+
+    // Attach claude-channel subscriber -> dictation succeeds.
+    let _chan_sub = bus.subscribe(None, LABEL_CLAUDE_CHANNEL);
+    let chan_ok = runtime.execute(&channel_action, &copy_ctx, &settings).await;
+    assert!(chan_ok.ok);
+    assert!(
+        bus.recent(20, None)
+            .iter()
+            .any(|e| e.event_type == "channel.message" && e.data["origin"] == "dictated")
+    );
+
+    // Program-supplied call to ClaudeChannel is refused when api_agent_prompts == false.
+    let api_ctx = ActionExecutionContext {
+        job_id: JobId::from("job-api-1"),
+        source: JobSource::Api,
+        text: "program injected text".to_owned(),
+        selection: None,
+        app: None,
+        program_words: true,
+    };
+    let refused_program = runtime.execute(&channel_action, &api_ctx, &settings).await;
+    assert!(!refused_program.ok);
+
+    // Once api_agent_prompts == true, program-supplied call succeeds with origin="program".
+    settings.automation.api_agent_prompts = true;
+    let allowed_program = runtime.execute(&channel_action, &api_ctx, &settings).await;
+    assert!(allowed_program.ok);
+    assert!(
+        bus.recent(20, None)
+            .iter()
+            .any(|e| e.event_type == "channel.message" && e.data["origin"] == "program")
+    );
+}
+
+#[test]
+fn editor_preserves_private_extensions_other_rows_and_simultaneous_changes() {
+    use ow_automation::actions::desktop::{ActionEdit, ActionLibrary, desktop_actions};
+    let mut settings = AppSettings::default();
+    let next_version = json!({"kind":"new-kind","params":{"extra":1}});
+    settings.automation.actions = vec![
+        json!({
+            "id":"a", "name":"Notes", "kind":"program", "spoken_names":["note","take notes"],
+            "params":{"program":"C:/Tools/notes.exe","args":["--saved"],"timeout_s":30,"future_key":"x"},
+            "future_setting":true
+        }),
+        next_version.clone(),
+    ];
+    let library = ActionLibrary::new(&desktop_actions(&settings, vec![]));
+    let python: Value =
+        serde_json::from_str(include_str!("../../../ui/src/lib/actionPresets.json")).unwrap();
+    assert_eq!(serde_json::to_value(&library.presets).unwrap(), python);
+    let before = library.actions[0].clone();
+    assert!(!before.params.contains_key("future_key"));
+    let mut draft = before.clone();
+    draft
+        .params
+        .insert("args".into(), json!(["--updated", "two words"]));
+    settings.automation.actions[0]["enabled"] = json!(false);
+    settings.automation.actions[0]["params"]["timeout_s"] = json!(45);
+    let edit = ActionEdit {
+        baseline: Some(before),
+        draft,
+    };
+    let result = edit.clone().save(&mut settings, &[]).unwrap();
+    assert!(!result.enabled);
+    assert_eq!(result.spoken_names, ["note", "take notes"]);
+    assert_eq!(result.param_u32("timeout_s"), 45);
+    assert_eq!(result.param_str_list("args"), ["--updated", "two words"]);
+    assert_eq!(settings.automation.actions[0]["future_setting"], true);
+    assert_eq!(settings.automation.actions[0]["params"]["future_key"], "x");
+    assert_eq!(settings.automation.actions[1], next_version);
+    settings.automation.actions.remove(0);
+    assert!(edit.save(&mut settings, &[]).is_err());
+}
+
+#[tokio::test]
+async fn desktop_replies_use_the_requested_destination_with_focus_and_program_guards() {
+    use ow_automation::actions::{ActionOutput, runtime::ReplySink};
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<String>>);
+    impl ReplySink for Sink {
+        fn scratchpad(&self, answer: &str) {
+            self.0.lock().unwrap().push(answer.into());
+        }
+        fn paste(&self, _: &str) -> Result<(), &'static str> {
+            Err("the app changed")
+        }
+    }
+    let sink = Sink::default();
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let agents = Arc::new(FakeAgentDispatcher::new());
+    agents.set_reply(Some("Reply".into()));
+    let runtime = ActionRuntime::new(
+        Arc::new(MockHttpTransport::new()),
+        Arc::new(FakeProgramLauncher::new()),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(FakeLinkOpener::new()),
+        clipboard.clone(),
+        agents.clone(),
+        Arc::new(AlwaysConfirmGate::default()),
+        EventBus::new(16, 0),
+    );
+    let settings = AppSettings::default();
+    let mut ctx = ActionExecutionContext::user_dictated("reply", "question");
+    ctx.selection = Some("selection".into());
+    let mut action = sample_claude_action();
+    action.params.insert("output".into(), json!("paste"));
+    let result = runtime
+        .execute_delivering(&action, &ctx, &settings, Some(&sink))
+        .await;
+    assert_eq!(result.output_target, ActionOutput::Clipboard);
+    assert_eq!(clipboard.copied_texts(), ["Reply"]);
+    assert_eq!(
+        agents.recorded_prompts()[0].1.matches("selection").count(),
+        1
+    );
+    action.params.insert("output".into(), json!("scratchpad"));
+    runtime
+        .execute_delivering(&action, &ctx, &settings, Some(&sink))
+        .await;
+    ctx.source = JobSource::Mcp;
+    runtime
+        .execute_delivering(&sample_copy_action(), &ctx, &settings, Some(&sink))
+        .await;
+    assert_eq!(*sink.0.lock().unwrap(), ["Reply", "question"]);
+    assert_eq!(clipboard.copied_texts(), ["Reply"]);
+    let original = runtime.signing_secret("abc", false).unwrap();
+    assert_eq!(runtime.signing_secret("abc", false).unwrap(), original);
+    assert_ne!(runtime.signing_secret("abc", true).unwrap(), original);
+    runtime.forget_signing_secret("abc").unwrap();
+}
+
+#[test]
+fn agent_handoff_uses_one_surface_and_preserves_prompt_boundaries() {
+    use ow_automation::actions::agents::handoff;
+    let dir = tempfile::tempdir().unwrap();
+    let mut action = sample_claude_action();
+    action.params = params(&[
+        ("agent", json!("codex")),
+        ("mode", json!("handoff")),
+        ("surface", json!("auto")),
+        ("new_folder", json!(true)),
+    ]);
+    handoff(
+        &action,
+        "--test a & b",
+        dir.path(),
+        |uri| {
+            assert!(uri.starts_with("codex://new?prompt=--test%20a%20%26%20b&cwd="));
+            Ok(())
+        },
+        |_, _, _| panic!("already opened"),
+    )
+    .unwrap();
+    handoff(
+        &action,
+        "--test a & b",
+        dir.path(),
+        |_| Err("No handler".into()),
+        |agent, args, folder| {
+            assert_eq!(agent, "codex");
+            assert_eq!(args, ["--", "--test a & b"]);
+            assert!(
+                folder.is_dir() && folder.starts_with(dir.path().join("OpenWhisper Agent Tasks"))
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}

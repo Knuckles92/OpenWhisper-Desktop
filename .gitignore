@@ -1,0 +1,53 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock.bak
+**/*.rs.bk
+
+# Frontend / Node / Vite
+node_modules/
+ui/dist/
+ui/.vite/
+*.tsbuildinfo
+
+# Tauri build artifacts
+src-tauri/gen/
+src-tauri/target/
+
+# Python helper caches (parity/perf tools)
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Local data, models, runtimes, secrets
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-shm
+*.db-wal
+*.wav
+!/crates/ow-audio/assets/start.wav
+!/crates/ow-audio/assets/finish.wav
+!/crates/ow-audio/assets/cancel.wav
+*.gguf
+*.onnx
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/

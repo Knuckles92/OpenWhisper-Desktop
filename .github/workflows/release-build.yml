@@ -1,0 +1,503 @@
+# Stage cross-platform OpenWhisper release candidates (Windows Inno + win64 ZIP,
+# Linux .deb + portable tarball + PKGBUILD, macOS arm64 .dmg) with BUILD-METADATA.json
+# and SHA256SUMS uploaded strictly as workflow artifacts.
+#
+# Never publishes, creates a GitHub Release, pushes, or tags automatically.
+name: Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Commit, branch, or tag to build (default selected ref)
+        required: false
+        type: string
+      version:
+        description: Product version X.Y.Z (default [workspace.package] in Cargo.toml)
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-build-${{ inputs.source_ref || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  source:
+    name: Resolve candidate source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - name: Resolve commit and version
+        id: resolve
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          version="$REQUESTED_VERSION"
+          if [[ -z "$version" && "$REF_TYPE" == "tag" && "$REF_NAME" == v* ]]; then
+            version="${REF_NAME#v}"
+          fi
+          if [[ -z "$version" ]]; then
+            version="$(awk '
+              /^\[workspace\.package\]/ { in_sec=1; next }
+              /^\[/ { in_sec=0 }
+              in_sec && /^version[[:space:]]*=[[:space:]]*"/ {
+                gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+                gsub(/".*$/, "")
+                print
+                exit
+              }
+            ' Cargo.toml)"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "Invalid release version: '$version'" >&2
+            exit 1
+          }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  qualification:
+    name: Source CI qualification
+    needs: source
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_ref: ${{ needs.source.outputs.commit }}
+
+  windows:
+    name: Windows (Inno Setup + win64 ZIP)
+    needs: [source, qualification]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm run ui:build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater
+
+      - name: Configure optional Windows Authenticode signing
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          AZURE_TRUSTED_SIGNING_TENANT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_TENANT_ID }}
+          AZURE_TRUSTED_SIGNING_CLIENT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
+          AZURE_TRUSTED_SIGNING_CLIENT_SECRET: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hasPfx = -not [string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE_PFX)
+          $hasAzure = -not [string]::IsNullOrEmpty($env:AZURE_TRUSTED_SIGNING_CLIENT_ID)
+          if ($hasPfx -and $hasAzure) {
+            throw 'Configure either WINDOWS_CERTIFICATE_* or AZURE_TRUSTED_SIGNING_* secrets, not both.'
+          }
+          if ($hasPfx) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP 'openwhisper-signing.pfx'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_PFX))
+            try {
+              $pwd = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+              $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $pwd
+            } finally {
+              Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+            }
+            $thumb = @($cert | Where-Object HasPrivateKey)[0].Thumbprint
+            if (-not $thumb) { throw 'Imported PFX contains no certificate with a private key.' }
+            "OPENWHISPER_SIGN_CERT_SHA1=$thumb" >> $env:GITHUB_ENV
+            Write-Host "::notice title=Windows signing::Enabled certificate store signing ($thumb)."
+          } elseif ($hasAzure) {
+            $dir = Join-Path $env:RUNNER_TEMP 'trusted-signing'
+            nuget install Microsoft.Trusted.Signing.Client -OutputDirectory $dir -NonInteractive
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install Microsoft.Trusted.Signing.Client' }
+            $dlib = Get-ChildItem -Path $dir -Recurse -Filter Azure.CodeSigning.Dlib.dll |
+              Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if (-not $dlib) { throw 'Azure.CodeSigning.Dlib.dll (x64) not found.' }
+            $metaPath = Join-Path $env:RUNNER_TEMP 'trusted-signing-metadata.json'
+            @{
+              Endpoint               = $env:AZURE_TRUSTED_SIGNING_ENDPOINT
+              CodeSigningAccountName = $env:AZURE_TRUSTED_SIGNING_ACCOUNT
+              CertificateProfileName = $env:AZURE_TRUSTED_SIGNING_PROFILE
+            } | ConvertTo-Json | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            "OPENWHISPER_SIGN_DLIB=$($dlib.FullName)" >> $env:GITHUB_ENV
+            "OPENWHISPER_SIGN_METADATA=$metaPath" >> $env:GITHUB_ENV
+            Write-Host "::notice title=Windows signing::Enabled Azure Trusted Signing."
+          } else {
+            Write-Host "::notice title=Windows signing::No signing secrets configured; skipping Authenticode signing."
+          }
+
+      - name: Stage Windows install tree
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: .\packaging\windows\stage-windows.ps1 -Version $env:VERSION
+
+      - name: Sign staged Windows executables (optional)
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_SECRET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targets = @(Get-ChildItem -Path out\stage\win64 -Filter 'openwhisper*.exe' | ForEach-Object FullName)
+          .\packaging\windows\sign-windows.ps1 -Action sign -Files $targets
+
+      - name: Re-write manifest and pack win64 ZIP after optional signing
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: .\packaging\windows\stage-windows.ps1 -Version $env:VERSION -RefreshManifest -CreateArchive
+
+      - name: Verify the release payload with the native updater
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          .\out\stage\win64\openwhisper-updater.exe --verify-archive "out\installer\OpenWhisper-$env:VERSION-win64.zip" --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'The desktop updater rejected the release archive' }
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_SECRET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install Inno Setup' }
+            $isccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          } else {
+            $isccPath = $iscc.Source
+          }
+          $innoSignArgs = @(.\packaging\windows\sign-windows.ps1 -Action inno-args)
+          $stageFull = (Resolve-Path 'out\stage\win64').Path
+          New-Item -ItemType Directory -Force -Path 'out\installer' | Out-Null
+          $outFull = (Resolve-Path 'out\installer').Path
+          $args = @(
+            '/Q',
+            "/DAppVersion=$env:VERSION",
+            "/DSourceDir=$stageFull",
+            "/DOutputDir=$outFull"
+          ) + $innoSignArgs + @('packaging\windows\OpenWhisper.iss')
+          & $isccPath @args
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+
+      - name: Verify Windows signatures and write signing report
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(
+            'out\stage\win64\openwhisper.exe',
+            'out\stage\win64\openwhisper-cli.exe',
+            'out\stage\win64\openwhisper-updater.exe',
+            "out\installer\OpenWhisper-Setup-$env:VERSION.exe"
+          )
+          .\packaging\windows\sign-windows.ps1 -Action verify -Files $files -ReportPath out\installer\windows-signing.json
+
+      - name: Remove imported PFX certificate from runner store
+        if: always() && env.OPENWHISPER_SIGN_CERT_SHA1 != ''
+        shell: pwsh
+        run: Remove-Item -LiteralPath "Cert:\CurrentUser\My\$env:OPENWHISPER_SIGN_CERT_SHA1" -DeleteKey -ErrorAction SilentlyContinue
+
+      - name: Qualify Windows candidate and write BUILD-METADATA.json & SHA256SUMS
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+        run: |
+          .\packaging\windows\qualify-release.ps1 `
+            -OutputDir out\installer `
+            -StageDir out\stage\win64 `
+            -Version $env:VERSION `
+            -Commit $env:COMMIT `
+            -SigningReport out\installer\windows-signing.json `
+            -SourceQualification passed
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwhisper-windows-artifacts
+          path: out/installer/
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Linux (.deb + tarball + PKGBUILD)
+    needs: [source, qualification]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+
+      - name: Install Linux Tauri & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libasound2-dev \
+            libssl-dev \
+            pkg-config \
+            patchelf \
+            desktop-file-utils \
+            dpkg-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm run ui:build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli
+
+      - name: Generate THIRD-PARTY-NOTICES.txt
+        shell: pwsh
+        run: ./packaging/licenses/generate-notices.ps1 -OutPath out/THIRD-PARTY-NOTICES.txt
+
+      - name: Build .deb, portable tarball, and PKGBUILD
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          ./packaging/linux/build-deb.sh \
+            --version "$VERSION" \
+            --target-dir target/release \
+            --output-dir out/linux \
+            --notices out/THIRD-PARTY-NOTICES.txt \
+            --tarball \
+            --render-pkgbuild
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwhisper-linux-artifacts
+          path: out/linux/
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS (arm64 .dmg)
+    needs: [source, qualification]
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm run ui:build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build arm64 release binaries
+        run: cargo build --release --locked --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli
+
+      - name: Generate THIRD-PARTY-NOTICES.txt
+        shell: pwsh
+        run: ./packaging/licenses/generate-notices.ps1 -OutPath out/THIRD-PARTY-NOTICES.txt
+
+      - name: Build arm64 .app and .dmg (signing & notarization optional)
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          OPENWHISPER_MACOS_CODESIGN_IDENTITY: ${{ secrets.OPENWHISPER_MACOS_CODESIGN_IDENTITY }}
+          OPENWHISPER_MACOS_NOTARY_PROFILE: ${{ secrets.OPENWHISPER_MACOS_NOTARY_PROFILE }}
+          OPENWHISPER_MACOS_NOTARY_KEY_B64: ${{ secrets.OPENWHISPER_MACOS_NOTARY_KEY_B64 }}
+          OPENWHISPER_MACOS_NOTARY_KEY_ID: ${{ secrets.OPENWHISPER_MACOS_NOTARY_KEY_ID }}
+          OPENWHISPER_MACOS_NOTARY_ISSUER: ${{ secrets.OPENWHISPER_MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          NOTARY_KEY_FILE=""
+          cleanup_notary_key() {
+            if [[ -n "$NOTARY_KEY_FILE" && -f "$NOTARY_KEY_FILE" ]]; then
+              rm -f -- "$NOTARY_KEY_FILE"
+            fi
+          }
+          trap cleanup_notary_key EXIT
+          if [[ -n "${OPENWHISPER_MACOS_NOTARY_KEY_B64:-}" ]]; then
+            NOTARY_KEY_FILE="${RUNNER_TEMP}/openwhisper-notary.p8"
+            printf '%s' "$OPENWHISPER_MACOS_NOTARY_KEY_B64" | base64 --decode > "$NOTARY_KEY_FILE"
+            chmod 600 "$NOTARY_KEY_FILE"
+            export OPENWHISPER_MACOS_NOTARY_KEY="$NOTARY_KEY_FILE"
+          fi
+          ./packaging/macos/build-dmg.sh \
+            --version "$VERSION" \
+            --target-dir target/release \
+            --output-dir out/macos \
+            --notices out/THIRD-PARTY-NOTICES.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwhisper-macos-artifacts
+          path: out/macos/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  release-candidate:
+    name: Assemble release candidate metadata & SHA256SUMS
+    needs: [source, windows, linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwhisper-windows-artifacts
+          path: candidate/windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwhisper-linux-artifacts
+          path: candidate/linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwhisper-macos-artifacts
+          path: candidate/macos
+
+      - name: Assemble unified BUILD-METADATA.json and SHA256SUMS
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-candidate
+          cp candidate/windows/OpenWhisper-Setup-*.exe dist-candidate/
+          cp candidate/windows/OpenWhisper-*-win64.zip dist-candidate/
+          cp candidate/windows/windows-signing.json dist-candidate/
+          cp candidate/linux/OpenWhisper-*.deb dist-candidate/
+          cp candidate/linux/OpenWhisper-*.tar.gz dist-candidate/
+          cp candidate/linux/PKGBUILD dist-candidate/
+          cp candidate/macos/OpenWhisper-*-macos-arm64.dmg dist-candidate/
+
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          out_dir = Path("dist-candidate")
+          signing_report = json.loads((out_dir / "windows-signing.json").read_text(encoding="utf-8"))
+
+          def sha256(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          artifacts = []
+          for p in sorted(out_dir.iterdir()):
+              if p.is_file() and p.name not in {"BUILD-METADATA.json", "SHA256SUMS"}:
+                  artifacts.append({
+                      "name": p.name,
+                      "size": p.stat().st_size,
+                      "sha256": sha256(p),
+                  })
+
+          meta = {
+              "schema_version": 1,
+              "product": "OpenWhisper",
+              "version": os.environ["VERSION"],
+              "commit_sha": os.environ["COMMIT"],
+              "built_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "source_qualification": "passed",
+              "windows_signed": bool(signing_report.get("signed", False)),
+              "source_ref": os.environ["SOURCE_REF"],
+              "repository": os.environ["REPOSITORY"],
+              "workflow_run_id": int(os.environ["RUN_ID"]),
+              "workflow_run_attempt": int(os.environ["RUN_ATTEMPT"]),
+              "workflow_run_url": f"{os.environ['SERVER_URL']}/{os.environ['REPOSITORY']}/actions/runs/{os.environ['RUN_ID']}",
+              "artifacts": artifacts,
+          }
+          if meta["windows_signed"]:
+              meta["windows_signing"] = {
+                  "method": signing_report.get("method"),
+                  "signer_subject": signing_report.get("signer_subject"),
+                  "signer_thumbprint": signing_report.get("signer_thumbprint"),
+              }
+
+          (out_dir / "BUILD-METADATA.json").write_text(
+              json.dumps(meta, indent=2) + "\n", encoding="utf-8", newline="\n"
+          )
+
+          checksum_lines = []
+          for p in sorted(out_dir.iterdir()):
+              if p.is_file() and p.name != "SHA256SUMS":
+                  checksum_lines.append(f"{sha256(p)}  {p.name}")
+          (out_dir / "SHA256SUMS").write_text(
+              "\n".join(checksum_lines) + "\n", encoding="utf-8", newline="\n"
+          )
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwhisper-release-candidate
+          path: dist-candidate/
+          if-no-files-found: error
+          retention-days: 14

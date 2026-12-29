@@ -1,0 +1,58 @@
+# Rust parity with OpenWhisper
+
+Use the current Python checkout at `D:\coding\whisper_local` as the behavioral reference. Follow the user's path from a control or shortcut through the saved result. Match what the user can do, what happens on failure, and what other clients receive. Keep the Rust design where it works. A Qt widget, worker thread or Python library can have a different Rust implementation.
+
+## Start a comparison
+
+Run these commands from the Rust repository root. They identify the actual source on disk, including local changes that a release tag or commit alone would miss.
+
+```powershell
+$env:OW_QT_SOURCE = 'D:\coding\whisper_local'
+$env:OW_QT_PYTHON = Join-Path $env:OW_QT_SOURCE '.venv\Scripts\python.exe'
+git --no-optional-locks -C $env:OW_QT_SOURCE status --short --branch
+git -C $env:OW_QT_SOURCE rev-parse HEAD
+Get-Content (Join-Path $env:OW_QT_SOURCE '_version.py') | Select-String '^__version__'
+git --no-optional-locks status --short --branch
+git rev-parse HEAD
+```
+
+1. Find the relevant [area maps](port/README.md) and [intentional differences](port/differences.md). Check today's Python UI, runtime, settings and tests for changes since those maps were written. Include new files and features outside the maps.
+2. Trace the same path in Rust. Check that the UI calls the desktop command, the runtime uses the setting, and the result survives reopening. Include cancellation, failure, permissions and recovery where applicable.
+3. Reproduce the gap with a focused test or a side-by-side check. Use separate profiles, temporary data and simulated devices by default. [The test guide](../tools/parity/README.md) distinguishes browser previews, native windows and real Python peers.
+4. Record the two revisions, platform, relevant settings, command and observed result with the change. For a deliberate difference, document both behaviors and the reason in [differences.md](port/differences.md). Keep unverified cases open.
+
+For a repeat audit, compare the Python revision from the previous check of that feature with the working tree. For example, `git -C $env:OW_QT_SOURCE diff --name-status <previous-python-commit> --` shows tracked changes. Include untracked files from the status output above. A change list helps prioritize checks. Completion still requires a fresh review of the whole current app.
+
+## Known gaps
+
+The [latest review](RUST_PARITY_AUDIT.md#remote-hardware-backups-profile-shortcuts-and-walkthrough) started at Rust `d23f95d` and compared the clean Python working tree at `59407954` (2.9.25). It covered remote hardware, profile edits, backup scheduling, long transcripts and Walkthrough. The workspace tests ran on Windows, Ubuntu under WSL, Arch Linux and Intel macOS. Repeat the source comparison when either checkout changes.
+
+| User action | What remains | Where to check |
+| --- | --- | --- |
+| Edit profiles and shortcuts in two windows | Two-window edits and deletions pass with fake bindings. Verify physical keys during a recording while minimized and after resume. | Python `ui_qt/widgets/cleanup_profiles_panel.py` and [Rust Profiles](../ui/src/pages/settings/PersonalizePages.tsx) |
+| Use the meeting reader on a large imported recording | Measure first display and end-to-end save time in the desktop app. The editor and database have separate scale tests. Check system print dialogs and complex right-to-left scripts in direct PDFs. | Python `ui_qt/dialogs/transcript_viewer_dialog.py` and [Rust reader](../ui/src/components/TranscriptViewerModal.tsx) |
+| Capture on a live desktop | Exercise Snap on monitors with different scales, including a region outside the primary monitor, pausing during annotation and reopening from History. Verify image-only clipboard behavior in native apps. | [Meeting screenshots and reader](WORKFLOW_CHECKS.md#meeting-screenshots-and-reader) |
+| Stop an action outside Quick Record | Verify paired-agent shutdown, cancellation while another app owns a confirmation dialog and program handoff on macOS and Linux. Windows tests cover local program descendants. | Python `services/actions/runtime.py` and [Rust actions](../crates/ow-automation/src/actions/runtime.rs) |
+| Use Auto Mode on macOS or drag a saved file outside Windows | Exercise the macOS observer with permission denied, granted and revoked. Verify native copy drops in Finder, Explorer and an X11 file manager. Check Retina capture and mixed-scale monitors. | [Walkthrough checks](WORKFLOW_CHECKS.md#walkthrough-review-documents-and-clipboard) |
+| Receive release updates | Configured feeds support launch checks, periodic checks and retry timing. A default channel needs dedicated Rust packages and upgrade checks so an update cannot install Python binaries. | [Schedule](../crates/ow-platform/src/updater/schedule.rs) and [feed rationale](port/differences.md#a32-no-update-source) |
+
+## What still needs evidence
+
+- **Desktop and audio.** Check different monitor scales, real device changes, simultaneous speech and playback, long live meetings, tray sounds, cursor reading and rich paste. [Windows checks](RUST_PARITY_AUDIT.md) describe the tests already exercised and the limits of those results.
+- **Paired computers.** The Rust client read the active model and device from an existing Python host over Tailscale. Verify the Nearby list, invitations, playback, interrupted large transfers and live speech between two physical machines, including a model change during the connection.
+- **Actions and external integrations.** Compare custom app links, macOS session handoff and when the agent card saves changes. Check signed-in agents, image write-ups, cloud providers, webhooks and program replies.
+- **Settings and Walkthrough.** Reopen Remote engine, Downloads, Backup and Cleanup after a restart to confirm edits persist. Check [the completion card and Send to menu](RUST_PARITY_AUDIT.md#walkthrough-delivery-and-recording-safeguards) against signed-in T3 Code and installed agents. Verify focus, file drags and [screenshot clipboard formats](WORKFLOW_CHECKS.md#walkthrough-review-documents-and-clipboard) with native apps on each desktop.
+- **Platforms and delivery.** Check native shortcuts, permissions, Walkthrough capture and clipboard formats on each supported desktop. The unpacked Debian and Arch builds passed launcher checks and CLI self-tests. Verify signed packages, client-only installs, upgrades, rollback and invitation associations alongside Python.
+- **Performance.** Measure startup, memory, transcription and delivery on comparable systems. Keep missing measurements visible in the [performance report](../tools/perf/README.md).
+
+## Verification
+
+For parallel work, divide changes by area and integrate from separate Git worktrees. A shared Cargo target directory locks during compilation. Run one combined workspace verification from the integrated branch. If the repository is on a slower disk and the user profile is on an SSD, this PowerShell setting puts build artifacts on the SSD for the current shell.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'openwhisper-rs-build\cargo-target'
+```
+
+Clear the variable before running scripts that assume the default `target` path.
+
+Run the [workspace checks](../README.md#verification) and the relevant [workflow checks](WORKFLOW_CHECKS.md). Record skipped, failed and unavailable tests separately. A passing suite covers only the exercised paths. Full parity requires a fresh source comparison with no missing features, passing tests and a documented reason for each intentional difference.

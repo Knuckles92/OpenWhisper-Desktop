@@ -1,0 +1,134 @@
+[
+  {
+    "id": "agent",
+    "name": "Agent hotkey",
+    "kind": "agent",
+    "params": {
+      "agent": "claude_code",
+      "mode": "handoff",
+      "surface": "auto",
+      "folder": "",
+      "new_folder": false,
+      "include_selection": false,
+      "model": "",
+      "output": "scratchpad"
+    },
+    "description": "Start a session with your coding agent from what you say.",
+    "icon": "wand-purple.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "claude-chat",
+    "name": "Ask Claude",
+    "kind": "open_link",
+    "params": {
+      "template": "claude://claude.ai/new?q={text}"
+    },
+    "description": "Open a new Claude Desktop chat with your words ready to send.",
+    "icon": "world-blue.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "chatgpt-app",
+    "name": "ChatGPT app",
+    "kind": "open_link",
+    "params": {
+      "template": "codex://new?prompt={text}"
+    },
+    "description": "Open a new chat in the ChatGPT desktop app with your words ready to send.",
+    "icon": "world-blue.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "chatgpt-web",
+    "name": "ChatGPT on the web",
+    "kind": "open_link",
+    "params": {
+      "template": "https://chatgpt.com/?q={text}"
+    },
+    "description": "Open chatgpt.com with your words in the message box.",
+    "icon": "world-blue.svg",
+    "shaping": "cleanup",
+    "note": "ChatGPT doesn't document this link, so it may stop working."
+  },
+  {
+    "id": "quick-answer",
+    "name": "Quick answer",
+    "kind": "agent",
+    "params": {
+      "agent": "claude_code",
+      "mode": "ask",
+      "surface": "auto",
+      "folder": "",
+      "new_folder": false,
+      "include_selection": false,
+      "model": "",
+      "output": "scratchpad"
+    },
+    "description": "Ask your agent a question and read the answer in the Scratchpad.",
+    "icon": "wand-purple.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "claude-code-session",
+    "name": "Tell my Claude Code session",
+    "kind": "channel",
+    "params": {},
+    "description": "Send your words into the Claude Code session running the OpenWhisper channel.",
+    "icon": "notes-blue.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "webhook",
+    "name": "Webhook",
+    "kind": "webhook",
+    "params": {
+      "url": "",
+      "output": "none"
+    },
+    "description": "Send your words to a web address, such as n8n or Home Assistant.",
+    "icon": "server-blue.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "program",
+    "name": "Run a program",
+    "kind": "program",
+    "params": {
+      "program": "",
+      "args": [],
+      "output": "none",
+      "timeout_s": 30
+    },
+    "description": "Run a program or script with your words on its input.",
+    "icon": "cpu-blue.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "copy",
+    "name": "Copy only",
+    "kind": "clipboard",
+    "params": {},
+    "description": "Copy your words without pasting them.",
+    "icon": "copy-gray.svg",
+    "shaping": "cleanup",
+    "note": ""
+  },
+  {
+    "id": "scripts",
+    "name": "Send to my scripts",
+    "kind": "scripts",
+    "params": {},
+    "description": "Only tell programs listening to OpenWhisper's events.",
+    "icon": "bolt-green.svg",
+    "shaping": "cleanup",
+    "note": ""
+  }
+]

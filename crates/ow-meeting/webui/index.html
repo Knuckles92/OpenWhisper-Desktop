@@ -1,0 +1,3244 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenWhisper · Meeting Dashboard</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ground: #f6f0e7;
+      --paper: #faf6ef;
+      --surface: #fdfaf4;
+      --surface-raised: #fffdfa;
+      --hover: #f3e9dc;
+      --ink: #2c2520;
+      --ink-2: #443b35;
+      --soft: #73665c;
+      --faint: #92857a;
+      --line: #e4dbce;
+      --hair: rgba(84, 58, 34, 0.10);
+      --accent: #1d754c;
+      --accent-hover: #2f8e60;
+      --accent-soft: rgba(29, 117, 76, 0.10);
+      --on-accent: #ffffff;
+      --live: #db5b32;
+      --live-soft: rgba(219, 91, 50, 0.12);
+      --warn: #8a5f18;
+      --warn-soft: rgba(228, 183, 80, 0.20);
+      --danger: #a8372a;
+      --danger-soft: rgba(168, 55, 42, 0.10);
+      --blue: #1f6aa7;
+      --blue-soft: rgba(31, 106, 167, 0.10);
+      --purple: #6b48a3;
+      --purple-soft: rgba(107, 72, 163, 0.10);
+      --clay: #b0540e;
+      --clay-soft: rgba(176, 84, 14, 0.10);
+      --shadow-card: 0 1px 2px rgba(84, 58, 34, 0.05), 0 10px 26px -16px rgba(84, 58, 34, 0.22);
+      --shadow-pop: 0 18px 44px -12px rgba(84, 58, 34, 0.28), 0 3px 10px rgba(84, 58, 34, 0.08);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-display: Georgia, "Times New Roman", serif;
+      --font-mono: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --ground: #17110e;
+      --paper: #1c1612;
+      --surface: #211a16;
+      --surface-raised: #29211c;
+      --hover: #322822;
+      --ink: #f1eae1;
+      --ink-2: #dbd3c9;
+      --soft: #b4a99c;
+      --faint: #8e8276;
+      --line: #3d352e;
+      --hair: rgba(255, 236, 214, 0.08);
+      --accent: #7dd3a3;
+      --accent-hover: #97e5b8;
+      --accent-soft: rgba(125, 211, 163, 0.13);
+      --on-accent: #10231a;
+      --live: #f48a64;
+      --live-soft: rgba(244, 138, 100, 0.15);
+      --warn: #e8bd6d;
+      --warn-soft: rgba(232, 189, 109, 0.14);
+      --danger: #ed8c80;
+      --danger-soft: rgba(237, 140, 128, 0.14);
+      --blue: #79b8ed;
+      --blue-soft: rgba(121, 184, 237, 0.14);
+      --purple: #bca1ed;
+      --purple-soft: rgba(188, 161, 237, 0.14);
+      --clay: #ec9c63;
+      --clay-soft: rgba(236, 156, 99, 0.14);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 30px -16px rgba(0, 0, 0, 0.65);
+      --shadow-pop: 0 18px 44px -12px rgba(0, 0, 0, 0.72), 0 3px 10px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--ground);
+      color: var(--ink);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--on-accent);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .meeting-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 19px;
+      font-weight: 600;
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .meeting-title.editable {
+      padding: 2px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .meeting-title.editable:hover {
+      background: var(--hover);
+    }
+
+    .title-input {
+      font-family: var(--font-display);
+      font-size: 18px;
+      padding: 2px 8px;
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      background: var(--surface-raised);
+      min-width: 220px;
+      outline: none;
+    }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+
+    .pill.live {
+      background: var(--live-soft);
+      border-color: transparent;
+      color: var(--live);
+    }
+
+    .pill.paused {
+      background: var(--warn-soft);
+      border-color: transparent;
+      color: var(--warn);
+    }
+
+    .pill.ended {
+      background: var(--hover);
+      color: var(--soft);
+    }
+
+    .pill.host {
+      background: var(--accent-soft);
+      border-color: transparent;
+      color: var(--accent);
+    }
+
+    .pill.guest {
+      background: var(--blue-soft);
+      border-color: transparent;
+      color: var(--blue);
+    }
+
+    .pill.conn-open {
+      background: var(--accent-soft);
+      border-color: transparent;
+      color: var(--accent);
+    }
+
+    .pill.conn-warn {
+      background: var(--warn-soft);
+      border-color: transparent;
+      color: var(--warn);
+    }
+
+    .pill.conn-err {
+      background: var(--danger-soft);
+      border-color: transparent;
+      color: var(--danger);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    .dot.pulse {
+      animation: ow-pulse 1.5s ease-in-out infinite;
+    }
+
+    @keyframes ow-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .timer {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--soft);
+      padding: 3px 8px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: background 0.12s, border-color 0.12s, transform 0.05s;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--hover);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--on-accent);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-danger {
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: var(--danger-soft);
+    }
+
+    .btn-sm {
+      padding: 4px 8px;
+      font-size: 12px;
+      border-radius: 7px;
+    }
+
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--soft);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--hover);
+      color: var(--ink);
+    }
+
+    /* Banner strip (consent pending, archive mode, errors) */
+    .banner-stack {
+      flex-shrink: 0;
+    }
+
+    .banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 18px;
+      font-size: 13px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .banner.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .banner.danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .banner.info {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Audio Playback Bar */
+    .audio-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 18px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .audio-bar.hidden {
+      display: none;
+    }
+
+    .audio-time {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--soft);
+      min-width: 92px;
+    }
+
+    .audio-seek {
+      flex: 1;
+      min-width: 160px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .audio-status {
+      font-size: 12px;
+      color: var(--soft);
+    }
+
+    /* Workspace Split */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(320px, 1.05fr) minmax(380px, 1.35fr);
+      gap: 0;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    @media (max-width: 920px) {
+      .workspace {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: repeat(2, max(360px, 58vh));
+        overflow-y: auto;
+      }
+      .topbar, .audio-bar { padding: 8px 12px; gap: 8px; }
+      .topbar-left, .topbar-right { gap: 6px; }
+    }
+
+    @media (max-width: 560px) {
+      .app-shell { overflow-y: auto; }
+      .app-shell .workspace { display: block; flex: none; overflow: visible; }
+      .workspace .pane-transcript { height: max(360px, 60vh); }
+      .workspace .pane-insights .insights-scroll { overflow: visible; }
+      .card-head, .card-item-row, .inline-form { flex-wrap: wrap; }
+      .card-head .item-actions { flex-wrap: wrap; }
+      .topbar .meeting-title { max-width: calc(100vw - 48px); }
+    }
+
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .pane-transcript {
+      background: var(--paper);
+      border-right: 1px solid var(--line);
+    }
+
+    .pane-insights {
+      background: var(--ground);
+    }
+
+    .pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .pane-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--soft);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .search-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1 1 122px;
+      min-width: 0;
+      max-width: 260px;
+      background: var(--surface-raised);
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 4px 9px;
+    }
+
+    .search-box input {
+      border: none;
+      background: transparent;
+      outline: none;
+      width: 100%;
+      font-size: 13px;
+    }
+
+    .seg-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .chip-btn {
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      font-size: 12px;
+      color: var(--soft);
+      font-weight: 600;
+    }
+
+    .chip-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: transparent;
+    }
+
+    /* Transcript List */
+    .transcript-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px 28px;
+      position: relative;
+      scroll-behavior: smooth;
+    }
+
+    .segment {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      margin-bottom: 8px;
+      background: var(--surface);
+      transition: background 0.15s, border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .segment:hover {
+      border-color: var(--line);
+    }
+
+    .segment.highlight {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+      background: var(--surface-raised);
+    }
+
+    .seg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .seg-meta-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .speaker-tag {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .speaker-tag.others {
+      background: var(--blue-soft);
+      color: var(--blue);
+    }
+
+    .seg-ts {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--faint);
+      background: none;
+      border: none;
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    .seg-ts:hover {
+      background: var(--hover);
+      color: var(--accent);
+    }
+
+    .seg-text {
+      margin: 0;
+      color: var(--ink);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .seg-text mark {
+      background: var(--warn-soft);
+      color: inherit;
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+
+    .preview-strip {
+      padding: 8px 14px;
+      background: var(--surface-raised);
+      border-top: 1px dashed var(--line);
+      font-size: 13px;
+      color: var(--soft);
+      font-style: italic;
+      flex-shrink: 0;
+    }
+
+    .preview-strip { max-height: 35%; overflow: auto; overflow-wrap: anywhere; }
+    .preview-strip strong { color: var(--text); font-style: normal; margin-right: 5px; }
+    .preview-strip div + div { margin-top: 5px; }
+    .agent-activity { font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+    .agent-activity summary { cursor: pointer; padding: 9px 12px; }
+    .agent-activity ol { max-height: 160px; overflow: auto; list-style: none; padding: 0 12px 10px; margin: 0; }
+    .agent-activity time { font-variant-numeric: tabular-nums; margin-right: 4px; }
+    .agent-activity li + li { margin-top: 6px; }
+
+    .jump-latest {
+      position: sticky;
+      bottom: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: inline-flex;
+      margin: 0 auto;
+      box-shadow: var(--shadow-pop);
+      z-index: 5;
+    }
+
+    /* Insights Scroll Area */
+    .insights-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .insights-scroll > * {
+      flex: none;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--hair);
+      background: var(--surface-raised);
+    }
+
+    .card-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 13.5px;
+      margin: 0;
+    }
+
+    .card-accent-bar {
+      width: 4px;
+      height: 15px;
+      border-radius: 4px;
+      background: var(--accent);
+    }
+
+    .card-count {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--hover);
+      color: var(--soft);
+    }
+
+    .card-body {
+      padding: 12px 14px;
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 14px;
+    }
+
+    .summary-topic {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+
+    .summary-text {
+      margin: 0;
+      color: var(--ink-2);
+      white-space: pre-wrap;
+    }
+
+    .muted {
+      color: var(--soft);
+      font-size: 13px;
+    }
+
+    .item-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-item {
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .card-item.pinned {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface-raised));
+    }
+
+    .card-item-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-item-text {
+      margin: 0;
+      flex: 1;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+
+    .item-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .item-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--faint);
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--hover);
+      color: var(--soft);
+    }
+
+    .tag.confirmed {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .tag.proposed {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .evidence-btn {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--blue);
+    }
+
+    .evidence-btn:hover {
+      background: var(--blue-soft);
+      border-color: var(--blue);
+    }
+
+    /* Inline Form */
+    .inline-form {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .input, .textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      color: var(--ink);
+      outline: none;
+      font-size: 13px;
+    }
+
+    .input:focus, .textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .textarea {
+      min-height: 70px;
+      resize: vertical;
+    }
+
+    /* Questions */
+    .question-box {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      margin-bottom: 8px;
+    }
+
+    .q-answer {
+      margin-top: 6px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--ink);
+      font-size: 13px;
+    }
+
+    .q-suggested {
+      margin-top: 6px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--hover);
+      color: var(--soft);
+      font-size: 12.5px;
+      border: 1px dashed var(--line);
+    }
+
+    /* Custom Reports */
+    .consent-pending {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 13px;
+      font-weight: 600;
+      margin-top: 10px;
+    }
+
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid currentColor;
+      border-top-color: transparent;
+      animation: ow-spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes ow-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .report-card {
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      padding: 10px 12px;
+      margin-top: 10px;
+    }
+
+    .report-md {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--hair);
+      font-size: 13px;
+      color: var(--ink-2);
+    }
+
+    .report-md h1, .report-md h2, .report-md h3 {
+      margin: 10px 0 4px;
+      font-family: var(--font-display);
+      color: var(--ink);
+    }
+    .report-md h1 { font-size: 17px; }
+    .report-md h2 { font-size: 15px; }
+    .report-md h3 { font-size: 14px; }
+    .report-md ul { margin: 4px 0 8px 18px; padding: 0; }
+    .report-md p { margin: 4px 0 8px; }
+    .report-md code {
+      font-family: var(--font-mono);
+      background: var(--hover);
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+
+    /* Modals & Drawers */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 11, 8, 0.55);
+      backdrop-filter: blur(4px);
+      display: grid;
+      place-items: center;
+      z-index: 100;
+      padding: 20px;
+    }
+
+    .overlay.hidden {
+      display: none;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: var(--shadow-pop);
+      padding: 22px;
+    }
+
+    #audioCheck {
+      margin: auto;
+      color: var(--ink);
+      width: min(440px, calc(100% - 32px));
+    }
+
+    #audioCheck::backdrop { background: rgb(15 11 8 / 55%); }
+    #audioCheck section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+    #audioCheck [role="status"] { margin-top: 8px; line-height: 1.5; }
+    #audioCheck form { text-align: right; margin-top: 16px; }
+
+    .modal h2 {
+      margin: 0 0 6px;
+      font-family: var(--font-display);
+      font-size: 22px;
+    }
+
+    .drawer {
+      max-width: 560px;
+      max-height: 82vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .drawer-list {
+      overflow-y: auto;
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .drawer-list > * { flex-shrink: 0; }
+    .history-row > div { min-width: 0; overflow-wrap: anywhere; }
+    .history-row .tag { flex-shrink: 0; }
+    .history-row {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-raised);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      width: 100%;
+    }
+
+    .history-row:hover {
+      background: var(--hover);
+    }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 150;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: var(--ink);
+      color: var(--ground);
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: var(--shadow-pop);
+      max-width: 360px;
+    }
+
+    .toast.err {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--soft);
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="root" class="app-shell" data-app="openwhisper-meeting-dashboard">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+              <path d="M4 12v0M8 8v8M12 4v16M16 7v10M20 11v2" />
+            </svg>
+          </span>
+          <span>OpenWhisper</span>
+        </span>
+        <div class="title-wrap" id="titleWrap">
+          <h1 class="meeting-title" id="meetingTitle">Loading meeting...</h1>
+        </div>
+        <span class="pill live hidden" id="meetingStatusPill"><span class="dot pulse"></span><span id="meetingStatusText">LIVE</span></span>
+        <span class="timer" id="durationTimer" title="Meeting duration">00:00</span>
+      </div>
+
+      <div class="topbar-right">
+        <span class="pill conn-warn" id="connBadge"><span class="dot"></span><span id="connText">Connecting</span></span>
+        <span class="pill" id="roleBadge">Session</span>
+        <span class="pill hidden" id="guestsBadge" title="Connected guests">0 guests</span>
+
+        <!-- Host Controls -->
+        <div id="hostControls" class="topbar-right hidden">
+          <button class="btn btn-sm" id="btnPauseResume" type="button">Pause</button>
+          <button class="btn btn-sm hidden" id="btnAudioCheck" aria-haspopup="dialog" type="button">Audio check</button>
+          <button class="btn btn-sm" id="btnCloudToggle" type="button">AI Insights: Off</button>
+          <button class="btn btn-sm" id="btnCopyGuest" type="button" title="Copy guest invite link">Share Guest Link</button>
+          <button class="btn btn-sm" id="btnExportMd" type="button" title="Export Markdown">Export MD</button>
+          <button class="btn btn-sm" id="btnHistory" type="button">History</button>
+          <button class="btn btn-sm hidden" id="btnUndo" type="button" title="Undo last host change">Undo</button>
+          <button class="btn btn-sm btn-danger" id="btnEndMeeting" type="button">End</button>
+        </div>
+
+        <button class="btn btn-sm" id="btnTheme" type="button" title="Toggle Dark/Light theme" aria-label="Toggle theme">Dark</button>
+      </div>
+    </header>
+
+    <dialog id="audioCheck" class="modal" aria-labelledby="audioCheckHeading">
+      <h2 id="audioCheckHeading">Audio check</h2>
+      <section>
+        <button type="button" class="btn" id="micCheck">Check microphone</button>
+        <div role="status" id="micResult"></div>
+      </section>
+      <section>
+        <button type="button" class="btn" id="loopbackCheck">Check system audio</button>
+        <div role="status" id="loopbackResult"></div>
+      </section>
+      <form method="dialog"><button class="btn btn-primary">Done</button></form>
+    </dialog>
+
+    <!-- Status Banners -->
+    <div class="banner-stack" id="bannerStack">
+      <div class="banner warn hidden" id="cloudPendingBanner">
+        <span style="display:flex;align-items:center;gap:8px;">
+          <span class="spinner"></span>
+          <span>Desktop consent pending — Approve AI Insights in the OpenWhisper desktop app to enable live intelligence.</span>
+        </span>
+      </div>
+      <div class="banner info hidden" id="archiveBanner">
+        <span id="archiveBannerText">Saved meeting</span>
+        <button class="btn btn-sm" id="btnReturnLive" type="button">Return to Live Meeting</button>
+      </div>
+      <div class="banner danger hidden" id="errorBanner">
+        <span id="errorBannerText"></span>
+        <button class="btn btn-sm" id="btnDismissBanner" type="button">Dismiss</button>
+      </div>
+    </div>
+
+    <!-- Audio Playback Bar (Host, Range 206 endpoint) -->
+    <section class="audio-bar hidden" id="audioBar" aria-label="Meeting recording playback">
+      <button class="btn btn-sm btn-primary" id="btnAudioPlay" type="button">Play</button>
+      <span class="audio-time" id="audioTime">00:00 / 00:00</span>
+      <input class="audio-seek" id="audioSeek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Seek recording" />
+      <select class="btn btn-sm" id="audioRate" aria-label="Playback speed">
+        <option value="1">1.0x</option>
+        <option value="1.25">1.25x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2">2.0x</option>
+      </select>
+      <button class="btn btn-sm btn-ghost" id="btnAudioReload" type="button" title="Reload recording stream">Refresh Audio</button>
+      <span class="audio-status" id="audioStatus"></span>
+      <audio id="audioEl" preload="metadata"></audio>
+    </section>
+
+    <!-- Main Two-Pane Workspace -->
+    <main class="workspace">
+      <!-- Left: Live Transcript Pane -->
+      <section class="pane pane-transcript" aria-label="Live transcript">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Transcript</span>
+            <span class="card-count" id="segCount">0</span>
+          </div>
+          <div class="search-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+            </svg>
+            <input id="transcriptSearch" type="search" placeholder="Search" aria-label="Filter transcript or speaker" />
+          </div>
+          <div class="seg-controls">
+            <button class="chip-btn active" data-ch="all" type="button">All</button>
+            <button class="chip-btn" data-ch="mic" type="button">Me</button>
+            <button class="chip-btn" data-ch="loopback" type="button">Others</button>
+            <button class="chip-btn active" id="btnAutoScroll" type="button" title="Follow latest transcript lines">Auto-scroll</button>
+          </div>
+        </div>
+
+        <div class="transcript-scroll" id="transcriptScroll">
+          <div id="transcriptList"></div>
+          <button class="btn btn-primary btn-sm jump-latest hidden" id="btnJumpLatest" type="button">Jump to latest</button>
+        </div>
+
+        <div class="preview-strip hidden" id="previewStrip" aria-live="polite"></div>
+      </section>
+
+      <!-- Right: Structured Notes, Insights, Questions, Reports -->
+      <section class="pane pane-insights" aria-label="Meeting notes and insights">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Notes &amp; Insights</span>
+            <span class="card-count" id="seqBadge">seq 0</span>
+          </div>
+          <div class="seg-controls" id="exportGroup">
+            <button class="btn btn-sm btn-ghost hidden" id="btnExportJson" type="button">JSON</button>
+            <button class="btn btn-sm btn-ghost hidden" id="btnExportTxt" type="button">TXT</button>
+            <button class="btn btn-sm btn-ghost hidden" id="btnRotateTokens" type="button" title="Invalidate existing links and generate new host/guest tokens">Rotate Links</button>
+          </div>
+        </div>
+
+        <div class="insights-scroll" id="insightsScroll">
+          <details class="card agent-activity hidden" id="agentActivity"></details>
+          <!-- Summary & Topic Card -->
+          <article class="card" id="summaryCard">
+            <div class="card-head">
+              <h2 class="card-title"><span class="card-accent-bar"></span>Summary &amp; Current Topic</h2>
+              <div class="item-actions" id="summaryHostActions"></div>
+            </div>
+            <div class="card-body" id="summaryBody"></div>
+          </article>
+
+          <!-- Structured Insight Cards -->
+          <div class="cards-grid" id="cardsGrid"></div>
+
+          <!-- Inbox Questions Card -->
+          <article class="card" id="questionsCard">
+            <div class="card-head">
+              <h2 class="card-title">
+                <span class="card-accent-bar" style="background:var(--blue)"></span>
+                Inbox Questions
+                <span class="card-count" id="questionsCount">0</span>
+              </h2>
+            </div>
+            <div class="card-body">
+              <div id="questionsList"></div>
+              <form class="inline-form" id="askQuestionForm">
+                <input class="input" id="askQuestionInput" type="text" placeholder="Ask a question for the meeting inbox..." maxlength="500" />
+                <button class="btn btn-primary btn-sm" type="submit">Ask</button>
+              </form>
+            </div>
+          </article>
+
+          <!-- Custom Reports Card (Host only) -->
+          <article class="card hidden" id="reportsCard">
+            <div class="card-head">
+              <h2 class="card-title">
+                <span class="card-accent-bar" style="background:var(--purple)"></span>
+                Custom Reports
+                <span class="card-count" id="reportsCount">0</span>
+              </h2>
+            </div>
+            <div class="card-body">
+              <form class="inline-form" id="reportForm" style="margin-top:0;">
+                <input class="input" id="reportRequestInput" type="text" placeholder="e.g., Write an executive summary with risks and next steps..." maxlength="2000" />
+                <button class="btn btn-primary btn-sm" id="btnGenerateReport" type="submit">Generate</button>
+              </form>
+              <div class="consent-pending hidden" id="reportConsentPending">
+                <span class="spinner"></span>
+                <span>Waiting for desktop consent approval in the OpenWhisper app before generating report...</span>
+              </div>
+              <div id="reportsList"></div>
+            </div>
+          </article>
+
+          <!-- Participants & Guests Card -->
+          <article class="card" id="participantsCard">
+            <div class="card-head">
+              <h2 class="card-title">
+                <span class="card-accent-bar" style="background:var(--clay)"></span>
+                Participants &amp; Guests
+                <span class="card-count" id="participantsCount">0</span>
+              </h2>
+            </div>
+            <div class="card-body" id="participantsBody"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Guest Join Gate Modal -->
+  <div class="overlay hidden" id="guestGate">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="guestGateHeading">
+      <h2 id="guestGateHeading">Join Meeting as Guest</h2>
+      <p class="muted" id="guestGateSubtitle">Enter your display name to follow the live transcript, add shared notes, and submit questions.</p>
+      <form id="guestJoinForm" style="margin-top:14px;display:flex;flex-direction:column;gap:10px;">
+        <input class="input" id="guestNameInput" type="text" placeholder="Your name (e.g., Alex)" maxlength="80" required autocomplete="name" />
+        <button class="btn btn-primary" type="submit">Join Live Meeting</button>
+      </form>
+      <p class="muted hidden" id="guestGateError" style="color:var(--danger);margin-top:8px;"></p>
+    </div>
+  </div>
+
+  <!-- History / Archive Drawer (Host only) -->
+  <div class="overlay hidden" id="historyModal">
+    <div class="modal drawer" role="dialog" aria-modal="true" aria-labelledby="historyHeading">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <h2 id="historyHeading" style="margin:0;">Meeting Archive</h2>
+        <button class="btn btn-sm" id="btnCloseHistory" type="button">Close</button>
+      </div>
+      <div class="inline-form">
+        <input class="input" id="historySearch" type="search" placeholder="Search past meetings..." />
+        <button class="btn btn-sm" id="btnHistorySearch" type="button">Search</button>
+      </div>
+      <div class="drawer-list" id="historyList"></div>
+    </div>
+  </div>
+
+  <!-- Fatal Invalid Link View -->
+  <div class="overlay hidden" id="fatalModal">
+    <div class="modal">
+      <h2 id="fatalHeading">Meeting Link Unavailable</h2>
+      <p class="muted" id="fatalMessage">This link is invalid or has expired. Ask the meeting host for an updated dashboard link.</p>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const THEME_KEY = 'ow_meeting_theme';
+      const GUEST_NAME_KEY = 'ow_meeting_guest_name';
+      const GUEST_ID_KEY = 'ow_meeting_guest_id';
+      const PING_MS = 20000;
+      const MAX_BACKOFF_MS = 15000;
+
+      const CARD_SPECS = [
+        { key: 'decisions', title: 'Decisions', color: 'var(--accent)', hostOnlyWrite: true, placeholder: 'Add a decision...' },
+        { key: 'action_items', title: 'Action Items', color: 'var(--purple)', hostOnlyWrite: true, placeholder: 'Add an action item...' },
+        { key: 'key_points', title: 'Key Points', color: 'var(--warn)', hostOnlyWrite: true, placeholder: 'Add a key point...' },
+        { key: 'timeline', title: 'Topics & Timeline', color: 'var(--blue)', hostOnlyWrite: true, placeholder: 'Add a topic or milestone...' },
+        { key: 'risks', title: 'Risks & Blockers', color: 'var(--danger)', hostOnlyWrite: true, placeholder: 'Add a risk or blocker...' },
+        { key: 'live_notes', title: 'Live Notes', color: 'var(--clay)', hostOnlyWrite: true, placeholder: 'Add a live note...' },
+        { key: 'user_notes', title: 'Shared & Guest Notes', color: 'var(--accent)', hostOnlyWrite: false, placeholder: 'Add a shared note...' }
+      ];
+
+      const app = {
+        token: '',
+        role: null, // 'host' | 'guest'
+        guestName: '',
+        guestId: '',
+        active: false,
+        viewingArchive: false,
+        meetingId: null,
+        state: null,
+        segments: [],
+        guests: [],
+        hostUrl: null,
+        guestUrl: null,
+        connStatus: 'connecting', // connecting | open | reconnecting | closed | unauthorized | name_required
+        searchQuery: '',
+        channelFilter: 'all',
+        autoScroll: true,
+        lastHostSeq: null,
+        editingTitle: false,
+        editingSummary: false,
+        editingTopic: false,
+        editingItemId: null,
+        editingSegId: null,
+        resolvingQuestionId: null,
+        reportPending: false,
+        cloudPending: false,
+        audioAvailable: false,
+        audioLoadedId: null,
+        ws: null,
+        wsAttempt: 0,
+        wsReconnectTimer: null,
+        wsPingTimer: null,
+        transcriptPollTimer: null,
+        pendingActions: new Map(),
+        previews: {},
+        activity: [],
+        voiceSeq: 0,
+        capture: null,
+        lagging: false
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      // ---------- Utilities ----------
+
+      function esc(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function newId(prefix = 'a') {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+          return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        }
+        return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+
+      function extractToken() {
+        const m = window.location.pathname.match(/\/m\/([^/?#]+)/);
+        if (m && m[1]) return decodeURIComponent(m[1]);
+        const qp = new URLSearchParams(window.location.search).get('token');
+        return qp || '';
+      }
+
+      function qs(params) {
+        const u = new URLSearchParams();
+        for (const [k, v] of Object.entries(params)) {
+          if (v !== undefined && v !== null && v !== '') u.set(k, String(v));
+        }
+        return u.toString();
+      }
+
+      function fmtClock(sec) {
+        const total = Math.max(0, Math.floor(Number(sec) || 0));
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        const pad = (n) => String(n).padStart(2, '0');
+        return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+      }
+
+      function getElapsedSeconds() {
+        if (app.viewingArchive && Number.isFinite(app.duration)) return app.duration;
+        if (!app.state || !app.state.started_at) return 0;
+        const startMs = Date.parse(app.state.started_at);
+        if (Number.isNaN(startMs)) return 0;
+        const endMs = app.state.ended_at ? Date.parse(app.state.ended_at) : Date.now();
+        return Math.max(0, (endMs - startMs) / 1000);
+      }
+
+      function toast(msg, isErr = false) {
+        const el = document.createElement('div');
+        el.className = `toast${isErr ? ' err' : ''}`;
+        el.textContent = msg;
+        $('toastWrap').appendChild(el);
+        setTimeout(() => {
+          el.style.opacity = '0';
+          el.style.transition = 'opacity 0.25s';
+          setTimeout(() => el.remove(), 260);
+        }, 3800);
+      }
+
+      function showBannerError(msg) {
+        $('errorBannerText').textContent = msg;
+        $('errorBanner').classList.remove('hidden');
+      }
+
+      function hideBannerError() {
+        $('errorBanner').classList.add('hidden');
+      }
+
+      function renderMarkdownSafe(md) {
+        const lines = esc(md || '').split(/\r?\n/);
+        const out = [];
+        let inList = false;
+        const inlineFmt = (s) =>
+          s
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+        for (const raw of lines) {
+          const line = raw.trimEnd();
+          if (/^###\s+/.test(line)) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push(`<h3>${inlineFmt(line.replace(/^###\s+/, ''))}</h3>`);
+          } else if (/^##\s+/.test(line)) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push(`<h2>${inlineFmt(line.replace(/^##\s+/, ''))}</h2>`);
+          } else if (/^#\s+/.test(line)) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push(`<h1>${inlineFmt(line.replace(/^#\s+/, ''))}</h1>`);
+          } else if (/^[-*]\s+/.test(line)) {
+            if (!inList) { out.push('<ul>'); inList = true; }
+            out.push(`<li>${inlineFmt(line.replace(/^[-*]\s+/, ''))}</li>`);
+          } else if (line.trim() === '') {
+            if (inList) { out.push('</ul>'); inList = false; }
+          } else {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push(`<p>${inlineFmt(line)}</p>`);
+          }
+        }
+        if (inList) out.push('</ul>');
+        return out.join('');
+      }
+
+      // ---------- Theme ----------
+
+      function initTheme() {
+        let saved = null;
+        try { saved = localStorage.getItem(THEME_KEY); } catch {}
+        const preferred = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        applyTheme(preferred);
+      }
+
+      function applyTheme(theme) {
+        const t = theme === 'dark' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+        $('btnTheme').textContent = t === 'dark' ? 'Light' : 'Dark';
+        try { localStorage.setItem(THEME_KEY, t); } catch {}
+      }
+
+      // ---------- REST Client ----------
+
+      async function apiJson(path, init = {}) {
+        const res = await fetch(path, init);
+        const text = await res.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch {}
+        if (!res.ok) {
+          const detail = (data && (data.detail || data.message || data.error)) || text || `HTTP ${res.status}`;
+          const err = new Error(String(detail));
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      }
+
+      // ---------- WebSocket Client ----------
+
+      function ensureGuestId() {
+        if (app.guestId) return app.guestId;
+        try {
+          const existing = sessionStorage.getItem(GUEST_ID_KEY);
+          if (existing) {
+            app.guestId = existing;
+            return existing;
+          }
+          const fresh = newId('g');
+          sessionStorage.setItem(GUEST_ID_KEY, fresh);
+          app.guestId = fresh;
+          return fresh;
+        } catch {
+          app.guestId = newId('g');
+          return app.guestId;
+        }
+      }
+
+      function resetGuestId() {
+        app.guestId = newId('g');
+        try { sessionStorage.setItem(GUEST_ID_KEY, app.guestId); } catch {}
+      }
+
+      function setConnStatus(status) {
+        app.connStatus = status;
+        const badge = $('connBadge');
+        const txt = $('connText');
+        badge.className = 'pill';
+        if (status === 'open') {
+          badge.classList.add('conn-open');
+          txt.textContent = 'Live';
+        } else if (status === 'connecting' || status === 'reconnecting') {
+          badge.classList.add('conn-warn');
+          txt.textContent = status === 'reconnecting' ? 'Reconnecting...' : 'Connecting...';
+        } else if (status === 'saved' || status === 'ended') {
+          badge.classList.add('hidden');
+          txt.textContent = '';
+        } else if (status === 'unauthorized') {
+          badge.classList.add('conn-err');
+          txt.textContent = 'Link Expired';
+        } else if (status === 'name_required') {
+          badge.classList.add('conn-warn');
+          txt.textContent = 'Name Required';
+        } else {
+          badge.classList.add('conn-err');
+          txt.textContent = 'Offline';
+        }
+      }
+
+      function stopWsTimers() {
+        if (app.wsReconnectTimer) { clearTimeout(app.wsReconnectTimer); app.wsReconnectTimer = null; }
+        if (app.wsPingTimer) { clearInterval(app.wsPingTimer); app.wsPingTimer = null; }
+      }
+
+      function connectWs() {
+        if (app.viewingArchive || !app.active) return;
+        if (app.connStatus === 'unauthorized') return;
+        stopWsTimers();
+        if (app.ws) {
+          try { app.ws.close(); } catch {}
+          app.ws = null;
+        }
+
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        const params = { token: app.token };
+        if (app.role === 'guest') {
+          if (!app.guestName) {
+            showGuestGate();
+            return;
+          }
+          params.name = app.guestName;
+          params.guest_id = ensureGuestId();
+        }
+
+        setConnStatus(app.wsAttempt > 0 ? 'reconnecting' : 'connecting');
+        const ws = new WebSocket(`${proto}://${location.host}/ws?${qs(params)}`);
+        app.ws = ws;
+
+        ws.onopen = () => {
+          if (ws !== app.ws) return;
+          setConnStatus('open');
+          app.wsPingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try { ws.send(JSON.stringify({ type: 'ping' })); } catch {}
+            }
+          }, PING_MS);
+        };
+
+        ws.onmessage = (ev) => {
+          if (ws !== app.ws) return;
+          let msg;
+          try { msg = JSON.parse(String(ev.data)); } catch { return; }
+          handleWsMessage(msg);
+        };
+
+        ws.onclose = (ev) => {
+          if (ws !== app.ws) return;
+          app.ws = null;
+          stopWsTimers();
+
+          clearLiveSignals();
+          renderPreview();
+          renderActivity();
+
+          // Reject any in-flight tracked actions
+          for (const [id, pending] of app.pendingActions.entries()) {
+            clearTimeout(pending.timer);
+            pending.reject(new Error('Connection closed before acknowledgment'));
+            app.pendingActions.delete(id);
+          }
+
+          if (!app.active || app.viewingArchive) return;
+          if (ev.code === 4401) {
+            setConnStatus('unauthorized');
+            showFatal('Link Expired', 'This meeting link is no longer valid (tokens may have been rotated or the meeting ended).');
+            return;
+          }
+          if (ev.code === 4400) {
+            setConnStatus('name_required');
+            showGuestGate('A valid display name is required to join.');
+            return;
+          }
+          if (ev.code === 4409) {
+            if (ev.reason === 'guest_id_conflict') resetGuestId();
+            scheduleWsReconnect();
+            return;
+          }
+
+          setConnStatus('closed');
+          if (app.active && !app.viewingArchive) {
+            scheduleWsReconnect();
+          }
+        };
+
+        ws.onerror = () => {
+          /* onclose follows */
+        };
+      }
+
+      function scheduleWsReconnect() {
+        const delay = Math.min(MAX_BACKOFF_MS, 1000 * Math.pow(2, Math.min(app.wsAttempt, 6))) + Math.random() * 400;
+        app.wsAttempt += 1;
+        setConnStatus('reconnecting');
+        app.wsReconnectTimer = setTimeout(() => connectWs(), delay);
+      }
+
+      function sendWsAction(op) {
+        return sendWsTracked({ type: 'action', op });
+      }
+
+      function sendWsUndo(seq) {
+        return sendWsTracked({ type: 'undo', seq });
+      }
+
+      function sendWsTracked(payload) {
+        return new Promise((resolve, reject) => {
+          if (!app.ws || app.ws.readyState !== WebSocket.OPEN) {
+            reject(new Error('Not connected to live meeting'));
+            return;
+          }
+          const cid = newId('ca');
+          const timer = setTimeout(() => {
+            app.pendingActions.delete(cid);
+            reject(new Error('Timed out waiting for server acknowledgement'));
+          }, 15000);
+          app.pendingActions.set(cid, { resolve, reject, timer });
+          try {
+            app.ws.send(JSON.stringify({ ...payload, client_action_id: cid }));
+          } catch (err) {
+            clearTimeout(timer);
+            app.pendingActions.delete(cid);
+            reject(err);
+          }
+        });
+      }
+
+      let transcriptRevision = 0;
+      let pagesLoaded = false;
+      let loadingTranscript = false;
+
+      function compareTurns(a, b) {
+        return a.start_s - b.start_s || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      }
+
+      let saving = false;
+      function canEditLive() {
+        return app.active && !app.viewingArchive && !saving && ['active', 'paused'].includes(app.state?.status);
+      }
+
+      function finishMeeting(id, status = 'ended') {
+        if (!app.active || app.meetingId !== id || app.viewingArchive) return;
+        saving = false;
+        app.active = false;
+        app.viewingArchive = app.role === 'host';
+        app.guestUrl = null;
+        app.guests = [];
+        app.editingSegId = null;
+        app.editingTitle = false;
+        clearLiveSignals();
+        app.lastHostSeq = null;
+        app.state = { ...app.state, status };
+        if (status === 'needs_recovery') toast('Open the desktop app to recover this recording.', true);
+        transcriptRevision++;
+        stopWsTimers();
+        setConnStatus('ended');
+        renderAll();
+        // The last transcript batch and the end notification can arrive in
+        // either order. Read back the committed pages once for the host.
+        if (app.viewingArchive) void loadArchivedMeeting(id);
+      }
+
+      function handleWsMessage(msg) {
+        if (!msg || typeof msg !== 'object') return;
+        switch (msg.type) {
+          case 'hello':
+            app.wsAttempt = 0;
+            clearLiveSignals();
+            app.role = msg.role || app.role;
+            app.meetingId = msg.meeting_id || (msg.state && msg.state.meeting_id) || app.meetingId;
+            if (msg.state) app.state = msg.state;
+            app.capture = msg.status?.capture || null;
+            app.lagging = msg.status?.speech?.outstanding >= 3;
+            if (Array.isArray(msg.speech_previews)) msg.speech_previews.forEach(acceptCaption);
+            if (app.role === 'host' && Array.isArray(msg.agent_activity)) {
+              app.activity = msg.agent_activity.slice(-50).reverse();
+            }
+            transcriptRevision++;
+            app.segments = (msg.segments || []).sort(compareTurns);
+            pagesLoaded = app.segments.length < 200;
+            if (!pagesLoaded) void syncLiveTranscript();
+            if (typeof msg.guest_url === 'string' && msg.guest_url) app.guestUrl = msg.guest_url;
+            if (Array.isArray(msg.guests)) app.guests = msg.guests;
+            renderAll();
+            maybeSetupAudio();
+            break;
+
+          case 'meeting_ended':
+            finishMeeting(msg.meeting_id || app.meetingId, msg.status);
+            break;
+
+          case 'patch':
+            if (msg.state && msg.state.seq < app.state?.seq) break;
+            if (msg.state) app.state = msg.state;
+            if (!isRecording()) {
+              app.previews = {};
+              renderPreview();
+            }
+            if (['ended','failed','needs_recovery'].includes(app.state?.status)) {
+              finishMeeting(app.meetingId, app.state.status);
+              break;
+            }
+            if (msg.actor_type === 'host' && typeof msg.seq === 'number') {
+              app.lastHostSeq = msg.seq;
+            }
+            // Apply any segment mutation returned inside results
+            if (Array.isArray(msg.results)) {
+              let segChanged = false;
+              for (const r of msg.results) {
+                if (r && r.ok && r.effect && r.effect.segment) {
+                  upsertSegment(r.effect.segment);
+                  segChanged = true;
+                }
+              }
+              if (segChanged) renderTranscript();
+            }
+            renderHeader();
+            renderInsights();
+            break;
+
+          case 'presence':
+            if (Array.isArray(msg.guests)) {
+              app.guests = msg.guests;
+              renderHeader();
+              renderParticipants();
+            }
+            break;
+
+          case 'segments': {
+            if (!Array.isArray(msg.items)) break;
+            transcriptRevision++;
+            // Normal live batches only need to add their new DOM nodes.
+            // Reconcile the full list for a late track or a final pass.
+            if (!msg.removed_ids && msg.items.length && app.segments.length &&
+                msg.items.every((row, i) => row.id && compareTurns(i ? msg.items[i-1] : app.segments.at(-1), row) < 0)) {
+              app.segments.push(...msg.items);
+              renderTranscript(msg.items);
+              break;
+            }
+            const rows = new Map(app.segments.map(row => [row.id, row]));
+            for (const id of msg.removed_ids || []) rows.delete(id);
+            for (const row of msg.items) if (row.id) rows.set(row.id, row);
+            app.segments = Array.from(rows.values()).sort(compareTurns);
+            if (Array.isArray(msg.removed_ids)) {
+              pagesLoaded = true;
+              if (!rows.has(app.editingSegId)) app.editingSegId = null;
+              app.lastHostSeq = null;
+            }
+            renderTranscript();
+            if (Array.isArray(msg.removed_ids)) renderCards();
+            break;
+          }
+
+          case 'segment':
+            if (msg.segment) {
+              upsertSegment(msg.segment);
+              renderTranscript();
+            }
+            break;
+
+          case 'speech_preview':
+          case 'preview':
+            acceptCaption(msg);
+            renderPreview();
+            break;
+
+          case 'status':
+            if (msg.seq < app.state?.seq || !app.active || app.viewingArchive) break;
+            if (msg.capture) {
+              app.capture = msg.capture;
+              renderAudioCheck();
+            }
+            if (typeof msg.speech?.overloaded === 'boolean') app.lagging = msg.speech.overloaded;
+            if (msg.status && msg.status !== app.state?.status) {
+              if (['ended', 'failed', 'needs_recovery'].includes(msg.status)) {
+                finishMeeting(app.meetingId, msg.status);
+                break;
+              }
+              app.state = {...app.state, status:msg.status, finalization:msg.finalization};
+              if (!isRecording()) app.previews = {};
+              renderHeader();
+            }
+            renderPreview();
+            break;
+
+          case 'agent_activity':
+            if (app.role !== 'host' || !app.active || app.viewingArchive) break;
+            app.activity.unshift(msg);
+            if (app.activity.length > 50) app.activity.length = 50;
+            renderActivity();
+            break;
+
+          case 'voice_feedback':
+            if (!isRecording() || !Number.isFinite(msg.seq) || msg.seq <= app.voiceSeq) break;
+            app.voiceSeq = msg.seq;
+            if (msg.message) toast(msg.message, msg.phase === 'error');
+            break;
+
+          case 'action_result': {
+            const cid = msg.client_action_id;
+            const pending = cid ? app.pendingActions.get(cid) : null;
+            if (pending) {
+              clearTimeout(pending.timer);
+              app.pendingActions.delete(cid);
+              if (msg.ok) {
+                pending.resolve(msg);
+              } else {
+                const reason =
+                  msg.error ||
+                  (Array.isArray(msg.results) && msg.results[0] && msg.results[0].reason) ||
+                  'Action rejected';
+                pending.reject(new Error(reason));
+              }
+            }
+            break;
+          }
+
+          case 'pong':
+            break;
+
+          case 'error':
+            if (msg.error) toast(`Server: ${msg.error}`, true);
+            break;
+        }
+      }
+
+      function upsertSegment(seg) {
+        if (!seg || !seg.id) return;
+        transcriptRevision++;
+        const idx = app.segments.findIndex((s) => s.id === seg.id);
+        if (idx >= 0) {
+          app.segments[idx] = seg;
+        } else {
+          app.segments.push(seg);
+          app.segments.sort(compareTurns);
+        }
+      }
+
+      async function syncLiveTranscript() {
+        if (!canEditLive() || !app.token || loadingTranscript) return;
+        if (pagesLoaded && app.ws?.readyState === WebSocket.OPEN) return;
+        loadingTranscript = true;
+        const revision = transcriptRevision;
+        const meeting = app.meetingId;
+        try {
+          let cursor;
+          const rows = [];
+          do {
+            const data = await apiJson(`/api/transcript?${qs({ token: app.token, limit: 500, cursor })}`);
+            // An in-flight poll must not overwrite an edit, a newly committed
+            // transcript or the contents of an archive opened in the meantime.
+            if (revision !== transcriptRevision || !canEditLive() || app.meetingId !== meeting) return;
+            if (!Array.isArray(data.items)) return;
+            rows.push(...data.items);
+            if (data.next_cursor && (data.next_cursor === cursor || !data.items.length)) return;
+            cursor = data.next_cursor;
+          } while (cursor);
+          pagesLoaded = true;
+          app.segments = rows;
+          renderTranscript();
+          renderCards();
+        } catch {
+          /* Retry on the next poll or connection. */
+        } finally {
+          loadingTranscript = false;
+        }
+      }
+
+      // ---------- Audio Playback (Range 206) ----------
+
+      function maybeSetupAudio() {
+        const bar = $('audioBar');
+        const el = $('audioEl');
+        if (app.role !== 'host' || !app.meetingId || (app.viewingArchive && app.hasAudio === false)) {
+          el.pause();
+          if (el.hasAttribute('src')) {
+            el.removeAttribute('src');
+            el.load();
+          }
+          app.audioAvailable = false;
+          app.audioLoadedId = null;
+          bar.classList.add('hidden');
+          return;
+        }
+        const url = `/api/meetings/${encodeURIComponent(app.meetingId)}/audio?${qs({ token: app.token })}`;
+        if (app.audioLoadedId === app.meetingId && el.src) {
+          bar.classList.remove('hidden');
+          return;
+        }
+        app.audioLoadedId = app.meetingId;
+        app.audioAvailable = false;
+        $('audioStatus').textContent = 'Checking recording...';
+        bar.classList.remove('hidden');
+        el.src = url;
+        el.load();
+      }
+
+      function seekAudioTo(seconds) {
+        if (app.role !== 'host' || !app.audioAvailable) return;
+        const el = $('audioEl');
+        try {
+          el.currentTime = Math.max(0, Number(seconds) || 0);
+          el.play().catch(() => {});
+        } catch {}
+      }
+
+      // ---------- Rendering ----------
+
+      function renderAll() {
+        renderHeader();
+        renderTranscript();
+        renderPreview();
+        renderActivity();
+        renderInsights();
+      }
+
+      function renderHeader() {
+        const st = app.state;
+        const isHost = app.role === 'host';
+        const titleWrap = $('titleWrap');
+
+        if (!app.editingTitle) {
+          const title = (st && st.title) || (app.active ? 'Live Meeting' : 'No Active Meeting');
+          const cls = isHost && st ? 'meeting-title editable' : 'meeting-title';
+          titleWrap.innerHTML = `<h1 class="${cls}" id="meetingTitle" title="${isHost ? 'Click to rename meeting' : esc(title)}">${esc(title)}</h1>`;
+          if (isHost && st) {
+            $('meetingTitle').addEventListener('click', () => {
+              app.editingTitle = true;
+              renderHeader();
+            });
+          }
+        } else {
+          const cur = (st && st.title) || '';
+          titleWrap.innerHTML = `
+            <input class="title-input" id="titleEditInput" value="${esc(cur)}" maxlength="200" />
+            <button class="btn btn-primary btn-sm" id="btnSaveTitle" type="button">Save</button>
+            <button class="btn btn-sm" id="btnCancelTitle" type="button">Cancel</button>
+          `;
+          const inp = $('titleEditInput');
+          inp.focus();
+          inp.select();
+          const save = async () => {
+            const next = inp.value.trim();
+            if (!next) return;
+            app.editingTitle = false;
+            try {
+              if (app.viewingArchive || !app.active) {
+                await apiJson(`/api/meetings/${encodeURIComponent(app.meetingId)}/rename?${qs({ token: app.token })}`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ title: next })
+                });
+                if (app.state) app.state.title = next;
+              } else {
+                await sendWsAction({ op: 'set_title', text: next });
+              }
+              toast('Meeting title updated');
+            } catch (e) {
+              toast(e.message, true);
+            }
+            renderHeader();
+          };
+          $('btnSaveTitle').addEventListener('click', save);
+          $('btnCancelTitle').addEventListener('click', () => { app.editingTitle = false; renderHeader(); });
+          inp.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') save();
+            if (ev.key === 'Escape') { app.editingTitle = false; renderHeader(); }
+          });
+        }
+
+        // Meeting lifecycle status pill
+        const statusPill = $('meetingStatusPill');
+        const statusTxt = $('meetingStatusText');
+        if (st) {
+          statusPill.className = 'pill';
+          const status = (saving || ['ending', 'finalizing'].includes(st.status)) ? 'saving' : (st.status || 'active');
+          if (status === 'active') {
+            statusPill.classList.add('live');
+            statusPill.innerHTML = '<span class="dot pulse"></span><span>LIVE</span>';
+          } else if (status === 'paused') {
+            statusPill.classList.add('paused');
+            statusPill.innerHTML = '<span class="dot"></span><span>PAUSED</span>';
+          } else {
+            statusPill.classList.add('ended');
+            statusPill.innerHTML = `<span class="dot"></span><span>${esc(status.toUpperCase())}</span>`;
+          }
+        } else {
+          statusPill.classList.add('hidden');
+          if (statusTxt) statusTxt.textContent = '';
+        }
+
+        // Role badge
+        const rb = $('roleBadge');
+        rb.className = `pill ${isHost ? 'host' : 'guest'}`;
+        rb.textContent = isHost ? 'Host' : (app.guestName ? `Guest · ${app.guestName}` : 'Guest');
+
+        // Guests count pill
+        const gb = $('guestsBadge');
+        if (app.guests.length > 0) {
+          gb.classList.remove('hidden');
+          gb.textContent = `${app.guests.length} guest${app.guests.length === 1 ? '' : 's'}`;
+        } else {
+          gb.classList.add('hidden');
+        }
+
+        // Host controls
+        $('hostControls').classList.toggle('hidden', !isHost);
+        renderAudioCheck();
+        $('btnExportJson').classList.toggle('hidden', !isHost);
+        $('btnExportTxt').classList.toggle('hidden', !isHost);
+        $('btnRotateTokens').classList.toggle('hidden', !isHost || !canEditLive());
+        $('reportsCard').classList.toggle('hidden', !isHost);
+        $('archiveBanner').classList.toggle('hidden', !app.viewingArchive || !app.active);
+        $('cloudPendingBanner').classList.toggle('hidden', !app.cloudPending);
+
+        if (isHost) {
+          const isLiveMeeting = canEditLive();
+          $('btnPauseResume').classList.toggle('hidden', !isLiveMeeting);
+          $('btnEndMeeting').classList.toggle('hidden', !isLiveMeeting);
+          $('btnCloudToggle').classList.toggle('hidden', !isLiveMeeting);
+          $('btnCopyGuest').classList.toggle('hidden', !app.guestUrl || !isLiveMeeting);
+          $('btnUndo').classList.toggle('hidden', !isLiveMeeting || app.lastHostSeq === null);
+
+          if (st) {
+            $('btnPauseResume').textContent = st.status === 'paused' ? 'Resume' : 'Pause';
+            $('btnCloudToggle').textContent = app.cloudPending
+              ? 'AI Insights: Waiting...'
+              : (st.cloud_enabled ? 'AI Insights: On' : 'AI Insights: Off');
+            $('btnCloudToggle').disabled = app.cloudPending;
+          }
+        }
+
+        $('seqBadge').textContent = `seq ${st ? (st.seq ?? 0) : 0}`;
+        updateTimer();
+      }
+
+      function updateTimer() {
+        $('durationTimer').textContent = fmtClock(getElapsedSeconds());
+      }
+
+      function clearLiveSignals() {
+        app.previews = {};
+        app.activity = [];
+        app.capture = null;
+        $('audioCheck').close();
+        $('btnAudioCheck').classList.add('hidden');
+        app.lagging = false;
+        app.voiceSeq = 0;
+      }
+
+      function isRecording() {
+        return canEditLive() && app.state.status === 'active';
+      }
+
+      function acceptCaption(msg) {
+        const ch = msg.channel;
+        if (!isRecording() || !['mic', 'loopback'].includes(ch) || !Number.isFinite(msg.end_s)) return;
+        const prior = app.previews[ch];
+        // Keep the timestamp of a commit as a watermark against late drafts.
+        if (prior && (msg.end_s < prior.end_s || (msg.end_s === prior.end_s && !prior.text))) return;
+        app.previews[ch] = {end_s: msg.end_s, text: msg.final ? '' : String(msg.text || '').trim()};
+      }
+
+      // Use only the existing meeting streams. A signal from a previous
+      // device or from before the button press cannot pass the check.
+      const checks = new Map();
+      function clearCheck(ch) {
+        clearTimeout(checks.get(ch)?.timer);
+        checks.delete(ch);
+      }
+
+      function startCheck(ch) {
+        const c = app.capture;
+        if (!isRecording() || !c?.[ch + '_available']) return;
+        clearCheck(ch);
+        const check = {
+          generation: c[ch + '_source_generation'],
+          baseline: c[ch + '_signal_windows'],
+          result: 'waiting'
+        };
+        // Five seconds of audio plus time for the next watchdog update.
+        check.timer = setTimeout(() => {
+          check.result = 'quiet';
+          renderAudioCheck();
+        }, 7000);
+        checks.set(ch, check);
+        renderAudioCheck();
+      }
+
+      function renderAudioCheck() {
+        const dialog = $('audioCheck');
+        const c = app.capture;
+        const show = app.role === 'host' && canEditLive() && !!c;
+        $('btnAudioCheck').classList.toggle('hidden', !show);
+        if (!show) dialog.close();
+        if (!dialog.open) return;
+        for (const ch of ['mic', 'loopback']) {
+          const mic = ch === 'mic';
+          const label = mic ? 'Microphone' : 'System audio';
+          const available = c[ch + '_available'];
+          const receiving = c[ch + '_receiving'];
+          const check = checks.get(ch);
+          if (!isRecording() || !available || check?.generation !== c[ch + '_source_generation']) {
+            clearCheck(ch);
+          } else if (check?.result === 'waiting' && c[ch + '_signal_windows'] > check.baseline) {
+            clearTimeout(check.timer);
+            check.result = 'heard';
+          }
+          const result = checks.get(ch)?.result;
+          const button = $(ch + 'Check');
+          button.disabled = !available || !isRecording() || result === 'waiting';
+          button.textContent = result === 'waiting' ? 'Checking…' : 'Check ' + label.toLowerCase();
+          let detail;
+          if (!available) detail = label + ' is unavailable.';
+          else if (!isRecording()) detail = 'Resume capture to test.';
+          else if (result === 'waiting') detail = mic ? 'Speak into the microphone now…' : 'Play the meeting audio now…';
+          else if (result === 'heard') detail = 'Audio signal detected. Check that it came from the device you intended.';
+          else if (result === 'quiet') {
+            if (!receiving) detail = 'No audio blocks arrived. Check the device and its permissions, then try again.';
+            else detail = mic ? 'No signal detected. Check the microphone and its level.' : 'No signal detected. Check the output device while audio is playing.';
+          } else if (!receiving) detail = 'Waiting for audio blocks from this device.';
+          else detail = mic ? 'Speak for five seconds to verify this input.' : 'Play audio from the meeting app for five seconds to verify this input.';
+          const status = $(ch + 'Result');
+          if (status.textContent !== detail) status.textContent = detail;
+        }
+      }
+
+      function renderPreview() {
+        const el = $('previewStrip');
+        const lines = [];
+        if (isRecording()) {
+          if (app.capture?.message) lines.push(`<div role="status">${esc(app.capture.message)}</div>`);
+          if (app.lagging) lines.push('<div>Transcription is catching up.</div>');
+          for (const ch of ['mic', 'loopback']) {
+            if (app.channelFilter !== 'all' && app.channelFilter !== ch) continue;
+            const text = app.previews[ch]?.text;
+            if (text) lines.push(`<div><strong>${ch === 'mic' ? 'Me' : 'Others'}</strong> ${esc(text)}</div>`);
+          }
+        }
+        el.innerHTML = lines.join('');
+        el.classList.toggle('hidden', !lines.length);
+      }
+
+      function renderActivity() {
+        const el = $('agentActivity');
+        const visible = app.role === 'host' && app.active && !app.viewingArchive && app.activity.length;
+        el.classList.toggle('hidden', !visible);
+        if (!visible) {
+          el.replaceChildren();
+          return;
+        }
+        const title = item => esc(item.label || item.tool || item.kind || 'Updating notes');
+        el.innerHTML = `<summary>Assistant · ${title(app.activity[0])}</summary>
+          <ol>${app.activity.map(item => {
+            const ts = new Date(item.ts);
+            const time = Number.isFinite(+ts) ? ts.toLocaleTimeString() : '';
+            return `<li><time>${esc(time)}</time> ${title(item)}</li>`;
+          }).join('')}</ol>`;
+      }
+
+      function highlightText(raw, query) {
+        const safe = esc(raw);
+        if (!query) return safe;
+        const escapedQ = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return safe.replace(new RegExp(`(${escapedQ})`, 'gi'), '<mark>$1</mark>');
+      }
+
+      function renderTranscript(added = null) {
+        const list = $('transcriptList');
+        const draft = $('editSegInput');
+        const keepDraft = draft && app.editingSegId &&
+          draft.closest('[data-seg-id]')?.dataset.segId === app.editingSegId;
+        const focused = keepDraft && document.activeElement === draft;
+        const q = app.searchQuery.trim().toLowerCase();
+        const ch = app.channelFilter;
+        const isHost = app.role === 'host' && canEditLive();
+
+        const append = Array.isArray(added) && !q && ch === 'all';
+        const filtered = append ? added : app.segments.filter((seg) => {
+          if (ch !== 'all' && seg.channel !== ch) return false;
+          if (!q) return true;
+          const spk = (seg.speaker_label || (seg.channel === 'mic' ? 'Me' : 'Others')).toLowerCase();
+          return (seg.text || '').toLowerCase().includes(q) || spk.includes(q);
+        });
+
+        $('segCount').textContent = q || ch !== 'all'
+          ? `${filtered.length} / ${app.segments.length}`
+          : String(app.segments.length);
+
+        if (filtered.length === 0) {
+          list.innerHTML = `<div class="empty-state">${
+            app.segments.length === 0
+              ? 'Listening for speech... Transcript segments will appear here live.'
+              : 'No transcript segments match your filter.'
+          }</div>`;
+          return;
+        }
+
+        const template = document.createElement('template');
+        template.innerHTML = filtered.map((seg) => {
+          const isMe = seg.channel === 'mic';
+          const speaker = seg.speaker_label || (isMe ? 'Me' : 'Others');
+          const editing = app.editingSegId === seg.id;
+          return `
+            <div class="segment" id="seg-${esc(seg.id)}" data-seg-id="${esc(seg.id)}">
+              <div class="seg-meta">
+                <div class="seg-meta-left">
+                  <span class="speaker-tag${isMe ? '' : ' others'}">${highlightText(speaker, app.searchQuery.trim())}</span>
+                  <button class="seg-ts" type="button" data-seek="${Number(seg.start_s) || 0}" title="Seek recording to ${fmtClock(seg.start_s)}">${fmtClock(seg.start_s)}</button>
+                  ${seg.speaker_pinned ? '<span class="tag">Pinned</span>' : ''}
+                </div>
+                ${isHost && !editing ? `<button class="btn btn-sm btn-ghost" type="button" data-edit-seg="${esc(seg.id)}">Edit</button>` : ''}
+              </div>
+              ${editing ? `
+                <div class="inline-form" style="margin-top:4px;">
+                  <input class="input" id="editSegInput" value="${esc(seg.text)}" />
+                  <button class="btn btn-primary btn-sm" type="button" data-save-seg="${esc(seg.id)}">Save</button>
+                  <button class="btn btn-sm" type="button" data-cancel-seg>Cancel</button>
+                </div>
+              ` : `<p class="seg-text">${highlightText(seg.text, app.searchQuery.trim())}</p>`}
+            </div>
+          `;
+        }).join('');
+
+        const batch = template.content;
+        const input = batch.querySelector('#editSegInput');
+        if (keepDraft && input) {
+          input.value = draft.value;
+        }
+        // Wire segment event listeners
+        batch.querySelectorAll('[data-seek]').forEach((btn) => {
+          btn.addEventListener('click', () => seekAudioTo(btn.getAttribute('data-seek')));
+        });
+        batch.querySelectorAll('[data-edit-seg]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            app.editingSegId = btn.getAttribute('data-edit-seg');
+            renderTranscript();
+            const inp = $('editSegInput');
+            if (inp) { inp.focus(); inp.select(); }
+          });
+        });
+        batch.querySelectorAll('[data-cancel-seg]').forEach((btn) => {
+          btn.addEventListener('click', () => { app.editingSegId = null; renderTranscript(); });
+        });
+        batch.querySelectorAll('[data-save-seg]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const segId = btn.getAttribute('data-save-seg');
+            const inp = $('editSegInput');
+            const text = inp ? inp.value.trim() : '';
+            if (!text) return;
+            app.editingSegId = null;
+            try {
+              await sendWsAction({ op: 'revise_segment_text', segment_id: segId, text });
+              toast('Transcript segment updated');
+            } catch (e) {
+              toast(e.message, true);
+            }
+            renderTranscript();
+          });
+        });
+
+        if (append) list.append(batch);
+        else list.replaceChildren(batch);
+        if (focused && input) {
+          input.focus({ preventScroll: true });
+          input.setSelectionRange(draft.selectionStart, draft.selectionEnd);
+        }
+        if (app.autoScroll && !app.editingSegId) {
+          const sc = $('transcriptScroll');
+          sc.scrollTop = sc.scrollHeight;
+        }
+      }
+
+      function jumpToSegment(segId) {
+        const el = document.getElementById(`seg-${segId}`);
+        if (!el) {
+          toast(`Segment ${segId} is not in the current filter`, true);
+          return;
+        }
+        app.autoScroll = false;
+        $('btnAutoScroll').classList.remove('active');
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('highlight');
+        setTimeout(() => el.classList.remove('highlight'), 2200);
+      }
+
+      function renderInsights() {
+        renderSummary();
+        renderCards();
+        renderQuestions();
+        renderReports();
+        renderParticipants();
+      }
+
+      function renderSummary() {
+        const st = app.state;
+        const isHostLive = app.role === 'host' && canEditLive();
+        const acts = $('summaryHostActions');
+        const body = $('summaryBody');
+
+        acts.innerHTML = isHostLive ? `
+          <button class="btn btn-sm btn-ghost" id="btnEditTopic" type="button">Edit Topic</button>
+          <button class="btn btn-sm btn-ghost" id="btnEditSummary" type="button">Edit Summary</button>
+        ` : '';
+
+        if (isHostLive) {
+          $('btnEditTopic').addEventListener('click', () => { app.editingTopic = !app.editingTopic; renderSummary(); });
+          $('btnEditSummary').addEventListener('click', () => { app.editingSummary = !app.editingSummary; renderSummary(); });
+        }
+
+        if (!st) {
+          body.innerHTML = '<p class="muted">No meeting state loaded yet.</p>';
+          return;
+        }
+
+        let html = '';
+        if (app.editingTopic && isHostLive) {
+          html += `
+            <div class="inline-form" style="margin-top:0;margin-bottom:10px;">
+              <input class="input" id="topicInput" value="${esc(st.topic || '')}" placeholder="Current topic..." maxlength="120" />
+              <button class="btn btn-primary btn-sm" id="btnSaveTopic" type="button">Save</button>
+            </div>
+          `;
+        } else if (st.topic) {
+          html += `<div class="summary-topic">Topic: ${esc(st.topic)}</div>`;
+        }
+
+        if (app.editingSummary && isHostLive) {
+          html += `
+            <textarea class="textarea" id="summaryTextarea" placeholder="Write rolling summary...">${esc(st.rolling_summary || '')}</textarea>
+            <div class="inline-form" style="margin-top:6px;">
+              <button class="btn btn-primary btn-sm" id="btnSaveSummary" type="button">Save Summary</button>
+              <button class="btn btn-sm" id="btnCancelSummary" type="button">Cancel</button>
+            </div>
+          `;
+        } else {
+          html += st.rolling_summary
+            ? `<p class="summary-text">${esc(st.rolling_summary)}</p>`
+            : '<p class="muted">Rolling summary will populate as the meeting progresses.</p>';
+        }
+
+        if (st.meeting_brief) {
+          html += `<p class="muted" style="margin-top:8px;"><strong>Brief:</strong> ${esc(st.meeting_brief)}</p>`;
+        }
+
+        if (isHostLive) {
+          html += `
+            <form class="inline-form" id="noteAdjustForm">
+              <input class="input" id="noteAdjustInput" type="text" placeholder="Ask AI to refine notes (requires AI insights)..." maxlength="4000" />
+              <button class="btn btn-sm" type="submit">Refine</button>
+            </form>
+          `;
+        }
+
+        body.innerHTML = html;
+
+        if (app.editingTopic && isHostLive) {
+          $('btnSaveTopic').addEventListener('click', async () => {
+            const text = $('topicInput').value.trim();
+            if (!text) return;
+            app.editingTopic = false;
+            try {
+              await sendWsAction({ op: 'set_topic', text });
+              toast('Topic updated');
+            } catch (e) { toast(e.message, true); }
+            renderSummary();
+          });
+        }
+        if (app.editingSummary && isHostLive) {
+          $('btnSaveSummary').addEventListener('click', async () => {
+            const text = $('summaryTextarea').value.trim();
+            if (!text) return;
+            app.editingSummary = false;
+            try {
+              await sendWsAction({ op: 'set_rolling_summary', text });
+              toast('Summary updated');
+            } catch (e) { toast(e.message, true); }
+            renderSummary();
+          });
+          $('btnCancelSummary').addEventListener('click', () => { app.editingSummary = false; renderSummary(); });
+        }
+        const adjForm = $('noteAdjustForm');
+        if (adjForm) {
+          adjForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const inp = $('noteAdjustInput');
+            const text = inp.value.trim();
+            if (!text) return;
+            try {
+              await apiJson(`/api/meeting/notes/request?${qs({ token: app.token })}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text })
+              });
+              inp.value = '';
+              toast('AI note refinement queued');
+            } catch (e) {
+              toast(e.message, true);
+            }
+          });
+        }
+      }
+
+      function renderCards() {
+        const grid = $('cardsGrid');
+        const st = app.state;
+        const cardsMap = (st && st.cards) || {};
+        const isLive = canEditLive();
+        const isHost = app.role === 'host';
+
+        const turns = new Map(app.segments.map(row => [row.id, row]));
+        grid.innerHTML = CARD_SPECS.map((spec) => {
+          const items = (Array.isArray(cardsMap[spec.key]) ? cardsMap[spec.key] : [])
+            .filter(item => item.status !== 'removed');
+          const canWrite = isLive && (isHost || !spec.hostOnlyWrite);
+          const canPinConfirm = isLive && isHost;
+
+          const itemsHtml = items.length === 0
+            ? `<p class="muted" style="margin:0;">${spec.key === 'user_notes' ? 'No shared notes yet.' : 'No items captured yet.'}</p>`
+            : `<ul class="item-list">${items.map((item) => {
+                const editing = app.editingItemId === item.id;
+                const ts = item.data && typeof item.data.start_s === 'number'
+                  ? `<button class="evidence-btn" type="button" data-seek="${item.data.start_s}">${fmtClock(item.data.start_s)}</button>`
+                  : '';
+                const evChips = Array.isArray(item.evidence)
+                  ? item.evidence.map(eid => {
+                      const turn = turns.get(eid);
+                      return turn ? `<button class="evidence-btn" type="button" title="Jump to transcript" data-jump-seg="${esc(eid)}">${fmtClock(turn.start_s)}</button>` : '';
+                    }).join('')
+                  : '';
+
+                return `
+                  <li class="card-item${item.pinned ? ' pinned' : ''}">
+                    ${editing ? `
+                      <div class="inline-form" style="margin-top:0;">
+                        <input class="input" id="editItemInput" value="${esc(item.text)}" />
+                        <button class="btn btn-primary btn-sm" type="button" data-save-item="${esc(item.id)}" data-rev="${item.revision || 1}">Save</button>
+                        <button class="btn btn-sm" type="button" data-cancel-item>Cancel</button>
+                      </div>
+                    ` : `
+                      <div class="card-item-row">
+                        <p class="card-item-text">${esc(item.text)}</p>
+                        ${canWrite ? `
+                          <div class="item-actions">
+                            ${canPinConfirm ? `<button class="btn btn-sm btn-ghost" type="button" data-pin-item="${esc(item.id)}" data-pinned="${item.pinned ? '1' : '0'}" title="${item.pinned ? 'Unpin' : 'Pin'}">${item.pinned ? 'Unpin' : 'Pin'}</button>` : ''}
+                            ${canPinConfirm && !item.confirmed ? `<button class="btn btn-sm btn-ghost" type="button" data-confirm-item="${esc(item.id)}" title="Confirm item">Confirm</button>` : ''}
+                            <button class="btn btn-sm btn-ghost" type="button" data-edit-item="${esc(item.id)}">Edit</button>
+                            <button class="btn btn-sm btn-ghost" type="button" data-del-item="${esc(item.id)}" data-rev="${item.revision || 1}" title="Remove">&times;</button>
+                          </div>
+                        ` : ''}
+                      </div>
+                      <div class="item-meta">
+                        <span class="tag ${item.confirmed ? 'confirmed' : 'proposed'}">${item.confirmed ? 'Confirmed' : 'Proposed'}</span>
+                        ${item.author_type ? `<span class="tag">${esc(item.author_type)}</span>` : ''}
+                        ${ts}
+                        ${evChips}
+                      </div>
+                    `}
+                  </li>
+                `;
+              }).join('')}</ul>`;
+
+          const addForm = canWrite ? `
+            <form class="inline-form" data-add-card="${spec.key}">
+              <input class="input" type="text" placeholder="${esc(spec.placeholder)}" maxlength="500" />
+              <button class="btn btn-sm btn-primary" type="submit">Add</button>
+            </form>
+          ` : '';
+
+          return `
+            <article class="card" data-card="${spec.key}">
+              <div class="card-head">
+                <h2 class="card-title">
+                  <span class="card-accent-bar" style="background:${spec.color}"></span>
+                  ${esc(spec.title)}
+                  <span class="card-count">${items.length}</span>
+                </h2>
+                ${!spec.hostOnlyWrite && app.role === 'guest' ? '<span class="tag confirmed">Guest editable</span>' : ''}
+              </div>
+              <div class="card-body">
+                ${itemsHtml}
+                ${addForm}
+              </div>
+            </article>
+          `;
+        }).join('');
+
+        // Wire card actions
+        grid.querySelectorAll('[data-add-card]').forEach((form) => {
+          form.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const card = form.getAttribute('data-add-card');
+            const inp = form.querySelector('input');
+            const text = inp.value.trim();
+            if (!text) return;
+            const op = { op: 'add_item', card, text };
+            if (card === 'timeline') {
+              op.data = { start_s: Math.floor(getElapsedSeconds()) };
+            }
+            try {
+              await sendWsAction(op);
+              inp.value = '';
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+
+        grid.querySelectorAll('[data-edit-item]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            app.editingItemId = btn.getAttribute('data-edit-item');
+            renderCards();
+            const inp = $('editItemInput');
+            if (inp) { inp.focus(); inp.select(); }
+          });
+        });
+        grid.querySelectorAll('[data-cancel-item]').forEach((btn) => {
+          btn.addEventListener('click', () => { app.editingItemId = null; renderCards(); });
+        });
+        grid.querySelectorAll('[data-save-item]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-save-item');
+            const rev = Number(btn.getAttribute('data-rev')) || undefined;
+            const inp = $('editItemInput');
+            const text = inp ? inp.value.trim() : '';
+            if (!text) return;
+            app.editingItemId = null;
+            try {
+              await sendWsAction({ op: 'update_item', id, base_revision: rev, set: { text } });
+            } catch (e) { toast(e.message, true); }
+            renderCards();
+          });
+        });
+        grid.querySelectorAll('[data-del-item]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-del-item');
+            const rev = Number(btn.getAttribute('data-rev')) || undefined;
+            try {
+              await sendWsAction({ op: 'remove_item', id, base_revision: rev });
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+        grid.querySelectorAll('[data-pin-item]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-pin-item');
+            const currentlyPinned = btn.getAttribute('data-pinned') === '1';
+            try {
+              await sendWsAction({ op: 'pin_item', id, pinned: !currentlyPinned });
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+        grid.querySelectorAll('[data-confirm-item]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-confirm-item');
+            try {
+              await sendWsAction({ op: 'confirm_item', id, confirmed: true });
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+        grid.querySelectorAll('[data-jump-seg]').forEach((btn) => {
+          btn.addEventListener('click', () => jumpToSegment(btn.getAttribute('data-jump-seg')));
+        });
+        grid.querySelectorAll('[data-seek]').forEach((btn) => {
+          btn.addEventListener('click', () => seekAudioTo(btn.getAttribute('data-seek')));
+        });
+      }
+
+      function renderQuestions() {
+        const questions = (app.state && Array.isArray(app.state.questions)) ? app.state.questions : [];
+        const isHostLive = app.role === 'host' && canEditLive();
+        const canAsk = canEditLive();
+        $('questionsCount').textContent = String(questions.length);
+        $('askQuestionForm').classList.toggle('hidden', !canAsk);
+
+        const list = $('questionsList');
+        if (questions.length === 0) {
+          list.innerHTML = '<p class="muted" style="margin:0;">No inbox questions yet.</p>';
+          return;
+        }
+
+        list.innerHTML = questions.map((q) => {
+          const resolving = app.resolvingQuestionId === q.id;
+          return `
+            <div class="question-box">
+              <div class="card-item-row">
+                <p class="card-item-text"><strong>${esc(q.text)}</strong></p>
+                <span class="tag ${q.status === 'resolved' ? 'confirmed' : ''}">${esc(q.status)}</span>
+              </div>
+              ${q.answer_text ? `<div class="q-answer">${esc(q.answer_text)}</div>` : ''}
+              ${!q.answer_text && q.suggested_answer ? `
+                <div class="q-suggested">
+                  Suggested answer: ${esc(q.suggested_answer)}
+                  ${isHostLive ? `<button class="btn btn-sm btn-ghost" type="button" data-accept-sugg="${esc(q.id)}" data-sugg="${esc(q.suggested_answer)}">Accept</button>` : ''}
+                </div>
+              ` : ''}
+              ${isHostLive && q.status === 'open' ? (resolving ? `
+                <div class="inline-form">
+                  <input class="input" id="resolveQInput" placeholder="Write answer..." />
+                  <button class="btn btn-primary btn-sm" type="button" data-save-q="${esc(q.id)}">Resolve</button>
+                  <button class="btn btn-sm" type="button" data-cancel-q>Cancel</button>
+                </div>
+              ` : `
+                <div class="item-actions" style="margin-top:8px;">
+                  <button class="btn btn-sm" type="button" data-resolve-q="${esc(q.id)}">Answer</button>
+                  <button class="btn btn-sm btn-ghost" type="button" data-dismiss-q="${esc(q.id)}">Dismiss</button>
+                </div>
+              `) : ''}
+            </div>
+          `;
+        }).join('');
+
+        list.querySelectorAll('[data-resolve-q]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            app.resolvingQuestionId = btn.getAttribute('data-resolve-q');
+            renderQuestions();
+            const inp = $('resolveQInput');
+            if (inp) inp.focus();
+          });
+        });
+        list.querySelectorAll('[data-cancel-q]').forEach((btn) => {
+          btn.addEventListener('click', () => { app.resolvingQuestionId = null; renderQuestions(); });
+        });
+        list.querySelectorAll('[data-save-q]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const qid = btn.getAttribute('data-save-q');
+            const inp = $('resolveQInput');
+            const answer = inp ? inp.value.trim() : '';
+            if (!answer) return;
+            app.resolvingQuestionId = null;
+            try {
+              await sendWsAction({ op: 'resolve_question', question_id: qid, answer_text: answer });
+            } catch (e) { toast(e.message, true); }
+            renderQuestions();
+          });
+        });
+        list.querySelectorAll('[data-accept-sugg]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const qid = btn.getAttribute('data-accept-sugg');
+            const ans = btn.getAttribute('data-sugg');
+            try {
+              await sendWsAction({ op: 'resolve_question', question_id: qid, answer_text: ans });
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+        list.querySelectorAll('[data-dismiss-q]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const qid = btn.getAttribute('data-dismiss-q');
+            try {
+              await sendWsAction({ op: 'dismiss_question', question_id: qid });
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+      }
+
+      function renderReports() {
+        if (app.role !== 'host') return;
+        const reports = (app.state && Array.isArray(app.state.custom_reports)) ? app.state.custom_reports : [];
+        $('reportsCount').textContent = String(reports.length);
+        $('reportConsentPending').classList.toggle('hidden', !app.reportPending);
+        $('btnGenerateReport').disabled = app.reportPending || !app.meetingId;
+
+        const list = $('reportsList');
+        if (reports.length === 0) {
+          list.innerHTML = '<p class="muted" style="margin:10px 0 0;">Generate tailored follow-up reports (requires fresh desktop approval per request).</p>';
+          return;
+        }
+
+        list.innerHTML = reports.map((rep) => {
+          const dlUrl = `/api/meetings/${encodeURIComponent(app.meetingId)}/reports/${encodeURIComponent(rep.id)}/download?${qs({ token: app.token })}`;
+          return `
+            <div class="report-card">
+              <div class="card-item-row">
+                <div>
+                  <strong>${esc(rep.title || rep.request || 'Custom Report')}</strong>
+                  <div class="item-meta" style="margin-top:3px;">
+                    <span class="tag ${rep.status === 'ready' ? 'confirmed' : ''}">${esc(rep.status)}</span>
+                    ${rep.request ? `<span>Prompt: ${esc(rep.request)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="item-actions">
+                  ${rep.status === 'ready' ? `<a class="btn btn-sm" href="${esc(dlUrl)}" download="${esc((rep.title || 'report').replace(/[^a-z0-9-_]+/gi, '_'))}.md">Download .md</a>` : ''}
+                  <button class="btn btn-sm btn-ghost" type="button" data-del-report="${esc(rep.id)}">Delete</button>
+                </div>
+              </div>
+              ${rep.error ? `<p style="color:var(--danger);margin:6px 0 0;font-size:12.5px;">${esc(rep.error)}</p>` : ''}
+              ${rep.markdown ? `<div class="report-md">${renderMarkdownSafe(rep.markdown)}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+
+        list.querySelectorAll('[data-del-report]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const rid = btn.getAttribute('data-del-report');
+            try {
+              await apiJson(`/api/meetings/${encodeURIComponent(app.meetingId)}/reports/${encodeURIComponent(rid)}?${qs({ token: app.token })}`, {
+                method: 'DELETE'
+              });
+              if (app.state && Array.isArray(app.state.custom_reports)) {
+                app.state.custom_reports = app.state.custom_reports.filter((r) => r.id !== rid);
+              }
+              renderReports();
+              toast('Report deleted');
+            } catch (e) { toast(e.message, true); }
+          });
+        });
+      }
+
+      function renderParticipants() {
+        const participants = (app.state && Array.isArray(app.state.participants)) ? app.state.participants : [];
+        const guests = app.guests || [];
+        $('participantsCount').textContent = String(participants.length + guests.length);
+        const body = $('participantsBody');
+
+        const parts = [];
+        for (const p of participants) {
+          parts.push(`<span class="pill">${esc(p.display_name)} <span class="muted">(${esc(p.kind)})</span></span>`);
+        }
+        for (const g of guests) {
+          if (!participants.some((p) => p.id === g.participant_id)) {
+            parts.push(`<span class="pill guest">${esc(g.name)} (connected)</span>`);
+          }
+        }
+        body.innerHTML = parts.length > 0
+          ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">${parts.join('')}</div>`
+          : '<p class="muted" style="margin:0;">No participants listed yet.</p>';
+      }
+
+      // ---------- Guest Gate & Fatal Modal ----------
+
+      function showGuestGate(errMsg = '') {
+        const modal = $('guestGate');
+        modal.classList.remove('hidden');
+        const errEl = $('guestGateError');
+        if (errMsg) {
+          errEl.textContent = errMsg;
+          errEl.classList.remove('hidden');
+        } else {
+          errEl.classList.add('hidden');
+        }
+        const inp = $('guestNameInput');
+        if (app.guestName) inp.value = app.guestName;
+        inp.focus();
+      }
+
+      function hideGuestGate() {
+        $('guestGate').classList.add('hidden');
+      }
+
+      function showFatal(heading, message) {
+        $('fatalHeading').textContent = heading;
+        $('fatalMessage').textContent = message;
+        $('fatalModal').classList.remove('hidden');
+      }
+
+      // ---------- History Drawer (Host) ----------
+
+      let historyRequest = 0;
+      async function openHistoryDrawer(query = '', cursor = '') {
+        const request = ++historyRequest;
+        $('historyModal').classList.remove('hidden');
+        const list = $('historyList');
+        if (!cursor) {
+          $('historySearch').value = query;
+          list.replaceChildren();
+        }
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'btn btn-sm';
+        more.disabled = true;
+        more.textContent = 'Loading meetings…';
+        list.append(more);
+        try {
+          const data = await apiJson(`/api/meetings?${qs({ token: app.token, limit: 50, q: query, cursor })}`);
+          if (request !== historyRequest) return;
+          for (const m of data.meetings || []) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'history-row';
+            row.dataset.openMeeting = m.id;
+            const date = m.started_at ? new Date(m.started_at).toLocaleString() : '';
+            const label = m.insights_tone === 'warning' ? m.insights_pill :
+              (m.has_decisions ? 'Decisions' : m.has_actions ? 'Actions' : 'Open');
+            row.innerHTML = `<div><strong>${esc(m.display_title || m.title || 'Untitled meeting')}</strong>
+              <div class="muted" style="font-size:12px;">${esc(m.status)} · ${esc(date)}</div></div>
+              <span class="tag">${esc(label)}</span>`;
+            row.addEventListener('click', () => loadArchivedMeeting(m.id));
+            list.insertBefore(row, more);
+          }
+          if (data.next_cursor && data.next_cursor !== cursor) {
+            more.disabled = false;
+            more.textContent = 'Load more meetings';
+            more.onclick = () => { more.remove(); openHistoryDrawer(query, data.next_cursor); };
+          } else {
+            more.remove();
+            if (!list.children.length) list.innerHTML = '<p class="muted">No saved meetings found.</p>';
+          }
+        } catch (e) {
+          if (request !== historyRequest) return;
+          more.textContent = e.message;
+        }
+      }
+
+      let archiveRequest = 0;
+      function selectHistory(id) {
+        const url = new URL(location.href);
+        if (id) url.searchParams.set('history', id);
+        else url.searchParams.delete('history');
+        history.replaceState(null, '', url);
+      }
+
+      async function loadArchivedMeeting(id) {
+        const request = ++archiveRequest;
+        $('historyModal').classList.add('hidden');
+        const path = `/api/meetings/${encodeURIComponent(id)}`;
+        try {
+          const detail = await apiJson(`${path}?${qs({ token: app.token, include_transcript: 1 })}`);
+          if (request !== archiveRequest) return;
+          if (detail.live && app.active) {
+            app.viewingArchive = false;
+            selectHistory(null);
+            connectWs();
+            return;
+          }
+          const segments = detail.segments || [];
+          let cursor = detail.transcript_next_cursor;
+          while (cursor) {
+            const page = await apiJson(`${path}/transcript?${qs({ token: app.token, cursor, limit: 1000 })}`);
+            if (request !== archiveRequest) return;
+            if (!page.items?.length || page.next_cursor === cursor) throw new Error('Could not read the full transcript.');
+            segments.push(...page.items);
+            cursor = page.next_cursor;
+          }
+          if (app.ws) { try { app.ws.close(); } catch {} app.ws = null; }
+          stopWsTimers();
+          transcriptRevision++;
+          selectHistory(id);
+          app.editingSegId = null;
+          app.editingTitle = false;
+          app.viewingArchive = true;
+          app.guests = [];
+          clearLiveSignals();
+          app.meetingId = id;
+          app.state = detail.state;
+          app.duration = detail.meeting?.duration_s;
+          app.hasAudio = detail.meeting?.has_audio;
+          app.segments = segments;
+          app.audioLoadedId = null;
+          setConnStatus('saved');
+          renderAll();
+          maybeSetupAudio();
+        } catch (e) {
+          if (request !== archiveRequest) return;
+          toast(e.message, true);
+          if (!app.state) openHistoryDrawer();
+        }
+      }
+
+      // ---------- Wire UI Events ----------
+
+      function wireEvents() {
+        $('btnTheme').addEventListener('click', () => {
+          const cur = document.documentElement.getAttribute('data-theme');
+          applyTheme(cur === 'dark' ? 'light' : 'dark');
+        });
+
+        $('btnDismissBanner').addEventListener('click', hideBannerError);
+
+        $('transcriptSearch').addEventListener('input', (ev) => {
+          app.searchQuery = ev.target.value;
+          renderTranscript();
+        });
+
+        document.querySelectorAll('[data-ch]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            app.channelFilter = btn.getAttribute('data-ch');
+            renderPreview();
+            document.querySelectorAll('[data-ch]').forEach((b) => b.classList.toggle('active', b === btn));
+            renderTranscript();
+          });
+        });
+
+        $('btnAutoScroll').addEventListener('click', () => {
+          app.autoScroll = !app.autoScroll;
+          $('btnAutoScroll').classList.toggle('active', app.autoScroll);
+          if (app.autoScroll) {
+            const sc = $('transcriptScroll');
+            sc.scrollTop = sc.scrollHeight;
+            $('btnJumpLatest').classList.add('hidden');
+          }
+        });
+
+        $('transcriptScroll').addEventListener('scroll', () => {
+          const sc = $('transcriptScroll');
+          const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 48;
+          if (!nearBottom && app.autoScroll) {
+            app.autoScroll = false;
+            $('btnAutoScroll').classList.remove('active');
+            $('btnJumpLatest').classList.remove('hidden');
+          } else if (nearBottom && !app.autoScroll) {
+            $('btnJumpLatest').classList.add('hidden');
+          }
+        });
+
+        $('btnJumpLatest').addEventListener('click', () => {
+          app.autoScroll = true;
+          $('btnAutoScroll').classList.add('active');
+          $('btnJumpLatest').classList.add('hidden');
+          const sc = $('transcriptScroll');
+          sc.scrollTop = sc.scrollHeight;
+        });
+
+        // Guest join gate
+        $('guestJoinForm').addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const name = $('guestNameInput').value.trim();
+          if (!name) return;
+          app.guestName = name;
+          try { sessionStorage.setItem(GUEST_NAME_KEY, name); } catch {}
+          hideGuestGate();
+          renderHeader();
+          connectWs();
+        });
+
+        // Ask question
+        $('askQuestionForm').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const inp = $('askQuestionInput');
+          const text = inp.value.trim();
+          if (!text) return;
+          try {
+            await sendWsAction({ op: 'ask_question', text });
+            inp.value = '';
+            toast('Question added to inbox');
+          } catch (e) { toast(e.message, true); }
+        });
+
+        // Custom report trigger (with desktop consent pending state!)
+        $('reportForm').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const inp = $('reportRequestInput');
+          const request = inp.value.trim();
+          if (!request || !app.meetingId) return;
+          app.reportPending = true;
+          hideBannerError();
+          renderReports();
+          try {
+            const res = await apiJson(`/api/meetings/${encodeURIComponent(app.meetingId)}/reports?${qs({ token: app.token })}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ request })
+            });
+            inp.value = '';
+            // Refresh state in case we're viewing an archive without WS
+            if (app.viewingArchive) {
+              const refreshed = await apiJson(`/api/meetings/${encodeURIComponent(app.meetingId)}/state?${qs({ token: app.token })}`);
+              if (refreshed?.state) app.state = refreshed.state;
+            }
+            toast(`Report ready: ${(res && res.title) || 'Custom Report'}`);
+          } catch (e) {
+            showBannerError(`Custom report failed: ${e.message}`);
+            toast(e.message, true);
+          } finally {
+            app.reportPending = false;
+            renderReports();
+          }
+        });
+
+        // Host toolbar controls
+        $('btnAudioCheck').addEventListener('click', () => {
+          $('audioCheck').showModal();
+          renderAudioCheck();
+        });
+        $('audioCheck').addEventListener('close', () => {
+          for (const ch of checks.keys()) clearCheck(ch);
+        });
+        for (const ch of ['mic', 'loopback']) {
+          $(ch + 'Check').addEventListener('click', () => startCheck(ch));
+        }
+        $('btnPauseResume').addEventListener('click', async () => {
+          const isPaused = app.state && app.state.status === 'paused';
+          const endpoint = isPaused ? '/api/meeting/resume' : '/api/meeting/pause';
+          try {
+            await apiJson(`${endpoint}?${qs({ token: app.token })}`, { method: 'POST' });
+            toast(isPaused ? 'Meeting resumed' : 'Meeting paused');
+          } catch (e) { toast(e.message, true); }
+        });
+
+        $('btnCloudToggle').addEventListener('click', async () => {
+          const currentlyOn = Boolean(app.state && app.state.cloud_enabled);
+          const next = !currentlyOn;
+          if (next) {
+            app.cloudPending = true;
+            hideBannerError();
+            renderHeader();
+          }
+          try {
+            await apiJson(`/api/meeting/cloud?${qs({ token: app.token })}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: next })
+            });
+            toast(next ? 'AI Insights enabled' : 'AI Insights turned off');
+          } catch (e) {
+            showBannerError(`AI Insights: ${e.message}`);
+            toast(e.message, true);
+          } finally {
+            app.cloudPending = false;
+            renderHeader();
+          }
+        });
+
+        $('btnCopyGuest').addEventListener('click', async () => {
+          if (!app.guestUrl) return;
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(app.guestUrl);
+              toast('Guest invite link copied');
+            } else {
+              window.prompt('Copy guest invite link:', app.guestUrl);
+            }
+          } catch {
+            window.prompt('Copy guest invite link:', app.guestUrl);
+          }
+        });
+
+        $('btnRotateTokens').addEventListener('click', async () => {
+          if (!window.confirm('Rotate host and guest links? Current guest connections will be disconnected.')) return;
+          try {
+            const res = await apiJson(`/api/meeting/tokens/regenerate?${qs({ token: app.token })}`, { method: 'POST' });
+            if (res && res.host_url) {
+              toast('Links rotated — redirecting to new host URL...');
+              window.location.href = res.host_url;
+            }
+          } catch (e) { toast(e.message, true); }
+        });
+
+        $('btnUndo').addEventListener('click', async () => {
+          if (app.lastHostSeq === null) return;
+          try {
+            await sendWsUndo(app.lastHostSeq);
+            toast('Undid last host change');
+          } catch (e) { toast(e.message, true); }
+        });
+
+        $('btnEndMeeting').addEventListener('click', async () => {
+          if (!canEditLive() || !window.confirm('End this live meeting now?')) return;
+          const id = app.meetingId;
+          saving = true;
+          renderAll();
+          try {
+            await apiJson(`/api/meeting/end?${qs({ token: app.token })}`, { method: 'POST' });
+            finishMeeting(id);
+            toast('Meeting ended');
+          } catch (e) {
+            if (app.active && app.meetingId === id) {
+              saving = false;
+              renderAll();
+              toast(e.message, true);
+            }
+          }
+        });
+
+        const triggerExport = (fmt) => {
+          const url = `/api/export/${fmt}?${qs({ token: app.token, meeting_id: app.meetingId || undefined })}`;
+          window.open(url, '_blank', 'noopener');
+        };
+        $('btnExportMd').addEventListener('click', () => triggerExport('md'));
+        $('btnExportJson').addEventListener('click', () => triggerExport('json'));
+        $('btnExportTxt').addEventListener('click', () => triggerExport('txt'));
+
+        // History drawer
+        $('btnHistory').addEventListener('click', () => openHistoryDrawer(''));
+        $('btnCloseHistory').addEventListener('click', () => $('historyModal').classList.add('hidden'));
+        $('btnHistorySearch').addEventListener('click', () => openHistoryDrawer($('historySearch').value.trim()));
+        $('historySearch').addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') openHistoryDrawer($('historySearch').value.trim());
+        });
+        $('btnReturnLive').addEventListener('click', () => {
+          archiveRequest++;
+          selectHistory(null);
+          app.viewingArchive = false;
+          clearLiveSignals();
+          app.audioLoadedId = null;
+          bootstrap();
+        });
+
+        // Audio bar controls
+        const audio = $('audioEl');
+        const seek = $('audioSeek');
+        $('btnAudioPlay').addEventListener('click', () => {
+          if (audio.paused) audio.play().catch((e) => toast(e.message, true));
+          else audio.pause();
+        });
+        $('audioRate').addEventListener('change', (ev) => {
+          audio.playbackRate = Number(ev.target.value) || 1;
+        });
+        $('btnAudioReload').addEventListener('click', () => {
+          if (!app.meetingId) return;
+          audio.src = `/api/meetings/${encodeURIComponent(app.meetingId)}/audio?${qs({ token: app.token, _t: Date.now() })}`;
+          audio.load();
+        });
+        seek.addEventListener('input', () => {
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            audio.currentTime = (Number(seek.value) / 100) * audio.duration;
+          }
+        });
+        audio.addEventListener('loadedmetadata', () => {
+          app.audioAvailable = true;
+          $('btnAudioPlay').disabled = false;
+          $('audioStatus').textContent = 'Recording ready';
+          $('audioTime').textContent = `${fmtClock(audio.currentTime)} / ${fmtClock(audio.duration)}`;
+        });
+        audio.addEventListener('timeupdate', () => {
+          const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+          $('audioTime').textContent = `${fmtClock(audio.currentTime)} / ${fmtClock(dur)}`;
+          if (dur > 0) seek.value = String((audio.currentTime / dur) * 100);
+        });
+        audio.addEventListener('play', () => { $('btnAudioPlay').textContent = 'Pause'; });
+        audio.addEventListener('pause', () => { $('btnAudioPlay').textContent = 'Play'; });
+        audio.addEventListener('error', () => {
+          app.audioAvailable = false;
+          $('audioStatus').textContent = app.viewingArchive ? 'Audio unavailable' : 'No recording available yet';
+          $('btnAudioPlay').disabled = true;
+        });
+      }
+
+      // ---------- Bootstrap ----------
+
+      async function bootstrap() {
+        app.token = extractToken();
+        if (!app.token) {
+          showFatal('Invalid Meeting Link', 'No meeting capability token was found in the URL.');
+          return;
+        }
+
+        try {
+          const sess = await apiJson(`/api/session?${qs({ token: app.token })}`);
+          app.role = sess.role;
+          app.active = Boolean(sess.active);
+          app.hasAudio = null;
+          app.duration = null;
+          saving = false;
+          app.meetingId = sess.meeting_id || (sess.state && sess.state.meeting_id) || null;
+          app.state = app.meetingId ? sess.state : null;
+          app.hostUrl = sess.host_url || null;
+          app.guestUrl = sess.guest_url || null;
+          app.guests = Array.isArray(sess.guests) ? sess.guests : [];
+
+          transcriptRevision++;
+          pagesLoaded = false;
+          app.segments = [];
+
+          renderAll();
+          maybeSetupAudio();
+
+          const requested = new URLSearchParams(location.search).get('history');
+          if (requested && app.role === 'host' && requested !== app.meetingId) {
+            await loadArchivedMeeting(requested);
+            if (app.viewingArchive || !app.active) return;
+            selectHistory(null);
+          }
+          if (app.active) {
+            if (app.role === 'guest') {
+              try { app.guestName = sessionStorage.getItem(GUEST_NAME_KEY) || ''; } catch {}
+              if (!app.guestName) {
+                showGuestGate();
+              } else {
+                connectWs();
+              }
+            } else {
+              connectWs();
+            }
+          } else {
+            setConnStatus('closed');
+            if (app.role === 'host') {
+              // If no live meeting is active, offer archive drawer
+              openHistoryDrawer('');
+            }
+          }
+        } catch (err) {
+          setConnStatus('unauthorized');
+          showFatal('Unable to Open Meeting', err.message || 'This meeting link is invalid or expired.');
+        }
+      }
+
+      initTheme();
+      wireEvents();
+      setInterval(updateTimer, 1000);
+      app.transcriptPollTimer = setInterval(syncLiveTranscript, 4000);
+      bootstrap();
+    })();
+  </script>
+</body>
+</html>

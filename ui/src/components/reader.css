@@ -1,0 +1,64 @@
+.ow-viewer-dialog:focus { outline: none; }
+.ow-reader-editor {
+  margin: auto; width: min(520px, 92vw); max-height: 88vh; overflow: auto;
+  padding: 18px; border: 1px solid var(--ow-border-strong); border-radius: 14px;
+  color: var(--ow-text-heading); background: var(--ow-bg); box-shadow: var(--ow-shadow-lg);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.ow-reader-editor::backdrop { background: rgba(0, 0, 0, .45); }
+.ow-reader-editor h2 { margin: 0 0 12px; font-size: 17px; }
+.ow-reader-editor fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.ow-reader-editor label { display: grid; gap: 5px; min-width: 0; }
+.ow-reader-editor :is(input, select, textarea) { width: 100%; min-width: 0; }
+.ow-reader-editor textarea { resize: vertical; }
+.ow-reader-assign summary { cursor: pointer; color: var(--ow-accent-soft); }
+.ow-reader-assign label { margin-top: 8px; }
+.ow-reader-assign select[multiple] { min-height: 120px; }
+.ow-reader-editor__meta, .ow-reader-editor footer { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.ow-reader-editor footer { margin-top: 14px; justify-content: flex-end; flex-wrap: wrap; }
+.ow-reader-editor footer .ow-btn--ghost { margin-right: auto; }
+.ow-reader-editor [role=alert] { margin-top: 12px; }
+.ow-viewer-dialog .ow-viewer-save-menu {
+  left: auto; right: 0; width: max-content; max-height: min(60vh, 340px); overflow-y: auto;
+}
+.ow-viewer-dialog .ow-viewer-save-menu hr { margin: 3px 0; }
+.ow-viewer-meeting-actions {
+  padding: 7px 14px; font-size: 12px; display: flex; align-items: center; flex-wrap: wrap;
+  gap: 6px; border-bottom: 1px solid var(--ow-border-subtle);
+}
+.ow-viewer-meeting-actions > span { margin-right: auto; }
+.ow-viewer-meeting-actions .ow-meeting-shots { padding: 4px 8px; min-height: 28px; font-size: inherit; }
+@media (max-width: 760px) {
+  .ow-viewer-meeting-actions > span { flex-basis: 100%; }
+}
+.ow-viewer-dialog .ow-viewer-dialog__nav { flex-wrap: wrap; gap: 6px; padding-block: 4px; }
+.ow-viewer-dialog__nav select { max-width: min(170px, 40vw); }
+.ow-viewer-dialog .ow-viewer-findbar { flex-wrap: wrap; }
+.ow-viewer-dialog .ow-viewer-findbar__input { min-width: 90px; }
+.ow-viewer-dialog .ow-viewer-tool-btn[aria-pressed=true] {
+  background: var(--ow-accent-tint); color: var(--ow-accent-soft); border-color: var(--ow-accent-tint-border);
+}
+.ow-viewer-reader { overflow-wrap: anywhere; }
+.ow-viewer-reader p, .ow-viewer-reader pre { margin: 0; white-space: pre-wrap; }
+.ow-viewer-reader p:empty, .ow-viewer-reader pre:empty { height: .7em; }
+.ow-viewer-dialog .ow-viewer-dialog__foot { flex-wrap: wrap; row-gap: 6px; }
+.ow-viewer-reader h1, .ow-viewer-reader h2, .ow-viewer-reader h3 {
+  margin: .6em 0 0; color: var(--ow-text-heading); line-height: 1.25; scroll-margin-top: 20px;
+}
+.ow-viewer-reader h1 { margin-top: 0; font-size: 1.6em; }
+.ow-viewer-reader h2 { padding-bottom: .34em; border-bottom: 1px solid var(--ow-border-subtle); font-size: 1.23em; }
+.ow-viewer-reader h3 { font-size: 1.1em; }
+.ow-viewer-reader blockquote { padding-left: 12px; margin: 6px 0; border-left: 3px solid var(--ow-accent); }
+.ow-viewer-reader code { background: var(--ow-field); border-radius: 4px; padding-inline: 3px; }
+@media (max-width: 660px) {
+  .ow-viewer-dialog .ow-viewer-dialog__header { flex-wrap: wrap; gap: 6px; }
+  .ow-viewer-dialog .ow-viewer-dialog__title-group { flex: 1 1 100%; }
+  .ow-viewer-dialog .ow-viewer-dialog__tools { width: 100%; justify-content: space-between; gap: 3px; }
+  .ow-viewer-dialog .ow-viewer-tool-btn { padding-inline: 6px; }
+  .ow-viewer-dialog .ow-viewer-tabs { overflow: auto; white-space: nowrap; }
+  .ow-viewer-dialog .ow-viewer-dialog__body { padding: 16px; }
+  .ow-viewer-dialog .ow-viewer-save-menu { right: -62px; }
+}
+@media (max-width: 465px) {
+  .ow-viewer-dialog .ow-viewer-dialog__tools > .ow-viewer-tool-btn span { display: none; }
+}

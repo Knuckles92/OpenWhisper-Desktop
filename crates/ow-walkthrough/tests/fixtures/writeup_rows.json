@@ -1,0 +1,69 @@
+[
+  {
+    "source": "# Two slow spots\r\n\r\n1. Billing stalls.\r\n\r\n   ![Billing](<shot-12.png> \"Billing tab\")\r\n\r\nBoth happen after sign-in.\r\n",
+    "parts": [
+      [
+        "# Two slow spots\n\n1. Billing stalls.",
+        "   ![Billing](<shot-12.png> \"Billing tab\")"
+      ],
+      [
+        "Both happen after sign-in.",
+        ""
+      ]
+    ],
+    "order": [
+      1,
+      0
+    ],
+    "joined": "Both happen after sign-in.\n\n# Two slow spots\n\n1. Billing stalls.\n\n   ![Billing](<shot-12.png> \"Billing tab\")"
+  },
+  {
+    "source": "![A](shot-2.png)\n![Again](shot-2.png)\n\nSee ![Inline](shot-1.png) here.\n\n\t![End](shot-1.png)",
+    "parts": [
+      [
+        "",
+        "![A](shot-2.png)"
+      ],
+      [
+        "",
+        "![Again](shot-2.png)"
+      ],
+      [
+        "See ![Inline](shot-1.png) here.",
+        "\t![End](shot-1.png)"
+      ]
+    ],
+    "order": [
+      2,
+      0,
+      1
+    ],
+    "joined": "See ![Inline](shot-1.png) here.\n\n\t![End](shot-1.png)\n\n![A](shot-2.png)\n\n![Again](shot-2.png)"
+  },
+  {
+    "source": "  Read **only**\r\rNo picture here.",
+    "parts": [
+      [
+        "  Read **only**\n\nNo picture here.",
+        ""
+      ]
+    ],
+    "order": [
+      0
+    ],
+    "joined": "  Read **only**\n\nNo picture here."
+  },
+  {
+    "source": "",
+    "parts": [
+      [
+        "",
+        ""
+      ]
+    ],
+    "order": [
+      0
+    ],
+    "joined": ""
+  }
+]

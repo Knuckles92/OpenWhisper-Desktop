@@ -1,0 +1,387 @@
+/* OpenWhisper 1:1 frameless MainWindow desktop shell layout */
+
+.ow-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--ow-bg);
+  color: var(--ow-text);
+  border: 1px solid var(--ow-border);
+}
+
+.ow-shell--compact {
+  min-width: 0;
+}
+
+.ow-shell__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  position: relative;
+}
+
+.ow-shell__main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ow-shell__banners {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 20px 0;
+  flex-shrink: 0;
+}
+
+/* Transparent secondary window roots (?window=overlay, ?window=walkthrough-column) */
+html.ow-window-transparent,
+body.ow-window-transparent,
+body.ow-window-transparent #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+@keyframes ow-overlay-fade {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.ow-standalone-overlay-root {
+  width: 100vw;
+  min-height: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+/* The floating band is 300 x 80. Badges and preview text grow the window. */
+.ow-standalone-overlay-root .ow-overlay-pill {
+  min-height: 80px;
+  border-width: 0;
+}
+
+.ow-standalone-overlay-root .ow-overlay-pill::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid;
+  border-color: inherit;
+}
+
+.ow-standalone-overlay-root .ow-overlay-pill--accented::after {
+  border-width: 2px;
+}
+
+.ow-standalone-column-root {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 14px;
+  box-sizing: border-box;
+  background: transparent;
+}
+
+.ow-standalone-window {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ow-bg);
+  color: var(--ow-text);
+  overflow: hidden;
+}
+
+.ow-standalone-window__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid var(--ow-border-subtle);
+  background: var(--ow-rail);
+  font-size: 0.86rem;
+}
+
+/* Transient toast notification */
+.ow-toast {
+  position: fixed;
+  bottom: 58px;
+  right: 18px;
+  z-index: 1400;
+  background: var(--ow-surface-elevated);
+  color: var(--ow-text-heading);
+  border: 1px solid var(--ow-border-strong);
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--ow-shadow-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 36px));
+  pointer-events: none;
+}
+
+.ow-toast > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ow-toast__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ow-accent);
+}
+
+.ow-toast--success .ow-toast__dot {
+  background: var(--ow-success);
+}
+
+.ow-toast--warning .ow-toast__dot {
+  background: var(--ow-warning);
+}
+
+.ow-toast--error .ow-toast__dot {
+  background: var(--ow-danger);
+}
+
+/* Diagnostic logs / About helper modals */
+.ow-logs-pre {
+  background: var(--ow-field);
+  border: 1px solid var(--ow-border);
+  border-radius: 10px;
+  padding: 12px;
+  font-family: var(--ow-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ow-text-body);
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ow-about-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ow-text-body);
+}
+
+.ow-about-box__hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ow-about-box__badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--ow-accent), var(--ow-accent-pressed));
+  color: var(--ow-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 18px;
+}
+
+/* Desktop File/View/Help menu bar */
+.ow-menubar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.9rem;
+  min-height: 32px;
+  background: var(--ow-rail);
+  border-bottom: 1px solid var(--ow-border-subtle);
+  font-size: 0.8rem;
+  user-select: none;
+  z-index: 40;
+}
+
+.ow-menubar__groups {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.ow-menu-group {
+  position: relative;
+}
+
+.ow-menubar__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ow-text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ow-menubar__btn:hover,
+.ow-menubar__btn--open {
+  background: var(--ow-surface-hover);
+  color: var(--ow-text-heading);
+}
+
+.ow-menubar__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--ow-border);
+  background: var(--ow-surface);
+  color: var(--ow-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ow-update-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--ow-accent-rgb), 0.45);
+  background: rgba(var(--ow-accent-rgb), 0.16);
+  color: var(--ow-accent-soft);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ow-update-chip:hover {
+  background: rgba(var(--ow-accent-rgb), 0.26);
+}
+
+.ow-menu-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 220px;
+  padding: 0.3rem;
+  border-radius: 10px;
+  border: 1px solid var(--ow-border-strong);
+  background: var(--ow-surface-elevated);
+  box-shadow: var(--ow-shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  z-index: 90;
+}
+
+.ow-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.44rem 0.6rem;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--ow-text);
+  font-size: 0.81rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ow-menu-item:hover {
+  background: var(--ow-surface-hover);
+}
+
+.ow-menu-item--danger {
+  color: var(--ow-danger-text);
+}
+
+.ow-menu-divider {
+  height: 1px;
+  margin: 0.22rem 0.4rem;
+  background: var(--ow-border-subtle);
+}
+
+/* Compact Mode shell (MW-08) */
+.ow-compact-shell {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 1rem;
+  background: var(--ow-bg);
+  color: var(--ow-text);
+}
+
+.ow-compact-shell__bar {
+  width: min(560px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding: 0.7rem 0.95rem;
+  border-radius: 12px;
+  border: 1px solid var(--ow-border-strong);
+  background: var(--ow-surface);
+  box-shadow: var(--ow-shadow-md);
+}
+
+.ow-compact-shell__meta {
+  width: min(560px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--ow-text-secondary);
+}
+
+.ow-release-list {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.84rem;
+  color: var(--ow-text-secondary);
+}
+
+
+.ow-call-card {
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--ow-text-primary);
+  background: var(--ow-bg-elevated, var(--ow-bg));
+  border: 1px solid var(--ow-border);
+}

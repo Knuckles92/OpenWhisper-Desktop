@@ -1,0 +1,1128 @@
+//! Primary and secondary desktop window management helpers for OpenWhisper (Tauri v2).
+//!
+//! Manages the frameless primary window (`main` — Normal, Compact, and Host Mode geometry +
+//! custom title-bar window controls matching upstream OpenWhisper `main`) and secondary surfaces:
+//! - Floating Waveform Overlay (`overlay`): borderless, always-on-top, skip-taskbar, non-activating
+//!   (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` applied via `ow_platform::set_window_non_activating`)
+//! - Scratchpad (`scratchpad`): lightweight floating notes window
+//! - Snap / Walkthrough Column (`walkthrough`): narrow edge-docked capture sidebar (296 px wide)
+//! - Walkthrough result (`walkthrough-ready`): non-activating card on the pointer's display
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalRect, Size, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+use tracing::warn;
+
+use crate::controller::AppController;
+use crate::tray::TRAY_ID;
+
+/// Primary desktop window label configured in `tauri.conf.json`.
+pub const MAIN_WINDOW_LABEL: &str = "main";
+/// Floating waveform / live-preview overlay window label.
+pub const OVERLAY_WINDOW_LABEL: &str = "overlay";
+/// Floating scratchpad window label.
+pub const SCRATCHPAD_WINDOW_LABEL: &str = "scratchpad";
+/// Snap screenshot annotation window label.
+pub const SNAP_WINDOW_LABEL: &str = "snap";
+/// Snap / Walkthrough live capture column window label.
+pub const WALKTHROUGH_WINDOW_LABEL: &str = "walkthrough";
+/// Completed walkthrough file card.
+pub const WALKTHROUGH_READY_WINDOW_LABEL: &str = "walkthrough-ready";
+
+/// Qt's studio page (320 + 16 + 704) plus rail, margins, history edge and frame.
+/// The page height includes enough room for Walkthrough, the tallest column.
+pub const MAIN_WINDOW_DEFAULT_WIDTH: f64 = 1216.0;
+pub const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 740.0;
+pub const MAIN_WINDOW_MIN_WIDTH: f64 = 650.0;
+pub const MAIN_WINDOW_MIN_HEIGHT: f64 = 660.0;
+pub const MAIN_WINDOW_SIDEBAR_WIDTH: f64 = 380.0;
+
+/// Compact Mode fixed geometry (logical pixels, non-resizable).
+pub const COMPACT_WINDOW_WIDTH: f64 = 420.0;
+pub const COMPACT_WINDOW_HEIGHT: f64 = 250.0;
+
+/// Host Mode default & minimum geometry (logical pixels).
+pub const HOST_WINDOW_WIDTH: f64 = 1180.0;
+pub const HOST_WINDOW_HEIGHT: f64 = 900.0;
+pub const HOST_WINDOW_MIN_WIDTH: f64 = 900.0;
+pub const HOST_WINDOW_MIN_HEIGHT: f64 = 660.0;
+
+/// Supported primary window layout modes matching upstream OpenWhisper `main`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainWindowLayoutMode {
+    Normal,
+    Meeting,
+    Walkthrough,
+    Compact,
+    Host,
+}
+
+impl MainWindowLayoutMode {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "normal" | "default" | "standard" => Some(Self::Normal),
+            "meeting" => Some(Self::Meeting),
+            "walkthrough" => Some(Self::Walkthrough),
+            "compact" => Some(Self::Compact),
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+}
+
+/// Target geometry and constraints for a primary window layout mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MainWindowLayoutSpec {
+    pub mode: MainWindowLayoutMode,
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+    pub resizable: bool,
+    pub title: &'static str,
+}
+
+impl MainWindowLayoutSpec {
+    /// Compute the target logical geometry for `(mode, sidebar_open)`.
+    #[must_use]
+    pub const fn for_mode(mode: MainWindowLayoutMode, sidebar_open: bool) -> Self {
+        match mode {
+            MainWindowLayoutMode::Normal
+            | MainWindowLayoutMode::Meeting
+            | MainWindowLayoutMode::Walkthrough => Self {
+                mode,
+                width: MAIN_WINDOW_DEFAULT_WIDTH
+                    + if sidebar_open {
+                        MAIN_WINDOW_SIDEBAR_WIDTH
+                    } else {
+                        0.0
+                    },
+                height: MAIN_WINDOW_DEFAULT_HEIGHT,
+                min_width: MAIN_WINDOW_MIN_WIDTH,
+                min_height: MAIN_WINDOW_MIN_HEIGHT,
+                resizable: true,
+                title: "OpenWhisper",
+            },
+            MainWindowLayoutMode::Compact => Self {
+                mode,
+                width: COMPACT_WINDOW_WIDTH,
+                height: COMPACT_WINDOW_HEIGHT,
+                min_width: COMPACT_WINDOW_WIDTH,
+                min_height: COMPACT_WINDOW_HEIGHT,
+                resizable: false,
+                title: "OpenWhisper",
+            },
+            MainWindowLayoutMode::Host => Self {
+                mode,
+                width: HOST_WINDOW_WIDTH,
+                height: HOST_WINDOW_HEIGHT,
+                min_width: HOST_WINDOW_MIN_WIDTH,
+                min_height: HOST_WINDOW_MIN_HEIGHT,
+                resizable: true,
+                title: "OpenWhisper Host",
+            },
+        }
+    }
+
+    /// Clamp target and minimum dimensions against the current monitor's logical bounds
+    /// so large layouts (e.g. Host Mode `1180x900`) stay comfortably on smaller screens.
+    #[must_use]
+    pub fn clamped_to_monitor(self, monitor_width: f64, monitor_height: f64) -> Self {
+        if monitor_width <= 0.0 || monitor_height <= 0.0 {
+            return self;
+        }
+        let avail_w = (monitor_width - 24.0).max(monitor_width.min(COMPACT_WINDOW_WIDTH));
+        let avail_h = (monitor_height - 48.0).max(monitor_height.min(COMPACT_WINDOW_HEIGHT));
+
+        let width = self.width.min(avail_w);
+        let height = self.height.min(avail_h);
+        let min_width = self.min_width.min(width);
+        let min_height = self.min_height.min(height);
+
+        Self {
+            width,
+            height,
+            min_width,
+            min_height,
+            ..self
+        }
+    }
+}
+
+/// Supported secondary desktop window kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondaryWindowKind {
+    Overlay,
+    Scratchpad,
+    Snap,
+    Walkthrough,
+    WalkthroughReady,
+    CallCard,
+}
+
+impl SecondaryWindowKind {
+    /// Only expose standalone surfaces to generic show/hide IPC. Call and
+    /// ready cards require a matching payload from their controller.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "overlay" | "waveform" => Some(Self::Overlay),
+            "scratchpad" => Some(Self::Scratchpad),
+            "snap" => Some(Self::Snap),
+            "walkthrough" | "walkthrough_column" | "walkthrough-column" => Some(Self::Walkthrough),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Overlay => OVERLAY_WINDOW_LABEL,
+            Self::Scratchpad => SCRATCHPAD_WINDOW_LABEL,
+            Self::Snap => SNAP_WINDOW_LABEL,
+            Self::Walkthrough => WALKTHROUGH_WINDOW_LABEL,
+            Self::WalkthroughReady => WALKTHROUGH_READY_WINDOW_LABEL,
+            Self::CallCard => "call-card",
+        }
+    }
+
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Overlay => "OpenWhisper Overlay",
+            Self::Scratchpad => "OpenWhisper Scratchpad",
+            Self::Snap => "OpenWhisper Snap",
+            Self::Walkthrough => "OpenWhisper Walkthrough",
+            Self::WalkthroughReady => "OpenWhisper Walkthrough Ready",
+            Self::CallCard => "OpenWhisper Call",
+        }
+    }
+
+    #[must_use]
+    pub const fn route_url(self) -> &'static str {
+        match self {
+            Self::Overlay => "index.html?window=overlay",
+            Self::Scratchpad => "index.html?window=scratchpad",
+            Self::Snap => "index.html?window=snap",
+            Self::Walkthrough => "index.html?window=walkthrough-column",
+            Self::WalkthroughReady => "index.html?window=walkthrough-ready",
+            Self::CallCard => "index.html?window=call-card",
+        }
+    }
+
+    #[must_use]
+    pub const fn default_size(self) -> (f64, f64) {
+        match self {
+            Self::Overlay => (300.0, 80.0),
+            Self::Scratchpad => (420.0, 520.0),
+            Self::Snap => (960.0, 640.0),
+            Self::Walkthrough => (324.0, 640.0),
+            Self::WalkthroughReady => (420.0, 200.0),
+            Self::CallCard => (400.0, 150.0),
+        }
+    }
+}
+
+/// Apply Win32 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` (via `ow_platform::set_window_non_activating`)
+/// so the floating overlay never steals keyboard focus from the user's active paste target.
+pub fn apply_overlay_non_activating(window: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        match window.hwnd() {
+            Ok(hwnd) => {
+                let raw = hwnd.0 as isize;
+                if let Err(err) = ow_platform::set_window_non_activating(raw) {
+                    warn!("Failed to apply WS_EX_NOACTIVATE to overlay window: {err}");
+                }
+            }
+            Err(err) => {
+                warn!("Could not obtain HWND for overlay window: {err}");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
+/// Place the initial 300x80 band by the pointer on its own monitor (A07-05).
+pub fn position_overlay_for_cursor(app: &AppHandle, window: &WebviewWindow) {
+    use ow_platform::windows_ext::overlay_axis;
+    let cursor = app.cursor_position().ok();
+    let monitor = cursor
+        .and_then(|pt| window.monitor_from_point(pt.x, pt.y).ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let (width, height) = SecondaryWindowKind::Overlay.default_size();
+    let w = (width * scale).round() as i32;
+    let h = (height * scale).round() as i32;
+    let work = monitor.work_area();
+    let pos = work.position;
+    let anchor = cursor.unwrap_or_else(|| {
+        tauri::PhysicalPosition::new(
+            f64::from(pos.x) + f64::from(work.size.width) / 2.0,
+            f64::from(pos.y) + f64::from(work.size.height) / 2.0,
+        )
+    });
+    let x = overlay_axis(anchor.x as i32, pos.x, work.size.width as i32, w, scale);
+    let y = overlay_axis(anchor.y as i32, pos.y, work.size.height as i32, h, scale);
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = window.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+}
+
+/// Grow with live words while respecting the taskbar and a manually dragged position.
+pub fn resize_overlay(window: &WebviewWindow, height: u32) -> tauri::Result<()> {
+    if window.label() != OVERLAY_WINDOW_LABEL || !window.is_visible()? {
+        return Ok(());
+    }
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
+    };
+    let work = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let margin = (8.0 * scale).round() as i32;
+    let height = (f64::from(height.clamp(80, 400)) * scale).round() as u32;
+    let mut size = window.inner_size()?;
+    let mut pos = window.outer_position()?;
+    let top = work.position.y + margin;
+    let bottom = work.position.y + work.size.height as i32 - margin;
+    let y = pos.y.clamp(top, (bottom - height as i32).max(top));
+    if y != pos.y {
+        pos.y = y;
+        window.set_position(pos)?;
+    }
+    if size.height != height {
+        size.height = height;
+        window.set_size(size)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn set_overlay_visible(window: &WebviewWindow, visible: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().map_err(|err| err.to_string())?;
+        ow_platform::windows_ext::set_overlay_visible(hwnd.0 as isize, visible)
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        (if visible {
+            window.show()
+        } else {
+            window.hide()
+        })
+        .map_err(|err| err.to_string())
+    }
+}
+
+/// Only count a real, visible native window. Background helpers must not
+/// supply a startup sample just because their event loop ran.
+pub fn measure_main_window(
+    app: &AppHandle,
+    startup: &mut ow_platform::diagnostics::StartupProfiler,
+    diagnostics: &ow_platform::diagnostics::Diagnostics,
+) {
+    if app
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
+        startup.window_shown(diagnostics);
+    }
+}
+
+/// Prepare the webview early so the first short recording doesn't finish while
+/// WebView2 is still loading the frontend. The hidden view runs no animation.
+pub fn prepare_overlay(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let kind = SecondaryWindowKind::Overlay;
+    if let Some(window) = app.get_webview_window(kind.label()) {
+        return Ok(window);
+    }
+    let (width, height) = kind.default_size();
+    let window =
+        WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(kind.route_url().into()))
+            .title(kind.title())
+            .inner_size(width, height)
+            .always_on_top(true)
+            .content_protected(true)
+            .decorations(false)
+            .transparent(true)
+            .resizable(false)
+            .skip_taskbar(true)
+            .visible(false)
+            .focusable(false)
+            .focused(false)
+            .build()
+            .map_err(|err| err.to_string())?;
+    apply_overlay_non_activating(&window);
+    Ok(window)
+}
+
+/// Show and focus the main desktop window.
+pub fn show_main_window(app: &AppHandle) -> bool {
+    crate::startup::user_visibility(app);
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        // During a walkthrough the HWND can be hidden while Tao still
+        // considers it visible. Honor an explicit user request to reopen it.
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            ow_platform::windows_ext::restore_window_without_focus(hwnd.0 as isize);
+        }
+        let _ = win.set_focus();
+        true
+    } else {
+        false
+    }
+}
+
+/// Pair native hide and restore on Windows. A regular Tao hide would leave
+/// its cached visibility flag cleared after a native non-activating show.
+pub(crate) fn hide_main_window_for_walkthrough(app: &AppHandle) -> Result<(), String> {
+    crate::startup::user_visibility(app);
+    let window = main_window(app)?;
+    let tray = app.tray_by_id(TRAY_ID).is_some();
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        let native = window.gtk_window().map_err(|err| err.to_string())?;
+        if tray {
+            native.hide();
+        } else {
+            native.iconify();
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    if tray {
+        set_overlay_visible(&window, false)
+    } else {
+        window.minimize().map_err(|err| err.to_string())
+    }
+}
+
+/// Only called for a main window hidden or minimized by the capture panel.
+/// Keep the destination application focused for automatic paste.
+pub(crate) fn restore_main_window_without_focus(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        ow_platform::windows_ext::restore_window_without_focus(hwnd.0 as isize);
+    }
+    #[cfg(not(windows))]
+    if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(native) = window.gtk_window() {
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        // Tao queues show and deiconify on GTK. Map synchronously on the
+        // main thread so the focus hints remain in effect until then.
+        let accept_focus = native.accepts_focus();
+        let focus_on_map = native.gets_focus_on_map();
+        native.set_focus_on_map(false);
+        native.set_accept_focus(false);
+        native.deiconify();
+        native.show_all();
+        native.set_accept_focus(accept_focus);
+        native.set_focus_on_map(focus_on_map);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = window.set_focusable(false);
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focusable(true);
+    }
+}
+
+/// Hide the main desktop window (e.g. when minimizing to tray).
+pub fn hide_main_window(app: &AppHandle) -> bool {
+    crate::startup::user_visibility(app);
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.hide();
+        true
+    } else {
+        false
+    }
+}
+
+/// Toggle main window visibility (used by tray Show/Hide and tray click).
+pub fn toggle_main_window(app: &AppHandle) -> bool {
+    crate::startup::user_visibility(app);
+    let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return false;
+    };
+    let visible = win.is_visible().unwrap_or(false);
+    if visible {
+        let _ = win.hide();
+        false
+    } else {
+        show_main_window(app)
+    }
+}
+
+/// Show the main window and emit a navigation event for the React router.
+pub fn navigate_main_window(app: &AppHandle, destination: &str) {
+    let _ = show_main_window(app);
+    let _ = app.emit(
+        "openwhisper://navigate",
+        serde_json::json!({ "destination": destination }),
+    );
+}
+
+fn pointer_monitor(app: &AppHandle, window: &WebviewWindow) -> Option<tauri::Monitor> {
+    app.cursor_position()
+        .ok()
+        .and_then(|p| window.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten())
+}
+
+/// Keep the capture controls on the pointer's display without moving focus
+/// away from the application being demonstrated. The outer 14px are shadow.
+fn show_walkthrough_panel(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    if window.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    apply_overlay_non_activating(window);
+    if let Some(monitor) = pointer_monitor(app, window) {
+        let scale = monitor.scale_factor();
+        let work = monitor.work_area();
+        let w = (SecondaryWindowKind::Walkthrough.default_size().0 * scale).round() as u32;
+        let h =
+            ((0.74 * f64::from(work.size.height)).min(820.0 * scale) + 28.0 * scale).round() as u32;
+        let x = work.position.x + work.size.width.saturating_sub(w + (22.0 * scale) as u32) as i32;
+        let y = work.position.y + (work.size.height.saturating_sub(h) / 2) as i32;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        let _ = window.set_size(tauri::PhysicalSize::new(w, h));
+    }
+    set_overlay_visible(window, true)
+}
+
+/// Match the card's native hit area to the content, including any open menus.
+/// Grow upward from the bottom of the usable desktop, clear of the taskbar.
+fn walkthrough_ready_bounds(
+    work: &PhysicalRect<i32, u32>,
+    scale: f64,
+    height: f64,
+) -> PhysicalRect<i32, u32> {
+    let margin = (18.0 * scale).round() as u32;
+    let axis = |origin: i32, extent: u32, requested: f64| {
+        let inset = margin.min(extent.saturating_sub(1) / 2);
+        let size = ((requested * scale).ceil() as u32).min(extent - 2 * inset);
+        (origin + (extent - inset - size) as i32, size)
+    };
+    let width = SecondaryWindowKind::WalkthroughReady.default_size().0;
+    let (x, w) = axis(work.position.x, work.size.width, width);
+    let (y, h) = axis(work.position.y, work.size.height, height);
+    PhysicalRect {
+        position: (x, y).into(),
+        size: (w, h).into(),
+    }
+}
+
+fn place_walkthrough_ready(
+    window: &WebviewWindow,
+    monitor: &tauri::Monitor,
+    height: f64,
+) -> tauri::Result<()> {
+    let bounds = walkthrough_ready_bounds(monitor.work_area(), monitor.scale_factor(), height);
+    if window.outer_position()? != bounds.position {
+        window.set_position(bounds.position)?;
+    }
+    if window.inner_size()? != bounds.size {
+        window.set_size(bounds.size)?;
+    }
+    Ok(())
+}
+
+fn show_walkthrough_ready(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    apply_overlay_non_activating(window);
+    if let Some(monitor) = pointer_monitor(app, window) {
+        let height = SecondaryWindowKind::WalkthroughReady.default_size().1;
+        place_walkthrough_ready(window, &monitor, height).map_err(|err| err.to_string())?;
+    }
+    set_overlay_visible(window, true)
+}
+
+/// The webview reports its measured height in CSS pixels. Keep the same monitor
+/// even if the pointer has moved, and ignore late measurements after dismissal.
+pub(crate) fn resize_walkthrough_ready(app: &AppHandle, height: f64) -> Result<(), String> {
+    if !height.is_finite() || height <= 0.0 {
+        return Err("Invalid walkthrough card height".into());
+    }
+    if let Some(window) = app.get_webview_window(WALKTHROUGH_READY_WINDOW_LABEL)
+        && window.is_visible().unwrap_or(false)
+        && let Some(monitor) = window.current_monitor().map_err(|err| err.to_string())?
+    {
+        place_walkthrough_ready(&window, &monitor, height).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+/// Ensure the requested secondary window exists and is visible.
+pub fn show_secondary_window(
+    app: &AppHandle,
+    kind: SecondaryWindowKind,
+) -> Result<WebviewWindow, String> {
+    if kind == SecondaryWindowKind::Overlay {
+        let window = prepare_overlay(app)?;
+        if !window.is_visible().unwrap_or(false) {
+            position_overlay_for_cursor(app, &window);
+            set_overlay_visible(&window, true)?;
+        }
+        return Ok(window);
+    }
+    if let Some(existing) = app.get_webview_window(kind.label()) {
+        if kind == SecondaryWindowKind::Walkthrough {
+            show_walkthrough_panel(app, &existing)?;
+        } else if kind == SecondaryWindowKind::WalkthroughReady {
+            show_walkthrough_ready(app, &existing)?;
+        } else if kind == SecondaryWindowKind::CallCard {
+            place_call_card(&existing);
+            let _ = existing.show();
+        } else {
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
+        return Ok(existing);
+    }
+
+    let (width, height) = kind.default_size();
+    let mut builder =
+        WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(kind.route_url().into()))
+            .title(kind.title())
+            .inner_size(width, height)
+            .always_on_top(true);
+
+    match kind {
+        SecondaryWindowKind::Overlay => unreachable!("handled above"),
+        SecondaryWindowKind::Scratchpad => {
+            builder = builder.resizable(true).skip_taskbar(false);
+        }
+        SecondaryWindowKind::Snap => {
+            return Err("Start Snap through the screenshot controller.".into());
+        }
+        SecondaryWindowKind::Walkthrough | SecondaryWindowKind::WalkthroughReady => {
+            builder = builder
+                .decorations(false)
+                .transparent(true)
+                .resizable(false)
+                .skip_taskbar(true)
+                .visible(false)
+                .focusable(false)
+                .focused(false)
+                .content_protected(true);
+            if kind == SecondaryWindowKind::WalkthroughReady {
+                builder = builder
+                    .shadow(false)
+                    .visible_on_all_workspaces(cfg!(target_os = "macos"));
+            }
+        }
+        SecondaryWindowKind::CallCard => {
+            builder = builder
+                .decorations(false)
+                .resizable(false)
+                .skip_taskbar(true)
+                .visible(false)
+                .focused(false);
+        }
+    }
+
+    let window = builder.build().map_err(|err| {
+        warn!(
+            window = kind.label(),
+            "Failed to create secondary window: {err}"
+        );
+        format!("failed to create window `{}`: {err}", kind.label())
+    })?;
+
+    if kind == SecondaryWindowKind::Walkthrough {
+        show_walkthrough_panel(app, &window)?;
+    } else if kind == SecondaryWindowKind::WalkthroughReady {
+        show_walkthrough_ready(app, &window)?;
+    } else if kind == SecondaryWindowKind::CallCard {
+        place_call_card(&window);
+        window.show().map_err(|err| err.to_string())?;
+    }
+
+    Ok(window)
+}
+
+/// Put the call card in the bottom right corner without taking focus from the call.
+fn place_call_card(window: &WebviewWindow) {
+    apply_overlay_non_activating(window);
+    if let (Ok(Some(monitor)), Ok(size)) = (window.primary_monitor(), window.outer_size()) {
+        let area = monitor.work_area();
+        let margin = (16.0 * monitor.scale_factor()) as i32;
+        let x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
+        let y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+/// Hide a secondary window if it currently exists.
+pub fn hide_secondary_window(app: &AppHandle, kind: SecondaryWindowKind) -> bool {
+    if kind == SecondaryWindowKind::Snap {
+        return crate::snap_windows::dismiss(app);
+    }
+    if let Some(existing) = app.get_webview_window(kind.label()) {
+        if matches!(
+            kind,
+            SecondaryWindowKind::Overlay
+                | SecondaryWindowKind::Walkthrough
+                | SecondaryWindowKind::WalkthroughReady
+        ) {
+            return set_overlay_visible(&existing, false).is_ok();
+        }
+        let _ = existing.hide();
+        true
+    } else {
+        false
+    }
+}
+
+/// Automatically show (non-activating) or hide the floating overlay window in response to
+/// dictation/overlay lifecycle events.
+pub fn sync_overlay_visibility(app: &AppHandle, should_show: bool) {
+    if should_show {
+        if let Err(err) = show_secondary_window(app, SecondaryWindowKind::Overlay) {
+            warn!("Could not show non-activating overlay window: {err}");
+        }
+    } else {
+        let _ = hide_secondary_window(app, SecondaryWindowKind::Overlay);
+    }
+}
+
+fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    app.get_webview_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| format!("main window `{MAIN_WINDOW_LABEL}` is not available"))
+}
+
+/// Minimize the main window to the taskbar.
+pub fn minimize_main_window(app: &AppHandle) -> Result<(), String> {
+    crate::startup::user_visibility(app);
+    let win = main_window(app)?;
+    win.minimize()
+        .map_err(|err| format!("failed to minimize main window: {err}"))
+}
+
+/// Toggle maximized/restored state of the main window and return the new maximized state.
+///
+/// In non-resizable modes (e.g. Compact Mode), returns `Ok(false)` without maximizing.
+pub fn toggle_maximize_main_window(app: &AppHandle) -> Result<bool, String> {
+    let win = main_window(app)?;
+    if !win.is_resizable().unwrap_or(true) {
+        return Ok(false);
+    }
+    let currently_maximized = win
+        .is_maximized()
+        .map_err(|err| format!("failed to query main window maximized state: {err}"))?;
+    if currently_maximized {
+        win.unmaximize()
+            .map_err(|err| format!("failed to unmaximize main window: {err}"))?;
+        Ok(false)
+    } else {
+        win.maximize()
+            .map_err(|err| format!("failed to maximize main window: {err}"))?;
+        Ok(true)
+    }
+}
+
+/// Return whether the main window is currently maximized.
+pub fn is_main_window_maximized(app: &AppHandle) -> Result<bool, String> {
+    let win = main_window(app)?;
+    win.is_maximized()
+        .map_err(|err| format!("failed to query main window maximized state: {err}"))
+}
+
+/// Close the main window, respecting `minimize_to_tray` and active-work close guards via
+/// `WindowEvent::CloseRequested`, or force-quit cleanly when `force` is `true`.
+pub fn close_main_window(app: &AppHandle, force: bool) -> Result<(), String> {
+    if force {
+        if let Some(ctrl) = app.try_state::<Arc<AppController>>() {
+            let _ = ctrl.shutdown();
+        }
+        app.exit(0);
+        return Ok(());
+    }
+    let win = main_window(app)?;
+    win.close()
+        .map_err(|err| format!("failed to close main window: {err}"))
+}
+
+/// Hide the main window to the system tray (falling back to OS minimize if no tray icon exists).
+pub fn hide_main_window_to_tray(app: &AppHandle) -> Result<(), String> {
+    crate::startup::user_visibility(app);
+    let win = main_window(app)?;
+    if app.tray_by_id(TRAY_ID).is_some() {
+        win.hide()
+            .map_err(|err| format!("failed to hide main window to tray: {err}"))
+    } else {
+        win.minimize()
+            .map_err(|err| format!("failed to minimize main window: {err}"))
+    }
+}
+
+/// Begin dragging the frameless main window from the custom title bar.
+pub fn start_dragging_main_window(app: &AppHandle) -> Result<(), String> {
+    let win = main_window(app)?;
+    win.start_dragging()
+        .map_err(|err| format!("failed to start dragging main window: {err}"))
+}
+
+/// Remember the user's window without History. A clamped sidebar must not shrink
+/// that window each time the user opens and closes it on a small monitor.
+#[derive(Default)]
+pub struct MainWindowLayout {
+    normal_size: Option<LogicalSize<f64>>,
+    normal_visible: bool,
+    scale: u16,
+}
+
+impl MainWindowLayout {
+    fn target(
+        &mut self,
+        mode: MainWindowLayoutMode,
+        sidebar: bool,
+        scale: u16,
+        current: Option<LogicalSize<f64>>,
+    ) -> MainWindowLayoutSpec {
+        if self.normal_visible
+            && let Some(size) = current
+        {
+            self.normal_size = Some(size);
+        }
+        let mut spec = MainWindowLayoutSpec::for_mode(mode, sidebar);
+        let tabbed = !matches!(
+            mode,
+            MainWindowLayoutMode::Compact | MainWindowLayoutMode::Host
+        );
+        self.normal_visible = tabbed && !sidebar;
+        if tabbed {
+            if self.scale != scale {
+                self.scale = scale;
+                let extra = f64::from(scale) / 100.0 - 1.0;
+                // Only the rail, panels and rows scale. Gaps and window chrome stay fixed.
+                self.normal_size = Some(LogicalSize::new(
+                    (MAIN_WINDOW_DEFAULT_WIDTH + 1108.0 * extra).round(),
+                    (MAIN_WINDOW_DEFAULT_HEIGHT + 428.0 * extra).round(),
+                ));
+            }
+            if let Some(size) = self.normal_size {
+                spec.width = size.width
+                    + if sidebar {
+                        MAIN_WINDOW_SIDEBAR_WIDTH
+                    } else {
+                        0.0
+                    };
+                spec.height = size.height;
+            }
+        }
+        spec
+    }
+}
+
+/// Apply a layout mode (`normal`, `compact`, `host`) and optional sidebar expansion to the
+/// primary window, updating resizability, minimum size, target size, and window title.
+pub fn set_main_window_layout_mode(
+    app: &AppHandle,
+    mode: MainWindowLayoutMode,
+    sidebar_open: bool,
+    font_scale: u16,
+) -> Result<(), String> {
+    let win = main_window(app)?;
+    let is_maximized = win.is_maximized().unwrap_or(false);
+    let current = if is_maximized {
+        None
+    } else {
+        win.inner_size()
+            .ok()
+            .zip(win.scale_factor().ok())
+            .map(|(size, scale)| size.to_logical(scale))
+    };
+    let mut spec = app
+        .state::<std::sync::Mutex<MainWindowLayout>>()
+        .lock()
+        .map_err(|err| err.to_string())?
+        .target(mode, sidebar_open, font_scale.clamp(90, 130), current);
+
+    let monitor = win.current_monitor().ok().flatten();
+    if let Some(monitor) = &monitor {
+        let scale = monitor.scale_factor().max(1.0);
+        let logical = monitor.work_area().size.to_logical::<f64>(scale);
+        spec = spec.clamped_to_monitor(logical.width, logical.height);
+    }
+
+    let tabbed = matches!(
+        mode,
+        MainWindowLayoutMode::Normal
+            | MainWindowLayoutMode::Meeting
+            | MainWindowLayoutMode::Walkthrough
+    );
+    if is_maximized && !tabbed {
+        let _ = win.unmaximize();
+    }
+
+    // Temporarily ensure resizability before applying new size/min-size constraints so
+    // transitioning out of non-resizable Compact Mode never blocks resizing.
+    win.set_resizable(true)
+        .map_err(|err| format!("failed to update window resizability: {err}"))?;
+    win.set_min_size(Some(Size::Logical(LogicalSize::new(
+        spec.min_width,
+        spec.min_height,
+    ))))
+    .map_err(|err| format!("failed to set window min size: {err}"))?;
+
+    if !(is_maximized && tabbed) {
+        win.set_size(Size::Logical(LogicalSize::new(spec.width, spec.height)))
+            .map_err(|err| format!("failed to resize main window: {err}"))?;
+        // Keep the title bar and right edge reachable when expanding the window.
+        if let (Some(monitor), Ok(pos), Ok(size)) =
+            (monitor, win.outer_position(), win.outer_size())
+        {
+            let area = monitor.work_area();
+            let x = pos.x.clamp(
+                area.position.x,
+                area.position.x + area.size.width.saturating_sub(size.width) as i32,
+            );
+            let y = pos.y.clamp(
+                area.position.y,
+                area.position.y + area.size.height.saturating_sub(size.height) as i32,
+            );
+            if (x, y) != (pos.x, pos.y) {
+                win.set_position(tauri::PhysicalPosition::new(x, y))
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+    }
+
+    if !spec.resizable {
+        win.set_resizable(false)
+            .map_err(|err| format!("failed to lock window resizability: {err}"))?;
+    }
+
+    let _ = win.set_title(spec.title);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walkthrough_ready_uses_its_own_route_and_the_bottom_right_work_area() {
+        let kind = SecondaryWindowKind::WalkthroughReady;
+        assert_eq!(kind.label(), "walkthrough-ready");
+        assert_eq!(SecondaryWindowKind::parse(kind.label()), None);
+        assert_eq!(kind.route_url(), "index.html?window=walkthrough-ready");
+        assert_eq!(kind.default_size(), (420.0, 200.0));
+        let work = PhysicalRect {
+            position: (0, 0).into(),
+            size: (1920, 1040).into(),
+        };
+        let card = walkthrough_ready_bounds(&work, 1.0, kind.default_size().1);
+        assert_eq!(card.position, (1482, 822).into());
+        assert_eq!(card.size, (420, 200).into());
+    }
+
+    #[test]
+    fn walkthrough_ready_menu_grows_up_and_shrinks_back_to_measured_content() {
+        let work = PhysicalRect {
+            position: (-1920, -100).into(),
+            size: (1920, 1040).into(),
+        };
+        let menu = walkthrough_ready_bounds(&work, 1.5, 400.5);
+        assert_eq!(menu.position, (-657, 312).into());
+        assert_eq!(menu.size, (630, 601).into());
+        let card = walkthrough_ready_bounds(&work, 1.5, 150.0);
+        assert_eq!(card.position, (-657, 688).into());
+        assert_eq!(card.size, (630, 225).into());
+    }
+
+    #[test]
+    fn walkthrough_ready_large_menu_fits_small_work_area() {
+        let work = PhysicalRect {
+            position: (80, 40).into(),
+            size: (360, 480).into(),
+        };
+        let card = walkthrough_ready_bounds(&work, 1.25, 1024.0);
+        assert_eq!(card.position, (103, 63).into());
+        assert_eq!(card.size, (314, 434).into());
+    }
+
+    #[test]
+    fn layout_mode_parses_expected_aliases_and_rejects_unknown() {
+        assert_eq!(
+            MainWindowLayoutMode::parse("normal"),
+            Some(MainWindowLayoutMode::Normal)
+        );
+        assert_eq!(
+            MainWindowLayoutMode::parse(" Normal "),
+            Some(MainWindowLayoutMode::Normal)
+        );
+        assert_eq!(
+            MainWindowLayoutMode::parse("compact"),
+            Some(MainWindowLayoutMode::Compact)
+        );
+        assert_eq!(
+            MainWindowLayoutMode::parse("HOST"),
+            Some(MainWindowLayoutMode::Host)
+        );
+        assert_eq!(MainWindowLayoutMode::parse("unknown"), None);
+    }
+
+    #[test]
+    fn workspace_tabs_expand_and_allow_room_for_history() {
+        for tab in ["normal", "walkthrough", "meeting"] {
+            let mode = MainWindowLayoutMode::parse(tab).unwrap();
+            let spec = MainWindowLayoutSpec::for_mode(mode, false);
+            assert_eq!((spec.width, spec.height), (1216., 740.));
+            assert_eq!(
+                MainWindowLayoutSpec::for_mode(mode, true).width,
+                MAIN_WINDOW_DEFAULT_WIDTH + MAIN_WINDOW_SIDEBAR_WIDTH
+            );
+            let small = spec.clamped_to_monitor(800., 600.);
+            assert!(small.width <= 800. && small.height <= 600.);
+        }
+    }
+
+    #[test]
+    fn sidebar_clamping_and_compact_mode_preserve_the_users_size() {
+        use MainWindowLayoutMode::{Compact, Normal};
+        let mut state = MainWindowLayout::default();
+        let large = state.target(Normal, false, 130, None);
+        assert!(
+            large.width > MAIN_WINDOW_DEFAULT_WIDTH && large.height > MAIN_WINDOW_DEFAULT_HEIGHT
+        );
+        let custom = LogicalSize::new(1120., 720.);
+        let expanded = state
+            .target(Normal, true, 130, Some(custom))
+            .clamped_to_monitor(1366., 768.);
+        assert_eq!(expanded.width, 1342.);
+        state.target(
+            Compact,
+            false,
+            130,
+            Some(LogicalSize::new(expanded.width, expanded.height)),
+        );
+        let restored = state.target(Normal, false, 130, Some(LogicalSize::new(420., 250.)));
+        assert_eq!((restored.width, restored.height), (1120., 720.));
+    }
+
+    #[test]
+    fn layout_spec_matches_upstream_openwhisper_geometry() {
+        let normal = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal, false);
+        assert_eq!(normal.width, 1216.0);
+        assert_eq!(normal.height, 740.0);
+        assert_eq!(normal.min_width, 650.0);
+        assert_eq!(normal.min_height, 660.0);
+        assert!(normal.resizable);
+        assert_eq!(normal.title, "OpenWhisper");
+
+        let normal_sidebar = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal, true);
+        assert_eq!(normal_sidebar.width, 1216.0 + 380.0);
+        assert_eq!(normal_sidebar.height, 740.0);
+        assert_eq!(normal_sidebar.min_width, 650.0);
+        assert_eq!(normal_sidebar.min_height, 660.0);
+        assert!(normal_sidebar.resizable);
+
+        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact, true);
+        assert_eq!(compact.width, 420.0);
+        assert_eq!(compact.height, 250.0);
+        assert_eq!(compact.min_width, 420.0);
+        assert_eq!(compact.min_height, 250.0);
+        assert!(!compact.resizable);
+
+        let host = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Host, false);
+        assert_eq!(host.width, 1180.0);
+        assert_eq!(host.height, 900.0);
+        assert_eq!(host.min_width, 900.0);
+        assert_eq!(host.min_height, 660.0);
+        assert!(host.resizable);
+        assert_eq!(host.title, "OpenWhisper Host");
+    }
+
+    #[test]
+    fn monitor_clamping_preserves_dimensions_on_1080p_and_clamps_on_small_laptop() {
+        let host = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Host, false);
+        let full_hd = host.clamped_to_monitor(1920.0, 1080.0);
+        assert_eq!(full_hd.width, 1180.0);
+        assert_eq!(full_hd.height, 900.0);
+        assert_eq!(full_hd.min_width, 900.0);
+        assert_eq!(full_hd.min_height, 660.0);
+
+        let laptop = host.clamped_to_monitor(1366.0, 768.0);
+        assert_eq!(laptop.width, 1180.0);
+        assert_eq!(laptop.height, 720.0);
+        assert!(laptop.min_width <= laptop.width);
+        assert!(laptop.min_height <= laptop.height);
+
+        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact, false)
+            .clamped_to_monitor(1366.0, 768.0);
+        assert_eq!(compact.width, 420.0);
+        assert_eq!(compact.height, 250.0);
+    }
+
+    #[test]
+    fn tauri_conf_matches_frameless_upstream_main_window_geometry() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("valid tauri.conf.json JSON");
+        let main = parsed["app"]["windows"]
+            .as_array()
+            .and_then(|wins| wins.iter().find(|w| w["label"] == MAIN_WINDOW_LABEL))
+            .expect("main window config present");
+
+        assert_eq!(main["decorations"], serde_json::json!(false));
+        assert_eq!(main["width"], serde_json::json!(1216));
+        assert_eq!(main["height"], serde_json::json!(740));
+        assert_eq!(main["minWidth"], serde_json::json!(650));
+        assert_eq!(main["minHeight"], serde_json::json!(660));
+        assert_eq!(main["resizable"], serde_json::json!(true));
+        assert_eq!(main["center"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn default_capability_allows_frameless_window_controls() {
+        let raw = include_str!("../capabilities/default.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("valid capabilities/default.json JSON");
+        let perms: Vec<&str> = parsed["permissions"]
+            .as_array()
+            .expect("permissions array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+
+        for required in [
+            "core:default",
+            "core:window:allow-start-dragging",
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-close",
+            "core:window:allow-set-size",
+            "core:window:allow-set-resizable",
+            "core:window:allow-set-min-size",
+        ] {
+            assert!(
+                perms.contains(&required),
+                "missing required capability permission `{required}`"
+            );
+        }
+    }
+}

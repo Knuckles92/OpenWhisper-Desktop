@@ -1,0 +1,415 @@
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { Clipboard, Globe, MessageSquare, Mic, Plus, Server, Terminal, WandSparkles, Zap } from "lucide-react";
+import { HotkeyCaptureInput, Modal, SegmentedControl, SettingTile, Switch } from "../../components";
+import {
+  actionLibrary, voiceRoutingStatus, copyActionSecret, deleteAutomationAction, detectHotkeyConflicts,
+  listCleanupProfiles, listInstalledAgents, listTransforms, pickActionProgram, pickFolder,
+  saveActionEdit, setActionEnabled, tryActionEdit,
+  type ActionEdit, type ActionLibrary, type ActionOutput, type ActionParams, type ActionPreset,
+  type InstalledAgentInfo, type SavedAction, type SavedActionKind,
+} from "../../lib/ipc";
+import type { SettingsSharedContext } from "./destinations";
+
+const kinds = {
+  clipboard: [Clipboard, "Copy your words to the clipboard."],
+  open_link: [Globe, "Open a web address or a new chat with your words filled in."],
+  program: [Terminal, "Run a program with your words on its input."],
+  webhook: [Server, "Send your words to a web address in a signed request."],
+  agent: [WandSparkles, "Start a session or ask a coding agent for a quick answer."],
+  channel: [MessageSquare, "Send your words to a listening Claude Code session."],
+  scripts: [Zap, "Broadcast to scripts is unavailable because the recipients cannot be verified."],
+} as const;
+const agents = [
+  ["claude_code", "Claude Code", "CC"], ["codex", "Codex", "Cx"], ["opencode_cli", "OpenCode", "OC"],
+] as const;
+const agentName = (id?: string) => agents.find(([key]) => key === id)?.[1] ?? "Coding agent";
+const outputs = { none: "Nowhere", paste: "Paste it where I was", scratchpad: "Scratchpad", notice: "A notice", clipboard: "Clipboard" };
+const normal = "ow-btn ow-btn--neutral ow-btn--sm";
+const primary = "ow-btn ow-btn--primary ow-btn--sm";
+type Choice = { id: string; name: string };
+type Leave = MutableRefObject<null | ((leave: () => void) => void)>;
+
+function KindIcon({ kind }: { kind: SavedActionKind }) {
+  const Icon = kinds[kind][0];
+  return <span className={`ow-action-icon ow-action-icon--${kind}`}><Icon size={16} /></span>;
+}
+
+export function actionSummary(a: SavedAction) {
+  const p = a.params;
+  if (a.kind === "agent") return p.mode === "ask" ? `Ask ${agentName(p.agent)} for a quick answer` : `Start a session with ${agentName(p.agent)}`;
+  if (a.kind === "program") return p.program?.split(/[/\\]/).pop() || "Choose a program";
+  if (a.kind === "open_link" || a.kind === "webhook") {
+    try {
+      const url = new URL(p.template ?? p.url ?? "");
+      return `${p.url ? "Send to" : "Open"} ${url.host}`;
+    } catch { return "Check the address"; }
+  }
+  return kinds[a.kind][1];
+}
+
+function linkPreview(template: string, sample: string) {
+  if (!template) return "";
+  if (!template.includes("{text}")) return "Add {text} where your words should go.";
+  try {
+    const url = new URL(template);
+    if (!["https:", "http:", "codex:", "claude:"].includes(url.protocol)) return "Choose a web address or a supported chat link.";
+  } catch { return "Enter a valid link."; }
+  const value = encodeURIComponent(sample).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  return "Opens " + template.replaceAll("{text}", value);
+}
+
+function Shortcut({ id, label, value, change, error }: {
+  id?: string; label: string; value: string; change: (s: string) => void; error: (s: string) => void;
+}) {
+  const check = async (text: string) => {
+    try {
+      const result = await detectHotkeyConflicts(text, id);
+      const conflict = result.conflicts.find((item) => item.severity === "error");
+      if (conflict) return error(conflict.message);
+      error("");
+      change(text);
+    } catch (e) { error(String(e)); }
+  };
+  return <div className="ow-action-shortcut">
+    <HotkeyCaptureInput bindingId={id} label={label} value={value} onChange={(s) => void check(s)} />
+    <button className={normal} disabled={!value} onClick={() => { error(""); change(""); }}>Clear</button>
+  </div>;
+}
+
+function AgentChoices({ selected, found, choose }: {
+  selected: string; found: InstalledAgentInfo[] | null; choose: (id: string) => void;
+}) {
+  return <div className="ow-action-agents">
+    {agents.map(([id, name, mark]) => {
+      const available = found?.some((a) => (a.id === id || a.id === id + "-cli") && a.available);
+      return <button key={id} aria-pressed={id === selected} disabled={!available} onClick={() => choose(id)}>
+        <b>{mark}</b><span>{name}<small>{!found ? "Checking…" : available ? "Found" : "Not found"}</small></span>
+      </button>;
+    })}
+  </div>;
+}
+
+function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
+  action: ActionEdit; found: InstalledAgentInfo[] | null; ctx: SettingsSharedContext;
+  leave: Leave; onCancel: () => void; onSave: (a: SavedAction) => void;
+}) {
+  const [a, set] = useState(action.draft);
+  const p = a.params;
+  const patch = (part: Partial<SavedAction>) => set((current) => ({ ...current, ...part }));
+  const params = (part: ActionParams) => set((current) => ({ ...current, params: { ...current.params, ...part } }));
+  const [sample, setSample] = useState(a.id === "agent" ? "Say hello in one short sentence." : "What's on my calendar tomorrow?");
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [trial, setTrial] = useState<AbortController | null>(null);
+  const [profiles, setProfiles] = useState<Choice[]>([]);
+  const [transforms, setTransforms] = useState<Choice[]>([]);
+  const [discard, setDiscard] = useState<null | (() => void)>(null);
+  const [rotate, setRotate] = useState(false);
+  const mode = a.shaping.split(":")[0];
+  const choices = mode === "profile" ? profiles : transforms;
+  const draft = { ...a, name: a.name.trim(), spoken_names: a.spoken_names.map((v) => v.trim()).filter(Boolean),
+    params: { ...p, args: p.args?.filter((s) => s.trim()) } };
+  const edit = { baseline: action.baseline, draft };
+  const name = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => trial?.abort(), [trial]);
+
+  const tryDraft = async () => {
+    const pending = new AbortController();
+    setTrial(pending);
+    setStatus("Trying…");
+    setError("");
+    try {
+      const result = await tryActionEdit(edit, sample, pending.signal);
+      setStatus([result.message, result.output].filter(Boolean).join("\n").slice(0, 500));
+    } catch (e) {
+      setStatus("");
+      setError(String(e));
+    } finally {
+      setTrial(null);
+    }
+  };
+
+  useEffect(() => {
+    name.current?.focus({ preventScroll: true });
+    void Promise.all([listCleanupProfiles(), listTransforms()]).then(([library, items]) => {
+      setProfiles(library.profiles); setTransforms(items);
+    }).catch((e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => {
+    leave.current = (next) => {
+      if (busy) return;
+      if (JSON.stringify(action.draft) !== JSON.stringify(a)) setDiscard(() => next);
+      else next();
+    };
+    return () => { leave.current = null; };
+  }, [a, action, busy, leave]);
+
+  const run = async (work: () => Promise<void>) => {
+    setError(""); setBusy(true);
+    try { await work(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+  const save = (next?: () => void) => void run(async () => {
+    trial?.abort();
+    setDiscard(null);
+    const saved = await saveActionEdit(edit);
+    onSave(saved);
+    next?.();
+  });
+  const secret = (renew: boolean) => void run(async () => {
+    setRotate(false);
+    await copyActionSecret(a.id, renew);
+    ctx.onNotify("success", renew ? "New signing secret copied. Update your service." : "Signing secret copied.");
+  });
+  const choose = (program: boolean) => void run(async () => {
+    const path = await (program ? pickActionProgram() : pickFolder());
+    if (path) params(program ? { program: path } : { folder: path });
+  });
+  const output = (label: string) => <label>{label}<select className="ow-select" value={p.output}
+    onChange={(e) => params({ output: e.target.value as ActionOutput })}>
+    {Object.entries(outputs).filter(([id]) => id !== "none" || a.kind !== "agent").map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+  </select></label>;
+  const changeAgent = (id: string) => {
+    const before = agentName(p.agent);
+    const after = agentName(id);
+    if (a.id === "agent") {
+      if (a.description === "Coding tasks for " + before) patch({ description: "Coding tasks for " + after });
+      if (a.spoken_names.join() === before) patch({ spoken_names: [after] });
+    }
+    params({ agent: id, surface: id === "opencode_cli" && p.surface === "app" ? "auto" : p.surface });
+  };
+  return <div className="ow-action-card ow-action-editor">
+    <div className="ow-action-head"><KindIcon kind={a.kind} /><div>
+      <strong>{action.baseline ? "Edit " + action.baseline.name : "New action"}</strong>
+      <small>{kinds[a.kind][1]}</small>
+    </div></div>
+    <label>Name<input ref={name} className="ow-input" maxLength={80} value={a.name} onChange={(e) => patch({ name: e.target.value })} /></label>
+    {a.kind === "open_link" && <>
+      <label>Link<input className="ow-input" maxLength={2000} value={p.template} placeholder="https://example.com/?q={text}"
+        onChange={(e) => params({ template: e.target.value })} /></label>
+      <small>{linkPreview(p.template ?? "", sample) || "Use {text} to insert your words."}</small>
+    </>}
+    {a.kind === "webhook" && <>
+      <label>Address<input className="ow-input" placeholder="https://example.com/hooks/openwhisper" value={p.url}
+        onChange={(e) => params({ url: e.target.value })} /></label>
+      {/^http:\/\//i.test(p.url ?? "") && <small className="ow-action-warning">HTTP sends your words without encryption.</small>}
+      <div className="ow-action-fields">{output("Reply goes to")}
+        <div>Signing secret
+          {action.baseline ? <div className="ow-row ow-row--wrap">
+            <button className={normal} disabled={busy} onClick={() => secret(false)}>Copy secret</button>
+            <button className={normal} disabled={busy} onClick={() => setRotate(true)}>New secret</button>
+          </div> : <small>Save the webhook, then edit it to copy its signing secret.</small>}
+        </div>
+      </div>
+    </>}
+    {a.kind === "program" && <>
+      <div className="ow-action-path">
+        <label>Program<input className="ow-input" value={p.program} placeholder="Choose a program or script"
+          onChange={(e) => params({ program: e.target.value })} /></label>
+        <button className={normal} onClick={() => choose(true)}>Choose…</button>
+      </div>
+      <small>Your words arrive on standard input. The program runs directly without a shell.</small>
+      <label>Arguments (one per line)<textarea className="ow-textarea" rows={3} value={p.args?.join("\n") ?? ""}
+        placeholder={"--flag\nvalue"} onChange={(e) => params({ args: e.target.value.split("\n") })} /></label>
+      <div className="ow-action-fields">{output("Output goes to")}
+        <label>Time limit (seconds)<input className="ow-input" type="number" min={1} max={300}
+          value={p.timeout_s || ""} onChange={(e) => params({ timeout_s: Number(e.target.value) })} /></label>
+      </div>
+    </>}
+    {a.kind === "agent" && <>
+      <AgentChoices selected={p.agent ?? ""} found={found} choose={changeAgent} />
+      <strong>When you finish speaking</strong>
+      <SegmentedControl ariaLabel="Agent mode" value={p.mode ?? "ask"} options={[
+        { value: "handoff", label: "Open a session" }, { value: "ask", label: "Quick answer" },
+      ]} onChange={(mode) => params({ mode })} />
+      {p.mode === "ask" ? <div className="ow-action-fields">
+        {output("Answer goes to")}
+        <label>Model (optional)<input className="ow-input" maxLength={120} value={p.model} onChange={(e) => params({ model: e.target.value })} /></label>
+      </div> : <>
+        <SegmentedControl ariaLabel="Opens in" value={p.surface ?? "auto"} options={[
+          { value: "auto", label: "Auto" }, { value: "app", label: "App", disabled: p.agent === "opencode_cli" },
+          { value: "terminal", label: "Terminal" },
+        ]} onChange={(surface) => params({ surface })} />
+        <div className="ow-row ow-row--between">Create a new folder for each request
+          <Switch label="Create a new folder" checked={!!p.new_folder} onChange={(new_folder) => params({ new_folder })} />
+        </div>
+        {!p.new_folder && <div className="ow-action-path"><label>Working folder<input className="ow-input"
+          placeholder="Optional" value={p.folder} onChange={(e) => params({ folder: e.target.value })} /></label>
+          <button className={normal} onClick={() => choose(false)}>Choose…</button></div>}
+      </>}
+      <div className="ow-row ow-row--between">Include what I’ve selected
+        <Switch label="Include selected text" checked={!!p.include_selection} onChange={(include_selection) => params({ include_selection })} />
+      </div>
+      {p.include_selection && !ctx.core.app_context_enabled && <small className="ow-action-warning">Turn on app awareness in Apps &amp; styles to include selections.</small>}
+    </>}
+    <strong>Your words</strong>
+    <SegmentedControl ariaLabel="Your words" value={mode} options={[
+      { value: "cleanup", label: "Cleaned up" }, { value: "raw", label: "Raw" },
+      { value: "profile", label: "Profile", disabled: !profiles.length },
+      { value: "transform", label: "Transform", disabled: !transforms.length },
+    ]} onChange={(v) => patch({ shaping: v === "profile" ? v + ":" + profiles[0].id : v === "transform" ? v + ":" + transforms[0].id : v })} />
+    {(mode === "profile" || mode === "transform") && <select className="ow-select" aria-label="Saved formatter"
+      value={a.shaping} onChange={(e) => patch({ shaping: e.target.value })}>
+      {!choices.some((item) => mode + ":" + item.id === a.shaping) && <option value={a.shaping}>Choose an available {mode}</option>}
+      {choices.map((item) => <option key={item.id} value={mode + ":" + item.id}>{item.name}</option>)}
+    </select>}
+    <small>{mode === "raw" ? "Use only your dictionary and snippets." : mode === "cleanup" ? "Use your usual AI cleanup whenever it’s on." :
+      mode === "profile" ? "Format your words with this cleanup profile." : "Apply this transform after cleanup."}</small>
+    <strong>How you start it</strong>
+    <Shortcut id={a.id || undefined} label="Shortcut (optional)" value={a.hotkey} change={(hotkey) => patch({ hotkey })} error={setError} />
+    <label>Spoken names (comma separated)<input className="ow-input" placeholder="Claude, ask Claude" value={a.spoken_names.join(",")}
+      onChange={(e) => patch({ spoken_names: e.target.value.split(",") })} /></label>
+    <label>What it’s for<input className="ow-input" maxLength={300} value={a.description} placeholder="Helps Route by voice choose this action"
+      onChange={(e) => patch({ description: e.target.value })} /></label>
+    <div className="ow-action-path"><label>Sample words<input className="ow-input" value={sample} onChange={(e) => setSample(e.target.value)} /></label>
+      {trial ? <button className={normal} onClick={() => trial.abort()}>Stop test</button> :
+        <button className={normal} disabled={busy || a.kind === "scripts"} onClick={() => void tryDraft()}>Try it</button>}</div>
+    {status && <small role="status">{status}</small>}
+    {error && <small role="alert" className="ow-action-warning">{error}</small>}
+    <div className="ow-row ow-row--wrap ow-action-footer">
+      <button className={normal} disabled={busy} onClick={onCancel}>Cancel</button>
+      <button className={primary} disabled={busy || !!trial} onClick={() => save()}>Save action</button>
+    </div>
+    <Modal open={!!discard} title="Save your changes?" onClose={() => setDiscard(null)}
+      footer={<><button className={normal} onClick={() => setDiscard(null)}>Cancel</button>
+        <button className={normal} onClick={() => discard?.()}>Discard</button>
+        <button className={primary} onClick={() => save(discard ?? undefined)}>Save action</button></>}>
+      {a.name || "This action"} has unsaved changes.
+    </Modal>
+    <Modal open={rotate} title="Make a new signing secret?" onClose={() => setRotate(false)}
+      footer={<><button className={normal} onClick={() => setRotate(false)}>Cancel</button>
+        <button className={primary} onClick={() => secret(true)}>Make new secret</button></>}>
+      Your service will need the new secret before it accepts requests again.
+    </Modal>
+  </div>;
+}
+
+export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave: Leave }) {
+  const [data, setData] = useState<ActionLibrary>({ actions: [], presets: [] });
+  const [view, setView] = useState<"list" | "gallery" | ActionEdit>("list");
+  const [found, setFound] = useState<InstalledAgentInfo[] | null>(null);
+  const [agent, setAgent] = useState("");
+  const [remove, setRemove] = useState<SavedAction | null>(null);
+  const [error, setError] = useState("");
+  const top = useRef<HTMLDivElement>(null);
+  const refresh = () => actionLibrary().then(setData).catch((e) => setError(String(e)));
+  const scan = () => {
+    setFound(null);
+    void listInstalledAgents().then((list) => {
+      setFound(list);
+      setAgent((list.find((v) => v.available)?.id ?? "").replace("-cli", ""));
+    }).catch((e) => { setFound([]); setError(String(e)); });
+  };
+  useEffect(() => { void refresh(); scan(); }, []);
+  useEffect(() => { top.current?.scrollIntoView({ block: "start" }); }, [view]);
+  const [routeMessage, setRouteMessage] = useState("");
+  useEffect(() => {
+    let current = true;
+    setRouteMessage("");
+    if (ctx.core.voice_routing_enabled) {
+      void voiceRoutingStatus().then(
+        (status) => { if (current) setRouteMessage(status.message); },
+        (e) => { if (current) setRouteMessage(String(e)); },
+      );
+    }
+    return () => { current = false; };
+  }, [ctx.core.voice_routing_enabled, ctx.core.typesafe_enabled, ctx.settings.routeByVoiceHotkey, data]);
+  const special = data.actions.find((a) => a.id === "agent" && a.kind === "agent");
+  const actions = data.actions.filter((a) => a !== special);
+  const full = data.actions.length >= 50;
+  const add = (preset: ActionPreset) => {
+    const used = new Set(data.actions.flatMap((a) => [a.name, ...a.spoken_names]).map((v) => v.toLowerCase()));
+    let name = preset.name;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = preset.name + " " + n;
+    const identified = preset.id === "agent";
+    const selected = agent || preset.params.agent;
+    const label = agentName(selected);
+    setView({ baseline: null, draft: {
+      id: identified ? "agent" : "", name, kind: preset.kind, enabled: true,
+      shaping: preset.shaping, params: preset.kind === "agent" ? { ...preset.params, agent: selected } : preset.params,
+      description: identified ? "Coding tasks for " + label : "", hotkey: "",
+      spoken_names: identified && !used.has(label.toLowerCase()) ? [label] : [],
+    } });
+  };
+  const toggle = (a: SavedAction, enabled: boolean) => {
+    void setActionEnabled(a.id, enabled).then(refresh).catch((e) => setError(String(e)));
+  };
+  const card = (a: SavedAction) => <div key={a.id} className={`ow-action-card ${a === special ? "ow-action-agent" : ""}`}>
+    <div className="ow-action-head">
+      <KindIcon kind={a.kind} /><div><strong>{a.name}</strong><small>{actionSummary(a)}</small></div>
+      <Switch checked={a.enabled} label={a.name + " on"} onChange={(v) => toggle(a, v)} />
+    </div>
+    <div className="ow-action-links">
+      <span className={a.hotkey ? "ow-action-chip" : "ow-muted"}>{a.hotkey || "No shortcut"}</span>
+      {a.spoken_names[0] && <span className="ow-action-chip">Say “{a.spoken_names[0]}”</span>}
+      <button className="ow-sd-link" aria-label={"Edit " + a.name} onClick={() => setView({ baseline: a, draft: a })}>Edit</button>
+      <button className="ow-sd-link" aria-label={"Delete " + a.name} onClick={() => setRemove(a)}>Delete</button>
+    </div>
+  </div>;
+  const preset = data.presets.find((p) => p.id === "agent");
+  const own: ActionPreset = { id: "custom", name: "Your own link", params: { template: "" }, icon: "",
+    kind: "open_link", description: "Open a web address or chat link with your words in it.", note: "", shaping: "cleanup" };
+  const gallery = data.presets.filter((item) => item !== preset).flatMap((item) => item.id === "chatgpt-web" ? [item, own] : [item]);
+  const addButton = <button className={primary} disabled={full} title={full ? "Delete an action to add another." : ""}
+    onClick={() => setView("gallery")}><Plus size={14} />{actions.length ? "Add action" : "Add an action"}</button>;
+
+  return <div ref={top} className="ow-actions">
+    {view === "list" && (special ? card(special) : <div className="ow-action-card ow-action-agent">
+      <div className="ow-action-head"><KindIcon kind="agent" /><div>
+        <strong>Agent hotkey</strong>
+        <small>Press a shortcut, say what you need, and your coding agent takes it from there.</small>
+      </div></div>
+      <AgentChoices selected={agent} found={found} choose={setAgent} />
+      <div className="ow-row ow-row--wrap">
+        <button className={normal} disabled={!preset || !agent || full} onClick={() => preset && add(preset)}>Set it up</button>
+        <button className="ow-sd-link" disabled={!found} onClick={scan}>Look again</button>
+        {found && !agent && <small>Install Claude Code, Codex or OpenCode to get started.</small>}
+      </div>
+    </div>)}
+    <div className="ow-row ow-row--between ow-row--wrap">
+      <h3 className="ow-sd-group__title">Your actions</h3>
+      {view === "list" && !!actions.length && addButton}
+    </div>
+    {error && <small role="alert" className="ow-action-warning">{error}</small>}
+    {view === "list" ? <>
+      {actions.length ? <div className="ow-action-grid">{actions.map(card)}</div> :
+        <div className="ow-action-card ow-action-empty"><strong>No actions yet</strong>
+          <small>Send what you say to a chat, a webhook or your own program.</small>{addButton}</div>}
+      <SettingTile icon={<Mic size={17} className="ow-ic-blue" />} title="Route by voice"
+        description="Use this shortcut and say an action’s name first. Review what goes to the judge before it chooses an action."
+        checked={ctx.core.voice_routing_enabled} onCheckedChange={(v) => void ctx.onPatchCore({ voice_routing_enabled: v })} />
+      <Shortcut id="routeByVoiceHotkey" label="Route by voice shortcut" value={ctx.settings.routeByVoiceHotkey}
+        change={(routeByVoiceHotkey) => void ctx.onUpdateSettings({ routeByVoiceHotkey })} error={setError} />
+      <div className="ow-row ow-row--between ow-row--wrap"><small>
+        {ctx.core.voice_routing_enabled ? routeMessage : "Route by voice is off."}
+      </small><button className="ow-sd-link" onClick={() => ctx.onNavigate("meeting_fast")}>Fast judgments</button></div>
+    </> : view === "gallery" ? <>
+      <div className="ow-row ow-row--between"><strong>Choose a starting point</strong>
+        <button className="ow-sd-link" onClick={() => setView("list")}>Cancel</button></div>
+      <div className="ow-action-grid">{gallery.map((item) => <button key={item.id}
+        className="ow-action-card ow-action-head" aria-label={item.name} onClick={() => add(item)}
+        disabled={item.kind === "scripts"}>
+        <KindIcon kind={item.kind} /><span><strong>{item.name}</strong>
+          <small>{item.kind === "scripts" ? kinds.scripts[1] : item.description}</small>
+          {item.note && <small className="ow-action-warning">{item.note}</small>}</span>
+      </button>)}</div>
+    </> : <ActionEditor action={view} found={found} ctx={ctx} leave={leave} onCancel={() => setView("list")}
+      onSave={(a) => {
+        void refresh(); setView("list");
+        ctx.onNotify("success", `Saved ${a.name}.${a.hotkey ? " Press " + a.hotkey + " to start or stop." : ""}`);
+      }} />}
+    <Modal open={!!remove} title="Delete action?" onClose={() => setRemove(null)}
+      footer={<><button className={normal} onClick={() => setRemove(null)}>Cancel</button>
+        <button className={primary} onClick={() => {
+          if (remove) void deleteAutomationAction(remove.id).then((ok) => {
+            if (!ok) setError("Couldn’t delete " + remove.name);
+            return refresh();
+          }).catch((e) => setError(String(e)));
+          setRemove(null);
+        }}>Delete</button></>}>
+      Delete {remove?.name} and its shortcut?
+    </Modal>
+  </div>;
+}

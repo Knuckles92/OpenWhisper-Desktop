@@ -1,0 +1,13 @@
+# Normalize text line endings cleanly across Windows, Linux, and macOS checkouts.
+* text=auto
+
+# Shell scripts and Unix packaging templates must always use LF so `bash -n`,
+# `desktop-file-validate`, and macOS/Linux builds work from Windows checkouts.
+*.sh text eol=lf
+*.desktop text eol=lf
+*.in text eol=lf
+*.entitlements text eol=lf
+
+# Windows scripts and Inno Setup files use CRLF.
+*.ps1 text eol=crlf
+*.iss text eol=crlf

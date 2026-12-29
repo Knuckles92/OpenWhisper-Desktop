@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for Developer ID-signed, notarized macOS builds.
+  - audio-input: microphone recording for dictation and Meeting Mode.
+  - disable-library-validation: allow loading user-downloaded speech runtimes
+    (NeMo-Speech.cpp, transcribe.cpp, ONNX Runtime) dynamically at runtime.
+  - automation.apple-events: active-app context detection and auto-paste.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+</dict>
+</plist>

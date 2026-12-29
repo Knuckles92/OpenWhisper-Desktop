@@ -1,0 +1,643 @@
+//! OpenWhisper desktop shell (Tauri v2 composition root).
+//!
+//! Strictly a thin composition root wiring the 10 workspace `ow-*` crates to `ui/` over
+//! typed IPC, system tray, global hotkeys, background servers, and secondary window management
+//! with zero `unsafe` code.
+
+#![forbid(unsafe_code)]
+
+pub mod adapters;
+pub mod bootstrap;
+pub mod call_watch;
+pub mod consent;
+pub mod controller;
+pub mod controller_hooks;
+pub mod controller_host;
+pub mod controller_paired_records;
+pub mod controller_phase8;
+pub mod controller_plugins;
+pub mod controller_storage;
+mod host_ai;
+pub mod hotkeys_runtime;
+pub mod ipc;
+pub mod live_windows;
+pub mod log_review;
+pub mod logging;
+pub mod mcp_app_tools;
+pub mod meeting_runtime;
+pub mod meeting_setup;
+pub mod overlay;
+pub mod phase8_dtos;
+pub mod remote_ai;
+mod remote_models;
+pub mod runtime_discovery;
+pub mod servers;
+pub mod snap_windows;
+mod speakers;
+pub mod speech_router;
+pub mod startup;
+pub mod tray;
+pub mod windows;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use ow_core::{AppInfo, AppPaths};
+use ow_db::Database;
+use ow_platform::diagnostics::{Diagnostics, StartupProfiler};
+use ow_platform::updater::{
+    DEFAULT_APP_ID, HealthRequest, JournalContext, run_health_readiness_gate,
+};
+use ow_remote::invite::{InviteInbox, InviteLink};
+use serde_json::json;
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tracing::{error, info, warn};
+
+use crate::bootstrap::{
+    BootstrapError, BootstrapOptions, maybe_run_update_health, run_bootstrap_with_invite,
+};
+use crate::controller::AppController;
+use crate::ipc::TauriEventEmitter;
+use crate::windows::{MAIN_WINDOW_LABEL, show_main_window};
+
+/// Tracks whether the desktop system tray initialized successfully so `CloseRequested`
+/// never traps the user by hiding the main window with no tray icon available.
+struct TrayAvailability(AtomicBool);
+
+static WINDOW_CLOSE_BUSY_WARNED: AtomicBool = AtomicBool::new(false);
+static LAST_MAIN_WINDOW_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+
+/// Run the `--health-check` updater readiness gate if requested on the command line
+/// (`a16-health-database`). Returns `Some(exit_code)` when handled so callers can exit cleanly.
+pub fn maybe_run_health_check_cli(args: &[String]) -> Option<i32> {
+    match HealthRequest::parse(args) {
+        Ok(Some(req)) => {
+            let paths = AppPaths::resolve_current();
+            let install_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| paths.local_app_dir.clone());
+            let ctx = JournalContext {
+                data_root: paths.data_dir.clone(),
+                install_dir,
+                app_id: DEFAULT_APP_ID.to_owned(),
+            };
+            let version = AppInfo::current().version;
+            let db_path = paths.database_file();
+            match run_health_readiness_gate(
+                &ctx,
+                &req,
+                &version,
+                Duration::from_millis(1500),
+                move || {
+                    Database::open(&db_path)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            ) {
+                Ok(()) => {
+                    info!(
+                        transaction_id = %req.transaction_id,
+                        version = %version,
+                        "Updater --health-check readiness gate passed"
+                    );
+                    Some(0)
+                }
+                Err(err) => {
+                    error!(
+                        transaction_id = %req.transaction_id,
+                        "Updater --health-check readiness gate failed: {err}"
+                    );
+                    Some(1)
+                }
+            }
+        }
+        Ok(None) => None,
+        Err(err) => {
+            error!("Invalid --health-check arguments: {err}");
+            Some(1)
+        }
+    }
+}
+
+fn enqueue_invite(handle: &tauri::AppHandle, invite: InviteLink) {
+    if handle.state::<InviteInbox>().push(invite) {
+        let _ = handle.emit_to(MAIN_WINDOW_LABEL, "remote:invite", ());
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut startup = StartupProfiler::default();
+    startup.mark("main_entered");
+    // Native release check must finish before any bootstrap, profile access,
+    // hotkey registration or window construction.
+    let context = tauri::generate_context!();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-bundled-ui")) {
+        let assets = context.assets();
+        let valid = assets.get(&"index.html".into()).is_some_and(|html| {
+            let html = String::from_utf8_lossy(&html);
+            let mut script = false;
+            let mut style = false;
+            for key in html
+                .split('"')
+                .filter(|value| value.starts_with("/assets/"))
+            {
+                if !assets
+                    .get(&key.into())
+                    .is_some_and(|bytes| !bytes.is_empty())
+                {
+                    return false;
+                }
+                script |= key.ends_with(".js");
+                style |= key.ends_with(".css");
+            }
+            script && style && html.contains("id=\"root\"")
+        });
+        std::process::exit(i32::from(!valid));
+    }
+    startup.mark("assets_ready");
+    let error_log = logging::init();
+    startup.mark("logging_ready");
+
+    // Handle `--update-health --transaction-id <id> --health-token <token>` before GUI bootstrap
+    // (`a16-health-database`).
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(exit_code) = maybe_run_update_health(&args, None, None, None) {
+        std::process::exit(exit_code);
+    }
+    let cli_args: Vec<String> = args.iter().skip(1).cloned().collect();
+    if let Some(exit_code) = maybe_run_health_check_cli(&cli_args) {
+        std::process::exit(exit_code);
+    }
+
+    let initial = InviteLink::from_args(&args).unwrap_or_else(|err| {
+        eprintln!("OpenWhisper could not open this invite. {err}");
+        std::process::exit(2);
+    });
+    let bootstrap_ctx = match run_bootstrap_with_invite(
+        BootstrapOptions::default(),
+        initial.as_ref(),
+    ) {
+        Ok(ctx) => ctx,
+        Err(err @ BootstrapError::InviteDeliveryTimeout) => {
+            warn!("{err}");
+            std::process::exit(1);
+        }
+        Err(BootstrapError::AlreadyRunning(instance)) => {
+            info!(
+                instance = %instance,
+                "OpenWhisper is already running for this data directory; exiting secondary launch"
+            );
+            return;
+        }
+        Err(err) => {
+            error!("OpenWhisper startup bootstrap failed: {err}");
+            panic!("OpenWhisper startup bootstrap failed: {err}");
+        }
+    };
+
+    startup.mark("bootstrap_ready");
+    let mut context = context;
+    let launch = startup::Startup::begin(&mut context, &bootstrap_ctx.settings);
+    // Secondary launches and standalone checks never open a second writer.
+    let diagnostics = Diagnostics::start(bootstrap_ctx.paths.log_dir.clone());
+    let _ = error_log.set(diagnostics.clone());
+    let inbox = InviteInbox::default();
+    if let Some(invite) = initial {
+        inbox.push(invite);
+    }
+    launch.loading();
+    let app = tauri::Builder::default()
+        .manage(inbox)
+        .manage(Arc::new(log_review::LogDialogs::default()))
+        .setup(move |app| {
+            launch.creating_interface();
+            // Tauri creates the configured windows immediately before setup.
+            // This is native visibility, independent of WebView2 loading React.
+            windows::measure_main_window(app.handle(), &mut startup, &diagnostics);
+            let emitter = Arc::new(TauriEventEmitter::new(app.handle().clone()));
+            let controller = Arc::new(AppController::production(bootstrap_ctx, emitter).with_diagnostics(diagnostics.clone()));
+            startup.mark("application_controller_created");
+            app.manage(Arc::clone(&controller));
+            app.manage(std::sync::Mutex::new(windows::MainWindowLayout::default()));
+
+            // Wire single-instance wake IPC so secondary launches surface & focus the main window
+            // (`a01-single-instance-every-platform`).
+            let wake_handle = app.handle().clone();
+            if !controller.start_single_instance_wake_server(move |cmd| {
+                if let Some(ctrl) = wake_handle.try_state::<Arc<AppController>>() {
+                    ctrl.hotkey_backend().refresh_keyboard();
+                }
+                let _ = show_main_window(&wake_handle);
+                if cmd != ow_platform::single_instance::WAKE_COMMAND
+                    && let Ok(invite) = InviteLink::parse(cmd)
+                {
+                    enqueue_invite(&wake_handle, invite);
+                }
+            }) {
+                warn!("Single-instance wake IPC listener unavailable");
+            }
+
+            #[cfg(windows)]
+            if controller.get_settings().overlay_look != "hidden"
+                && let Err(err) = windows::prepare_overlay(app.handle())
+            {
+                warn!("Could not prepare recording overlay, will retry on demand: {err}");
+            }
+
+            startup.mark("windows_ready");
+            launch.starting_services();
+            // Start production global hotkey loop and background speech runtime/model discovery
+            // + GPU crash-offer check (only in live desktop launch, never in headless tests).
+            controller.hotkey_runtime().start(Arc::clone(&controller));
+            controller.start_background_runtime_tasks();
+            controller.start_call_watch();
+            controller.start_hooks();
+            controller.start_backup_scheduler();
+            controller.resume_sharing();
+
+            let tray_ok = match tray::setup_tray(app.handle()) {
+                Ok(()) => true,
+                Err(err) => {
+                    warn!("System tray initialization failed (continuing without tray): {err}");
+                    false
+                }
+            };
+            app.manage(TrayAvailability(AtomicBool::new(tray_ok)));
+            startup.mark("services_started");
+            launch.track(app.handle(), startup, diagnostics);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW_LABEL {
+                return;
+            }
+            match event {
+                WindowEvent::Resized(_) => {
+                    if let Ok(maximized) = window.is_maximized() {
+                        let prev = LAST_MAIN_WINDOW_MAXIMIZED.swap(maximized, Ordering::AcqRel);
+                        if prev != maximized {
+                            let _ = window.app_handle().emit(
+                                "openwhisper://window-maximized",
+                                json!({ "maximized": maximized }),
+                            );
+                        }
+                    }
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(ctrl) = window.app_handle().try_state::<Arc<AppController>>() {
+                        let tray_available = window
+                            .app_handle()
+                            .try_state::<TrayAvailability>()
+                            .is_some_and(|t| t.0.load(Ordering::Acquire));
+                        if tray_available
+                            && ctrl.get_settings().minimize_to_tray
+                            && !ctrl.is_shutting_down()
+                        {
+                            api.prevent_close();
+                            startup::user_visibility(window.app_handle());
+                            let _ = window.hide();
+                        } else {
+                            let busy = ctrl.busy_reasons();
+                            if !busy.is_empty()
+                                && !ctrl.is_shutting_down()
+                                && !WINDOW_CLOSE_BUSY_WARNED.swap(true, Ordering::AcqRel)
+                            {
+                                api.prevent_close();
+                                let msg = format!(
+                                    "Active work in progress ({}). Close the window again to force quit.",
+                                    busy.join(", ")
+                                );
+                                warn!("{msg}");
+                                ctrl.emit_ui_event(
+                                    "toast",
+                                    json!({ "message": msg, "tone": "warning" }),
+                                );
+                                return;
+                            }
+                            WINDOW_CLOSE_BUSY_WARNED.store(false, Ordering::Release);
+                            let _ = ctrl.shutdown();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            startup::main_interface_ready,
+            ipc::get_desktop_state,
+            ipc::get_app_info,
+            ipc::get_settings,
+            ipc::get_overlay_state,
+            ipc::overlay_painted,
+            ipc::resize_overlay,
+            ipc::update_settings,
+            ipc::get_core_settings,
+            ipc::patch_core_settings,
+            ipc::list_cleanup_profiles,
+            ipc::save_cleanup_profile,
+            ipc::delete_cleanup_profile,
+            ipc::select_cleanup_profile,
+            ipc::list_transforms,
+            ipc::save_transform,
+            ipc::delete_transform,
+            ipc::reset_settings,
+            ipc::read_logs,
+            ipc::get_call_card,
+            ipc::answer_call_card,
+            ipc::list_call_apps,
+            ipc::set_call_app_rule,
+            ipc::get_save_folders,
+            ipc::set_save_folder,
+            ipc::pick_folder,
+            ipc::get_host_storage,
+            ipc::get_host_folders,
+            ipc::recover_host_records,
+            ipc::set_host_folder,
+            ipc::get_plugins,
+            ipc::add_plugin,
+            ipc::add_plugin_from_github,
+            ipc::change_plugin,
+            ipc::disable_plugins,
+            ipc::get_remote_jobs,
+            ipc::remote_engine_request,
+            ipc::remote_model_request,
+            ipc::get_host_stats,
+            ipc::get_usage,
+            ipc::reset_usage,
+            ipc::reset_host_stats,
+            ipc::get_paired_host_stats,
+            ipc::open_remote_invite,
+            ipc::get_remote_invite,
+            ipc::close_remote_invite,
+            ipc::read_remote_invite,
+            ipc::accept_remote_invite,
+            ipc::take_startup_invite,
+            ipc::move_remote_job,
+            ipc::move_remote_routes,
+            ipc::cancel_remote_pair_code,
+            ipc::rename_remote_computer,
+            ipc::delete_host_storage,
+            log_review::begin_log_review,
+            log_review::update_log_review,
+            log_review::finish_log_review,
+            log_review::reveal_log_export,
+            ipc::open_meeting_folder,
+            ipc::play_meeting_audio,
+            ipc::open_logs_folder,
+            ipc::get_dictation_state,
+            ipc::start_dictation,
+            ipc::recording_profile,
+            ipc::start_profile_dictation,
+            ipc::restyle_dictation,
+            ipc::try_cleanup_profile,
+            ipc::stop_dictation,
+            ipc::cancel_dictation,
+            ipc::copy_last_raw_dictation,
+            ipc::list_audio_devices,
+            ipc::list_speech_models,
+            ipc::get_runtime_status,
+            ipc::reload_runtime,
+            ipc::retry_recording,
+            ipc::query_history,
+            ipc::search_history,
+            ipc::get_history_entry,
+            ipc::update_history_entry,
+            ipc::retitle_history_entry,
+            ipc::annotate_history_entry,
+            ipc::delete_history_entry,
+            ipc::export_history,
+            ipc::save_scratchpad_entry,
+            ipc::get_stats_summary,
+            ipc::list_dictionary,
+            ipc::upsert_dictionary_entry,
+            ipc::upsert_dictionary,
+            ipc::set_dictionary_starred,
+            ipc::delete_dictionary_entry,
+            ipc::delete_dictionary,
+            ipc::list_snippets,
+            ipc::upsert_snippet_entry,
+            ipc::upsert_snippet,
+            ipc::delete_snippet_entry,
+            ipc::delete_snippet,
+            ipc::list_app_styles,
+            ipc::upsert_app_style,
+            ipc::delete_app_style,
+            ipc::list_cleanup_rules,
+            ipc::upsert_cleanup_rule,
+            ipc::delete_cleanup_rule,
+            ipc::recording_meeting_id,
+            ipc::list_meetings,
+            ipc::get_meeting_detail,
+            ipc::annotate_meeting,
+            ipc::get_meeting,
+            ipc::open_meeting_setup,
+            ipc::inspect_meeting_setup,
+            ipc::check_meeting_audio,
+            ipc::close_meeting_setup,
+            ipc::start_meeting,
+            ipc::stop_meeting,
+            ipc::end_meeting,
+            ipc::list_walkthroughs,
+            ipc::get_walkthrough_detail,
+            ipc::get_walkthrough_preview,
+            ipc::get_walkthrough_writeup_screenshots,
+            ipc::get_walkthrough_screenshot,
+            ipc::copy_walkthrough_screenshot,
+            ipc::start_walkthrough,
+            ipc::walkthrough_draft,
+            ipc::stop_walkthrough,
+            ipc::finish_walkthrough,
+            ipc::update_walkthrough,
+            ipc::export_walkthrough,
+            ipc::get_walkthrough_ready,
+            ipc::resize_walkthrough_ready,
+            ipc::dismiss_walkthrough_ready,
+            ipc::copy_walkthrough_reference,
+            ipc::drag_walkthrough_document,
+            ipc::walkthrough_send_options,
+            ipc::walkthrough_send_threads,
+            ipc::send_walkthrough_to_agent,
+            ipc::open_walkthrough_document,
+            ipc::copy_walkthrough,
+            ipc::list_upload_jobs,
+            ipc::list_uploads,
+            ipc::enqueue_upload_files,
+            ipc::enqueue_upload,
+            ipc::remove_upload_job,
+            ipc::create_backup,
+            ipc::get_backup_status,
+            ipc::set_backup_schedule,
+            ipc::save_backup_archive,
+            ipc::inspect_backup,
+            ipc::stage_restore,
+            ipc::stage_backup_restore,
+            ipc::import_openwhisper_data,
+            ipc::check_for_updates,
+            ipc::get_remote_status,
+            ipc::get_remote_tailnet_status,
+            ipc::open_tailscale_download,
+            ipc::scan_remote_hosts,
+            ipc::get_diagnostics,
+            ipc::show_window,
+            ipc::hide_window,
+            // Main window frameless chrome & layout geometry controls (7)
+            ipc::window_minimize,
+            ipc::window_toggle_maximize,
+            ipc::window_is_maximized,
+            ipc::window_close,
+            ipc::window_hide_to_tray,
+            ipc::window_start_dragging,
+            ipc::window_set_layout_mode,
+            // Phase 7 production runtime IPC commands (18)
+            ipc::list_api_key_status,
+            ipc::set_api_key,
+            ipc::delete_api_key,
+            ipc::verify_api_key,
+            ipc::list_components,
+            ipc::get_speaker_setup,
+            ipc::install_speaker_model,
+            ipc::download_component,
+            ipc::remove_component,
+            ipc::adopt_existing_models,
+            ipc::dismiss_gpu_crash_offer,
+            ipc::audio_playback_play,
+            ipc::audio_playback_pause,
+            ipc::audio_playback_seek,
+            ipc::audio_playback_stop,
+            ipc::audio_playback_state,
+            ipc::respond_consent,
+            ipc::get_server_statuses,
+            ipc::preview_mcp_setup,
+            ipc::copy_mcp_setup,
+            ipc::get_meeting_agent_access,
+            ipc::configure_meeting_agent,
+            ipc::set_server_enabled,
+            ipc::open_meeting_dashboard,
+            // Phase 8 production IPC commands (44)
+            ipc::get_app_breakdown_stats,
+            ipc::start_mic_test,
+            ipc::stop_mic_test,
+            ipc::set_hotkey_capture,
+            ipc::check_record_shortcut,
+            ipc::cancel_record_check,
+            ipc::detect_hotkey_conflicts,
+            ipc::set_binding_hotkey,
+            ipc::pick_upload_files,
+            ipc::probe_upload_file,
+            ipc::action_library,
+            ipc::voice_routing_status,
+            ipc::pick_action_program,
+            ipc::set_action_enabled,
+            ipc::save_action_edit,
+            ipc::try_action_edit,
+            ipc::reserve_action_trial,
+            ipc::cancel_action_trial,
+            ipc::action_signing_secret,
+            ipc::list_automation_actions,
+            ipc::upsert_automation_action,
+            ipc::delete_automation_action,
+            ipc::test_automation_action,
+            ipc::get_hooks,
+            ipc::save_hook,
+            ipc::delete_hook,
+            ipc::test_hook,
+            ipc::webhook_secret,
+            ipc::request_remote_pair,
+            ipc::confirm_remote_pair,
+            ipc::forget_remote_host,
+            ipc::resolve_pairing_save,
+            ipc::set_remote_host_mode,
+            ipc::generate_remote_pair_code,
+            ipc::respond_remote_pair_approval,
+            ipc::revoke_remote_client,
+            ipc::grant_remote_session,
+            ipc::revoke_remote_session,
+            ipc::list_peer_history,
+            ipc::list_paired_records,
+            ipc::get_paired_meeting,
+            ipc::play_paired_record,
+            ipc::delete_paired_record,
+            ipc::transfer_remote_records,
+            ipc::bring_back_remote_dictations,
+            snap_windows::request_meeting_snap,
+            snap_windows::list_meeting_screenshots,
+            snap_windows::read_meeting_screenshot,
+            snap_windows::save_meeting_screenshot_as,
+            snap_windows::request_walkthrough_snap,
+            live_windows::get_live_drawing,
+            live_windows::flight::walkthrough_flight_target,
+            live_windows::live_redaction_backdrop,
+            live_windows::live_drawing_action,
+            snap_windows::get_snap_frame,
+            snap_windows::snap_ready,
+            snap_windows::choose_snap_screen,
+            snap_windows::close_snap,
+            snap_windows::cancel_snap_countdown,
+            ipc::capture_walkthrough_shot,
+            ipc::edit_walkthrough_board,
+            ipc::save_walkthrough_shot_markup,
+            ipc::pause_walkthrough,
+            ipc::hold_walkthrough_note,
+            ipc::cancel_walkthrough,
+            ipc::delete_walkthrough,
+            ipc::walkthrough_retention,
+            ipc::set_walkthrough_retention,
+            ipc::edit_walkthrough_prompt,
+            ipc::walkthrough_styles,
+            ipc::get_walkthrough_writing,
+            ipc::cancel_walkthrough_writeup,
+            ipc::generate_walkthrough_writeup,
+            ipc::pause_meeting,
+            ipc::resume_meeting,
+            ipc::set_meeting_insights_enabled,
+            ipc::update_meeting,
+            ipc::delete_meeting,
+            ipc::export_past_meetings,
+            ipc::export_meeting,
+            ipc::save_reader_document,
+            ipc::generate_meeting_report,
+            ipc::rerun_meeting_step,
+            ipc::ask_meeting_question,
+            ipc::list_recoverable_meetings,
+            ipc::resolve_recoverable_meeting,
+            ipc::list_installed_agents,
+            ipc::meeting_agent_levels,
+            ipc::apply_cleanup_runner,
+            ipc::download_and_apply_update,
+        ])
+        .build(context)
+        .expect("error while building OpenWhisper Tauri application");
+
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            for url in urls {
+                match InviteLink::from_open_url(&url) {
+                    Ok(Some(invite)) => {
+                        let _ = show_main_window(app_handle);
+                        enqueue_invite(app_handle, invite);
+                    }
+                    Err(err) => {
+                        let _ = show_main_window(app_handle);
+                        let _ = app_handle.emit_to(
+                            MAIN_WINDOW_LABEL,
+                            "toast",
+                            json!({"tone":"danger","message":err.to_string()}),
+                        );
+                    }
+                    Ok(None) => {}
+                }
+            }
+        }
+        RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+            if let Some(ctrl) = app_handle.try_state::<Arc<AppController>>() {
+                let _ = ctrl.shutdown();
+            }
+        }
+        _ => {}
+    });
+}

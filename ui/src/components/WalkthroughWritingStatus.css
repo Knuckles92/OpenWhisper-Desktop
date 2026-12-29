@@ -1,0 +1,25 @@
+.ow-wt-writing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--ow-border-strong);
+  background: var(--ow-surface);
+  border-radius: 12px;
+  text-align: left;
+  font-size: 0.92rem;
+}
+.ow-wt-writing [role="status"] { flex: 1 1 16rem; }
+.ow-wt-writing strong { display: flex; gap: 8px; align-items: center; }
+.ow-wt-writing strong svg { flex: none; color: var(--ow-accent); }
+.ow-wt-writing span { font-size: 0.95em; color: var(--ow-text-secondary); }
+.ow-wt-writing [role="alert"] { width: 100%; color: var(--ow-danger-text-soft); overflow-wrap: anywhere; }
+.ow-live-board .ow-live-status i.is-writing { background: var(--ow-success); animation: none; }
+.ow-live-board footer .ow-wt-writing { border: 0; padding: 4px; gap: 12px; }
+.ow-live-board footer .ow-wt-writing button { width: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .ow-wt-writing strong svg { animation: ow-writeup-spin 1.2s linear infinite; }
+}
+@keyframes ow-writeup-spin { to { transform: rotate(360deg); } }

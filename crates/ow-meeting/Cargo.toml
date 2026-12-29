@@ -1,0 +1,42 @@
+[package]
+name = "ow-meeting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
+futures-util = "0.3"
+hound = "3.5"
+http = "1"
+http-body-util = "0.1"
+ow-ai.workspace = true
+ow-core.workspace = true
+ow-db.workspace = true
+ow-engine.workspace = true
+png = "0.18"
+quick-xml = "0.42"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tempfile = "3"
+thiserror.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+tokio = { workspace = true, features = ["io-util", "net", "fs"] }
+tower = "0.5"
+tracing.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"
+
+[lints]
+workspace = true

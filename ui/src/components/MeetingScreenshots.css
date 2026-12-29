@@ -1,0 +1,100 @@
+.ow-mtg-title-and-shots {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  gap: 7px;
+  margin-top: 4px;
+}
+.ow-mtg-title-and-shots .ow-input {
+  flex: 1 1 9rem;
+  min-width: 0;
+  max-width: 360px;
+  text-align: center;
+}
+.ow-mtg-onair .ow-mtg-title-and-shots .ow-input { margin-top: 0; }
+.ow-meeting-shots, .ow-meeting-snap { white-space: nowrap; }
+.ow-shot-error { color: var(--ow-danger-text-soft); overflow-wrap: anywhere; }
+.ow-mtg-title-and-shots .ow-shot-error { flex-basis: 100%; }
+.ow-shot-gallery {
+  margin: auto;
+  width: min(900px, 95vw);
+  height: min(620px, 92vh);
+  max-width: 95vw;
+  max-height: 92vh;
+  padding: 18px;
+  border: 1px solid var(--ow-border-strong);
+  border-radius: 16px;
+  color: var(--ow-text-heading);
+  background: var(--ow-surface);
+  box-shadow: 0 16px 60px #0006;
+  text-align: left;
+}
+.ow-shot-gallery[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 15px; }
+.ow-shot-gallery::backdrop { background: #0009; }
+.ow-shot-gallery header, .ow-shot-gallery footer, .ow-shot-gallery [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ow-shot-gallery header { justify-content: space-between; }
+.ow-shot-gallery h2 { margin: 0 0 3px; font-size: 1.18rem; line-height: 1.3; }
+.ow-shot-gallery small, .ow-shot-gallery [role="option"] span {
+  color: var(--ow-text-secondary);
+  font-size: 0.86rem;
+}
+.ow-shot-body {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+.ow-shot-body [role="listbox"] { overflow-y: auto; padding: 3px; }
+.ow-shot-body [role="option"] {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  gap: 12px;
+  border-radius: 9px;
+  font-variant-numeric: tabular-nums;
+  padding: 10px;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+}
+.ow-shot-body [role="option"] span { min-width: 1.2em; }
+.ow-shot-body [role="option"]:hover { background: var(--ow-surface-hover); }
+.ow-shot-body [aria-selected="true"] {
+  background: var(--ow-accent-tint);
+  border-color: var(--ow-accent);
+}
+.ow-shot-image {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--ow-field);
+  border: 1px solid var(--ow-border);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.ow-shot-image img { width: 100%; height: 100%; object-fit: contain; }
+.ow-shot-gallery footer { flex-wrap: wrap; }
+.ow-shot-gallery footer .ow-btn--primary { margin-left: auto; }
+.ow-shot-gallery [role="status"] { color: var(--ow-success); font-size: 0.86rem; }
+@media (max-width: 740px) {
+  .ow-mtg-title-and-shots .ow-meeting-snap span { display: none; }
+  .ow-mtg-title-and-shots .ow-meeting-snap { padding-inline: 10px; }
+  .ow-shot-gallery { padding: 12px; }
+  .ow-shot-gallery [role="status"] { order: 1; flex-basis: 100%; }
+}
+@media (max-width: 540px) {
+  .ow-shot-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .ow-shot-body [role="listbox"] { display: flex; width: 100%; overflow-x: auto; }
+}

@@ -1,0 +1,222 @@
+//! Saved webhooks, programs and text filters run by the app itself.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{TestHarness, build_harness};
+use openwhisper_app_lib::controller_hooks::{HookItem, HookKind};
+use ow_automation::hooks::models::{
+    FilterKind, FilterStage, ProgramHookConfig, TextFilterConfig, WebhookConfig,
+};
+use ow_automation::hooks::programs::{FakeProgramLauncher, ProgramOutput};
+use ow_automation::hooks::webhooks::{HttpResponse, MockHttpTransport};
+use ow_engine::Transcript;
+use serde_json::{Value, json};
+
+struct Fakes {
+    h: TestHarness,
+    web: Arc<MockHttpTransport>,
+    programs: Arc<FakeProgramLauncher>,
+}
+
+fn app() -> Fakes {
+    let h = build_harness(vec![]);
+    let (web, programs) = (
+        Arc::new(MockHttpTransport::new()),
+        Arc::new(FakeProgramLauncher::new()),
+    );
+    h.controller.set_hook_ports(web.clone(), programs.clone());
+    Fakes { h, web, programs }
+}
+
+fn dictate(f: &Fakes, words: &str) -> Option<String> {
+    f.h.speech.push_response(Ok(Transcript {
+        text: words.to_owned(),
+        ..Default::default()
+    }));
+    let c = &f.h.controller;
+    c.start_dictation().unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    c.stop_dictation().unwrap().entry.map(|e| e.text)
+}
+
+fn webhook(name: &str, url: &str) -> HookItem {
+    HookItem::Webhook(WebhookConfig {
+        id: String::new(),
+        name: name.to_owned(),
+        url: url.to_owned(),
+        events: vec!["transcription.completed".to_owned()],
+        enabled: true,
+    })
+}
+
+fn filter(name: &str, stage: FilterStage, url: &str) -> HookItem {
+    HookItem::Filter(TextFilterConfig {
+        id: String::new(),
+        name: name.to_owned(),
+        kind: FilterKind::Http,
+        stage,
+        url: url.to_owned(),
+        program: String::new(),
+        args: Vec::new(),
+        timeout_ms: 1000,
+        enabled: true,
+    })
+}
+
+async fn wait_for(what: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if what() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out");
+}
+
+fn body(raw: &[u8]) -> Value {
+    serde_json::from_slice(raw).unwrap()
+}
+
+fn reply(status: u16, value: &Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Default::default(),
+        body: value.to_string().into_bytes(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn saved_hooks_get_events_and_one_that_is_down_does_not_block_the_rest() {
+    let f = app();
+    f.web.set_handler(|request| {
+        let status = if request.url.contains("down") {
+            503
+        } else {
+            200
+        };
+        Ok(reply(status, &json!({})))
+    });
+    for _ in 0..2 {
+        f.programs.push_output(ProgramOutput {
+            exit_code: Some(0),
+            stdout: Vec::new(),
+            elapsed_ms: 1,
+            error: None,
+        });
+    }
+    let c = &f.h.controller;
+    c.save_hook(webhook("Down", "http://127.0.0.1:9/down"))
+        .unwrap();
+    c.save_hook(webhook("Up", "http://127.0.0.1:9/up")).unwrap();
+    c.save_hook(HookItem::Program(ProgramHookConfig {
+        id: String::new(),
+        name: "Log".to_owned(),
+        program: if cfg!(windows) {
+            r"C:\tools\log.exe"
+        } else {
+            "/usr/bin/log"
+        }
+        .to_owned(),
+        args: Vec::new(),
+        events: vec!["history.saved".to_owned()],
+        enabled: true,
+        timeout_s: 5,
+    }))
+    .unwrap();
+    c.start_hooks();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    dictate(&f, "first note");
+    dictate(&f, "second note");
+    let up = || {
+        f.web
+            .captured_requests()
+            .iter()
+            .filter(|r| r.url.ends_with("/up"))
+            .map(|r| body(&r.body)["data"]["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    wait_for(|| up().len() == 2 && f.programs.captured_specs().len() == 2).await;
+    assert_eq!(up(), ["first note", "second note"]);
+    let signed = f.web.captured_requests().iter().all(|r| {
+        r.headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("webhook-signature"))
+    });
+    assert!(signed);
+
+    let state = c.hooks_state();
+    let id = &state.webhooks[1].id;
+    assert!(state.recent[id][0].ok);
+    c.delete_hook(HookKind::Webhook, id).unwrap();
+    assert_eq!(c.hooks_state().webhooks.len(), 1);
+}
+
+#[test]
+fn filters_change_words_before_and_after_and_can_take_them() {
+    let f = app();
+    f.web.set_handler(|request| {
+        let words = body(&request.body)["text"].as_str().unwrap().to_owned();
+        Ok(reply(
+            200,
+            &if words.contains("secret") {
+                json!({ "cancel": true })
+            } else if request.url.ends_with("/before") {
+                json!({ "text": words.replace("acme", "Acme Inc") })
+            } else {
+                json!({ "text": format!("{words}!") })
+            },
+        ))
+    });
+    let c = &f.h.controller;
+    c.save_hook(filter(
+        "Names",
+        FilterStage::BeforeCleanup,
+        "http://127.0.0.1:9/before",
+    ))
+    .unwrap();
+    c.save_hook(filter(
+        "Loud",
+        FilterStage::AfterCleanup,
+        "http://127.0.0.1:9/after",
+    ))
+    .unwrap();
+    assert_eq!(dictate(&f, "call acme").unwrap(), "call Acme Inc!");
+    let pasted = f.h.keys.actions().len();
+    // Taken words are kept in History and not pasted.
+    assert_eq!(dictate(&f, "a secret").unwrap(), "a secret");
+    assert_eq!(f.h.keys.actions().len(), pasted);
+}
+
+#[test]
+fn a_broken_filter_leaves_the_words_alone() {
+    let f = app();
+    f.web.push_status(500, "oops");
+    let c = &f.h.controller;
+    c.save_hook(filter(
+        "Broken",
+        FilterStage::AfterCleanup,
+        "http://127.0.0.1:9/x",
+    ))
+    .unwrap();
+    assert_eq!(dictate(&f, "keep me").unwrap(), "keep me");
+}
+
+#[test]
+fn bad_hooks_are_refused_and_secrets_stay_out_of_settings() {
+    let f = app();
+    let c = &f.h.controller;
+    assert!(c.save_hook(webhook("Bad", "ftp://example.com")).is_err());
+    let state = c
+        .save_hook(webhook("Good", "https://example.com/in"))
+        .unwrap();
+    let id = &state.webhooks[0].id;
+    let secret = c.webhook_secret(id, false).unwrap();
+    assert_eq!(c.webhook_secret(id, false).unwrap(), secret);
+    assert_ne!(c.webhook_secret(id, true).unwrap(), secret);
+    let settings = serde_json::to_string(&c.core_settings_snapshot()).unwrap();
+    assert!(!settings.contains(&secret));
+}

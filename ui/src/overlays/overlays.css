@@ -1,0 +1,353 @@
+/* OpenWhisper Floating Waveform Overlay & Look Preview styles */
+
+.ow-overlay-pill {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  user-select: none;
+  box-sizing: border-box;
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  transition: box-shadow 160ms ease, border-color 160ms ease, transform 120ms ease;
+}
+
+.ow-overlay-pill--dark {
+  background: rgba(28, 28, 30, 0.93);
+  border: 1px solid rgba(84, 84, 86, 0.67);
+  color: #f5f5f7;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+.ow-overlay-pill--light {
+  background: rgba(252, 252, 253, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  color: #1d1d1f;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.ow-overlay-pill--accented {
+  border-color: var(--ow-accent);
+  box-shadow: 0 0 0 1px rgba(var(--ow-accent-rgb), 0.55), 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.ow-overlay-pill--error {
+  border-color: var(--ow-danger);
+  box-shadow: 0 0 0 1px rgba(var(--ow-danger-rgb), 0.5), 0 12px 30px rgba(0, 0, 0, 0.4);
+}
+
+.ow-overlay-pill--draggable {
+  cursor: grab;
+}
+
+.ow-overlay-pill--dragging {
+  cursor: grabbing;
+}
+
+.ow-overlay-pill__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 9px 0;
+  height: 27px;
+  flex: none;
+}
+
+.ow-overlay-pill__top-left,
+.ow-overlay-pill__top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ow-overlay-pill__top-left {
+  flex: 1 1 auto;
+}
+
+.ow-overlay-pill__top-right {
+  flex-shrink: 0;
+}
+
+.ow-overlay-pill[data-preview="header"] .ow-overlay-pill__top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px;
+  padding: 6px 9px;
+  height: 36px;
+}
+
+.ow-overlay-pill[data-preview="header"] .ow-overlay-pill__top[data-stacked] {
+  height: 64px;
+}
+
+.ow-overlay-pill[data-preview="header"] .ow-overlay-pill__top-right {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.ow-overlay-pill__top[data-stacked] .ow-overlay-pill__header-canvas {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.ow-overlay-pill__header-canvas {
+  display: block;
+  min-width: 0;
+  width: 100%;
+}
+
+.ow-overlay-pill__canvas {
+  display: block;
+  flex-shrink: 0;
+}
+
+.ow-overlay-pill__divider {
+  height: 1px;
+  margin: 0 12px;
+  flex: none;
+  background: currentColor;
+  opacity: 0.14;
+}
+
+.ow-overlay-pill__transcript {
+  box-sizing: border-box;
+  padding: 5px 12px 12px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-weight: 400;
+  line-height: 1.3125;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-align: left;
+  scrollbar-width: none;
+}
+
+.ow-overlay-pill[data-preview="footer"] .ow-overlay-pill__transcript {
+  padding: 10px 12px 3px;
+}
+
+.ow-overlay-pill[data-preview="footer"] .ow-overlay-pill__top + .ow-overlay-pill__transcript {
+  padding-top: 8px;
+}
+
+/* Interactive overlay chips (Mode badge, Language chip, Walkthrough Snap/Done) */
+
+.ow-overlay-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ow-overlay-chip--badge > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 165px;
+}
+
+.ow-overlay-chip--badge {
+  background: rgba(var(--ow-accent-rgb), 0.18);
+  color: var(--ow-accent-soft);
+}
+
+.ow-overlay-pill--light .ow-overlay-chip--badge {
+  color: var(--ow-accent);
+}
+
+.ow-overlay-chip--warning {
+  background: rgba(var(--ow-warning-rgb), 0.2);
+  color: var(--ow-warning-text);
+}
+
+.ow-overlay-chip--btn,
+.ow-overlay-chip--lang {
+  cursor: pointer;
+  background: rgba(128, 128, 134, 0.16);
+  border-color: rgba(128, 128, 134, 0.28);
+  color: inherit;
+}
+
+.ow-overlay-chip--btn:hover,
+.ow-overlay-chip--lang:hover {
+  background: rgba(128, 128, 134, 0.28);
+  border-color: var(--ow-accent);
+}
+
+.ow-overlay-chip--primary {
+  cursor: pointer;
+  background: var(--ow-accent);
+  color: var(--ow-on-accent);
+}
+
+.ow-overlay-chip--primary:hover {
+  background: var(--ow-accent-hover);
+}
+
+.ow-overlay-chip--lang {
+  min-width: 30px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.ow-overlay-chip--flash {
+  background: var(--ow-accent) !important;
+  border-color: var(--ow-accent) !important;
+  color: var(--ow-on-accent) !important;
+}
+
+.ow-overlay-pill--menu-open {
+  overflow: visible;
+}
+
+.ow-overlay-lang-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.ow-overlay-lang-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 40;
+  min-width: 152px;
+  padding: 4px;
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.36);
+}
+
+.ow-overlay-lang-menu--dark {
+  background: rgba(34, 34, 38, 0.98);
+  border: 1px solid rgba(98, 98, 104, 0.65);
+  color: #f5f5f7;
+}
+
+.ow-overlay-lang-menu--light {
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  color: #1d1d1f;
+}
+
+.ow-overlay-lang-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ow-overlay-lang-menu__item:hover {
+  background: rgba(128, 128, 134, 0.2);
+}
+
+.ow-overlay-lang-menu__item--active {
+  background: rgba(var(--ow-accent-rgb), 0.22);
+  color: var(--ow-accent-soft);
+  font-weight: 600;
+}
+
+.ow-overlay-lang-menu--light .ow-overlay-lang-menu__item--active {
+  color: var(--ow-accent);
+}
+
+.ow-overlay-lang-menu__code {
+  font-weight: 700;
+  font-size: 10px;
+  min-width: 24px;
+  opacity: 0.85;
+}
+
+.ow-overlay-lang-menu__name {
+  flex: 1;
+}
+
+.ow-overlay-lang-menu__cycle {
+  margin-top: 2px;
+  padding: 5px 7px;
+  border: none;
+  border-top: 1px solid rgba(128, 128, 134, 0.22);
+  border-radius: 0 0 6px 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 10.5px;
+  opacity: 0.78;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ow-overlay-lang-menu__cycle:hover {
+  opacity: 1;
+  background: rgba(128, 128, 134, 0.16);
+}
+
+
+/* The selected recording look and the switches that change its label. */
+.ow-look-layout {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+}
+.ow-look-parts {
+  flex: 1 0 12rem;
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 6px 0;
+}
+.ow-look-parts strong { color: var(--ow-text-secondary-strong); }
+.ow-look-parts label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  gap: 12px;
+}
+.ow-look-preview {
+  flex: 3 1 310px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.ow-look-preview__stage {
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  min-height: 92px;
+  padding-block: 6px;
+}
+.ow-look-preview__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ow-look-preview__controls .ow-select {
+  width: auto;
+  max-width: 100%;
+  min-height: 30px;
+  font-size: .91rem;
+}

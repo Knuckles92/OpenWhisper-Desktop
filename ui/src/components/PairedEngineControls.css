@@ -1,0 +1,16 @@
+.ow-paired-engine {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: .93rem;
+}
+.ow-paired-engine [role=alert] { color: var(--ow-danger-text); }
+.ow-paired-fields, .ow-paired-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ow-paired-fields .ow-field { flex: 1 1 8rem; min-width: min(100%, 8rem); }
+.ow-paired-fields .ow-field:first-child { flex: 2 1 16rem; min-width: min(100%, 15rem); }
+.ow-paired-fields .ow-select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.ow-paired-note, .ow-paired-actions [role=status] { color: var(--ow-text-secondary-strong); font-size: .87rem; }
+.ow-paired-actions [role=status] { flex: 1; }
+.ow-paired-actions [role=status]:not(:empty) { flex-basis: 9rem; }

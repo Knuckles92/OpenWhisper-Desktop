@@ -1,0 +1,90 @@
+# Maintainer: Fiori Labs <support@fiorilabs.tech>
+# Template rendered into a concrete PKGBUILD for Arch Linux (.pkg.tar.zst).
+# Placeholders: @VERSION@, @PKGREL@, @ARCH@, @SOURCE_TARBALL@, @SHA256SUM@
+
+pkgname=openwhisper
+pkgver=@VERSION@
+pkgrel=@PKGREL@
+pkgdesc='Private, local-first speech-to-text desktop application (Rust + Tauri v2)'
+arch=('@ARCH@')
+url='https://openwhisper.app'
+license=('MIT')
+depends=(
+    'alsa-lib'
+    'gtk3'
+    'hicolor-icon-theme'
+    'libayatana-appindicator'
+    'openssl'
+    'webkit2gtk-4.1'
+)
+optdepends=(
+    'gnome-keyring: Secret Service credential storage for API keys'
+    'libsecret: secret-tool CLI for Secret Service credential storage'
+    'libpulse: PulseAudio/PipeWire system-audio capture for Meeting Mode'
+    'wl-clipboard: Wayland clipboard read/write for auto-paste'
+    'xclip: X11 clipboard read/write for auto-paste'
+    'wtype: Wayland synthetic keystroke injection for auto-paste'
+    'xdotool: X11 synthetic keystroke injection and focus detection'
+    'xorg-xprop: X11 active window detection and overlay hints'
+    'grim: Wayland screen capture for Walkthrough Snap'
+    'scrot: X11 screen capture for Walkthrough Snap'
+    'ffmpeg: Decoding compressed audio formats (MP3/M4A/OGG/FLAC) in CLI transcribe'
+    'xdg-utils: Opening external links and local folders'
+)
+options=('!strip' '!debug')
+source=("@SOURCE_TARBALL@")
+sha256sums=('@SHA256SUM@')
+
+package() {
+    local stage_dir
+    stage_dir="$(find "$srcdir" -mindepth 1 -maxdepth 1 -type d -name 'OpenWhisper-*' | head -n 1)"
+    if [[ -z "$stage_dir" ]]; then
+        echo "error: staged OpenWhisper directory not found in $srcdir" >&2
+        return 1
+    fi
+
+    install -dm755 \
+        "$pkgdir/usr/bin" \
+        "$pkgdir/usr/lib/openwhisper" \
+        "$pkgdir/usr/share/applications" \
+        "$pkgdir/usr/share/doc/openwhisper" \
+        "$pkgdir/usr/share/licenses/openwhisper"
+
+    install -Dm755 "$stage_dir/lib/openwhisper/openwhisper" \
+        "$pkgdir/usr/lib/openwhisper/openwhisper"
+    install -Dm755 "$stage_dir/lib/openwhisper/openwhisper-cli" \
+        "$pkgdir/usr/lib/openwhisper/openwhisper-cli"
+    if [[ -f "$stage_dir/lib/openwhisper/openwhisper-updater" ]]; then
+        install -Dm755 "$stage_dir/lib/openwhisper/openwhisper-updater" \
+            "$pkgdir/usr/lib/openwhisper/openwhisper-updater"
+    fi
+    if [[ -f "$stage_dir/lib/openwhisper/.openwhisper-update.json" ]]; then
+        install -Dm644 "$stage_dir/lib/openwhisper/.openwhisper-update.json" \
+            "$pkgdir/usr/lib/openwhisper/.openwhisper-update.json"
+    fi
+
+    ln -s ../lib/openwhisper/openwhisper "$pkgdir/usr/bin/openwhisper"
+    ln -s openwhisper "$pkgdir/usr/bin/ow"
+    ln -s ../lib/openwhisper/openwhisper-cli "$pkgdir/usr/bin/openwhisper-cli"
+
+    install -Dm644 "$stage_dir/share/applications/openwhisper.desktop" \
+        "$pkgdir/usr/share/applications/openwhisper.desktop"
+    install -Dm644 "$stage_dir/share/mime/packages/openwhisper-invite.xml" \
+        "$pkgdir/usr/share/mime/packages/openwhisper-invite.xml"
+
+    for size in 32x32 128x128 256x256; do
+        if [[ -f "$stage_dir/share/icons/hicolor/$size/apps/openwhisper.png" ]]; then
+            install -Dm644 "$stage_dir/share/icons/hicolor/$size/apps/openwhisper.png" \
+                "$pkgdir/usr/share/icons/hicolor/$size/apps/openwhisper.png"
+        fi
+    done
+
+    if [[ -f "$stage_dir/share/doc/openwhisper/README.md" ]]; then
+        install -Dm644 "$stage_dir/share/doc/openwhisper/README.md" \
+            "$pkgdir/usr/share/doc/openwhisper/README.md"
+    fi
+    if [[ -f "$stage_dir/share/doc/openwhisper/THIRD-PARTY-NOTICES.txt" ]]; then
+        install -Dm644 "$stage_dir/share/doc/openwhisper/THIRD-PARTY-NOTICES.txt" \
+            "$pkgdir/usr/share/licenses/openwhisper/THIRD-PARTY-NOTICES.txt"
+    fi
+}

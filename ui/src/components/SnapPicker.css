@@ -1,0 +1,158 @@
+.ow-picker {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+  background: #14151a;
+  color: #f6f7fb;
+}
+
+.ow-picker-image {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+.ow-picker-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ow-picker-box {
+  position: absolute;
+  outline: 2px solid #56aaff;
+  box-shadow: 0 0 0 200vmax #0008;
+  cursor: move;
+}
+.ow-picker-box i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid #1169ad;
+  transform: translate(-50%, -50%);
+  background: #fff;
+}
+.ow-picker-box span {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #000c;
+  color: white;
+}
+.ow-picker-strip {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 20px);
+  width: max-content;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.ow-picker-strip.at-bottom { top: auto; bottom: 18px; }
+.ow-picker-strip p, .ow-picker-error {
+  margin: 0;
+  padding: 6px 13px;
+  font-size: 13px;
+  line-height: 18px;
+  border-radius: 8px;
+  color: white;
+  background: #16171ceb;
+  box-shadow: 0 2px 10px #0004;
+}
+.ow-picker-strip [role="toolbar"], .ow-picker-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  border-radius: 13px;
+  border: 1px solid #ffffff29;
+  padding: 6px;
+  gap: 4px;
+  background: #1d1e23;
+  box-shadow: 0 6px 24px #0005;
+}
+.ow-picker-strip button, .ow-picker-editor-head button {
+  background: transparent;
+  color: #f7f7fb;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 500 13px/20px "Segoe UI", sans-serif;
+  padding: 7px 10px;
+}
+.ow-picker-strip button[aria-pressed="true"] { background: #104773; color: #98caff; }
+.ow-picker-strip button.ow-picker-keep { background: #0675e1; color: white; }
+.ow-picker-strip kbd { font: 11px "Segoe UI", sans-serif; border: 1px solid #fff6; border-radius: 4px; padding: 1px 4px; }
+.ow-picker-strip button:hover, .ow-picker-editor-head button:hover { background: #41444e; color: white; }
+.ow-picker-strip button:disabled { opacity: 0.55; }
+.ow-picker-error { position: absolute; left: 16px; bottom: 16px; max-width: 80vw; }
+.ow-picker-editor {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ow-bg);
+  color: var(--ow-text);
+}
+.ow-picker-editor-head {
+  justify-content: space-between;
+  border-radius: 0;
+  color: #f6f7fb;
+  font-variant-numeric: tabular-nums;
+}
+
+.ow-snap-split { position: relative; display: inline-flex; align-items: stretch; }
+.ow-snap-split > button:first-child { border-radius: 8px 0 0 8px; }
+.ow-snap-split > button:nth-child(2) {
+  border-radius: 0 8px 8px 0;
+  border-left: 1px solid #fff5;
+  padding-inline: 7px;
+}
+.ow-live-board .ow-snap-split { flex: 2 0 auto; }
+.ow-live-board .ow-snap-split > button:nth-child(2) { flex: 0 0 auto; padding-inline: 4px; }
+.ow-snap-split [role="menu"] {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 0;
+  z-index: 15;
+  width: 250px;
+  max-width: calc(100vw - 56px);
+  padding: 5px;
+  background: var(--ow-surface-elevated);
+  box-shadow: 0 6px 18px #0005;
+  border: 1px solid var(--ow-border-strong);
+  border-radius: 12px;
+}
+.ow-snap-split [role="menuitemradio"] {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+  min-height: 34px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ow-text);
+  border: none;
+}
+.ow-snap-split [role="menuitemradio"] svg { color: var(--ow-accent); flex-shrink: 0; }
+.ow-snap-split [role="menuitemradio"] kbd { font-size: 11px; color: var(--ow-text-secondary); margin-left: auto; }
+.ow-snap-split [role="menuitemradio"]:hover,
+.ow-snap-split [role="menuitemradio"][aria-checked="true"] { background: var(--ow-accent-tint); }

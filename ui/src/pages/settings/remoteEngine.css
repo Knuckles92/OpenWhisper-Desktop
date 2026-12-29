@@ -1,0 +1,148 @@
+.ow-remote-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  font-size: .93rem;
+}
+.ow-remote-stack > *, .ow-remote-stack .ow-segmented *, .ow-route-card > * > div { min-width: 0; }
+.ow-remote-stack > .ow-segmented { gap: 2px; padding: 3px; background: var(--ow-bg); }
+.ow-remote-stack > .ow-segmented .ow-segmented__btn { flex: 1 1 0; font-size: .94rem; min-height: 48px; padding: 4px; }
+.ow-remote-stack > .ow-segmented .ow-segmented__detail { font-size: .85rem; }
+.ow-remote-stack > .ow-segmented .ow-segmented__btn--active {
+  color: var(--ow-accent-soft);
+  background: var(--ow-accent-tint-strong);
+  border-color: var(--ow-accent-border);
+}
+.ow-remote-stack .ow-invite__copy { min-width: min(100%, 210px); }
+.ow-remote-stack .ow-invite__qr { width: min(148px, 100%); height: auto; aspect-ratio: 1; }
+.ow-remote-stack .ow-invite__copy .ow-btn { white-space: normal; }
+.ow-route-card {
+  border-radius: 12px;
+  background: var(--ow-surface);
+  border: 1px solid var(--ow-border);
+  line-height: 1.34;
+}
+.ow-route-card > header, .ow-route-footer, .ow-route-error {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 12px; padding: 9px 16px;
+}
+.ow-route-card strong { font-weight: 600; font-size: .98rem; }
+.ow-route-card .ow-job-row small { margin-top: 1px; }
+.ow-job-records > div > div { margin-top: 8px; }
+.ow-job-records > div > div > .ow-row { gap: 8px 22px; }
+.ow-route-card > header strong { font-size: .99rem; }
+.ow-route-card > header small { flex-basis: 100%; }
+.ow-route-card small, .ow-remote-stack > small { display: block; color: var(--ow-text-secondary-strong); font-size: .86rem; }
+.ow-route-card .ow-link-good { color: var(--ow-success); }
+.ow-route-error, .ow-route-card .ow-link-warning { color: var(--ow-danger-text); }
+.ow-route-card .ow-route-footer { border-top: 1px solid var(--ow-border); }
+.ow-route-action, .ow-job-records > div > div > .ow-row > .ow-btn--neutral {
+  font-size: .87rem; font-weight: 600; color: var(--ow-accent-soft);
+  background: none; box-shadow: none; border: 0; white-space: normal;
+  padding: 1px 0; text-align: left; min-height: auto;
+}
+.ow-route-action:hover:not(:disabled) { text-decoration: underline; }
+.ow-route-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(135px,1.35fr) minmax(0,1fr) 25px;
+  gap: 6px 16px; align-items: center;
+  padding: 11px 15px;
+}
+.ow-link-end { display: flex; align-items: center; gap: 11px; }
+.ow-link-end svg, .ow-computer-row > svg { flex-shrink: 0; color: var(--ow-text-secondary-strong); }
+.ow-link-end .ow-ic-blue { color: var(--ow-accent-soft); }
+.ow-route-wire { text-align: center; }
+.ow-route-wire .ow-remote-wire { margin-block: 2px; }
+.ow-route-id { grid-column: 1 / -1; }
+.ow-connection-menu { position: relative; }
+.ow-connection-menu summary {
+  width: 26px; height: 26px; cursor: pointer;
+  display: grid; place-items: center; color: var(--ow-text-secondary-strong);
+}
+.ow-connection-menu summary:hover, .ow-connection-menu[open] summary { color: var(--ow-text); }
+.ow-connection-menu > div {
+  display: grid; position: absolute; top: 100%; z-index: 5; inset-inline-end: 0;
+  width: min(240px, 78cqi); border-radius: 9px; box-shadow: var(--ow-shadow-md);
+  background: var(--ow-surface); border: 1px solid var(--ow-border-strong); padding: 4px;
+}
+.ow-connection-menu button { border: none; background: none; padding: 8px; text-align: left; color: inherit; border-radius: 5px; }
+.ow-connection-menu button:hover { background: var(--ow-surface-hover); }
+.ow-job-row, .ow-host-share, .ow-computer-row, .ow-service-grid > div {
+  display: grid; align-items: center; grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 4px 12px;
+}
+.ow-job-row, .ow-computer-row, .ow-host-code {
+  border-top: 1px solid var(--ow-border); padding: 7px 16px; min-height: 50px;
+}
+.ow-job-row > .ow-segmented {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); padding: 2px;
+  width: max-content; min-width: clamp(220px, 25cqi, 290px);
+  max-width: min(290px, 44cqi); gap: 2px;
+}
+.ow-job-row .ow-segmented__btn { white-space: normal; padding: 4px; font-size: .86rem; min-height: 28px; }
+.ow-job-row .ow-segmented__btn--active { background: var(--ow-surface-hover); }
+.ow-job-row .ow-segmented__btn--active:last-child {
+  background: var(--ow-accent); border-color: transparent; color: var(--ow-on-accent);
+}
+.ow-job-records { align-items: start; }
+.ow-job-records > svg { margin-top: 4px; }
+.ow-job-records > div { grid-column: 2 / -1; }
+.ow-job-records .ow-row { gap: 10px; }
+.ow-job-records .ow-btn { white-space: normal; }
+.ow-job-records .ow-select { max-width: 100%; }
+.ow-host-share { padding: 13px 16px; }
+.ow-host-share small { grid-column: 2 / -1; }
+.ow-computer-row { grid-template-columns: auto minmax(0,1fr) auto 26px; }
+.ow-host-code { padding-block: 14px; }
+.ow-host-code strong.ow-mono { font-size: 1.6rem; letter-spacing: .07em; }
+.ow-service-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 28px; padding: 4px 16px 14px; }
+.ow-service-grid > div { min-width: 0; }
+.ow-tailnet-trust { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.ow-tailnet-trust small { margin-top: 4px; }
+.ow-connection-fold summary { display: flex; align-items: center; gap: 12px; padding: 13px 16px; font-weight: 600; cursor: pointer; }
+.ow-connection-fold summary small { font-weight: 400; }
+.ow-connection-fold summary::after {
+  content: ""; width: 6px; height: 6px; border: solid var(--ow-text-secondary);
+  border-width: 0 1.5px 1.5px 0; margin: 0 5px 4px auto; transform: rotate(45deg);
+}
+.ow-connection-fold[open] summary::after { transform: rotate(225deg); }
+.ow-connection-fold > div { padding: 8px 16px 16px; }
+@container settings (max-width: 620px) {
+  .ow-service-grid { grid-template-columns: 1fr; }
+  .ow-route-link { grid-template-columns: 1fr 1fr 26px; gap: 10px; }
+  .ow-route-wire { grid-row: 2; grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+  .ow-route-wire span { flex: 1; min-width: 40px; }
+}
+@container settings (max-width: 520px) {
+  .ow-job-row { grid-template-columns: auto 1fr; padding-block: 11px; }
+  .ow-job-row > .ow-segmented { grid-column: 2; width: 100%; min-width: 0; max-width: none; margin-top: 3px; }
+  .ow-computer-row { grid-template-columns: auto 1fr 26px; }
+  .ow-computer-row > small { grid-row: 2; grid-column: 2; }
+  .ow-remote-stack .ow-btn { white-space: normal; max-width: 100%; }
+  .ow-remote-stack .ow-input { min-width: 0; max-width: 100%; }
+}
+@container settings (max-width: 360px) {
+  .ow-connection-fold summary { display: grid; grid-template-columns: 1fr auto; gap: 4px; padding-inline: 10px; }
+  .ow-connection-fold summary small { grid-row: 2; grid-column: 1 / -1; }
+  .ow-connection-fold > div { padding-inline: 10px; }
+  .ow-tailnet-trust { grid-template-columns: auto; gap: 6px; }
+  .ow-link-end svg { display: none; }
+  .ow-remote-stack > .ow-segmented .ow-segmented__detail, .ow-link-end strong, .ow-link-end small {
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+  }
+  .ow-remote-stack > .ow-segmented { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .ow-remote-stack > .ow-segmented .ow-segmented__btn { width: 100%; min-width: 0; }
+  .ow-route-link { grid-template-columns: minmax(0,1fr) minmax(0,1fr) 26px; }
+  .ow-link-end { display: grid; grid-template-columns: minmax(0,1fr); }
+  .ow-link-end > div { min-width: 0; }
+  .ow-job-row > .ow-segmented { grid-template-columns: 1fr; grid-column: 1 / -1; }
+  .ow-job-row .ow-segmented__title-row span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+  .ow-job-row .ow-segmented__title-row { max-width: 100%; }
+  .ow-job-records > div { grid-column: 1 / -1; }
+  .ow-job-records > svg { display: none; }
+  .ow-connection-menu > div { width: min(230px, 82cqi); }
+  .ow-route-wire { flex-wrap: wrap; }
+  .ow-route-link, .ow-job-row, .ow-host-share, .ow-computer-row, .ow-route-card > header { padding-inline: 10px; }
+}

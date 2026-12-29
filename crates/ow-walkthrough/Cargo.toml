@@ -1,0 +1,25 @@
+[package]
+name = "ow-walkthrough"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+dunce = "1"
+flate2 = "1"
+ow-core.workspace = true
+png = "0.18"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+quick-xml = "0.42"
+
+[lints]
+workspace = true

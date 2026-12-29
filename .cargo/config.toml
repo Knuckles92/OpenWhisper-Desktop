@@ -1,0 +1,11 @@
+# Keep build ergonomics friendly during heavy local/agent iteration.
+# If you install lld or sccache, uncomment the matching lines below.
+
+[build]
+# Cap parallel rustc jobs if builds compete with desktop/agent responsiveness:
+# jobs = 8
+# rustc-wrapper = "sccache"
+
+[target.x86_64-pc-windows-msvc]
+# Faster Windows linking if LLVM's lld-link is on PATH:
+# linker = "lld-link"

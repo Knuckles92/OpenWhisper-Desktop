@@ -1,0 +1,26 @@
+[package]
+name = "ow-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+tempfile = "3"
+futures-util = "0.3"
+ow-core.workspace = true
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+similar = "2"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
+tracing.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[lints]
+workspace = true

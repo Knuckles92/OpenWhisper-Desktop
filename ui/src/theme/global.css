@@ -1,0 +1,446 @@
+/* OpenWhisper global desktop stylesheet — 1:1 parity with ui_qt/styles/theme.qss */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: calc(14px * var(--ow-font-scale, 1));
+  height: 100%;
+  background: var(--ow-bg);
+  color: var(--ow-text);
+  font-family: var(--ow-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--ow-bg);
+  color: var(--ow-text);
+  font-family: var(--ow-font-sans);
+  font-size: 1rem;
+  line-height: 1.45;
+  overflow: hidden;
+}
+
+/* Selectable content zones */
+textarea,
+input,
+pre,
+code,
+.ow-selectable {
+  user-select: text;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ow-accent);
+  outline-offset: 2px;
+}
+
+/* Native-feeling subtle desktop scrollbars */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.28);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.48);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ---------------------------------------------------------------------------
+   Shared desktop button primitives (theme.qss exact parity)
+   Supports both class modifiers (.ow-btn--primary) and tone attributes
+   ([data-tone="primary"|"neutral"|"danger"]) plus action button IDs
+   (#primaryButton, #dangerButton, #successButton, #warningButton).
+   --------------------------------------------------------------------------- */
+
+.ow-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 0.5rem 1rem;
+  font-size: 0.93rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: var(--ow-surface);
+  color: var(--ow-accent);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    transform 80ms ease;
+}
+
+.ow-btn:hover:not(:disabled) {
+  background: var(--ow-surface-hover);
+}
+
+.ow-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.ow-btn:disabled {
+  color: var(--ow-text-muted);
+  background: var(--ow-surface);
+  opacity: 0.6;
+}
+
+.ow-btn--sm {
+  padding: 0.34rem 0.72rem;
+  font-size: 0.85rem;
+  border-radius: 7px;
+}
+
+.ow-btn--lg {
+  min-height: 48px;
+  min-width: 140px;
+  padding: 0.72rem 1.45rem;
+  font-size: 1.04rem;
+  border-radius: 8px;
+}
+
+.ow-btn--icon {
+  padding: 0.4rem;
+  width: 2rem;
+  height: 2rem;
+  background: transparent;
+  color: var(--ow-text-soft);
+}
+
+/* Primary button (#primaryButton / tone="primary") */
+.ow-btn--primary,
+.ow-btn[data-tone="primary"],
+#primaryButton {
+  background: var(--ow-accent);
+  color: var(--ow-on-accent);
+  border-color: var(--ow-accent);
+}
+
+.ow-btn--primary:hover:not(:disabled),
+.ow-btn[data-tone="primary"]:hover:not(:disabled),
+#primaryButton:hover:not(:disabled) {
+  background: var(--ow-accent-hover);
+  border-color: var(--ow-accent-hover);
+}
+
+.ow-btn--primary:active:not(:disabled),
+.ow-btn[data-tone="primary"]:active:not(:disabled),
+#primaryButton:active:not(:disabled) {
+  background: var(--ow-accent-pressed);
+}
+
+.ow-btn--primary:disabled,
+.ow-btn[data-tone="primary"]:disabled,
+#primaryButton:disabled {
+  background: var(--ow-slate-disabled);
+  color: var(--ow-slate-text-disabled);
+  border-color: var(--ow-slate-border);
+  opacity: 1;
+}
+
+/* Neutral button (tone="neutral") */
+.ow-btn--neutral,
+.ow-btn[data-tone="neutral"] {
+  background: transparent;
+  color: var(--ow-slate-text);
+  border-color: var(--ow-slate-border-strong);
+}
+
+.ow-btn--neutral:hover:not(:disabled),
+.ow-btn[data-tone="neutral"]:hover:not(:disabled) {
+  background: var(--ow-slate-field);
+  border-color: var(--ow-slate-border-hover);
+}
+
+.ow-btn--neutral:active:not(:disabled),
+.ow-btn[data-tone="neutral"]:active:not(:disabled) {
+  background: var(--ow-slate-raised);
+}
+
+.ow-btn--neutral:disabled,
+.ow-btn[data-tone="neutral"]:disabled {
+  color: var(--ow-slate-text-disabled);
+  background: transparent;
+  border-color: var(--ow-slate-border-subtle);
+  opacity: 1;
+}
+
+.ow-btn--ghost {
+  background: transparent;
+  color: var(--ow-text-soft);
+  border-color: transparent;
+}
+
+.ow-btn--ghost:hover:not(:disabled) {
+  background: var(--ow-surface-hover);
+  color: var(--ow-text-heading);
+}
+
+/* Success button (#successButton) */
+.ow-btn--success,
+#successButton {
+  background: var(--ow-success);
+  color: var(--ow-on-accent);
+  border-color: var(--ow-success);
+}
+
+.ow-btn--success:hover:not(:disabled),
+#successButton:hover:not(:disabled) {
+  background: var(--ow-success-hover);
+  border-color: var(--ow-success-hover);
+}
+
+.ow-btn--success:active:not(:disabled),
+#successButton:active:not(:disabled) {
+  background: var(--ow-success-pressed);
+}
+
+.ow-btn--success[data-inactive="true"],
+.ow-btn--success.ow-btn--inactive,
+.ow-btn--success:disabled,
+#successButton[data-inactive="true"],
+#successButton:disabled {
+  background: rgba(var(--ow-success-rgb), 0.28);
+  color: rgba(var(--ow-on-tint-rgb), 0.72);
+  border-color: rgba(var(--ow-success-rgb), 0.22);
+  opacity: 1;
+}
+
+[data-theme="light"] .ow-btn--success[data-inactive="true"],
+[data-theme="light"] .ow-btn--success.ow-btn--inactive,
+[data-theme="light"] .ow-btn--success:disabled,
+[data-theme="light"] #successButton[data-inactive="true"],
+[data-theme="light"] #successButton:disabled {
+  background: rgba(var(--ow-success-rgb), 0.18);
+  color: var(--ow-success-text);
+}
+
+/* Danger button (#dangerButton / tone="danger") */
+.ow-btn--danger,
+.ow-btn[data-tone="danger"],
+#dangerButton {
+  background: var(--ow-danger);
+  color: var(--ow-on-accent);
+  border-color: var(--ow-danger);
+}
+
+.ow-btn--danger:hover:not(:disabled),
+.ow-btn[data-tone="danger"]:hover:not(:disabled),
+#dangerButton:hover:not(:disabled) {
+  background: var(--ow-danger-hover);
+  border-color: var(--ow-danger-hover);
+}
+
+.ow-btn--danger:active:not(:disabled),
+.ow-btn[data-tone="danger"]:active:not(:disabled),
+#dangerButton:active:not(:disabled) {
+  background: var(--ow-danger-pressed);
+}
+
+.ow-btn--danger-outline {
+  background: transparent;
+  color: var(--ow-danger-text);
+  border-color: rgba(var(--ow-danger-rgb), 0.45);
+}
+
+.ow-btn--danger-outline:hover:not(:disabled) {
+  background: rgba(var(--ow-danger-rgb), 0.12);
+}
+
+/* Warning button (#warningButton) */
+.ow-btn--warning,
+#warningButton {
+  background: var(--ow-warning);
+  color: var(--ow-on-accent);
+  border-color: var(--ow-warning);
+}
+
+.ow-btn--warning:hover:not(:disabled),
+#warningButton:hover:not(:disabled) {
+  background: var(--ow-warning-hover);
+  border-color: var(--ow-warning-hover);
+}
+
+.ow-btn--warning:active:not(:disabled),
+#warningButton:active:not(:disabled) {
+  background: var(--ow-warning-pressed);
+}
+
+/* Stop and Cancel while nothing is recording (theme.qss lines 211-220) */
+.ow-btn--danger[data-inactive="true"],
+.ow-btn--danger.ow-btn--inactive,
+.ow-btn--danger:disabled,
+.ow-btn--warning[data-inactive="true"],
+.ow-btn--warning.ow-btn--inactive,
+.ow-btn--warning:disabled,
+#dangerButton[data-inactive="true"],
+#dangerButton:disabled,
+#warningButton[data-inactive="true"],
+#warningButton:disabled {
+  background: var(--ow-surface);
+  color: var(--ow-text-muted);
+  border: 1px solid var(--ow-border);
+  opacity: 1;
+}
+
+/* Standard OpenWhisper card surfaces */
+.ow-surface-card {
+  background: var(--ow-surface);
+  border: 1px solid var(--ow-border);
+  border-radius: var(--ow-radius-card);
+  padding: 16px;
+}
+
+.ow-engine-card {
+  background: var(--ow-surface);
+  border: 1px solid var(--ow-border);
+  border-radius: var(--ow-radius-engine);
+  padding: 12px 14px;
+}
+
+/* ---------------------------------------------------------------------------
+   Shared form controls
+   --------------------------------------------------------------------------- */
+
+.ow-input,
+.ow-select,
+.ow-textarea {
+  width: 100%;
+  background: var(--ow-field);
+  color: var(--ow-text);
+  border: 1px solid var(--ow-border);
+  border-radius: 8px;
+  padding: 0.48rem 0.78rem;
+  font-size: 0.93rem;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ow-input:hover:not(:disabled),
+.ow-select:hover:not(:disabled),
+.ow-textarea:hover:not(:disabled) {
+  border-color: var(--ow-border-hover);
+}
+
+.ow-input:focus,
+.ow-select:focus,
+.ow-textarea:focus {
+  outline: none;
+  border-color: var(--ow-accent);
+  box-shadow: 0 0 0 3px rgba(var(--ow-accent-rgb), 0.18);
+}
+
+.ow-textarea {
+  resize: vertical;
+  min-height: 5.5rem;
+  line-height: 1.5;
+}
+
+.ow-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.42rem;
+  border-radius: 5px;
+  border: 1px solid var(--ow-border-strong);
+  background: var(--ow-surface-sunken);
+  color: var(--ow-text-secondary-strong);
+  font-family: var(--ow-font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ow-divider {
+  height: 1px;
+  background: var(--ow-border-subtle);
+  border: none;
+  margin: 0;
+}
+
+.ow-muted {
+  color: var(--ow-text-secondary);
+}
+
+.ow-mono {
+  font-family: var(--ow-font-mono);
+}
+
+.ow-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ow-row--between {
+  justify-content: space-between;
+}
+
+.ow-row--wrap {
+  flex-wrap: wrap;
+}
+
+.ow-link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--ow-accent-soft);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ow-link-btn:hover:not(:disabled) {
+  color: var(--ow-accent);
+  text-decoration: underline;
+}

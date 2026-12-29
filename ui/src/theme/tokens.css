@@ -1,0 +1,383 @@
+/* OpenWhisper semantic design tokens — 1:1 mirror of upstream ui_qt/utils/palette.py & theme.qss.
+   Apple system-grey neutral family with dark & light modes, slate-* Settings tokens,
+   accent presets, and 90%–130% UI font scaling. */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Neutral surfaces (main window, transcription tabs, dialogs) */
+  --ow-bg: #1c1c1e;
+  --ow-rail: #161618;
+  --ow-rail-hover: #2c2c2e;
+  --ow-surface: #2c2c2e;
+  --ow-surface-elevated: #323234;
+  --ow-surface-hover: #3a3a3c;
+  --ow-surface-active: #48484a;
+  --ow-surface-disabled: #232325;
+  --ow-surface-sunken: #232326;
+  --ow-field: #1c1c1e;
+  --ow-code-bg: #1c1c1e;
+  --ow-code-on-surface: #1c1c1e;
+  --ow-quote-on-surface: #252527;
+  --ow-code-on-bg: #2c2c2e;
+  --ow-quote-on-bg: #232326;
+  --ow-surface-rgb: 44, 44, 46;
+  --ow-surface-hover-rgb: 58, 58, 60;
+
+  /* Slate roles (Settings window, Downloads, Stats, export dialogs) */
+  --ow-slate-bg: #1c1c1e;
+  --ow-slate-rail: #161618;
+  --ow-slate-rail-hover: #2c2c2e;
+  --ow-slate-surface: #2c2c2e;
+  --ow-slate-surface-hover: #323234;
+  --ow-slate-field: #1c1c1e;
+  --ow-slate-raised: #3a3a3c;
+  --ow-slate-disabled: #232325;
+  --ow-slate-border: #3a3a3c;
+  --ow-slate-border-subtle: #2c2c2e;
+  --ow-slate-border-strong: #48484a;
+  --ow-slate-border-hover: #545456;
+  --ow-slate-text: #f5f5f7;
+  --ow-slate-text-2: #d1d1d6;
+  --ow-slate-text-3: #98989d;
+  --ow-slate-text-4: #757579;
+  --ow-slate-text-disabled: #636366;
+  --ow-slate-text-3-rgb: 152, 152, 157;
+  --ow-slate-check-disabled: #232325;
+
+  /* Borders */
+  --ow-border: #3a3a3c;
+  --ow-border-subtle: #2c2c2e;
+  --ow-border-strong: #48484a;
+  --ow-border-hover: #545456;
+
+  /* Typography */
+  --ow-text: #f5f5f7;
+  --ow-text-heading: #ffffff;
+  --ow-text-soft: #c7c7cc;
+  --ow-text-body: #d1d1d6;
+  --ow-text-secondary: #8e8e93;
+  --ow-text-secondary-strong: #98989d;
+  --ow-text-tertiary: #aeaeb2;
+  --ow-text-muted: #636366;
+  --ow-text-faint: #48484a;
+
+  /* Switch knob */
+  --ow-knob: #f5f5f7;
+  --ow-knob-border: #f5f5f7;
+
+  /* Default accent (Apple System Blue) */
+  --ow-accent: #0a84ff;
+  --ow-accent-hover: #007aff;
+  --ow-accent-pressed: #0062cc;
+  --ow-accent-soft: #6fb1ff;
+  --ow-accent-border: #318dff;
+  --ow-accent-cyan: #64d2ff;
+  --ow-accent-rgb: 10, 132, 255;
+  --ow-accent-cyan-rgb: 100, 210, 255;
+  --ow-accent-tint: #142130;
+  --ow-accent-tint-strong: #17345a;
+  --ow-accent-tint-border: #2a5382;
+  --ow-accent-tint-border-strong: #3a6aa3;
+  --ow-accent-muted: #24425f;
+  --ow-on-accent: #ffffff;
+  --ow-on-accent-rgb: 255, 255, 255;
+  --ow-on-tint-rgb: 255, 255, 255;
+
+  /* Status tokens */
+  --ow-success: #30d158;
+  --ow-success-hover: #28cd41;
+  --ow-success-pressed: #1fb34a;
+  --ow-success-text: #30d158;
+  --ow-success-text-strong: #32d74b;
+  --ow-success-rgb: 48, 209, 88;
+
+  --ow-danger: #ff453a;
+  --ow-danger-hover: #ff3b30;
+  --ow-danger-pressed: #d70015;
+  --ow-danger-text: #ff453a;
+  --ow-danger-soft: #ff6961;
+  --ow-danger-text-soft: #ff6961;
+  --ow-danger-rgb: 255, 69, 58;
+
+  --ow-warning: #ff9f0a;
+  --ow-warning-hover: #ff9500;
+  --ow-warning-pressed: #cc7700;
+  --ow-warning-text: #ff9f0a;
+  --ow-warning-text-soft: #e0a052;
+  --ow-warning-text-strong: #ffd08a;
+  --ow-warning-tint: #2b2118;
+  --ow-warning-tint-border: #64491f;
+  --ow-warning-rgb: 255, 159, 10;
+
+  --ow-purple: #bf5af2;
+  --ow-purple-text: #d29bf5;
+  --ow-purple-rgb: 191, 90, 242;
+
+  /* Overlays & elevation */
+  --ow-overlay-rgb: 255, 255, 255;
+  --ow-overlay-bg: rgba(28, 28, 30, 0.93);
+  --ow-overlay-border: rgba(84, 84, 86, 0.67);
+  --ow-overlay-text: #f5f5f7;
+  --ow-splash-bg: #1c1c1e;
+  --ow-splash-border: #1e293b;
+  --ow-inset: rgba(0, 0, 0, 0.22);
+  --ow-inset-soft: rgba(0, 0, 0, 0.15);
+  --ow-shadow-rgb: 0, 0, 0;
+  --ow-scrim: rgba(12, 12, 14, 0.68);
+  --ow-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --ow-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --ow-shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.52);
+
+  /* Radii & typography scale */
+  --ow-radius-sm: 6px;
+  --ow-radius-md: 8px;
+  --ow-radius-engine: 12px;
+  --ow-radius-lg: 14px;
+  --ow-radius-card: 16px;
+  --ow-radius-pill: 999px;
+  --ow-font-scale: 1;
+  --ow-font-sans: "Segoe UI", "Helvetica Neue", -apple-system, BlinkMacSystemFont, sans-serif;
+  --ow-font-mono: "Cascadia Mono", "Consolas", "SF Mono", "Menlo", monospace;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --ow-bg: #f2f2f7;
+  --ow-rail: #e9e9ee;
+  --ow-rail-hover: #dcdce1;
+  --ow-surface: #ffffff;
+  --ow-surface-elevated: #f7f7f9;
+  --ow-surface-hover: #e9e9ee;
+  --ow-surface-active: #dcdce1;
+  --ow-surface-disabled: #f0f0f3;
+  --ow-surface-sunken: #f7f7f9;
+  --ow-field: #f2f2f7;
+  --ow-code-bg: #e9e9ee;
+  --ow-code-on-surface: #e9e9ee;
+  --ow-quote-on-surface: #f3f3f7;
+  --ow-code-on-bg: #ffffff;
+  --ow-quote-on-bg: #e7e7ec;
+  --ow-surface-rgb: 255, 255, 255;
+  --ow-surface-hover-rgb: 233, 233, 238;
+
+  /* Slate roles (Light) */
+  --ow-slate-bg: #f2f2f7;
+  --ow-slate-rail: #e9e9ee;
+  --ow-slate-rail-hover: #dcdce1;
+  --ow-slate-surface: #ffffff;
+  --ow-slate-surface-hover: #f7f7f9;
+  --ow-slate-field: #f2f2f7;
+  --ow-slate-raised: #e9e9ee;
+  --ow-slate-disabled: #f0f0f3;
+  --ow-slate-border: #d9d9de;
+  --ow-slate-border-subtle: #e5e5ea;
+  --ow-slate-border-strong: #c7c7cc;
+  --ow-slate-border-hover: #b4b4b9;
+  --ow-slate-text: #1d1d1f;
+  --ow-slate-text-2: #48484a;
+  --ow-slate-text-3: #6e6e73;
+  --ow-slate-text-4: #8e8e93;
+  --ow-slate-text-disabled: #aeaeb2;
+  --ow-slate-text-3-rgb: 110, 110, 115;
+  --ow-slate-check-disabled: #e5e5ea;
+
+  --ow-border: #d9d9de;
+  --ow-border-subtle: #e5e5ea;
+  --ow-border-strong: #c7c7cc;
+  --ow-border-hover: #b4b4b9;
+
+  --ow-text: #1d1d1f;
+  --ow-text-heading: #111113;
+  --ow-text-soft: #48484a;
+  --ow-text-body: #3a3a3c;
+  --ow-text-secondary: #6e6e73;
+  --ow-text-secondary-strong: #636368;
+  --ow-text-tertiary: #7c7c82;
+  --ow-text-muted: #aeaeb2;
+  --ow-text-faint: #c7c7cc;
+
+  --ow-knob: #ffffff;
+  --ow-knob-border: #c7c7cc;
+
+  --ow-accent: #007aff;
+  --ow-accent-hover: #0071e3;
+  --ow-accent-pressed: #0058b8;
+  --ow-accent-soft: #0066cc;
+  --ow-accent-border: #007aff;
+  --ow-accent-cyan: #0b7fcf;
+  --ow-accent-rgb: 0, 122, 255;
+  --ow-accent-cyan-rgb: 11, 127, 207;
+  --ow-accent-tint: #e8f1fd;
+  --ow-accent-tint-strong: #d6e7fb;
+  --ow-accent-tint-border: #9cc4f2;
+  --ow-accent-tint-border-strong: #6ea8e8;
+  --ow-accent-muted: #a9c9ee;
+  --ow-on-accent: #ffffff;
+  --ow-on-accent-rgb: 255, 255, 255;
+  --ow-on-tint-rgb: 29, 29, 31;
+
+  --ow-success: #34c759;
+  --ow-success-hover: #2db24f;
+  --ow-success-pressed: #248a3d;
+  --ow-success-text: #1e8e3e;
+  --ow-success-text-strong: #1a7f37;
+  --ow-success-rgb: 52, 199, 89;
+
+  --ow-danger: #ff3b30;
+  --ow-danger-hover: #e6342a;
+  --ow-danger-pressed: #c20012;
+  --ow-danger-text: #d70015;
+  --ow-danger-soft: #c8281f;
+  --ow-danger-text-soft: #c8281f;
+  --ow-danger-rgb: 255, 59, 48;
+
+  --ow-warning: #ff9500;
+  --ow-warning-hover: #f08a00;
+  --ow-warning-pressed: #cc7700;
+  --ow-warning-text: #b25e00;
+  --ow-warning-text-soft: #a35a00;
+  --ow-warning-text-strong: #8a4b00;
+  --ow-warning-tint: #fff4e5;
+  --ow-warning-tint-border: #f0c98a;
+  --ow-warning-rgb: 255, 149, 0;
+
+  --ow-purple: #af52de;
+  --ow-purple-text: #8e3fc4;
+  --ow-purple-rgb: 175, 82, 222;
+
+  --ow-overlay-rgb: 0, 0, 0;
+  --ow-overlay-bg: rgba(252, 252, 253, 0.96);
+  --ow-overlay-border: rgba(0, 0, 0, 0.14);
+  --ow-overlay-text: #1d1d1f;
+  --ow-splash-bg: #f7f7fa;
+  --ow-splash-border: #cfd8e3;
+  --ow-inset: rgba(0, 0, 0, 0.04);
+  --ow-inset-soft: rgba(0, 0, 0, 0.03);
+  --ow-shadow-rgb: 0, 0, 0;
+  --ow-scrim: rgba(24, 24, 28, 0.38);
+  --ow-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --ow-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.10);
+  --ow-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.16);
+}
+
+/* ---------------------------------------------------------------------------
+   Accent presets (work seamlessly in both dark and light modes)
+   --------------------------------------------------------------------------- */
+
+[data-accent="indigo"] {
+  --ow-accent: #5e5ce6;
+  --ow-accent-hover: #5250d8;
+  --ow-accent-pressed: #4341be;
+  --ow-accent-soft: #8d8bff;
+  --ow-accent-border: #6e6cf0;
+  --ow-accent-rgb: 94, 92, 230;
+}
+[data-theme="dark"][data-accent="indigo"] {
+  --ow-accent-tint: #1d1c36;
+  --ow-accent-tint-strong: #272554;
+  --ow-accent-tint-border: #484691;
+  --ow-accent-tint-border-strong: #5e5cb8;
+  --ow-accent-muted: #2d2b5c;
+}
+[data-theme="light"][data-accent="indigo"] {
+  --ow-accent-tint: #ededfc;
+  --ow-accent-tint-strong: #dedefb;
+  --ow-accent-tint-border: #a8a7ee;
+  --ow-accent-tint-border-strong: #8584e5;
+  --ow-accent-muted: #b7b6f2;
+}
+
+[data-accent="violet"] {
+  --ow-accent: #bf5af2;
+  --ow-accent-hover: #af4ce2;
+  --ow-accent-pressed: #9636c8;
+  --ow-accent-soft: #d591f8;
+  --ow-accent-border: #c96ef5;
+  --ow-accent-rgb: 191, 90, 242;
+}
+[data-theme="dark"][data-accent="violet"] {
+  --ow-accent-tint: #2a1933;
+  --ow-accent-tint-strong: #3d214e;
+  --ow-accent-tint-border: #6b3b88;
+  --ow-accent-tint-border-strong: #894eb0;
+  --ow-accent-muted: #4a2a5e;
+}
+[data-theme="light"][data-accent="violet"] {
+  --ow-accent-tint: #f6ebfd;
+  --ow-accent-tint-strong: #ecd6fa;
+  --ow-accent-tint-border: #d09cf0;
+  --ow-accent-tint-border-strong: #be7ce8;
+  --ow-accent-muted: #dcb2f4;
+}
+
+[data-accent="emerald"] {
+  --ow-accent: #28c76f;
+  --ow-accent-hover: #21b262;
+  --ow-accent-pressed: #199450;
+  --ow-accent-soft: #5fe097;
+  --ow-accent-border: #38d27c;
+  --ow-accent-rgb: 40, 199, 111;
+}
+[data-theme="dark"][data-accent="emerald"] {
+  --ow-accent-tint: #142b1f;
+  --ow-accent-tint-strong: #193e2b;
+  --ow-accent-tint-border: #2c6d4a;
+  --ow-accent-tint-border-strong: #399062;
+  --ow-accent-muted: #1f4f36;
+}
+[data-theme="light"][data-accent="emerald"] {
+  --ow-accent-tint: #e6f9ee;
+  --ow-accent-tint-strong: #d1f3df;
+  --ow-accent-tint-border: #89d9ac;
+  --ow-accent-tint-border-strong: #5ec88d;
+  --ow-accent-muted: #a1e3be;
+}
+
+[data-accent="amber"] {
+  --ow-accent: #ff9f0a;
+  --ow-accent-hover: #f09000;
+  --ow-accent-pressed: #cc7700;
+  --ow-accent-soft: #ffc466;
+  --ow-accent-border: #ffab29;
+  --ow-accent-rgb: 255, 159, 10;
+}
+[data-theme="dark"][data-accent="amber"] {
+  --ow-accent-tint: #2c2114;
+  --ow-accent-tint-strong: #423018;
+  --ow-accent-tint-border: #785524;
+  --ow-accent-tint-border-strong: #9c6e2f;
+  --ow-accent-muted: #523b1c;
+}
+[data-theme="light"][data-accent="amber"] {
+  --ow-accent-tint: #fff4e5;
+  --ow-accent-tint-strong: #ffe7c4;
+  --ow-accent-tint-border: #f0c27d;
+  --ow-accent-tint-border-strong: #e5a84e;
+  --ow-accent-muted: #f5d19b;
+}
+
+[data-accent="rose"] {
+  --ow-accent: #ff375f;
+  --ow-accent-hover: #eb2b52;
+  --ow-accent-pressed: #c91e41;
+  --ow-accent-soft: #ff7a95;
+  --ow-accent-border: #ff5477;
+  --ow-accent-rgb: 255, 55, 95;
+}
+[data-theme="dark"][data-accent="rose"] {
+  --ow-accent-tint: #311720;
+  --ow-accent-tint-strong: #491e2d;
+  --ow-accent-tint-border: #813650;
+  --ow-accent-tint-border-strong: #a54566;
+  --ow-accent-muted: #592638;
+}
+[data-theme="light"][data-accent="rose"] {
+  --ow-accent-tint: #ffebf0;
+  --ow-accent-tint-strong: #ffd6e0;
+  --ow-accent-tint-border: #f29ab0;
+  --ow-accent-tint-border-strong: #e87290;
+  --ow-accent-muted: #f7b3c4;
+}

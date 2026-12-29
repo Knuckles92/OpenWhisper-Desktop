@@ -1,0 +1,57 @@
+.ow-remote-wire {
+  position: relative;
+  display: block;
+  margin-inline: 3px;
+  height: 12px;
+  color: var(--ow-success);
+}
+.ow-remote-wire::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, currentColor 2.5px, transparent 3px) left / 25% 100% repeat-x,
+    linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat;
+  transform-origin: left;
+}
+.ow-remote-wire[data-state="offline"]::before {
+  color: var(--ow-text-secondary);
+  background: linear-gradient(to right, currentColor 45%, transparent 45% 55%, currentColor 55%) center / 100% 2px no-repeat;
+}
+.ow-remote-wire[data-state="connecting"]::before { background: none; }
+.ow-remote-wire i { position: absolute; inset: 0; opacity: 0; }
+.ow-remote-wire i::after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 4px currentColor;
+  left: 0;
+}
+.ow-remote-wire__reply { color: var(--ow-success-text); }
+.ow-remote-wire__send { color: var(--ow-accent-cyan, #3ed6f2); }
+.ow-remote-wire .ow-remote-wire__beat::after {
+  width: 3px;
+  height: 3px;
+  box-shadow: 0 0 3px 3px color-mix(in srgb, currentColor 45%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ow-remote-wire[data-state="connected"]::before { animation: ow-wire-connect 520ms ease-in-out; }
+  .ow-remote-wire__send { animation: ow-wire-out 760ms ease-in-out infinite; }
+  .ow-remote-wire__send + .ow-remote-wire__send { animation-delay: -380ms; }
+  .ow-remote-wire[data-state="connecting"] i { color: var(--ow-accent); animation: ow-wire-out 1100ms linear infinite; }
+  .ow-remote-wire[data-state="connecting"] i:nth-child(2) { animation-delay: -367ms; }
+  .ow-remote-wire[data-state="connecting"] i:nth-child(3) { animation-delay: -733ms; }
+}
+@keyframes ow-wire-connect {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes ow-wire-out {
+  from { transform: translateX(0); opacity: 0; }
+  50% { opacity: 1; }
+  to { transform: translateX(100%); opacity: 0; }
+}

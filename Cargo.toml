@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ow-core",
+    "crates/ow-db",
+    "crates/ow-audio",
+    "crates/ow-engine",
+    "crates/ow-ai",
+    "crates/ow-meeting",
+    "crates/ow-walkthrough",
+    "crates/ow-automation",
+    "crates/ow-remote",
+    "crates/ow-platform",
+    "crates/ow-cli",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Knuckles92/OpenWhisper-Desktop"
+
+[workspace.dependencies]
+ow-core = { path = "crates/ow-core" }
+ow-db = { path = "crates/ow-db" }
+ow-audio = { path = "crates/ow-audio" }
+ow-engine = { path = "crates/ow-engine" }
+ow-ai = { path = "crates/ow-ai" }
+ow-meeting = { path = "crates/ow-meeting" }
+ow-walkthrough = { path = "crates/ow-walkthrough" }
+ow-automation = { path = "crates/ow-automation" }
+ow-remote = { path = "crates/ow-remote" }
+ow-platform = { path = "crates/ow-platform" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-build = "2"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Keep dev builds and Windows PDB linking fast: line-tables preserve full file:line
+# backtraces (override with CARGO_PROFILE_DEV_DEBUG=true for full variable inspection).
+[profile.dev]
+debug = "line-tables-only"
+
+# Keep third-party dependencies snappy at runtime without bloating dev PDBs/rlibs.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
