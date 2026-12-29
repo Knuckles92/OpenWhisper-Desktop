@@ -2,6 +2,16 @@
 
 Use the current Python checkout at `D:\coding\whisper_local` as the behavioral reference. Follow the user's path from a control or shortcut through the saved result. Match what the user can do, what happens on failure, and what other clients receive. Keep the Rust design where it works. A Qt widget, worker thread or Python library can have a different Rust implementation.
 
+## Completion criteria
+
+The goal is full feature parity with OpenWhisper while preserving the current desktop design wherever possible. Prefer idiomatic Rust for implementation details specific to Python or Qt. When behavior is ambiguous, follow the Python app.
+
+Keep [the gap list](#known-gaps) and [outstanding checks](#what-still-needs-evidence) current as fixes land. Repeat functional tests and source audits throughout development. Close the parity goal only when all three conditions hold.
+
+- A fresh review of the entire current Python working tree finds no missing features.
+- All tests pass and outstanding functional checks have recorded results.
+- Every intentional difference has a reason in [the differences log](port/differences.md).
+
 ## Start a comparison
 
 Run these commands from the Rust repository root. They identify the actual source on disk, including local changes that a release tag or commit alone would miss.
