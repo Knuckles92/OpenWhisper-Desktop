@@ -258,6 +258,7 @@ impl AppController {
         }
         let profile = llm_profiles::get_profile(Some(&provider_id), settings)
             .or_else(|| llm_profiles::builtin_profile(&provider_id))?;
+        let llm = crate::remote_ai::cleanup_llm(llm, &profile, settings, &self.remote_ai)?;
 
         let api_key = if profile.requires_api_key() {
             crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), &profile)?

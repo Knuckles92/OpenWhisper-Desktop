@@ -595,12 +595,7 @@ impl AppController {
             ),
             remote_options.clone(),
         ));
-        let llm_client = deps.llm_client.map(|own| {
-            Arc::new(crate::remote_ai::RoutedLlm {
-                own,
-                remote: Arc::clone(&remote_ai),
-            }) as Arc<dyn TextLlmClient>
-        });
+        let llm_client = deps.llm_client;
 
         let speech_router = Arc::new(
             SwitchableSpeechBackend::new(Arc::clone(&deps.speech_backend))

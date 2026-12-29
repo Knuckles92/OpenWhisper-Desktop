@@ -760,6 +760,7 @@ async fn a_host_that_uses_another_host_passes_nothing_on() {
     assert_eq!(ready["capabilities"]["text_cleanup"], true);
     assert_eq!(ready["ai"]["text_cleanup"]["available"], false);
     assert_eq!(ready["ai"]["fast_judgments"]["available"], false);
+    assert_eq!(ready["ai"]["fast_judgments"]["label"], "Not configured");
     let jobs = p.here.get_remote_jobs().await;
     assert!(jobs.jobs[0].offered && jobs.jobs[1].offered);
     assert_eq!(jobs.jobs[0].available, Some(false));
@@ -768,6 +769,17 @@ async fn a_host_that_uses_another_host_passes_nothing_on() {
     let why = ai.text("hello", "", None, soon).await.unwrap_err();
     assert!(why.to_string().contains("cannot be passed on"), "{why}");
     let questions = json!({ "q": { "type": "noul", "instructions": "Is it?" } });
+    let why = ai.judge(&json!("x"), &questions, soon).await.unwrap_err();
+    assert!(why.to_string().contains("cannot be passed on"), "{why}");
+    // Borrowing a cleanup profile must not create an indirect relay.
+    patch(
+        &p.host,
+        json!({"typesafe_provider":"text_model","typesafe_text_model":"cleanup"}),
+    );
+    assert_eq!(
+        ai.ready().await.unwrap()["ai"]["fast_judgments"]["available"],
+        false
+    );
     let why = ai.judge(&json!("x"), &questions, soon).await.unwrap_err();
     assert!(why.to_string().contains("cannot be passed on"), "{why}");
     p.host.set_remote_host_mode(false).await.unwrap();

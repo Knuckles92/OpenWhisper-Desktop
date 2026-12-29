@@ -244,6 +244,11 @@ impl AppController {
         let llm = self.llm_client.as_ref().ok_or_else(|| {
             ControllerError::InvalidInput("The text model client is unavailable.".into())
         })?;
+        let llm =
+            crate::remote_ai::cleanup_llm(Arc::clone(llm), &profile, &settings, &self.remote_ai)
+                .ok_or_else(|| {
+                    ControllerError::InvalidInput("Pair with a computer first.".into())
+                })?;
         let key = if profile.requires_api_key() {
             crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), &profile)
                 .ok_or_else(|| {
