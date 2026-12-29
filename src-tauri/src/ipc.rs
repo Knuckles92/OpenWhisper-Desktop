@@ -472,6 +472,19 @@ fn map_err(err: ControllerError) -> String {
     err.to_string()
 }
 
+/// Run database, archive, key store or shell work on a worker thread.
+///
+/// Tauri runs a command that is not `async` on the main thread, which also paints the windows.
+/// Moving a command here lets two calls overlap. A command whose calls must stay in the order
+/// the UI sent them stays synchronous and is listed in the tests below.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|err| format!("The operation stopped unexpectedly: {err}"))
+}
+
 // ---------------------------------------------------------------------------
 // App Info & Settings
 // ---------------------------------------------------------------------------
@@ -764,20 +777,25 @@ pub async fn query_history(
 }
 
 #[tauri::command]
-pub fn search_history(
+pub async fn search_history(
     ctrl: State<'_, Arc<AppController>>,
     query: Option<UiHistoryQuery>,
 ) -> Result<Vec<UiHistoryEntry>, String> {
-    ctrl.query_history(query.unwrap_or_default())
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.query_history(query.unwrap_or_default())
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn get_history_entry(
+pub async fn get_history_entry(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<Option<UiHistoryEntry>, String> {
-    ctrl.get_history_entry(&id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_history_entry(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -799,48 +817,61 @@ pub fn retitle_history_entry(
 }
 
 #[tauri::command]
-pub fn annotate_history_entry(
+pub async fn annotate_history_entry(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
     summary: Option<String>,
     notes: Option<String>,
     tags: Option<Vec<String>>,
 ) -> Result<Option<RecordAnnotation>, String> {
-    ctrl.annotate_history_entry(&id, summary, notes, tags)
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.annotate_history_entry(&id, summary, notes, tags)
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn delete_history_entry(
+pub async fn delete_history_entry(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<bool, String> {
-    ctrl.delete_history_entry(&id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.delete_history_entry(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn export_history(
+pub async fn export_history(
     ctrl: State<'_, Arc<AppController>>,
     format: String,
     ids: Option<Vec<String>>,
     entry_ids: Option<Vec<String>>,
 ) -> Result<String, String> {
-    ctrl.export_history(&format, entry_ids.or(ids))
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.export_history(&format, entry_ids.or(ids))
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn save_scratchpad_entry(
+pub async fn save_scratchpad_entry(
     ctrl: State<'_, Arc<AppController>>,
     title: String,
     text: String,
 ) -> Result<UiHistoryEntry, String> {
-    ctrl.save_scratchpad_entry(title, text).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.save_scratchpad_entry(title, text).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn get_stats_summary(ctrl: State<'_, Arc<AppController>>) -> Result<UiStatsSummary, String> {
-    ctrl.get_stats_summary().map_err(map_err)
+pub async fn get_stats_summary(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<UiStatsSummary, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_stats_summary().map_err(map_err)).await?
 }
 
 // ---------------------------------------------------------------------------
@@ -848,10 +879,11 @@ pub fn get_stats_summary(ctrl: State<'_, Arc<AppController>>) -> Result<UiStatsS
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn list_dictionary(
+pub async fn list_dictionary(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<Vec<UiDictionaryEntry>, String> {
-    ctrl.list_dictionary().map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_dictionary().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -893,8 +925,11 @@ pub fn delete_dictionary(ctrl: State<'_, Arc<AppController>>, id: String) -> Res
 }
 
 #[tauri::command]
-pub fn list_snippets(ctrl: State<'_, Arc<AppController>>) -> Result<Vec<UiSnippetEntry>, String> {
-    ctrl.list_snippets().map_err(map_err)
+pub async fn list_snippets(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<UiSnippetEntry>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_snippets().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -927,8 +962,11 @@ pub fn delete_snippet(ctrl: State<'_, Arc<AppController>>, id: String) -> Result
 }
 
 #[tauri::command]
-pub fn list_app_styles(ctrl: State<'_, Arc<AppController>>) -> Result<Vec<UiAppStyleRule>, String> {
-    ctrl.list_app_styles().map_err(map_err)
+pub async fn list_app_styles(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<UiAppStyleRule>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_app_styles().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -945,10 +983,11 @@ pub fn delete_app_style(ctrl: State<'_, Arc<AppController>>, id: String) -> Resu
 }
 
 #[tauri::command]
-pub fn list_cleanup_rules(
+pub async fn list_cleanup_rules(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<Vec<UiCleanupRule>, String> {
-    ctrl.list_cleanup_rules().map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_cleanup_rules().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -997,28 +1036,31 @@ pub async fn list_meetings(
 }
 
 #[tauri::command]
-pub fn annotate_meeting(
+pub async fn annotate_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
     edit: crate::controller::MeetingAnnotationEdit,
 ) -> Result<Option<RecordAnnotation>, String> {
-    ctrl.annotate_meeting(&id, edit).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.annotate_meeting(&id, edit).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn get_meeting_detail(
+pub async fn get_meeting_detail(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<Option<UiMeetingDetail>, String> {
-    ctrl.get_meeting_detail(&id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_meeting_detail(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn get_meeting(
+pub async fn get_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<Option<UiMeetingDetail>, String> {
-    ctrl.get_meeting_detail(&id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_meeting_detail(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -1099,16 +1141,20 @@ pub async fn end_meeting(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn list_walkthroughs(ctrl: State<'_, Arc<AppController>>) -> Vec<UiWalkthroughSummary> {
-    ctrl.list_walkthroughs()
+pub async fn list_walkthroughs(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<UiWalkthroughSummary>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_walkthroughs()).await
 }
 
 #[tauri::command]
-pub fn get_walkthrough_detail(
+pub async fn get_walkthrough_detail(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
-) -> Option<UiWalkthroughDetail> {
-    ctrl.get_walkthrough_detail(&id)
+) -> Result<Option<UiWalkthroughDetail>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_walkthrough_detail(&id)).await
 }
 
 #[tauri::command]
@@ -1521,10 +1567,11 @@ pub fn remove_upload_job(ctrl: State<'_, Arc<AppController>>, id: String) -> boo
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn get_backup_status(
+pub async fn get_backup_status(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<crate::controller::UiBackupStatus, String> {
-    ctrl.backup_status().map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.backup_status().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -1581,30 +1628,42 @@ pub async fn create_backup(
 }
 
 #[tauri::command]
-pub fn inspect_backup(
+pub async fn inspect_backup(
     ctrl: State<'_, Arc<AppController>>,
     path: String,
 ) -> Result<BackupArchiveInfo, String> {
-    ctrl.inspect_backup_info(std::path::Path::new(&path))
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.inspect_backup_info(std::path::Path::new(&path))
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn stage_restore(
+pub async fn stage_restore(
     ctrl: State<'_, Arc<AppController>>,
     path: String,
 ) -> Result<RestoreStageOutcome, String> {
-    ctrl.stage_restore(std::path::Path::new(&path))
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.stage_restore(std::path::Path::new(&path))
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn stage_backup_restore(
+pub async fn stage_backup_restore(
     ctrl: State<'_, Arc<AppController>>,
     path: String,
 ) -> Result<StageBackupRestoreResponse, String> {
-    ctrl.stage_backup_restore(std::path::Path::new(&path))
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.stage_backup_restore(std::path::Path::new(&path))
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[derive(serde::Serialize)]
@@ -1661,8 +1720,9 @@ pub fn get_remote_status(ctrl: State<'_, Arc<AppController>>) -> RemoteStatusSum
 }
 
 #[tauri::command]
-pub fn open_tailscale_download() -> Result<(), String> {
-    ow_platform::launch::open_action_link("https://tailscale.com/download")
+pub async fn open_tailscale_download() -> Result<(), String> {
+    blocking(move || ow_platform::launch::open_action_link("https://tailscale.com/download"))
+        .await?
 }
 
 #[tauri::command]
@@ -1767,19 +1827,30 @@ pub async fn play_meeting_audio(
 }
 
 #[tauri::command]
-pub fn open_meeting_folder(ctrl: State<'_, Arc<AppController>>, id: String) -> Result<(), String> {
-    let folder = ctrl.meeting_audio_folder(&id).map_err(map_err)?;
-    crate::logging::open_folder(&folder)
+pub async fn open_meeting_folder(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        let folder = ctrl.meeting_audio_folder(&id).map_err(map_err)?;
+        crate::logging::open_folder(&folder)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn open_logs_folder(ctrl: State<'_, Arc<AppController>>) -> Result<(), String> {
-    crate::logging::reveal(&crate::logging::log_file(ctrl.paths()))
+pub async fn open_logs_folder(ctrl: State<'_, Arc<AppController>>) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || crate::logging::reveal(&crate::logging::log_file(ctrl.paths()))).await?
 }
 
 #[tauri::command]
-pub fn get_diagnostics(ctrl: State<'_, Arc<AppController>>) -> DiagnosticsSummary {
-    ctrl.get_diagnostics()
+pub async fn get_diagnostics(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<DiagnosticsSummary, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_diagnostics()).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1909,8 +1980,11 @@ pub async fn verify_api_key(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn list_components(ctrl: State<'_, Arc<AppController>>) -> Vec<UiComponentInfo> {
-    ctrl.list_components()
+pub async fn list_components(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<UiComponentInfo>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_components()).await
 }
 
 #[tauri::command]
@@ -1946,11 +2020,12 @@ pub fn download_component(
 }
 
 #[tauri::command]
-pub fn remove_component(
+pub async fn remove_component(
     ctrl: State<'_, Arc<AppController>>,
     component_id: String,
-) -> RemoveComponentResult {
-    ctrl.remove_component(&component_id)
+) -> Result<RemoveComponentResult, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.remove_component(&component_id)).await
 }
 
 #[tauri::command]
@@ -2104,10 +2179,11 @@ pub async fn open_meeting_dashboard(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn get_app_breakdown_stats(
+pub async fn get_app_breakdown_stats(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<Vec<UiAppUsageBreakdown>, String> {
-    ctrl.get_app_breakdown_stats().map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.get_app_breakdown_stats().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2534,20 +2610,22 @@ pub fn get_hooks(ctrl: State<'_, Arc<AppController>>) -> HooksState {
 }
 
 #[tauri::command]
-pub fn save_hook(
+pub async fn save_hook(
     ctrl: State<'_, Arc<AppController>>,
     item: HookItem,
 ) -> Result<HooksState, String> {
-    ctrl.save_hook(item).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.save_hook(item).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn delete_hook(
+pub async fn delete_hook(
     ctrl: State<'_, Arc<AppController>>,
     kind: HookKind,
     id: String,
 ) -> Result<HooksState, String> {
-    ctrl.delete_hook(kind, &id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.delete_hook(kind, &id).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2560,12 +2638,13 @@ pub async fn test_hook(
 }
 
 #[tauri::command]
-pub fn webhook_secret(
+pub async fn webhook_secret(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
     make_new: bool,
 ) -> Result<String, String> {
-    ctrl.webhook_secret(&id, make_new).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.webhook_secret(&id, make_new).map_err(map_err)).await?
 }
 
 // ---------------------------------------------------------------------------
@@ -2615,10 +2694,11 @@ pub async fn resolve_pairing_save(
 }
 
 #[tauri::command]
-pub fn forget_remote_host(
+pub async fn forget_remote_host(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<RemoteStatusSummary, String> {
-    ctrl.forget_remote_host().map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.forget_remote_host().map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2677,11 +2757,12 @@ pub fn revoke_remote_session(
 }
 
 #[tauri::command]
-pub fn list_peer_history(
+pub async fn list_peer_history(
     ctrl: State<'_, Arc<AppController>>,
     limit: Option<usize>,
 ) -> Result<Vec<UiHistoryEntry>, String> {
-    ctrl.list_peer_history(limit).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_peer_history(limit).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2834,13 +2915,21 @@ pub fn pause_walkthrough(
 }
 
 #[tauri::command]
-pub fn cancel_walkthrough(ctrl: State<'_, Arc<AppController>>, id: String) -> Result<bool, String> {
-    ctrl.cancel_walkthrough(&id).map_err(map_err)
+pub async fn cancel_walkthrough(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.cancel_walkthrough(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn delete_walkthrough(ctrl: State<'_, Arc<AppController>>, id: String) -> Result<bool, String> {
-    ctrl.delete_walkthrough(&id).map_err(map_err)
+pub async fn delete_walkthrough(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.delete_walkthrough(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2929,19 +3018,21 @@ pub async fn generate_walkthrough_writeup(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn pause_meeting(
+pub async fn pause_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<Option<UiMeetingDetail>, String> {
-    ctrl.pause_meeting(&id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.pause_meeting(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn resume_meeting(
+pub async fn resume_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<Option<UiMeetingDetail>, String> {
-    ctrl.resume_meeting(&id).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.resume_meeting(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2956,17 +3047,22 @@ pub async fn set_meeting_insights_enabled(
 }
 
 #[tauri::command]
-pub fn update_meeting(
+pub async fn update_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
     patch: MeetingUpdatePatch,
 ) -> Result<Option<UiMeetingDetail>, String> {
-    ctrl.update_meeting(&id, patch).map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.update_meeting(&id, patch).map_err(map_err)).await?
 }
 
 #[tauri::command]
-pub fn delete_meeting(ctrl: State<'_, Arc<AppController>>, id: String) -> Result<bool, String> {
-    ctrl.delete_meeting(&id).map_err(map_err)
+pub async fn delete_meeting(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.delete_meeting(&id).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -3032,14 +3128,18 @@ pub async fn save_reader_document(
 }
 
 #[tauri::command]
-pub fn export_meeting(
+pub async fn export_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
     format: String,
     output_path: Option<String>,
 ) -> Result<MeetingExportOutcome, String> {
-    ctrl.export_meeting(&id, &format, output_path)
-        .map_err(map_err)
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.export_meeting(&id, &format, output_path)
+            .map_err(map_err)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -3145,6 +3245,57 @@ pub fn download_and_apply_update(
 #[cfg(test)]
 mod tests {
     use super::WalkthroughPanel;
+
+    /// Commands that run on the main thread on purpose: they move a window, answer from memory, or
+    /// make a small change whose order matters because the UI does not wait for the previous one.
+    const MAIN_THREAD_COMMANDS: &str = "
+        overlay_painted resize_overlay get_desktop_state get_app_info get_settings
+        get_core_settings patch_core_settings list_cleanup_profiles save_cleanup_profile
+        delete_cleanup_profile list_transforms save_transform delete_transform
+        select_cleanup_profile get_dictation_state recording_profile copy_last_raw_dictation
+        get_runtime_status update_history_entry retitle_history_entry
+        upsert_dictionary_entry upsert_dictionary set_dictionary_starred
+        delete_dictionary_entry delete_dictionary upsert_snippet_entry upsert_snippet
+        delete_snippet_entry delete_snippet upsert_app_style delete_app_style
+        upsert_cleanup_rule delete_cleanup_rule recording_meeting_id open_meeting_setup
+        get_walkthrough_ready resize_walkthrough_ready dismiss_walkthrough_ready
+        list_upload_jobs list_uploads remove_upload_job get_remote_status get_call_card
+        answer_call_card list_call_apps set_call_app_rule window_minimize
+        window_toggle_maximize window_is_maximized window_hide_to_tray
+        window_start_dragging window_set_layout_mode hide_window download_component
+        dismiss_gpu_crash_offer audio_playback_play audio_playback_pause audio_playback_seek
+        audio_playback_stop audio_playback_state respond_consent get_server_statuses
+        preview_mcp_setup get_meeting_agent_access start_mic_test stop_mic_test
+        cancel_record_check set_hotkey_capture set_binding_hotkey detect_hotkey_conflicts
+        set_action_enabled action_library save_action_edit reserve_action_trial
+        cancel_action_trial list_automation_actions upsert_automation_action
+        delete_automation_action get_plugins change_plugin disable_plugins
+        cancel_remote_pair_code rename_remote_computer read_remote_invite
+        take_startup_invite get_hooks generate_remote_pair_code respond_remote_pair_approval
+        revoke_remote_client grant_remote_session revoke_remote_session
+        hold_walkthrough_note pause_walkthrough walkthrough_retention walkthrough_styles
+        get_walkthrough_writing cancel_walkthrough_writeup meeting_agent_levels
+        apply_cleanup_runner download_and_apply_update
+    ";
+
+    #[test]
+    fn slow_commands_stay_off_the_main_thread() {
+        let source = include_str!("ipc.rs").replace("\r\n", "\n");
+        let found: Vec<&str> = source
+            .split("#[tauri::command]\npub fn ")
+            .skip(1)
+            .filter_map(|rest| rest.split('(').next())
+            .filter(|name| !name.contains('"'))
+            .collect();
+        let listed: Vec<&str> = MAIN_THREAD_COMMANDS.split_whitespace().collect();
+        let added: Vec<_> = found.iter().filter(|n| !listed.contains(n)).collect();
+        let stale: Vec<_> = listed.iter().filter(|n| !found.contains(n)).collect();
+        assert!(
+            added.is_empty(),
+            "Make these commands async and use `blocking`, or list them: {added:?}"
+        );
+        assert!(stale.is_empty(), "No longer on the main thread: {stale:?}");
+    }
 
     #[test]
     fn writing_retains_the_correct_panel_until_delivery() {
