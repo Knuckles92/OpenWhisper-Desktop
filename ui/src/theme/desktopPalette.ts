@@ -67,15 +67,15 @@ export function resolvePalette(
   const surface = color("surface") ?? mix(bg, fg, 0.06);
   const hover = mix(bg, fg, 0.12);
   const border = mix(bg, fg, 0.24);
-  set(bg, "bg rail surface-sunken splash-bg slate-bg slate-rail overlay-bg code-bg code-on-surface");
-  set(surface, "surface field surface-disabled slate-surface slate-field slate-disabled code-on-bg quote-on-bg quote-on-surface");
-  set(hover, "surface-hover surface-active surface-elevated rail-hover slate-surface-hover slate-rail-hover slate-raised slate-check-disabled");
-  set(border, "border border-strong border-hover splash-border slate-border slate-border-strong slate-border-hover overlay-border");
-  set(mix(bg, fg, 0.13), "border-subtle slate-border-subtle");
-  set(fg, "text text-body text-soft overlay-text slate-text slate-text-2");
+  set(bg, "bg rail surface-sunken splash-bg overlay-bg code-bg code-on-surface");
+  set(surface, "surface field surface-disabled code-on-bg quote-on-bg quote-on-surface");
+  set(hover, "surface-hover surface-active surface-elevated rail-hover");
+  set(border, "border border-strong border-hover splash-border overlay-border");
+  set(mix(bg, fg, 0.13), "border-subtle");
+  set(fg, "text text-body text-soft overlay-text");
   set(color("bright") ?? fg, "text-heading knob knob-border");
-  set(mix(bg, fg, 0.74), "text-secondary text-secondary-strong text-tertiary slate-text-3");
-  set(mix(bg, fg, 0.48), "text-muted text-faint slate-text-4 slate-text-disabled");
+  set(mix(bg, fg, 0.74), "text-secondary text-secondary-strong text-tertiary");
+  set(mix(bg, fg, 0.48), "text-muted text-faint");
   if (!accentPinned) {
     const accent = color("accent") ?? fg;
     set(accent, "accent accent-border accent-soft");
@@ -98,7 +98,7 @@ export function resolvePalette(
     }
     set(mix(bg, value, 0.18), role + "-tint " + role + "-tint-border");
   }
-  for (const role of ["surface", "surface-hover", "slate-text-3", "accent", "accent-cyan",
+  for (const role of ["surface", "surface-hover", "accent", "accent-cyan",
     "on-accent", "success", "danger", "warning", "purple"]) {
     const value = styles["--ow-" + role];
     if (value) set(rgb(value).join(", "), role + "-rgb");

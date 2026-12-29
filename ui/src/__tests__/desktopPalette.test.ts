@@ -14,7 +14,7 @@ describe("Omarchy theme", () => {
   it("preserves roles, RGB channels and explicit theme and accent choices", () => {
     const { mode, styles } = resolvePalette("system", "light", theme, false);
     expect(mode).toBe("dark");
-    expect(styles["--ow-slate-bg"]).toBe("#1a1b26");
+    expect(styles["--ow-bg"]).toBe("#1a1b26");
     expect(styles["--ow-accent-rgb"]).toBe("122, 162, 247");
     expect(styles["--ow-on-accent"]).toBe("#1a1b26");
     expect(resolvePalette("light", "dark", theme, false)).toEqual({ mode: "light", styles: {} });
@@ -29,7 +29,7 @@ describe("Omarchy theme", () => {
   it("keeps monochrome colors in each role and never interpolates untrusted data", () => {
     const colors = { background: "#000000", foreground: "#ffffff", accent: "red; }", cyan: "url(x)" };
     const { styles } = resolvePalette("omarchy", "light", { ...theme, colors }, false);
-    for (const key of ["text", "text-heading", "accent", "accent-cyan", "slate-text"]) {
+    for (const key of ["text", "text-heading", "accent", "accent-cyan"]) {
       expect(styles["--ow-" + key]).toBe("#ffffff");
     }
     expect(styles["--ow-surface"]).toBe("#0f0f0f");

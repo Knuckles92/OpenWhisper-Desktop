@@ -1,6 +1,5 @@
 /* OpenWhisper semantic design tokens — 1:1 mirror of upstream ui_qt/utils/palette.py & theme.qss.
-   Apple system-grey neutral family with dark & light modes, slate-* Settings tokens,
-   accent presets, and 90%–130% UI font scaling. */
+   Apple system-grey neutral family with dark & light modes, accent presets, and 90%–130% UI font scaling. */
 
 :root,
 [data-theme="dark"] {
@@ -24,27 +23,6 @@
   --ow-quote-on-bg: #232326;
   --ow-surface-rgb: 44, 44, 46;
   --ow-surface-hover-rgb: 58, 58, 60;
-
-  /* Slate roles (Settings window, Downloads, Stats, export dialogs) */
-  --ow-slate-bg: #1c1c1e;
-  --ow-slate-rail: #161618;
-  --ow-slate-rail-hover: #2c2c2e;
-  --ow-slate-surface: #2c2c2e;
-  --ow-slate-surface-hover: #323234;
-  --ow-slate-field: #1c1c1e;
-  --ow-slate-raised: #3a3a3c;
-  --ow-slate-disabled: #232325;
-  --ow-slate-border: #3a3a3c;
-  --ow-slate-border-subtle: #2c2c2e;
-  --ow-slate-border-strong: #48484a;
-  --ow-slate-border-hover: #545456;
-  --ow-slate-text: #f5f5f7;
-  --ow-slate-text-2: #d1d1d6;
-  --ow-slate-text-3: #98989d;
-  --ow-slate-text-4: #757579;
-  --ow-slate-text-disabled: #636366;
-  --ow-slate-text-3-rgb: 152, 152, 157;
-  --ow-slate-check-disabled: #232325;
 
   /* Borders */
   --ow-border: #3a3a3c;
@@ -171,27 +149,6 @@
   --ow-quote-on-bg: #e7e7ec;
   --ow-surface-rgb: 255, 255, 255;
   --ow-surface-hover-rgb: 233, 233, 238;
-
-  /* Slate roles (Light) */
-  --ow-slate-bg: #f2f2f7;
-  --ow-slate-rail: #e9e9ee;
-  --ow-slate-rail-hover: #dcdce1;
-  --ow-slate-surface: #ffffff;
-  --ow-slate-surface-hover: #f7f7f9;
-  --ow-slate-field: #f2f2f7;
-  --ow-slate-raised: #e9e9ee;
-  --ow-slate-disabled: #f0f0f3;
-  --ow-slate-border: #d9d9de;
-  --ow-slate-border-subtle: #e5e5ea;
-  --ow-slate-border-strong: #c7c7cc;
-  --ow-slate-border-hover: #b4b4b9;
-  --ow-slate-text: #1d1d1f;
-  --ow-slate-text-2: #48484a;
-  --ow-slate-text-3: #6e6e73;
-  --ow-slate-text-4: #8e8e93;
-  --ow-slate-text-disabled: #aeaeb2;
-  --ow-slate-text-3-rgb: 110, 110, 115;
-  --ow-slate-check-disabled: #e5e5ea;
 
   --ow-border: #d9d9de;
   --ow-border-subtle: #e5e5ea;
