@@ -747,7 +747,7 @@ fn show_secondary_window_with_focus(
                 f64::from(rect.height).max(250.).min(work.height),
             );
             let _ = window.set_size(Size::Logical(size));
-            let _ = place_in_work_area(&window, &screen, Some(rect));
+            let _ = place_in_work_area(&window, &screen, size, Some(rect));
         }
         if focus {
             window.show().map_err(|err| err.to_string())?;
@@ -989,14 +989,21 @@ fn saved_window(win: &WebviewWindow, kind: WindowKind) -> Option<(Geometry, taur
 fn place_in_work_area(
     win: &WebviewWindow,
     monitor: &tauri::Monitor,
+    target: LogicalSize<f64>,
     restore: Option<Geometry>,
 ) -> Result<(), String> {
     if !allows_geometry() {
         return Ok(());
     }
-    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+    let (Ok(pos), Ok(outer), Ok(inner)) =
+        (win.outer_position(), win.outer_size(), win.inner_size())
+    else {
         return Ok(());
     };
+    // Linux applies a resize later, so add the frame to the size that was asked for.
+    let mut size = target.to_physical::<u32>(monitor.scale_factor());
+    size.width += outer.width.saturating_sub(inner.width);
+    size.height += outer.height.saturating_sub(inner.height);
     let area = monitor.work_area();
     let origin = monitor.position();
     let (x, y) = restore.map_or((pos.x, pos.y), |g| {
@@ -1219,7 +1226,12 @@ pub fn set_main_window_layout_mode(
             .map_err(|err| format!("failed to resize main window: {err}"))?;
         // Keep the title bar and right edge reachable when expanding the window.
         if let Some(monitor) = monitor {
-            place_in_work_area(&win, &monitor, rect)?;
+            place_in_work_area(
+                &win,
+                &monitor,
+                LogicalSize::new(spec.width, spec.height),
+                rect,
+            )?;
         }
     }
 

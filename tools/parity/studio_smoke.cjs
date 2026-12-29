@@ -1440,6 +1440,11 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.keyboard.press("Control+,");
     const settings = page.locator(".ow-sd-window");
     await settings.waitFor();
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press(i < 20 ? "Tab" : "Shift+Tab");
+      assert(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement.closest(".ow-sd-window")),
+        "Tab reached the page behind Settings");
+    }
     const prompt = page.getByRole("dialog", {name:"Quit OpenWhisper?"});
     const keep = prompt.getByRole("button", {name:"Keep working"});
     for (const key of ["Escape", "Enter"]) {
