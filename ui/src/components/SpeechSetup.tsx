@@ -8,26 +8,31 @@ import {
   type AppSettings,
   type ComponentInfo,
 } from "../lib/ipc";
-import { usesTranscribeCpp } from "../lib/speechEngines";
+import { speechDownloadPlan, type SpeechDownloadPlan } from "../lib/runtimeChoice";
+import { isUsableComponent } from "../lib/modelDownloads";
+import { useSpeechDownload } from "./SpeechDownloadPrompt";
 import { formatBytes } from "../lib/format";
 
+function setupPlan(settings: AppSettings, catalog: ComponentInfo[]) {
+  const model = catalog.find(c => c.id === settings.selectedModelId);
+  if (!model || model.status === "unavailable") throw new Error("Unavailable on this platform — " + settings.selectedModelId);
+  if (model.restartRequired) throw new Error("Restart OpenWhisper to finish installing " + model.name);
+  const plan = speechDownloadPlan(model, catalog, settings);
+  if (plan.problem) throw new Error(plan.problem);
+  return plan;
+}
+
+function missing({model, runtime}: SpeechDownloadPlan) {
+  return [...(runtime ? [runtime] : []), ...(isUsableComponent(model) ? [] : [model])];
+}
+
 export function speechPackages(settings: AppSettings, catalog: ComponentInfo[]) {
-  const device = settings.computeDevice;
-  const installed = catalog.find((c) => c.id.startsWith("asr-nvidia-") && c.status === "installed");
-  const runtime = usesTranscribeCpp(settings.selectedBackend)
-    ? "asr-transcribe"
-    : device === "auto" ? installed?.id ?? "asr-nvidia-cpu" : "asr-nvidia-" + device;
-  return [runtime, settings.selectedModelId].map((id) => {
-    const pkg = catalog.find((c) => c.id === id);
-    if (!pkg || pkg.status === "unavailable") throw new Error("Unavailable on this platform — " + id);
-    if (pkg.restartRequired) throw new Error("Restart OpenWhisper to finish installing " + pkg.name);
-    return pkg;
-  }).filter((pkg) => pkg.status !== "installed");
+  return missing(setupPlan(settings, catalog));
 }
 
 // Subscribe before starting a download. The command returns before verification,
 // extraction and the post-install runtime reload have completed.
-export async function installSpeechPackage(pkg: ComponentInfo, report: (message: string) => void) {
+export async function installSpeechPackage(pkg: ComponentInfo, report: (message: string) => void, onceOfflineModel?: string) {
   let unsubscribe: (() => void) | undefined;
   try {
     const done = new Promise<void>((resolve, reject) => {
@@ -38,7 +43,7 @@ export async function installSpeechPackage(pkg: ComponentInfo, report: (message:
         if (["error", "staged", "canceled"].includes(event.status)) reject(new Error(event.message));
       }, { requireNativeListener: true }).then(async (off) => {
         unsubscribe = off;
-        const result = await downloadComponent(pkg.id, true);
+        const result = await downloadComponent(pkg.id, true, onceOfflineModel);
         if (!result.started) reject(new Error(result.message));
       }).catch(reject);
     });
@@ -48,56 +53,60 @@ export async function installSpeechPackage(pkg: ComponentInfo, report: (message:
   }
 }
 
-export function SpeechSetup({ settings, onSettings }: {
+export function SpeechSetup({ settings, onSettings, onUpdateSettings }: {
   settings: AppSettings;
   onSettings: () => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
 }) {
-  const [packages, setPackages] = useState<ComponentInfo[] | null>(null);
+  const [plan, setPlan] = useState<SpeechDownloadPlan>();
+  const packages = plan && missing(plan);
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(0);
+  const busy = pending > 0;
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    setPackages(null);
+    setPlan(undefined);
     void listComponents().then((catalog) => {
-      if (active) setPackages(speechPackages(settings, catalog));
+      if (active) setPlan(setupPlan(settings, catalog));
     }).catch((err) => { if (active) setMessage(String(err)); });
     return () => { active = false; };
   }, [settings, attempt]);
 
-  const offline = settings.hfAccessPolicy === "offline" && packages?.some((pkg) => pkg.kind === "model");
-  const run = async () => {
-    if (busy || offline || !packages) return;
-    setBusy(true);
+  const run = async (pkg?: ComponentInfo, onceOfflineModel?: string) => {
+    setPending(n => n + 1);
     try {
-      for (const pkg of packages) await installSpeechPackage(pkg, setMessage);
+      if (pkg) await installSpeechPackage(pkg, setMessage, onceOfflineModel);
       // Native installs reload the selected runtime before emitting "installed".
-      const status = packages.length ? await getRuntimeStatus() : await reloadRuntime();
+      const status = pkg ? await getRuntimeStatus() : await reloadRuntime();
       setMessage(status.message);
       if (!status.ready) setAttempt((n) => n + 1);
     } catch (err) {
       setMessage(String(err));
       setAttempt((n) => n + 1);
     } finally {
-      setBusy(false);
+      setPending(n => n - 1);
     }
   };
+  const {review, prompt} = useSpeechDownload({settings, onUpdateSettings, onSettings, download:run});
   return (
     <div className="ow-speech-setup">
       <div role="status">
-        {offline ? "Model downloads are disabled in Settings." : message}
-        {!busy && !offline && packages?.map((pkg) => (
+        {message}
+        {!busy && packages?.map((pkg) => (
           <div key={pkg.id}>{pkg.name} · {formatBytes(pkg.sizeBytes)} · {pkg.kind === "model" ? "Hugging Face" : "GitHub"}</div>
         ))}
       </div>
       <div className="ow-row">
-        {packages && !offline && (
-          <button type="button" className="ow-btn ow-btn--primary ow-btn--sm" disabled={busy} onClick={() => void run()}>
+        {plan && packages && (
+          <button type="button" className="ow-btn ow-btn--primary ow-btn--sm" disabled={busy}
+            onClick={() => packages.length ? review(plan) : void run()}>
             {busy ? "Installing…" : packages.length ? "Download and install" : "Reload speech engine"}
           </button>
         )}
         <button type="button" className="ow-studio-link" disabled={busy} onClick={onSettings}>Manage downloads</button>
       </div>
+      {prompt}
     </div>
   );
 }

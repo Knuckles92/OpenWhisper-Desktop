@@ -27,7 +27,7 @@ use ow_ai::judge::{
 use ow_ai::llm::client::{MockHttpTransport, MockLlmClient, TranscriptCleanupClient};
 use ow_ai::llm::profiles::{builtin_profile, get_profile};
 use ow_ai::text::app_styles::{FocusIdentity, FocusSnapshot};
-use ow_core::{BatchRelation, JobSource, ReasoningEffort};
+use ow_core::{BatchRelation, JobSource, ReasoningEffort, TypeSafeTextModel};
 use serde_json::json;
 
 /// Load a fixture the way the app loads its settings file.
@@ -151,6 +151,192 @@ async fn quick_answers_validate_questions_and_discard_stopped_text() {
     });
     let out = quick_answer(&runner, "codex", "ask".into(), String::new(), timeout).await;
     assert!(!out.ok && out.canceled && out.text.is_empty());
+}
+
+#[tokio::test]
+async fn text_judge_retries_only_a_rejected_schema_on_the_same_budget() {
+    let llm = Arc::new(MockLlmClient::new());
+    let route = text_model_route(&settings_from(json!({
+        "meeting_llm_provider": "ollama",
+        "meeting_llm_model": "legacy-format-fixture"
+    })));
+    let judge = TextModelJudge::new(llm.clone(), route, "").unwrap();
+    let error = |code| ow_ai::error::AiError::Stream {
+        message: "Request rejected".into(),
+        status: Some(code),
+        transient: false,
+        retry_after_s: None,
+        output_seen: false,
+        provider_message: "Unsupported response_format".into(),
+    };
+    let cancel = CancelToken::new();
+    let state = json!({"text":"yes"});
+    let ask = || judge.noul(&state, "Is the text yes?", None, Some(2.0), &cancel);
+    llm.push_completion(Err(error(401)));
+    assert_eq!(ask().await, None);
+    llm.push_completion(Err(error(422)));
+    llm.push_text_reply(r#"{"q":0.9}"#);
+    assert_eq!(ask().await, Some(0.9));
+    llm.push_text_reply(r#"{"q":0.8}"#);
+    assert_eq!(ask().await, Some(0.8));
+    let requests = llm.recorded_requests();
+    assert_eq!(requests.len(), 4);
+    for r in &requests[..2] {
+        assert_eq!(r.reasoning_level.as_deref(), Some("off"));
+        assert_eq!(r.options["response_format"]["json_schema"]["strict"], true);
+    }
+    for r in &requests[2..] {
+        assert!(r.options.get("response_format").is_none());
+        assert!(r.options["timeout"].as_f64().unwrap() <= 2.);
+    }
+    assert!(
+        judge
+            .noul(
+                &json!({"text":"x".repeat(24_000)}),
+                "Is it yes?",
+                None,
+                None,
+                &cancel
+            )
+            .await
+            .is_none()
+    );
+    assert_eq!(llm.recorded_requests().len(), 4);
+}
+
+#[tokio::test]
+async fn fast_judge_probe_uses_the_selected_profile_and_validates_answers_even_when_off() {
+    use ow_ai::judge::{judge_options, verify_route};
+    let transport = Arc::new(MockHttpTransport::new());
+    let mut settings = settings_from(json!({
+        "typesafe_enabled": false,
+        "typesafe_provider": "text_model",
+        "typesafe_text_model": "cleanup",
+        "meeting_llm_provider": "ollama",
+        "meeting_llm_model": "meeting-model",
+        "transcript_cleanup_provider": "ollama",
+        "transcript_cleanup_model": "cleanup-model"
+    }));
+    let options = judge_options(settings.clone());
+    assert_eq!(options.selected, options.cleanup);
+    assert!(options.selected.local);
+    assert_eq!(options.meeting.model, "meeting-model");
+    assert_eq!(options.cleanup.model, "cleanup-model");
+    let llm = Arc::new(MockLlmClient::new());
+    for (source, answer, valid) in [
+        (TypeSafeTextModel::Cleanup, r#"{"q":0.95}"#, true),
+        (TypeSafeTextModel::Meeting, "ok", false),
+    ] {
+        settings.meetings.typesafe_text_model = source;
+        let route = route_from_settings(&settings);
+        llm.push_text_reply(answer);
+        let result = verify_route(&route, transport.clone(), Some(llm.clone()), None, None).await;
+        assert_eq!(result.ok, valid, "{}", result.message);
+        let requests = llm.recorded_requests();
+        assert_eq!(
+            requests.last().unwrap().model,
+            format!("{source:?}-model").to_lowercase()
+        );
+    }
+    assert!(transport.recorded_requests().is_empty());
+    for (status, valid) in [(401, false), (200, true)] {
+        transport.push_json(status, json!({"answers": {"ping": 0.99}}));
+        let result = verify_route(
+            &typesafe_route(),
+            transport.clone(),
+            None,
+            None,
+            Some("fake".into()),
+        )
+        .await;
+        assert_eq!(result.ok, valid, "{}", result.message);
+    }
+    for request in transport.recorded_requests() {
+        assert_eq!(request.url, typesafe_route().endpoint);
+        let body: serde_json::Value = serde_json::from_str(&request.body.unwrap()).unwrap();
+        assert_eq!(body["state"], json!({"text":"yes"}));
+    }
+}
+
+#[tokio::test]
+async fn moving_cleanup_alone_keeps_fast_judgments_on_the_saved_local_model() {
+    use ow_core::host_jobs::HostJob;
+
+    let original: ow_core::AppSettings = serde_json::from_value(json!({
+        "transcript_cleanup_provider": "ollama",
+        "transcript_cleanup_model": "qwen3:8b",
+        "transcript_cleanup_enabled": true,
+        "typesafe_enabled": true,
+        "typesafe_provider": "text_model",
+        "typesafe_text_model": "cleanup"
+    }))
+    .unwrap();
+    let moved = HostJob::TextCleanup
+        .sent_to_host(&original, &json!({"text_cleanup":true}))
+        .unwrap();
+    assert!(HostJob::TextCleanup.on_host(&moved));
+    assert!(HostJob::FastJudgments.runs_here(&moved));
+    let settings = moved;
+    let route = route_from_settings(&settings);
+    assert_eq!(route, route_from_settings(&original));
+    assert_eq!(route.id, "text_model:ollama");
+    assert!(!route.uses_paired_host());
+    let llm = Arc::new(MockLlmClient::new());
+    llm.push_text_reply(r#"{"q":0.91}"#);
+    let judge = ow_ai::judge::judge_from_settings(
+        &settings,
+        Arc::new(MockHttpTransport::new()),
+        Some(llm.clone()),
+        &|_| panic!("no cloud credential required"),
+    )
+    .unwrap();
+    assert!(judge.is_local());
+    assert_eq!(judge.model(), "qwen3:8b");
+    let answer = judge
+        .noul(
+            &json!("local words"),
+            "Is it?",
+            None,
+            None,
+            &CancelToken::new(),
+        )
+        .await;
+    assert_eq!(answer, Some(0.91));
+    assert_eq!(llm.recorded_requests().len(), 1);
+}
+
+#[test]
+fn text_model_judgments_cannot_be_forwarded_via_a_paired_provider() {
+    let llm = Arc::new(MockLlmClient::new());
+    for (source, previous, model) in [
+        ("cleanup", None, "model"),
+        ("cleanup", Some("unknown"), "model"),
+        ("cleanup", Some("openrouter"), "model"),
+        ("cleanup", Some("ollama"), ""),
+        ("meeting", None, "model"),
+    ] {
+        let settings = settings_from(json!({
+            "typesafe_enabled": true, "typesafe_provider": "text_model",
+            "typesafe_text_model": source, "transcript_cleanup_provider": "remote_host",
+            "transcript_cleanup_model": model, "meeting_llm_provider": "remote_host",
+            "meeting_llm_model": model,
+            "remote_route_previous": {"text_cleanup": {"transcript_cleanup_provider": previous}}
+        }));
+        let route = route_from_settings(&settings);
+        assert!(route.uses_paired_host());
+        assert!(!route.is_local());
+        assert!(TextModelJudge::new(llm.clone(), route, "").is_err());
+        assert!(
+            ow_ai::judge::judge_from_settings(
+                &settings,
+                Arc::new(MockHttpTransport::new()),
+                Some(llm.clone()),
+                &|_| panic!("must not fall back to another provider"),
+            )
+            .is_none()
+        );
+    }
+    assert!(llm.recorded_requests().is_empty());
 }
 
 #[tokio::test]

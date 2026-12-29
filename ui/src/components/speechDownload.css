@@ -1,0 +1,12 @@
+.ow-modal-backdrop:has(.ow-download-review) { z-index: 11000; padding: 8px; }
+.ow-modal:has(.ow-download-review) { max-height: min(740px, calc(100vh - 20px)); }
+.ow-modal:has(.ow-download-review) .ow-modal__title { overflow-wrap: anywhere; }
+.ow-modal:has(.ow-download-review) .ow-modal__footer { flex-wrap: wrap; }
+.ow-download-review { display: grid; gap: .72rem; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.45; }
+.ow-download-review :is(p, dl, dd) { margin: 0; }
+.ow-download-review dl > div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: .6rem; padding: .25rem 0; }
+.ow-download-review dt { color: var(--ow-text-secondary); }
+@media (max-height: 440px), (max-width: 480px) {
+  .ow-modal:has(.ow-download-review) :is(.ow-modal__header, .ow-modal__body, .ow-modal__footer) { padding: 6px 10px; }
+  .ow-modal:has(.ow-download-review) .ow-btn { min-height: 26px; font-size: .8rem; padding: 4px 8px; }
+}

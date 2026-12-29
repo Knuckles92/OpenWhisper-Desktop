@@ -10,6 +10,10 @@ use std::pin::Pin;
 type PendingQuit<'a> = Pin<Box<dyn Future<Output = Result<bool, String>> + 'a>>;
 
 async fn pending_quit(h: &TestHarness) -> (PendingQuit<'_>, String) {
+    pending_quit_for(h, "a recording").await
+}
+
+async fn pending_quit_for<'a>(h: &'a TestHarness, reason: &str) -> (PendingQuit<'a>, String) {
     let mut quit = Box::pin(h.controller.reserve_user_quit());
     tokio::select! {
         biased;
@@ -24,10 +28,49 @@ async fn pending_quit(h: &TestHarness) -> (PendingQuit<'_>, String) {
         .unwrap();
     assert_eq!(prompt["kind"], "quit_busy");
     assert_eq!(prompt["title"], "Quit OpenWhisper?");
-    assert_eq!(prompt["destination"], "a recording");
+    assert_eq!(prompt["destination"], reason);
+    if reason.contains("edits") {
+        assert!(prompt["detail"].as_str().unwrap().contains("discard"));
+    }
     assert_eq!(prompt["denyLabel"], "Keep working");
     assert_eq!(prompt["allowLabel"], "Quit anyway");
     (quit, prompt["requestId"].as_str().unwrap().into())
+}
+
+#[tokio::test]
+async fn unsaved_review_survives_declined_quit_and_cannot_be_replaced_by_a_shortcut() {
+    let h = build_harness(vec![]);
+    let ctrl = &h.controller;
+    ctrl.set_walkthrough_review_dirty(true);
+    let (quit, request) = pending_quit_for(&h, "unsaved Walkthrough edits").await;
+    assert!(ctrl.respond_consent(&request, false).ok);
+    assert!(!quit.await.unwrap());
+    assert!(ctrl.start_walkthrough("New guide".into()).is_err());
+    assert_eq!(
+        ctrl.prepare_desktop_update()["reason"],
+        "OpenWhisper is in use on this computer"
+    );
+    let (quit, request) = pending_quit_for(&h, "unsaved Walkthrough edits").await;
+    ctrl.set_walkthrough_review_dirty(false);
+    ctrl.set_walkthrough_review_dirty(true);
+    assert!(ctrl.respond_consent(&request, true).ok);
+    assert!(quit.await.unwrap_err().contains("Work changed"));
+    assert!(!ctrl.is_shutting_down());
+    ctrl.set_walkthrough_review_dirty(false);
+    assert!(ctrl.reserve_user_quit().await.unwrap());
+    assert!(ctrl.shutdown().aborted_error.is_none());
+}
+
+#[tokio::test]
+async fn quit_can_cover_both_a_draft_and_a_recording_in_one_decision() {
+    let h = build_harness(vec![]);
+    let ctrl = &h.controller;
+    ctrl.set_walkthrough_review_dirty(true);
+    ctrl.start_dictation().unwrap();
+    let (quit, request) = pending_quit_for(&h, "a recording, unsaved Walkthrough edits").await;
+    assert!(ctrl.respond_consent(&request, true).ok);
+    assert!(quit.await.unwrap());
+    assert!(ctrl.shutdown().aborted_error.is_none());
 }
 
 #[tokio::test]

@@ -1,15 +1,45 @@
 import type { ReaderLine } from "./meetingReader";
 
 const WIDTH = 595, HEIGHT = 842, MARGIN = 48, MEASURE = WIDTH - 2 * MARGIN;
-type Face = "normal" | "bold" | "code";
-type Run = { text: string; face: Face; width: number };
+const faces = {
+  normal: "Helvetica", bold: "Helvetica-Bold", italic: "Helvetica-Oblique", boldItalic: "Helvetica-BoldOblique",
+  code: "Courier", codeBold: "Courier-Bold", codeItalic: "Courier-Oblique", codeBoldItalic: "Courier-BoldOblique",
+};
+type Face = keyof typeof faces;
+type Run = { text: string; face: Face; width: number; strike: boolean };
 
-const faces = { normal: "Helvetica", bold: "Helvetica-Bold", code: "Courier" };
-const font = (face: Face, size: number) => face === "code" ? size + 'px "Courier New", monospace'
-  : (face === "bold" ? "bold " : "") + size + "px Arial, sans-serif";
+function font(face: Face, size: number) {
+  const name = faces[face];
+  const family = name.startsWith("Courier") ? '"Courier New", monospace' : "Arial, sans-serif";
+  return (name.includes("Oblique") ? "italic " : "") + (name.includes("Bold") ? "bold " : "") + size + "px " + family;
+}
+
+function faceFor(part: ReaderLine["parts"][number], kind: ReaderLine["kind"]): Face {
+  const strong = kind.startsWith("h") || part.strong;
+  if (kind === "pre" || part.code) {
+    if (part.emphasis) return strong ? "codeBoldItalic" : "codeItalic";
+    return strong ? "codeBold" : "code";
+  }
+  if (part.emphasis) return strong ? "boldItalic" : "italic";
+  return strong ? "bold" : "normal";
+}
 const num = (value: number) => Math.round(value * 1000) / 1000;
 const hex = (n: number) => n.toString(16).padStart(2, "0");
 const utf16 = (text: string) => text.split("").map(c => c.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+
+// Resolve the first strong character once for the whole paragraph. Timestamps,
+// Latin code and wrapped continuations share that base direction.
+const bidi = /[\u0590-\u08ff\u200f\u202b\u202e\u2067\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1eeff}]/u;
+function directionOf(text: string): "rtl" | "ltr" | undefined {
+  if (!bidi.test(text)) return;
+  if (CSS.supports("selector(:dir(rtl))")) {
+    const span = document.createElement("bdi");
+    span.dir = "auto";
+    span.textContent = text;
+    return span.matches(":dir(rtl)") ? "rtl" : "ltr";
+  }
+  return bidi.test(text.match(/[\p{Letter}\u200e\u200f]/u)?.[0] ?? "") ? "rtl" : "ltr";
+}
 
 // PDF's built-in fonts have WinAnsi metrics. Hex strings also keep document text
 // separate from the operators, even for pasted code containing parentheses.
@@ -35,7 +65,7 @@ function stream(data: string, attrs = "") {
 /** Objects contain byte strings only. Allocate links before writing the xref
  * so a font shared across pages can be finalized after the last line. */
 class PdfFile {
-  private advances = new Map<number, string>();
+  private advances = new Map<string, string>();
   objects: string[] = ["<< /Type /Catalog /Pages 2 0 R >>", ""];
   pages: string[] = [];
   fonts = Object.entries(faces).map(([key, name]) =>
@@ -45,11 +75,13 @@ class PdfFile {
     return this.objects.push(data) + " 0 R";
   }
 
-  advance(width: number) {
-    let ref = this.advances.get(width);
+  advance(width: number, extent: number) {
+    const key = width + "/" + extent;
+    let ref = this.advances.get(key);
     if (!ref) {
-      ref = this.add(stream(width + " 0 d0"));
-      this.advances.set(width, ref);
+      // A nonempty glyph box lets readers include invisible text in area selections.
+      ref = this.add(stream(width + " 0 0 -250 " + Math.max(1, extent) + " 1000 d1"));
+      this.advances.set(key, ref);
     }
     return ref;
   }
@@ -91,33 +123,79 @@ class PdfFile {
   }
 }
 
+/** One SVG text element lets the system resolve bidi order across bold and
+ * code spans. Splitting these into separate canvas draws moves speaker labels
+ * across the sentence. Document text enters the image only as text nodes. */
+async function paintStyledBidi(ctx: CanvasRenderingContext2D, row: Run[], size: number,
+  direction: "rtl" | "ltr", start: number, scale: number) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("xmlns", ns);
+  svg.setAttribute("width", String(ctx.canvas.width));
+  svg.setAttribute("height", String(ctx.canvas.height));
+  const line = document.createElementNS(ns, "text");
+  line.setAttribute("x", String(start * scale));
+  line.setAttribute("y", String(size * 1.15 * scale));
+  line.setAttribute("direction", direction);
+  line.setAttribute("fill", "#1d1d1f");
+  line.style.whiteSpace = "pre";
+  svg.append(line);
+  for (const run of row) {
+    const part = document.createElementNS(ns, "tspan");
+    part.style.font = font(run.face, size * scale);
+    if (run.strike) part.style.textDecoration = "line-through";
+    part.textContent = run.text;
+    line.append(part);
+  }
+  const image = new Image();
+  image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.outerHTML);
+  await image.decode();
+  ctx.drawImage(image, 0, 0, ctx.canvas.width / scale, ctx.canvas.height / scale);
+}
+
 /** Complex scripts need the system's shaping and fallback fonts. Only those
- * rows use a canvas. Give every grapheme an advance and a Unicode mapping
- * over the painted row, so selection follows the words in a PDF reader. */
-function shapedRow(doc: PdfFile, ctx: CanvasRenderingContext2D, row: Run[], size: number,
-  x: number, y: number, images: string[], segmenter: Intl.Segmenter) {
+ * rows use a canvas. The invisible text layer carries the original Unicode. */
+async function shapedRow(doc: PdfFile, ctx: CanvasRenderingContext2D, row: Run[], size: number,
+  y: number, images: string[], segmenter: Intl.Segmenter, direction?: "rtl" | "ltr") {
   const scale = 4;
   const canvas = ctx.canvas;
   const width = row.reduce((sum, r) => sum + r.width, 0);
+  const x = direction === "rtl" ? num(WIDTH - MARGIN - width) : MARGIN;
   canvas.width = Math.ceil((width + 4) * scale);
   canvas.height = Math.ceil(size * 1.6 * scale);
   ctx.scale(scale, scale);
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "#1d1d1f";
-  let left = 2;
   const chars: { text: string; width: number }[] = [];
-  for (const run of row) {
-    ctx.font = font(run.face, size);
-    ctx.fillText(run.text, left, size * 1.15);
-    let prefix = "", advance = 0;
-    for (const {segment} of segmenter.segment(run.text)) {
-      prefix += segment;
-      const next = ctx.measureText(prefix).width;
-      chars.push({text: segment, width: Math.round((next - advance) / size * 1000)});
-      advance = next;
+  if (direction) {
+    const text = row.map(r => r.text).join("");
+    const start = direction === "rtl" ? width + 2 : 2;
+    if (row.length === 1 && !row[0].strike) {
+      ctx.direction = direction;
+      ctx.font = font(row[0].face, size);
+      ctx.fillText(text, start, size * 1.15);
+    } else {
+      await paintStyledBidi(ctx, row, size, direction, start, scale);
     }
-    left += run.width;
+    // A mapping per logical row keeps extractors from reversing the Arabic
+    // or Hebrew again, or discarding preceding text on a direction change.
+    chars.push({text, width: Math.round(width / size * 1000)});
+  } else {
+    let left = 2;
+    for (const run of row) {
+      ctx.font = font(run.face, size);
+      ctx.fillText(run.text, left, size * 1.15);
+      if (run.strike) ctx.fillRect(left, size * .86, run.width, size * .06);
+      let prefix = "", advance = 0;
+      for (const {segment} of segmenter.segment(run.text)) {
+        prefix += segment;
+        const next = ctx.measureText(prefix).width;
+        chars.push({text: segment, width: Math.round((next - advance) / size * 1000)});
+        advance = next;
+      }
+      left += run.width;
+    }
   }
   const url = canvas.toDataURL("image/jpeg", 0.95);
   if (!url.startsWith("data:image/jpeg;base64,")) throw new Error("Could not render a PDF line.");
@@ -130,7 +208,10 @@ function shapedRow(doc: PdfFile, ctx: CanvasRenderingContext2D, row: Run[], size
   draw += "BT 3 Tr " + x + " " + num(y) + " Td\n";
   for (let offset = 0; offset < chars.length; offset += 100) {
     const slice = chars.slice(offset, offset + 100);
-    const widths = slice.map(c => c.width);
+    // A whole row is one logical glyph on its own baseline. Preserve its
+    // selection box but limit its advance to one em so PDFium does not group
+    // adjacent lines as columns when the right-aligned rows differ in length.
+    const widths = slice.map(c => direction ? Math.min(1000, c.width) : c.width);
     const codes = slice.map((_, i) => hex(i + 1));
     const names = codes.map(c => "/c" + c);
     const mappings = slice.map((c, i) => "<" + codes[i] + "> <" + utf16(c.text) + ">");
@@ -139,8 +220,9 @@ function shapedRow(doc: PdfFile, ctx: CanvasRenderingContext2D, row: Run[], size
       "/CMapType 2 def\n1 begincodespacerange\n<01> <ff>\nendcodespacerange\n" +
       slice.length + " beginbfchar\n" + mappings.join("\n") + "\nendbfchar\nendcmap\n" +
       "CMapName currentdict /CMap defineresource pop\nend end"));
-    const glyphs = widths.map((w, i) => names[i] + " " + doc.advance(w));
-    const face = doc.add("<< /Type /Font /Subtype /Type3 /FontBBox [0 -250 1000 1000] " +
+    const glyphs = widths.map((w, i) => names[i] + " " + doc.advance(w, slice[i].width));
+    const right = Math.max(1000, ...slice.map(c => c.width));
+    const face = doc.add("<< /Type /Font /Subtype /Type3 /FontBBox [0 -250 " + right + " 1000] " +
       "/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << " + glyphs.join(" ") + " >> /Resources << >> " +
       "/Encoding << /Type /Encoding /Differences [1 " + names.join(" ") + "] >> /FirstChar 1 /LastChar " +
       slice.length + " /Widths [" + widths.join(" ") + "] /ToUnicode " + unicode + " >>");
@@ -153,16 +235,16 @@ function shapedRow(doc: PdfFile, ctx: CanvasRenderingContext2D, row: Run[], size
 
 function* wrap(ctx: CanvasRenderingContext2D, line: ReaderLine, size: number, segmenter: Intl.Segmenter) {
   let row: Run[] = [], used = 0;
-  const append = (text: string, face: Face, width: number) => {
+  const append = (text: string, face: Face, width: number, strike = false) => {
     const last = row.at(-1);
-    if (last?.face === face) {
+    if (last?.face === face && last.strike === strike) {
       last.text += text;
       last.width += width;
-    } else row.push({text, face, width});
+    } else row.push({text, face, width, strike});
     used += width;
   };
   for (const part of line.parts) {
-    const face = line.kind === "pre" || part.code ? "code" : line.kind.startsWith("h") || part.strong ? "bold" : "normal";
+    const face = faceFor(part, line.kind);
     ctx.font = font(face, size);
     for (const word of part.text.replace(/\t/g, "    ").split(/(\s+)/u)) {
       if (!word) continue;
@@ -174,7 +256,7 @@ function* wrap(ctx: CanvasRenderingContext2D, line: ReaderLine, size: number, se
         if (!word.trim()) continue;
       }
       if (width <= MEASURE) {
-        append(word, face, width);
+        append(word, face, width, part.strike);
         continue;
       }
       for (const { segment } of segmenter.segment(word)) {
@@ -184,7 +266,7 @@ function* wrap(ctx: CanvasRenderingContext2D, line: ReaderLine, size: number, se
           row = [];
           used = 0;
         }
-        append(segment, face, advance);
+        append(segment, face, advance, part.strike);
       }
     }
   }
@@ -206,8 +288,15 @@ export async function readerPdf(lines: ReaderLine[]): Promise<string> {
     top = MARGIN;
   };
   for (const line of lines) {
+    if (line.rule) {
+      if (page && top + 14 > HEIGHT - MARGIN) await finish();
+      page += "q 0.65 g " + MARGIN + " " + num(HEIGHT - top - 7) + " " + MEASURE + " 0.75 re f Q\n";
+      top += 14;
+      continue;
+    }
     if (!line.text.trim()) { if (page) top += 5; continue; }
     const heading = line.kind.startsWith("h");
+    const direction = directionOf(line.text);
     const size = line.kind === "h1" ? 20 : line.kind === "h2" ? 15 : heading ? 13 : 11;
     const height = size * 1.46;
     if (heading && page) top += 8;
@@ -219,15 +308,20 @@ export async function readerPdf(lines: ReaderLine[]): Promise<string> {
       const y = HEIGHT - top - size;
       const encoded = row.map(r => winAnsi(r.text));
       const plain = row.map(r => r.text).join("");
-      const needsUnicode = /[^\x20-\x7e]/.test(plain);
+      const needsUnicode = direction !== undefined || /[^\x20-\x7e]/.test(plain);
       // ActualText lets assistive tools and the meeting knowledge importer read
       // the original words even if they cannot interpret per-font glyph codes.
       if (needsUnicode) page += "/Span << /ActualText <feff" + utf16(plain) + "> >> BDC\n";
-      if (encoded.includes(null)) page += shapedRow(doc, paint, row, size, MARGIN, y, images, segmenter);
+      if (direction || encoded.includes(null)) page += await shapedRow(doc, paint, row, size, y, images, segmenter, direction);
       else {
         page += "BT " + MARGIN + " " + num(y) + " Td\n";
         row.forEach((r, i) => { page += "/" + r.face + " " + size + " Tf <" + encoded[i] + "> Tj\n"; });
         page += "ET\n";
+        let left = MARGIN;
+        for (const run of row) {
+          if (run.strike) page += num(left) + " " + num(y + size * .23) + " " + num(run.width) + " " + num(size * .06) + " re f\n";
+          left += run.width;
+        }
       }
       if (needsUnicode) page += "EMC\n";
       top += height;

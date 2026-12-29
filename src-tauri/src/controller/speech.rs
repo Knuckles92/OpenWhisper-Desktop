@@ -24,49 +24,9 @@ pub(super) fn map_core_backend_to_ui(selected_model: &str) -> &'static str {
     }
 }
 
-fn parse_device_key(val: &Value) -> Option<DeviceKey> {
-    if let Some(s) = val.as_str() {
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        return Some(DeviceKey::new(trimmed, ""));
-    }
-    if let Some(obj) = val.as_object() {
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let host_api = obj
-            .get("hostapi")
-            .or_else(|| obj.get("host_api"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        return Some(DeviceKey::new(name, host_api));
-    }
-    None
-}
-
 pub(super) fn build_recorder_config(paths: &AppPaths, s: &AppSettings) -> RecorderConfig {
     let mut cfg = RecorderConfig::new(paths.recorded_audio_file());
-    let mut priority: Vec<DeviceKey> = Vec::new();
-    if let Some(ref primary) = s.audio.audio_input_device
-        && let Some(key) = parse_device_key(primary)
-    {
-        priority.push(key);
-    }
-    for item in &s.audio.audio_input_priority {
-        if let Some(key) = parse_device_key(item)
-            && !priority
-                .iter()
-                .any(|existing| existing.name == key.name && existing.host_api == key.host_api)
-        {
-            priority.push(key);
-        }
-    }
-    cfg.device_priority = priority;
+    cfg.device_priority = input_preferences(s).capture_keys(&[]);
     let vad_enabled = s
         .extra
         .get("vad_enabled")
@@ -87,6 +47,9 @@ impl AppController {
     /// Discover and load the configured local speech runtime + `.gguf` model on the local backend,
     /// recording any custom `runtime_dir` validation error (`a14-runtime-folder-checked`).
     pub fn reload_local_speech_runtime(&self) {
+        if self.client_only() {
+            return;
+        }
         let _reload = self.servers.engine_updates.begin_reload();
         let settings = self.core_settings_snapshot();
         let local_backend = self.speech_router.local_backend();
@@ -227,6 +190,33 @@ impl AppController {
         self.reload_configured_runtime(true)
     }
 
+    /// A verified worker completion can arrive after either package or after
+    /// the user switches models. Serialize it with selection and capture.
+    pub fn activate_installed_speech(&self, component_id: &str) {
+        let _change = self
+            .runtime_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let settings = self.core_settings_snapshot();
+        if self.client_only()
+            || !catalog::serves_selected_speech(
+                &settings,
+                runtime_discovery::normalize_component_id(component_id),
+            )
+        {
+            return;
+        }
+        let info = self.speech_router.local_backend().runtime_info();
+        if info.state == ReadyState::Ready
+            && info.model_key
+                == catalog::selected_model_for_backend(&settings, &settings.speech.selected_model)
+                    .ok()
+        {
+            return;
+        }
+        self.reload_runtime_locked(false);
+    }
+
     pub(super) fn reload_configured_runtime(&self, refresh_pairing: bool) -> UiRuntimeStatus {
         let _change = self
             .runtime_change
@@ -241,6 +231,7 @@ impl AppController {
 
     pub(crate) fn capture_active(&self) -> bool {
         self.setup_open()
+            || self.rule_dictation_busy()
             || self
                 .upload_jobs
                 .lock()
@@ -289,18 +280,49 @@ impl AppController {
 
     pub fn list_audio_devices(&self) -> ControllerResult<Vec<UiAudioDevice>> {
         let devices = self.audio_backend.list_input_devices()?;
+        let saved = input_preferences(&self.core_settings_snapshot());
+        let mut seen = std::collections::HashSet::new();
         Ok(devices
-            .into_iter()
+            .iter()
+            .filter(|d| !ow_audio::backend::is_system_alias(&d.name))
+            .filter(|d| seen.insert(d.key()))
             .map(|d| UiAudioDevice {
-                id: d.id,
-                name: d.name,
-                host_api: d.host_api,
+                id: saved.device_token(d, &devices),
+                name: d.name.clone(),
+                host_api: d.host_api.clone(),
                 is_default: d.is_default,
                 is_connected: true,
                 sample_rate_hz: d.default_sample_rate,
                 channels: d.channels,
             })
             .collect())
+    }
+
+    pub fn register_custom_speech_model(
+        &self,
+        model: ow_core::custom_speech::CustomSpeechModel,
+    ) -> ControllerResult<String> {
+        self.require_local_models()?;
+        let model =
+            ow_engine::custom_speech::prepare(model).map_err(ControllerError::InvalidInput)?;
+        let mut key = String::new();
+        self.commit_core_settings(|current| {
+            let mut next = current.clone();
+            key = ow_core::custom_speech::register(&mut next, model)
+                .map_err(ControllerError::InvalidInput)?;
+            Ok(next)
+        })?;
+        Ok(key)
+    }
+
+    pub fn forget_custom_speech_model(&self, key: &str) -> ControllerResult<()> {
+        self.require_local_models()?;
+        self.commit_core_settings(|current| {
+            let mut next = current.clone();
+            ow_core::custom_speech::forget(&mut next, key)
+                .map_err(ControllerError::InvalidInput)?;
+            Ok(next)
+        })
     }
 
     #[must_use]
@@ -317,7 +339,11 @@ impl AppController {
             .iter()
             .map(|m| {
                 let model_dir = self.paths.models_dir.join(m.key);
-                let installed = runtime_discovery::is_model_dir_installed(&model_dir, m);
+                let storage_bytes = if self.client_only() {
+                    None
+                } else {
+                    ow_engine::model_files::installed_bytes(&model_dir, m)
+                };
                 let size_mb = m.artifacts.iter().map(|a| a.size_bytes).sum::<u64>() / (1024 * 1024);
                 UiSpeechModelInfo {
                     id: m.key.to_owned(),
@@ -326,29 +352,65 @@ impl AppController {
                     family: m.family.to_owned(),
                     size_mb,
                     languages: m.languages_summary.to_owned(),
-                    installed,
+                    installed: storage_bytes.is_some(),
+                    storage_bytes,
                     active: settings.speech.selected_model == m.backend && active_model == m.key,
                     description: m.purpose.to_owned(),
                     streaming_supported: m.preview,
+                    meeting_supported: m.meeting_supported,
                     english_only: m.language_codes == ["en"],
                 }
             })
             .collect();
 
-        // Include OpenAI cloud model descriptor expected by the UI catalog
+        for model in ow_core::custom_speech::registered(&settings).filter(|_| !self.client_only()) {
+            let Some(base) = model.base() else {
+                continue;
+            };
+            let file = std::fs::metadata(&model.path)
+                .ok()
+                .filter(|meta| meta.is_file());
+            models.push(UiSpeechModelInfo {
+                active: settings.speech.selected_model == model.backend
+                    && active_model == model.key,
+                streaming_supported: model.supports_preview(),
+                meeting_supported: model.supports_meetings(),
+                family: base.family.to_owned(),
+                size_mb: file.as_ref().map_or(0, |meta| meta.len() / (1024 * 1024)),
+                storage_bytes: file.as_ref().map(std::fs::Metadata::len),
+                installed: file.is_some(),
+                languages: match model.multilingual {
+                    Some(true) => "Multilingual",
+                    Some(false) => "English",
+                    None => "Languages depend on the model",
+                }
+                .into(),
+                english_only: model.multilingual == Some(false),
+                description: "A local file you added".into(),
+                backend: model.backend,
+                id: model.key,
+                name: model.label,
+            });
+        }
+
+        let (cloud, selected) = ow_core::speech_endpoints::current(
+            &settings.speech,
+            &chrono::Utc::now().date_naive().to_string(),
+        );
         models.push(UiSpeechModelInfo {
-            id: "gpt-4o-transcribe".to_owned(),
-            name: "OpenAI gpt-4o-transcribe".to_owned(),
+            id: selected.clone(),
+            name: format!("{} {selected}", cloud.name),
             backend: "openai_api".to_owned(),
             family: "Cloud Speech API".to_owned(),
             size_mb: 0,
+            storage_bytes: None,
             languages: "90+ languages".to_owned(),
             installed: true,
             active: settings.speech.selected_model == "api"
                 || settings.speech.selected_model == "openai_api",
-            description: "Hosted cloud speech transcription via OpenAI API (requires API key)."
-                .to_owned(),
+            description: ow_core::speech_endpoints::audio_destination_sentence(&cloud),
             streaming_supported: false,
+            meeting_supported: false,
             english_only: false,
         });
 
@@ -390,9 +452,22 @@ impl AppController {
             }
         };
 
+        // The selected file may have changed while the speech worker is
+        // loading it. Honor an explicit preview opt-out on either file.
+        let allows_preview = |key: &str| {
+            ow_core::custom_speech::find(&settings, key).is_none_or(|m| m.supports_preview())
+        };
+        let local_preview = !catalog::is_local_backend(&settings.speech.selected_model)
+            || (loaded_model_id.as_deref().is_none_or(allows_preview)
+                && settings
+                    .speech
+                    .local_asr_models
+                    .get(&settings.speech.selected_model)
+                    .is_none_or(|key| allows_preview(key)));
         UiRuntimeStatus {
             recognition_hints: self.supports_recognition_hints(),
-            live_preview_supported: self.speech_backend.capabilities().live_preview,
+            live_preview_supported: self.speech_backend.capabilities().live_preview
+                && local_preview,
             backend,
             runtime_name: if catalog::uses_transcribe_cpp(&settings.speech.selected_model) {
                 "transcribe.cpp".into()
@@ -418,6 +493,7 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.check_desktop_maintenance()?;
+        self.check_rule_idle()?;
         if self.setup_open() {
             return Err(ControllerError::Busy(
                 "Close Meeting Mode setup first.".into(),
@@ -429,7 +505,7 @@ impl AppController {
         let chosen = device_id
             .as_deref()
             .filter(|id| !id.trim().is_empty())
-            .and_then(|id| devices.iter().find(|d| d.id == id || d.name == id))
+            .and_then(|id| ow_audio::input_preferences::resolve_selection(id, &devices))
             .cloned()
             .or_else(|| {
                 ow_audio::backend::ranked_candidates(
@@ -526,24 +602,26 @@ impl AppController {
         MicTestStopResult { stopped }
     }
 
-    /// Synchronize active `SwitchableSpeechBackend` route when settings change.
     pub(crate) fn sync_speech_route_from_settings(&self, s: &AppSettings) {
         let route =
             crate::speech_router::ActiveSpeechRoute::from_backend_setting(&s.speech.selected_model);
         self.speech_router.set_route(route);
         if route == crate::speech_router::ActiveSpeechRoute::Cloud {
-            let mut cfg = ow_engine::cloud::CloudEndpointConfig {
-                api_key: self.resolve_provider_api_key("openai", Some("OPENAI_API_KEY")),
-                ..ow_engine::cloud::CloudEndpointConfig::default()
-            };
-            if let Some(m) = s.speech.local_asr_models.get(&s.speech.selected_model)
-                && !m.trim().is_empty()
-            {
-                cfg.model = m.clone();
-            }
-            if let Err(err) = self.speech_router.configure_cloud(cfg) {
+            let (ep, model) = ow_core::speech_endpoints::current(
+                &s.speech,
+                &chrono::Utc::now().date_naive().to_string(),
+            );
+            if ep.id != s.speech.api_transcription_endpoint {
                 self.speech_router.set_cloud_backend(None);
-                tracing::warn!("Cloud speech setup failed: {err}");
+                tracing::warn!("The configured speech service is unavailable.");
+            } else {
+                let backend = crate::speech_router::SwitchableSpeechBackend::cloud_backend(
+                    &ep,
+                    model,
+                    self.speech_credential(&ep),
+                    s.speech.transcript_style != "verbatim",
+                );
+                self.speech_router.set_cloud_backend(Some(backend));
             }
         }
         self.servers

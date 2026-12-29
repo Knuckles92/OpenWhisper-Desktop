@@ -22,6 +22,7 @@ import {
   getServerStatuses,
   getSpeakerSetup,
   installSpeakerModel,
+  testMeetingConnection,
   subscribeEvent,
   type SpeakerSetup,
   listInstalledAgents,
@@ -32,7 +33,10 @@ import {
   openMeetingDashboard,
   setCallAppRule,
   setServerEnabled,
-  verifyApiKey,
+  fastJudgeOptions,
+  verifyFastJudge,
+  type JudgeOptions,
+  type JudgeDestination,
   type CallAppRule,
   type CoreSettings,
   type InstalledAgentInfo,
@@ -40,6 +44,9 @@ import {
 } from "../../lib/ipc";
 import { isLocalBackend } from "../../lib/speechEngines";
 import { useKept } from "../../lib/useKept";
+import { MEETING_LANGUAGES } from "../../lib/dictationLanguages";
+import { ThinkingSelect } from "./ThinkingSelect";
+import { MeetingTextModel } from "./TextEndpoints";
 import type { SettingsSharedContext } from "./destinations";
 
 // ---------------------------------------------------------------------------
@@ -125,18 +132,78 @@ function LocalSpeakers({ ctx }: {ctx: SettingsSharedContext}) {
   </SettingTile>;
 }
 
+function MeetingConnectionTest() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState("");
+  const [error, setError] = useState("");
+
+  async function check() {
+    setBusy(true);
+    setError("");
+    setResult("");
+    try {
+      setResult(await testMeetingConnection());
+    } catch (e) {
+      setError(String(e).replace(/^Error: /, ""));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingTile
+      icon={<Server size={17} className="ow-ic-blue" />}
+      title="Meeting connection"
+      description="Check the paired computer’s speech engine without sending audio."
+      trailing={<button type="button" disabled={busy} className="ow-btn ow-btn--neutral ow-btn--sm"
+        onClick={() => void check()}>Test connection</button>}
+    >
+      {error ? <span role="alert">{error}</span> : (busy || result) &&
+        <span role="status">{busy ? "Connecting to the paired computer…" : `Ready · ${result}`}</span>}
+    </SettingTile>
+  );
+}
+
 export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, core, onPatchCore, onNavigate } = ctx;
-  const meetingModels = ctx.models.filter((m) => isLocalBackend(m.backend) && m.installed);
+  const meetingModels = ctx.models.filter((m) => isLocalBackend(m.backend) &&
+    (m.meetingSupported ?? m.backend !== "qwen_asr") &&
+    (m.id === core.meeting_asr_model || m.installed ||
+      !ctx.components.some(c => c.kind === "model" && c.id === m.id && c.status === "unavailable")))
+    .sort((a,b) => a.name.localeCompare(b.name));
+  const selected = meetingModels.find(m => m.id === core.meeting_asr_model);
+  const host = ctx.remoteStatus ? ctx.remoteStatus.pairedHostName : settings.remotePairedHost;
+  const usingHost = core.meeting_speech_separate && core.meeting_asr_source === "remote";
+  const follows = !core.meeting_speech_separate || !core.meeting_asr_model;
+  const shared = meetingModels.find(m => m.id === settings.selectedModelId && m.backend === settings.selectedBackend);
+  const speechDescription = usingHost
+    ? `You'll confirm before sending meeting audio to ${host || "the paired computer"}.`
+    : follows
+    ? shared ? `Meetings use ${shared.name} on this computer.` : "Meetings use a compatible local model on this computer."
+    : selected ? `Meetings use ${selected.name} on this computer. Your dictation model stays separate.`
+    : "The saved model is unavailable for meetings. Choose another model.";
+  const speakers = core.meeting_speaker_id_backend === "openai" ? "local" : core.meeting_speaker_id_backend;
 
   return (
     <>
       <div className="ow-sd-group">
         <h3 className="ow-sd-group__title">Speech</h3>
-        <SettingTile
+        {ctx.clientOnly ? <SettingTile
+          icon={<Mic size={17} className="ow-ic-blue" />}
+          title="Speech engine for meetings"
+          description={host && usingHost
+            ? `Meetings use ${host}. You'll confirm before each meeting.`
+            : host
+            ? `Choose ${host} for Meetings under Remote engine. You'll confirm before each meeting.`
+            : "Pair a computer for meeting transcription. You'll confirm before each meeting."}
+          trailing={<button className="ow-btn ow-btn--neutral ow-btn--sm"
+            onClick={() => onNavigate("remote_engine", "Meeting jobs")}>
+            {host ? "Configure remote engine" : "Connect to a host"}
+          </button>}
+        /> : <SettingTile
           icon={<Mic size={17} className="ow-ic-blue" />}
           title="Use a separate speech engine for meetings"
-          description="Off, meetings use the model on this computer that dictation uses."
+          description={speechDescription}
           checked={core.meeting_speech_separate}
           onCheckedChange={(v) => void onPatchCore({ meeting_speech_separate: v })}
         >
@@ -146,14 +213,15 @@ export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
                 <span className="ow-field__label">Runs on</span>
                 <select
                   className="ow-select"
+                  aria-label="Runs on"
                   value={core.meeting_asr_source}
                   onChange={(e) =>
                     void onPatchCore({ meeting_asr_source: e.target.value as "local" | "remote" })
                   }
                 >
                   <option value="local">This computer</option>
-                  <option value="remote" disabled={!settings.remotePairedHost}>
-                    {settings.remotePairedHost || "Remote computer (not paired)"}
+                  <option value="remote" disabled={!host}>
+                    {host || "Remote computer (not paired)"}
                   </option>
                 </select>
               </label>
@@ -163,13 +231,16 @@ export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
                   <span className="ow-field__label">Meeting speech model</span>
                   <select
                     className="ow-select"
+                    aria-label="Meeting speech model"
                     value={core.meeting_asr_model}
                     onChange={(e) => void onPatchCore({ meeting_asr_model: e.target.value })}
                   >
-                    <option value="">Same as dictation</option>
+                    <option value="">{shared ? "Same as dictation" : "Use a compatible local model"}</option>
+                    {core.meeting_asr_model && !selected &&
+                      <option value={core.meeting_asr_model} disabled>Saved model unavailable</option>}
                     {meetingModels.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.name}
+                        {m.name}{m.installed ? "" : m.id.startsWith("custom-") ? " · File missing" : " · Download needed"}
                       </option>
                     ))}
                   </select>
@@ -177,7 +248,13 @@ export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
               )}
             </div>
           )}
-          {core.meeting_speech_separate && core.meeting_asr_source === "remote" && (
+          {core.meeting_speech_separate && !usingHost && (
+            <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+              onClick={() => onNavigate("downloads")}>
+              Download or add a model
+            </button>
+          )}
+          {usingHost && (
             <button
               type="button"
               className="ow-btn ow-btn--neutral ow-btn--sm"
@@ -186,6 +263,18 @@ export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
               Configure remote engine
             </button>
           )}
+        </SettingTile>}
+        {usingHost && host && <MeetingConnectionTest key={ctx.remoteStatus?.pairedFingerprint || host} />}
+        <SettingTile
+          icon={<Mic size={17} className="ow-ic-blue" />}
+          title="Spoken language"
+          description="Choose a language for your next meeting or for transcribing saved audio again. This can help with short phrases and strong accents."
+        >
+          <select className="ow-select" aria-label="Spoken language"
+            value={core.meeting_language}
+            onChange={(event) => void onPatchCore({ meeting_language: event.target.value })}>
+            {MEETING_LANGUAGES.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
+          </select>
         </SettingTile>
         <SettingTile
           icon={<Shield size={17} className="ow-ic-green" />}
@@ -223,22 +312,27 @@ export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
           <select
             className="ow-select"
             aria-label="Speaker identification"
-            value={core.meeting_speaker_id_backend === "openai" ? "local" : core.meeting_speaker_id_backend}
-            onChange={(e) =>
+            value={ctx.clientOnly && speakers === "local" ? "off" : speakers}
+            onChange={(e) => {
+              if (e.target.value === "remote_host") {
+                // Show exactly which services the paired computer shares before routing.
+                onNavigate("remote_engine", "Meeting jobs");
+                return;
+              }
               void onPatchCore({
                 meeting_speaker_id_backend: e.target
                   .value as CoreSettings["meeting_speaker_id_backend"],
-              })
-            }
+              });
+            }}
           >
             <option value="off">Off (Me and Others)</option>
-            <option value="local">On this computer</option>
-            {core.meeting_speaker_id_backend === "remote_host" && (
-              <option value="remote_host">On the paired computer</option>
+            {!ctx.clientOnly && <option value="local">On this computer</option>}
+            {(ctx.clientOnly || host || speakers === "remote_host") && (
+              <option value="remote_host">{speakers === "remote_host" ? "On the paired computer" : "Choose a paired computer…"}</option>
             )}
           </select>
         </SettingTile>
-        {core.meeting_speaker_id_backend !== "off" && <LocalSpeakers ctx={ctx} />}
+        {!ctx.clientOnly && speakers === "local" && <LocalSpeakers ctx={ctx} />}
       </div>
     </>
   );
@@ -395,7 +489,7 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
     meeting_agent_core: id,
     ...(id === backup ? { meeting_backup_agent: "" } : {}),
   });
-  const thinkingAgent = notesMode === "cli" ? taker : backup;
+  const thinkingAgent = notesMode === "cli" ? taker : "";
   const thinkingModel = core.meeting_agent_models[thinkingAgent] ?? "";
   const [levels, setLevels] = useKept<CleanupThinking[]>("agent_levels", []);
   useEffect(() => {
@@ -505,36 +599,8 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
             </button>
           }
         >
-          <div className="ow-sd-grid-2">
-            <label className="ow-field">
-              <span className="ow-field__label">Provider</span>
-              <select
-                className="ow-select"
-                value={({ "local-llm": "ollama", local: "ollama", lmstudio: "lm_studio" } as Record<string, string>)[settings.meetingLlmProvider] ?? settings.meetingLlmProvider}
-                onChange={(e) => void onUpdateSettings({ meetingLlmProvider: e.target.value })}
-              >
-                <option value="ollama">Ollama</option>
-                <option value="lm_studio">LM Studio</option>
-                <option value="vllm">vLLM</option>
-                <option value="llama_cpp">llama.cpp</option>
-                <option value="localai">LocalAI</option>
-                <option value="openai">OpenAI</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="google">Google Gemini</option>
-                <option value="groq">Groq</option>
-              </select>
-            </label>
-            <label className="ow-field">
-              <span className="ow-field__label">Model ID</span>
-              <input
-                className="ow-input ow-mono"
-                value={settings.meetingLlmModel}
-                placeholder="e.g. qwen2.5-7b-instruct or gpt-4o-mini"
-                onChange={(e) => void onUpdateSettings({ meetingLlmModel: e.target.value })}
-              />
-            </label>
-          </div>
+          <MeetingTextModel ctx={ctx} />
+          <small className="ow-muted">OpenWhisper uses Medium effort when the model supports reasoning.</small>
         </SettingTile>
       )}
 
@@ -583,7 +649,7 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
         </SettingTile>
       )}
 
-      {notesMode !== "off" && levels.length > 0 && (
+      {notesMode === "cli" && levels.length > 0 && (
         <SettingTile
           icon={<Sparkles size={17} className="ow-ic-purple" />}
           title="Coding agent reasoning"
@@ -591,23 +657,9 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
         >
           <div className="ow-sd-grid-2">
             {(["meeting_live_thinking", "meeting_final_thinking"] as const).map((key) => (
-              <label key={key} className="ow-field">
-                <span className="ow-field__label">
-                  {key === "meeting_live_thinking" ? "During the meeting" : "Final report"}
-                </span>
-                <select
-                  className="ow-select"
-                  value={core[key]}
-                  onChange={(e) => void onPatchCore({ [key]: e.target.value })}
-                >
-                  {!levels.includes(core[key]) && <option disabled value={core[key]}>{core[key]} (saved)</option>}
-                  {levels.map((level) => (
-                    <option key={level} value={level}>
-                      {level === "xhigh" ? "Extra high" : level[0].toUpperCase() + level.slice(1)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ThinkingSelect key={key} saved={core[key]} levels={levels}
+                label={key === "meeting_live_thinking" ? "During the meeting" : "Final report"}
+                onSave={value => void onPatchCore({[key]: value})} />
             ))}
           </div>
         </SettingTile>
@@ -658,12 +710,49 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
 
 type JudgeRoute = CoreSettings["typesafe_provider"];
 
+const judgeLabel = (d?: JudgeDestination) => d && [d.name, d.model.split("/").pop()].filter(Boolean).join(" · ");
+
 export function MeetingFastPage({ ctx }: { ctx: SettingsSharedContext }) {
-  const { core, onPatchCore, onNavigate, onNotify } = ctx;
+  const { core, onPatchCore, onNavigate, settings } = ctx;
   const route: JudgeRoute = core.typesafe_provider;
   const setRoute = (next: JudgeRoute) => void onPatchCore({ typesafe_provider: next });
   const liveChecks = core.typesafe_enabled;
   const [testing, setTesting] = useState(false);
+  const [options, setOptions] = useState<JudgeOptions>();
+  const [result, setResult] = useState<{ ok: boolean; message: string }>();
+  const generation = useRef(0);
+  const selected = options?.selected;
+  useEffect(() => {
+    const id = ++generation.current;
+    setTesting(false);
+    setResult(undefined);
+    setOptions(undefined);
+    void fastJudgeOptions().then(value => {
+      if (generation.current === id) setOptions(value);
+    }).catch(error => {
+      if (generation.current === id) setResult({ ok: false, message: String(error) });
+    });
+    return () => { ++generation.current; };
+  }, [route, core.typesafe_text_model, settings.cleanupProvider, settings.cleanupModel, settings.meetingLlmProvider, settings.meetingLlmModel]);
+  const testRoute = async () => {
+    if (!selected || testing) return;
+    const id = generation.current;
+    setTesting(true);
+    setResult(undefined);
+    try {
+      const answer = await verifyFastJudge(selected);
+      if (generation.current === id) setResult(answer);
+    } catch (error) {
+      if (generation.current === id) setResult({ ok: false, message: String(error) });
+    } finally {
+      if (generation.current === id) setTesting(false);
+    }
+  };
+  const keySet = (id: JudgeRoute) => ctx.apiKeyStatuses.some(k => k.configured && k.provider.toLowerCase() === id);
+  const alternative = (["typesafe", "openrouter", "openai"] as const).find(id => id !== route && keySet(id));
+  const labels = { typesafe: "TypeSafe", openrouter: "OpenRouter", openai: "OpenAI" };
+  const destination = selected && (route === "remote_host" ? "The paired computer answers Fast Judgments."
+    : `${selected.model || selected.name} answers ${selected.local ? "on this computer" : "at " + selected.host}.`);
   const routeKeyStatus =
     route === "text_model" || route === "remote_host"
       ? { configured: true }
@@ -675,7 +764,7 @@ export function MeetingFastPage({ ctx }: { ctx: SettingsSharedContext }) {
         <div className="ow-sd-notice-tile">
           <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
             <strong style={{ fontSize: "13px" }}>
-              No {route.toUpperCase()} API key configured
+              No {route === "remote_host" ? "paired computer" : labels[route]} API key configured
             </strong>
             <span className="ow-muted" style={{ fontSize: "12px" }}>
               Add a key in API keys or switch to Your text model to run Fast Judgments.
@@ -685,9 +774,9 @@ export function MeetingFastPage({ ctx }: { ctx: SettingsSharedContext }) {
             <button
               type="button"
               className="ow-btn ow-btn--neutral ow-btn--sm"
-              onClick={() => setRoute("text_model")}
+              onClick={() => setRoute(alternative ?? "text_model")}
             >
-              Use your text model
+              Use {alternative ? labels[alternative] : "your text model"}
             </button>
             <button
               type="button"
@@ -703,21 +792,14 @@ export function MeetingFastPage({ ctx }: { ctx: SettingsSharedContext }) {
       <SettingTile
         icon={<Zap size={17} className="ow-ic-green" />}
         title="Judge"
-        description="Lightweight classifier used for low-latency topic shifts, spoken instructions, and open-question detection."
+        description={destination ?? "Choose where to run Fast Judgments."}
         trailing={
           <button
             type="button"
             className="ow-btn ow-btn--neutral ow-btn--sm"
-            disabled={testing || route === "text_model" || route === "remote_host"}
-            onClick={async () => {
-              setTesting(true);
-              try {
-                const res = await verifyApiKey(route);
-                onNotify(res.valid ? "success" : "warning", res.message);
-              } finally {
-                setTesting(false);
-              }
-            }}
+            disabled={testing || !selected}
+            title="Send a short test question to this judge. No recordings or transcripts are included."
+            onClick={() => void testRoute()}
           >
             {testing ? "Testing…" : "Test"}
           </button>
@@ -725,21 +807,35 @@ export function MeetingFastPage({ ctx }: { ctx: SettingsSharedContext }) {
       >
         <SegmentedControl<JudgeRoute>
           fullWidth
+          ariaLabel="Run fast judgments on"
           value={route}
           onChange={setRoute}
           options={[
-            { value: "typesafe", label: "TypeSafe" },
-            { value: "openrouter", label: "OpenRouter" },
-            { value: "openai", label: "OpenAI" },
+            ...(["typesafe", "openrouter", "openai"] as const).map(id => ({
+              value: id, label: labels[id], detail: keySet(id) ? "Key set" : "No key",
+            })),
             { value: "text_model", label: "Your text model" },
             ...(route === "remote_host"
               ? [{ value: "remote_host" as const, label: "Paired computer" }]
               : []),
           ]}
         />
+        {route === "text_model" && (
+          <SegmentedControl<CoreSettings["typesafe_text_model"]>
+            fullWidth
+            ariaLabel="Text model that answers fast judgments"
+            value={core.typesafe_text_model}
+            onChange={value => void onPatchCore({ typesafe_text_model: value })}
+            options={[
+              { value: "meeting", label: "AI insights model", detail: judgeLabel(options?.meeting) },
+              { value: "cleanup", label: "AI cleanup model", detail: judgeLabel(options?.cleanup) },
+            ]}
+          />
+        )}
+        {result && <div role="status" className={result.ok ? "ow-muted" : "ow-error"}>{result.message}</div>}
       </SettingTile>
 
-      {liveChecks && route !== "text_model" && (
+      {liveChecks && selected && !selected.local && (
         <div className="ow-muted" style={{ fontSize: "12px" }}>
           Meeting checks run only on a model on this computer. Choose Your text model with a local
           provider to use them. Route by voice can use any judge.
@@ -813,6 +909,20 @@ export function MeetingFastPage({ ctx }: { ctx: SettingsSharedContext }) {
 
 export function MeetingAfterPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { core, onPatchCore } = ctx;
+  const [confirmReview, setConfirmReview] = useState(false);
+  const cancelReview = useRef<HTMLButtonElement>(null);
+  const consent = "typesafe-text-v1";
+  const review = core.meeting_insight_review && core.meeting_insight_review_consent === consent;
+  useEffect(() => {
+    if (confirmReview) cancelReview.current?.focus();
+  }, [confirmReview]);
+  const changeReview = (enabled: boolean) => {
+    setConfirmReview(false);
+    void onPatchCore({
+      meeting_insight_review: enabled,
+      meeting_insight_review_consent: enabled ? consent : "",
+    });
+  };
   const views = {
     ribbon: core.meeting_report_ribbon,
     brief: core.meeting_report_brief,
@@ -834,6 +944,10 @@ export function MeetingAfterPage({ ctx }: { ctx: SettingsSharedContext }) {
     <>
       <div className="ow-sd-group">
         <h3 className="ow-sd-group__title">After End</h3>
+        <SettingTile title="Confirm meeting deletion"
+          description="Ask before deleting a local meeting. Without confirmation, saved recordings stay on disk."
+          checked={core.confirm_meeting_delete}
+          onCheckedChange={v => void onPatchCore({confirm_meeting_delete: v})} />
         <div className="ow-sd-grid-2">
           <SettingTile
             icon={<CheckCircle2 size={16} className="ow-ic-green" />}
@@ -867,11 +981,23 @@ export function MeetingAfterPage({ ctx }: { ctx: SettingsSharedContext }) {
             icon={<Zap size={16} className="ow-ic-amber" />}
             title="Review uncertain insights at the end"
             badge={<Badge size="sm" tone="warning">Experimental</Badge>}
-            description="Double-check low-confidence action items before finalizing the report."
-            checked={core.meeting_insight_review}
-            onCheckedChange={(v) => void onPatchCore({ meeting_insight_review: v })}
+            description={review && !core.typesafe_enabled ? "Review is paused while Fast judgments is off."
+              : "Check uncertain action items, decisions and risks using Fast judgments on this computer."}
+            checked={review}
+            onCheckedChange={enabled => enabled ? setConfirmReview(true) : changeReview(false)}
           >
-            {core.meeting_insight_review && (
+            {confirmReview && (
+              <div role="alertdialog" aria-label="Enable insight review?" onKeyDown={ev => {
+                if (ev.key === "Escape") { ev.stopPropagation(); setConfirmReview(false); }
+              }}>
+                <p>For future meetings with AI insights on, let a local model review relevant transcript excerpts, speaker names and generated insights? Audio stays out of the review. Saving the meeting does not depend on the result.</p>
+                <div className="ow-row ow-row--wrap">
+                  <button type="button" ref={cancelReview} className="ow-btn ow-btn--neutral ow-btn--sm" onClick={() => setConfirmReview(false)}>Cancel</button>
+                  <button type="button" className="ow-btn ow-btn--primary ow-btn--sm" onClick={() => changeReview(true)}>Enable review</button>
+                </div>
+              </div>
+            )}
+            {review && (
               <select
                 className="ow-select"
                 value={core.meeting_insight_review_sensitivity}
@@ -926,6 +1052,7 @@ export function MeetingDashboardPage({ ctx }: { ctx: SettingsSharedContext }) {
   const [busy, setBusy] = useState(false);
 
   const running = Boolean(serverStatuses?.meetingDashboard.running);
+  const autoStart = Boolean(serverStatuses?.meetingDashboard.autoStart);
   const host = serverStatuses?.meetingDashboard.hostUrl;
   // The dashboard URL path contains the bearer token.
   const origin = host && URL.canParse(host) ? new URL(host).origin : null;
@@ -937,13 +1064,13 @@ export function MeetingDashboardPage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Server size={17} className="ow-ic-blue" />}
           title="Share meetings in browser"
-          description="Serve a live local web dashboard for following meeting transcripts, speakers, and notes."
+          description="Turn on the browser dashboard now and start it automatically for future meetings."
           badge={
             <Badge size="sm" tone={running ? "success" : "neutral"} dot={running}>
-              {running ? "Running" : "Stopped"}
+              {running ? "Running" : autoStart ? "Starts with next meeting" : "Stopped"}
             </Badge>
           }
-          checked={running}
+          checked={running || autoStart}
           disabled={busy}
           onCheckedChange={async (next) => {
             setBusy(true);
@@ -990,11 +1117,13 @@ export function MeetingDashboardPage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Shield size={17} className="ow-ic-amber" />}
           title="Who can open the dashboard"
-          description="Choose whether only this computer or devices on your local network can view the dashboard."
+          description={running ? "Stop browser sharing before changing who can open the dashboard."
+            : "Choose whether only this computer or devices on your local network can view the dashboard."}
         >
           <select
             className="ow-select"
             value={settings.meetingDashboardBind}
+            disabled={running || busy}
             onChange={(e) =>
               void onUpdateSettings({
                 meetingDashboardBind: e.target.value as MeetingServerBind,
@@ -1018,7 +1147,8 @@ export function MeetingDashboardPage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Server size={17} className="ow-ic-slate" />}
           title="Dashboard port"
-          description="Set 0 for Automatic port selection, or specify a fixed port (1024–65535)."
+          description={running ? "Stop browser sharing before changing the port."
+            : "Set 0 for automatic port selection or specify a fixed port (1024–65535)."}
         >
           <input
             type="number"
@@ -1027,6 +1157,7 @@ export function MeetingDashboardPage({ ctx }: { ctx: SettingsSharedContext }) {
             className="ow-input ow-mono"
             style={{ maxWidth: "180px" }}
             value={settings.meetingDashboardPort}
+            disabled={running || busy}
             onChange={(e) =>
               void onUpdateSettings({
                 meetingDashboardPort: Math.max(0, Math.min(65535, Number(e.target.value) || 0)),

@@ -18,9 +18,11 @@
 //! - [`import`] (one-way data import from existing Python OpenWhisper or legacy FioriVoce
 //!   data directories with exclusive locking, hard-link media staging, and restore sanitizing).
 
+pub mod agent_search;
 pub mod backup;
 pub mod connection;
 pub mod error;
+pub mod first_run;
 pub mod fts;
 pub mod history;
 pub mod history_calendar;
@@ -38,6 +40,7 @@ pub mod personalize;
 mod record_origin;
 pub mod refs;
 pub mod remote_records;
+pub mod scratchpad;
 pub mod stats;
 pub mod storage;
 pub mod usage;

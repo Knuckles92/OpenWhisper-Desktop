@@ -796,6 +796,9 @@ fn legacy_history_json_import_is_safe_idempotent_and_indexed() {
                 "audio_duration": 4.25,
                 "transcription_time": 0.42,
                 "file_size": 136000,
+                "cleanup_level": "medium",
+                "cleanup_provider": "openai",
+                "cleanup_model": "gpt-4o-mini",
                 "source_name": "Quick Record",
                 "app_name": "Notepad",
                 "language": "en"
@@ -836,9 +839,20 @@ fn legacy_history_json_import_is_safe_idempotent_and_indexed() {
         Some("recording_20251110_091500.wav")
     );
     assert!(e1.metadata_json.as_deref().unwrap().contains("file_size"));
+    assert_eq!(
+        serde_json::to_value(e1.details()).unwrap(),
+        serde_json::json!({
+            "transcriptionMs": 420,
+            "fileSizeBytes": 136000,
+            "cleanupLevel": "medium",
+            "cleanupProvider": "openai",
+            "cleanupModel": "gpt-4o-mini",
+        })
+    );
 
     let e2 = history.get("legacy-2").expect("get").expect("present");
     assert_eq!(e2.source, "file");
+    assert_eq!(e2.details(), None);
 
     // FTS5 indexed imported entries automatically
     let hits = history
@@ -1520,6 +1534,73 @@ fn fts5_bm25_ranks_title_and_density_and_meeting_segment_edits_sync() {
 }
 
 #[test]
+fn desktop_cards_match_corrected_text_and_visible_content_without_returning_transcripts() {
+    let repo = MeetingsRepository::new(Database::in_memory().unwrap());
+    let meeting = repo
+        .create(NewMeeting {
+            title: "Design meeting".into(),
+            status: Some("ended".into()),
+            state_json: Some(
+                serde_json::json!({
+                        "topic": {"current": "Session topic"},
+                        "term_corrections": [{"heard":"Red hill", "replacement":"Redhill"}],
+                "meeting_brief": "Release to production",
+                        "cards": {"user_notes":[
+                            {"status":"removed","text":"hiddenTombstone"},
+                            {"status":"active","text":"Visible quote"},
+                            {"data":{"kind":"occurrence_correction","replacement":"inactiveChange"}}
+                        ]},
+                    })
+                .to_string(),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+    let query = |q| {
+        repo.desktop_overviews_search(101, 0, ow_db::OriginFilter::All, q)
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    assert_eq!(query("").preview_text, "Session topic");
+    repo.add_segments_batch(vec![
+        NewMeetingSegment {
+            meeting_id: meeting.id.clone(),
+            seq: 2,
+            start_ms: 2000,
+            end_ms: 3000,
+            text: "Red hill 62%_target".into(),
+            ..Default::default()
+        },
+        NewMeetingSegment {
+            meeting_id: meeting.id.clone(),
+            seq: 1,
+            start_ms: 500,
+            end_ms: 1500,
+            text: format!("Red hill {}", "Ä".repeat(100)),
+            ..Default::default()
+        },
+    ])
+    .unwrap();
+    let card = query("redhill 62%_");
+    assert!(card.content_match);
+    assert!(card.meeting.state_json.is_none());
+    assert_eq!(card.preview_text, format!("Redhill {}…", "Ä".repeat(92)));
+    for needle in [
+        "RED HILL",
+        "visible quote",
+        "session topic",
+        "ended",
+        "release to production",
+    ] {
+        assert!(query(needle).content_match, "{needle}");
+    }
+    for needle in ["hiddenTombstone", "inactiveChange", "62%ztarget", ""] {
+        assert!(!query(needle).content_match, "{needle}");
+    }
+}
+
+#[test]
 fn reader_batch_reindexes_each_corrected_turn_once() {
     use ow_db::meetings::{SegmentAssignment, SegmentEdit, TranscriptChange};
 
@@ -1620,6 +1701,46 @@ fn legacy_import_supports_bare_array_and_rejects_invalid_root() {
 
     let bad = history.import_legacy_json_str("42", &LegacyImportOptions::default());
     assert!(matches!(bad, Err(DbError::InvalidLegacyJson(_))));
+}
+
+#[test]
+fn correction_badges_can_be_imported_after_the_original_list_without_reimporting_terms() {
+    use ow_core::domain::DictionaryEntry;
+    let db = Database::in_memory().unwrap();
+    let repo = ow_db::PersonalizeRepository::new(db.clone());
+    let words = [DictionaryEntry {
+        id: "original".into(),
+        term: "Ksenia".into(),
+        heard: vec![],
+        learned: true,
+        new: true,
+        protected: false,
+        starred: false,
+    }];
+    assert_eq!(repo.import_python_lists(&words, &[]).unwrap(), (1, 0));
+    // Simulate a profile opened by a version that predated correction review.
+    db.with_conn(|conn| {
+        conn.execute_batch(
+            "DELETE FROM python_list_imports WHERE collection='dictation_dictionary_reviews';
+             DROP TRIGGER dictionary_review_after_edit;
+             DROP TABLE dictionary_reviews;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let dictionary = repo.dictionary();
+    assert!(dictionary.pending_corrections().unwrap().is_empty());
+    assert_eq!(repo.import_python_lists(&words, &[]).unwrap(), (0, 0));
+    assert!(
+        dictionary
+            .pending_corrections()
+            .unwrap()
+            .contains("original")
+    );
+    assert_eq!(dictionary.keep_corrections().unwrap(), 1);
+    assert_eq!(repo.import_python_lists(&words, &[]).unwrap(), (0, 0));
+    assert!(!dictionary.undo_correction("original").unwrap());
+    assert_eq!(dictionary.list().unwrap().len(), 1);
 }
 
 #[test]

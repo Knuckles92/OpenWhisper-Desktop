@@ -76,6 +76,37 @@
       --shadow-pop: 0 18px 44px -12px rgba(0, 0, 0, 0.72), 0 3px 10px rgba(0, 0, 0, 0.35);
     }
 
+    :root[data-design="sunlit"] {
+      --ground: #fff7dd; --surface: #fffcf0; --paper: #fff8df;
+      --accent: #4d6b26; --line: #e9deb8; --accent-soft: #edf3d7;
+    }
+    :root[data-design="sage"] {
+      --ground: #e6eee8; --surface: #f7faf7; --paper: #f1f6ef;
+      --line: #cddbd2; --ink: #17352f; --accent: #235649;
+    }
+    :root[data-design="focus"] {
+      --ground: #eff4ef; --surface: #ffffff; --paper: #f6faf8; --line: #dbe6df;
+      --ink: #173d32; --accent: #146852; --font-display: var(--font);
+    }
+    :root[data-design="original"] {
+      --ground: #eef2fc; --surface: #ffffff; --paper: #f7f9ff;
+      --ink: #202d46; --line: #dde3f2; --accent: #255acf; --accent-soft: #e6edff;
+      --font-display: var(--font); --radius: 8px;
+    }
+    :root[data-theme="dark"]:is([data-design="sage"],[data-design="focus"]) {
+      --ground: #0f1e19; --surface: #192923; --paper: #13251e; --line: #345044;
+      --ink: #edf7ed; --accent: #8fe2bd;
+    }
+    :root[data-theme="dark"][data-design="original"] {
+      --ground: #101624; --surface: #1c2535; --paper: #151c2b; --line: #34405a;
+      --ink: #e9efff; --accent: #9bbcff; --accent-soft: #263854;
+    }
+    :root[data-theme="dark"][data-design="sunlit"] {
+      --ground: #1d1a10; --surface: #282519; --paper: #231e14; --line: #46402b;
+      --ink: #fcf4d9; --accent: #c9df90; --accent-soft: #333d26;
+    }
+    :root[data-design="focus"] .seg-text { font-size: 1.15rem; line-height: 1.75; }
+    :root[data-design="sage"] .brand-mark { background: #274e44; color: #f0f8f3; }
     * { box-sizing: border-box; }
 
     html, body {
@@ -389,6 +420,33 @@
     .audio-bar.hidden {
       display: none;
     }
+
+    .audio-bar:not(.is-floating) .replay-only { display: none; }
+    .audio-bar.is-floating {
+      position: fixed;
+      z-index: 20;
+      bottom: max(16px, env(safe-area-inset-bottom));
+      right: 16px;
+      width: min(470px, calc(100vw - 32px));
+      max-height: calc(100dvh - 32px);
+      overflow-y: auto;
+      border-radius: var(--radius);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow-pop);
+      background: var(--surface-raised);
+      gap: 10px;
+      padding: 16px;
+    }
+    .replay-title { flex: 1; }
+    .replay-title strong { display: block; font: 600 20px var(--font-display); }
+    #replayCaption { color: var(--soft); font-size: 12px; }
+    #replayQuote { flex: 0 0 100%; overflow-wrap: anywhere; max-height: 4.5em; overflow-y: auto; }
+    .audio-bar.is-floating .audio-seek { flex-basis: 100%; order: 1; min-width: 0; }
+    .audio-bar.is-floating .audio-status,
+    .audio-bar.is-floating #btnAudioReload { order: 2; }
+    .audio-bar.is-floating .audio-time { flex: 1; white-space: nowrap; }
+    .audio-bar.is-floating #btnAudioPlay { margin-right: auto; }
+    .audio-bar.is-floating #audioRate { max-width: 80px; }
 
     .audio-time {
       font-family: var(--font-mono);
@@ -966,13 +1024,57 @@
       padding: 22px;
     }
 
-    #audioCheck {
+    dialog.modal {
       margin: auto;
       color: var(--ink);
       width: min(440px, calc(100% - 32px));
     }
 
-    #audioCheck::backdrop { background: rgb(15 11 8 / 55%); }
+    dialog::backdrop { background: rgb(15 11 8 / 55%); }
+    .view-form { display: grid; gap: 14px; }
+    .view-form label { display: grid; gap: 5px; }
+    .view-form footer { display: flex; gap: 8px; justify-content: flex-end; }
+    #voiceHelp { padding: 12px 16px; overflow-wrap: anywhere; }
+    #voiceHelp summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+    #voiceHelp dt { font-weight: 600; }
+    #voiceHelp dd { margin: 2px 0 10px; }
+    .passages { display: flex; flex-wrap: wrap; gap: 6px; max-height: 122px; overflow: auto; }
+    .passages button { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+    .passages time { font: 11px var(--font-mono); color: var(--soft); }
+    #roomDisplay {
+      margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0;
+      background: var(--ground); color: var(--ink); padding: clamp(18px,4vw,64px);
+      overflow-wrap: anywhere;
+    }
+    #roomDisplay[open] { display: flex; flex-direction: column; gap: 5vh; }
+    #roomDisplay header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    #roomDisplay time { font: 600 clamp(16px,1.8vw,32px) var(--font-mono); }
+    #roomBody {
+      margin-block: auto; display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr);
+      align-items: start; gap: 6vw; font-size: clamp(18px,1.8vw,40px);
+    }
+    #roomBody h1 { font: 500 clamp(32px,5vw,105px)/1.08 var(--font-display); margin: .3em 0 .7em; }
+    #roomBody h2 { font-size: .78em; margin: 0 0 .4em; text-transform: uppercase; letter-spacing: .09em; color: var(--accent); }
+    #roomBody p, #roomBody ul { margin: 0 0 1em; }
+    #roomBody strong { display: block; font-size: .76em; color: var(--blue); }
+    #roomTopics { display: flex; flex-wrap: wrap; gap: 8px; }
+    #roomTopics span { border-top: 4px solid var(--line); padding: 8px 4px 0; flex: 1; min-width: 110px; font-size: 1.12rem; }
+    #roomTopics span:last-child { border-color: var(--accent); color: var(--accent); }
+    @media(max-width:700px) { #roomBody { grid-template-columns: minmax(0,1fr); } }
+    #correctionForm { display: grid; gap: 12px; }
+    #correctionForm label { display: grid; gap: 5px; }
+    #correctionForm .actions { display: flex; justify-content: flex-end; gap: 8px; }
+    #correctionSource { overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
+    #correctionError { color: var(--danger); }
+    #offerCorrection {
+      position: fixed;
+      z-index: 25;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      max-width: calc(100vw - 16px);
+      box-shadow: var(--shadow-pop);
+    }
     #audioCheck section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
     #audioCheck [role="status"] { margin-top: 8px; line-height: 1.5; }
     #audioCheck form { text-align: right; margin-top: 16px; }
@@ -1055,9 +1157,24 @@
 
     .hidden { display: none !important; }
   </style>
+  <link rel="stylesheet" href="/assets/ow-report.css">
+  <script src="/assets/ow-report.js"></script>
+  <script src="/assets/ow-archive.js"></script>
 </head>
 <body>
   <div id="root" class="app-shell" data-app="openwhisper-meeting-dashboard">
+    <dialog id="personDialog" class="modal" aria-labelledby="personTitle">
+      <form id="personForm" class="view-form">
+        <h2 id="personTitle">Rename participant</h2>
+        <input id="personName" class="input" type="text" aria-label="Participant name" maxlength="120">
+        <select id="personSelect" class="input" aria-label="Speaker"></select>
+        <div id="personError" class="review-error" role="alert"></div>
+        <div class="report-actions">
+          <button type="button" id="personCancel" class="btn">Cancel</button>
+          <button type="submit" id="personSave" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </dialog>
     <!-- Top Bar -->
     <header class="topbar">
       <div class="topbar-left">
@@ -1091,11 +1208,51 @@
           <button class="btn btn-sm" id="btnHistory" type="button">History</button>
           <button class="btn btn-sm hidden" id="btnUndo" type="button" title="Undo last host change">Undo</button>
           <button class="btn btn-sm btn-danger" id="btnEndMeeting" type="button">End</button>
+          <button class="btn btn-sm hidden" id="btnSkipFinalization" type="button">Skip waiting for assistant</button>
         </div>
 
-        <button class="btn btn-sm" id="btnTheme" type="button" title="Toggle Dark/Light theme" aria-label="Toggle theme">Dark</button>
+        <button class="btn btn-sm hidden" id="btnRoom" type="button" aria-haspopup="dialog">Room display</button>
+        <button class="btn btn-sm" id="btnTheme" type="button" aria-haspopup="dialog">Appearance</button>
       </div>
     </header>
+
+    <dialog id="appearance" class="modal" aria-labelledby="appearanceHeading">
+      <form class="view-form" method="dialog">
+        <h2 id="appearanceHeading">Appearance</h2>
+        <label>Colors
+          <select class="input" id="displayTheme">
+            <option value="system">Match this device</option>
+            <option value="light">Light</option><option value="dark">Dark</option>
+          </select>
+        </label>
+        <label>Design
+          <select class="input" id="displayDesign">
+            <option value="studio">Studio</option><option value="sunlit">Sunlit</option>
+            <option value="sage">Sage</option><option value="focus">Focus Stage</option>
+            <option value="original">Original</option>
+          </select>
+        </label>
+        <footer><button class="btn btn-primary" type="submit">Done</button></footer>
+      </form>
+    </dialog>
+
+    <dialog id="roomDisplay" aria-label="Room display">
+      <header><time id="roomClock"></time><button type="button" class="btn" id="exitRoom">Exit room display · Esc</button></header>
+      <div id="roomBody" aria-live="polite"></div>
+      <footer id="roomTopics" aria-label="Topics so far"></footer>
+    </dialog>
+
+    <dialog id="briefDialog" class="modal" aria-labelledby="briefHeading">
+      <form id="briefForm" class="view-form">
+        <h2 id="briefHeading">Meeting brief</h2>
+        <label>What should the note taker focus on?
+          <textarea class="textarea" id="meetingBrief" rows="6" maxlength="2000"></textarea>
+        </label>
+        <p class="muted">The brief is visible to everyone in this meeting. Clear the text to remove it.</p>
+        <footer><button class="btn" id="cancelBrief" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save brief</button></footer>
+      </form>
+    </dialog>
 
     <dialog id="audioCheck" class="modal" aria-labelledby="audioCheckHeading">
       <h2 id="audioCheckHeading">Audio check</h2>
@@ -1108,6 +1265,32 @@
         <div role="status" id="loopbackResult"></div>
       </section>
       <form method="dialog"><button class="btn btn-primary">Done</button></form>
+    </dialog>
+
+    <dialog id="correctionDialog" class="modal" aria-labelledby="correctionHeading">
+      <form id="correctionForm">
+        <h2 id="correctionHeading">Correct text or add context</h2>
+        <div id="correctionSource"></div>
+        <label>Replacement
+          <input id="correctionTarget" class="input" maxlength="120" autocomplete="off" placeholder="Leave blank to add a note only">
+        </label>
+        <label>Apply replacement to
+          <select id="correctionScope" class="input">
+            <option value="" disabled>Choose the scope…</option>
+            <option value="once">This passage</option>
+            <option value="all">The whole meeting</option>
+          </select>
+        </label>
+        <small id="correctionHint">Select text inside a single transcript passage to change one occurrence.</small>
+        <label>Shared note
+          <textarea id="correctionNote" class="input" rows="3" maxlength="1500" placeholder="Context for the note taker"></textarea>
+        </label>
+        <div id="correctionError" role="alert"></div>
+        <div class="actions">
+          <button id="cancelCorrection" class="btn" type="button">Cancel</button>
+          <button id="saveCorrection" class="btn btn-primary">Save</button>
+        </div>
+      </form>
     </dialog>
 
     <!-- Status Banners -->
@@ -1130,7 +1313,13 @@
 
     <!-- Audio Playback Bar (Host, Range 206 endpoint) -->
     <section class="audio-bar hidden" id="audioBar" aria-label="Meeting recording playback">
-      <button class="btn btn-sm btn-primary" id="btnAudioPlay" type="button">Play</button>
+      <div class="replay-title replay-only"><strong>Meeting replay</strong><span id="replayCaption"></span></div>
+      <button class="btn btn-sm" id="btnAudioExpand" type="button" disabled aria-label="Open the large replay player">Pop out</button>
+      <button class="btn btn-sm replay-only" id="btnAudioClose" type="button" aria-label="Close replay and stop audio">Close</button>
+      <div class="replay-only" id="replayQuote"></div>
+      <button class="btn btn-sm btn-primary" id="btnAudioPlay" type="button" disabled>Play</button>
+      <button class="btn btn-sm replay-only" id="btnAudioBack" type="button" aria-label="Skip back 10 seconds">−10s</button>
+      <button class="btn btn-sm replay-only" id="btnAudioForward" type="button" aria-label="Skip forward 10 seconds">+10s</button>
       <span class="audio-time" id="audioTime">00:00 / 00:00</span>
       <input class="audio-seek" id="audioSeek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Seek recording" />
       <select class="btn btn-sm" id="audioRate" aria-label="Playback speed">
@@ -1140,9 +1329,10 @@
         <option value="2">2.0x</option>
       </select>
       <button class="btn btn-sm btn-ghost" id="btnAudioReload" type="button" title="Reload recording stream">Refresh Audio</button>
-      <span class="audio-status" id="audioStatus"></span>
+      <span class="audio-status" id="audioStatus" role="status"></span>
       <audio id="audioEl" preload="metadata"></audio>
     </section>
+    <button id="offerCorrection" class="btn btn-primary btn-sm hidden" type="button">Correct selection or add context</button>
 
     <!-- Main Two-Pane Workspace -->
     <main class="workspace">
@@ -1190,9 +1380,22 @@
         </div>
 
         <div class="insights-scroll" id="insightsScroll">
+          <div id="readiness" class="card card-body hidden" role="status"></div>
+          <details id="finalization" class="card card-body hidden">
+            <summary id="finalizationHeading">Finishing the meeting</summary>
+            <div id="finalizationSteps"></div>
+          </details>
+          <div id="archiveControls" class="hidden"></div>
+          <div id="reviewPanel" class="hidden"></div>
+          <section id="meetingReport" tabindex="-1" aria-label="Meeting report" class="card hidden"></section>
           <details class="card agent-activity hidden" id="agentActivity"></details>
+          <details class="card hidden" id="voiceHelp">
+            <summary id="voiceHead">Voice commands</summary>
+            <div id="voiceExamples"></div>
+            <button id="dismissVoiceHelp" class="btn btn-sm" type="button">Hide for this meeting</button>
+          </details>
           <!-- Summary & Topic Card -->
-          <article class="card" id="summaryCard">
+          <article class="card" id="summaryCard" tabindex="-1">
             <div class="card-head">
               <h2 class="card-title"><span class="card-accent-bar"></span>Summary &amp; Current Topic</h2>
               <div class="item-actions" id="summaryHostActions"></div>
@@ -1200,6 +1403,16 @@
             <div class="card-body" id="summaryBody"></div>
           </article>
 
+          <article class="card hidden" id="momentsCard">
+            <div class="card-head"><h2 class="card-title">Topics and highlights</h2></div>
+            <nav class="card-body passages" aria-label="Jump to a passage" id="moments"></nav>
+          </article>
+
+          <article class="card hidden" id="spotlight">
+            <div class="card-head"><h2 class="card-title">Top insights</h2></div>
+            <div class="card-body" id="spotlightItems"></div>
+          </article>
+          <nav aria-label="Filter captured items" id="ledger" class="passages"></nav>
           <!-- Structured Insight Cards -->
           <div class="cards-grid" id="cardsGrid"></div>
 
@@ -1257,6 +1470,13 @@
         </div>
       </section>
     </main>
+    <nav id="pocket" aria-label="Meeting sections">
+      <button data-pane="live" type="button">Live</button>
+      <button data-pane="notes" type="button">Notes</button>
+      <button data-pane="transcript" type="button">Transcript</button>
+      <button data-pane="captured" type="button">Captured</button>
+      <button data-pane="people" type="button">People</button>
+    </nav>
   </div>
 
   <!-- Guest Join Gate Modal -->
@@ -1283,6 +1503,18 @@
         <input class="input" id="historySearch" type="search" placeholder="Search past meetings..." />
         <button class="btn btn-sm" id="btnHistorySearch" type="button">Search</button>
       </div>
+      <div class="report-actions" id="historyFilters">
+        <select class="input" aria-label="Search mode" id="historyMode">
+          <option value="meetings">Meetings</option><option value="keyword">Keyword</option><option value="semantic">Semantic</option>
+        </select>
+        <select class="input" aria-label="Meeting date" id="historyDate">
+          <option value="">All time</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="year">This year</option>
+        </select>
+        <label><input type="checkbox" id="historyDecisions"> Decisions</label>
+        <label><input type="checkbox" id="historyActions"> Actions</label>
+        <label><input type="checkbox" id="historyAttention"> Needs attention</label>
+      </div>
+      <div role="status" class="muted" id="historyMessage"></div>
       <div class="drawer-list" id="historyList"></div>
     </div>
   </div>
@@ -1301,7 +1533,7 @@
     (() => {
       'use strict';
 
-      const THEME_KEY = 'ow_meeting_theme';
+      const THEME_KEY = 'openwhisper.meeting.theme';
       const GUEST_NAME_KEY = 'ow_meeting_guest_name';
       const GUEST_ID_KEY = 'ow_meeting_guest_id';
       const PING_MS = 20000;
@@ -1404,6 +1636,9 @@
 
       function getElapsedSeconds() {
         if (app.viewingArchive && Number.isFinite(app.duration)) return app.duration;
+        if (app.active && app.clock?.id === app.meetingId) {
+          return app.clock.seconds + (app.state?.status === 'active' ? (performance.now() - app.clock.at) / 1000 : 0);
+        }
         if (!app.state || !app.state.started_at) return 0;
         const startMs = Date.parse(app.state.started_at);
         if (Number.isNaN(startMs)) return 0;
@@ -1470,17 +1705,26 @@
       // ---------- Theme ----------
 
       function initTheme() {
-        let saved = null;
-        try { saved = localStorage.getItem(THEME_KEY); } catch {}
-        const preferred = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        applyTheme(preferred);
+        for (const [id, key] of [['displayTheme', THEME_KEY], ['displayDesign', 'openwhisper.meeting.design']]) {
+          const input = $(id);
+          try {
+            const saved = localStorage.getItem(key) ?? (key === THEME_KEY ? localStorage.getItem('ow_meeting_theme') : null);
+            if (Array.from(input.options).some(opt => opt.value === saved)) input.value = saved;
+          } catch {}
+          input.addEventListener('change', () => {
+            try { localStorage.setItem(key, input.value); } catch {}
+            applyTheme();
+          });
+        }
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+        applyTheme();
       }
 
-      function applyTheme(theme) {
-        const t = theme === 'dark' ? 'dark' : 'light';
-        document.documentElement.setAttribute('data-theme', t);
-        $('btnTheme').textContent = t === 'dark' ? 'Light' : 'Dark';
-        try { localStorage.setItem(THEME_KEY, t); } catch {}
+      function applyTheme() {
+        const theme = $('displayTheme').value;
+        const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.design = $('displayDesign').value;
       }
 
       // ---------- REST Client ----------
@@ -1692,6 +1936,10 @@
 
       function finishMeeting(id, status = 'ended') {
         if (!app.active || app.meetingId !== id || app.viewingArchive) return;
+        $('correctionDialog').close();
+        $('personDialog').close();
+        $('briefDialog').close();
+        $('offerCorrection').classList.add('hidden');
         saving = false;
         app.active = false;
         app.viewingArchive = app.role === 'host';
@@ -1722,6 +1970,8 @@
             app.meetingId = msg.meeting_id || (msg.state && msg.state.meeting_id) || app.meetingId;
             if (msg.state) app.state = msg.state;
             app.capture = msg.status?.capture || null;
+            app.voiceGuide = msg.voice_commands;
+            syncClock(msg.status);
             app.lagging = msg.status?.speech?.outstanding >= 3;
             if (Array.isArray(msg.speech_previews)) msg.speech_previews.forEach(acceptCaption);
             if (app.role === 'host' && Array.isArray(msg.agent_activity)) {
@@ -1763,6 +2013,7 @@
                   upsertSegment(r.effect.segment);
                   segChanged = true;
                 }
+                if (r?.ok && r.effect?.participant) segChanged = true;
               }
               if (segChanged) renderTranscript();
             }
@@ -1818,12 +2069,15 @@
 
           case 'status':
             if (msg.seq < app.state?.seq || !app.active || app.viewingArchive) break;
+            syncClock(msg);
             if (msg.capture) {
               app.capture = msg.capture;
               renderAudioCheck();
             }
             if (typeof msg.speech?.overloaded === 'boolean') app.lagging = msg.speech.overloaded;
-            if (msg.status && msg.status !== app.state?.status) {
+            if (msg.status && (msg.status !== app.state?.status ||
+                msg.finalization?.can_skip !== app.state?.finalization?.can_skip ||
+                msg.finalization?.updated_at !== app.state?.finalization?.updated_at)) {
               if (['ended', 'failed', 'needs_recovery'].includes(msg.status)) {
                 finishMeeting(app.meetingId, msg.status);
                 break;
@@ -1843,6 +2097,10 @@
             break;
 
           case 'voice_feedback':
+            if (msg.transient && isRecording()) {
+              if (msg.message) toast(msg.message);
+              break;
+            }
             if (!isRecording() || !Number.isFinite(msg.seq) || msg.seq <= app.voiceSeq) break;
             app.voiceSeq = msg.seq;
             if (msg.message) toast(msg.message, msg.phase === 'error');
@@ -1920,11 +2178,57 @@
 
       // ---------- Audio Playback (Range 206) ----------
 
+      // Keep one media element. Docking a player must not restart playback.
+      let pendingReplay = null;
+      let retryFrom = 0;
+      function setReplayMode(floating, caption = '', text = '') {
+        const bar = $('audioBar');
+        bar.classList.toggle('is-floating', floating);
+        bar.setAttribute('aria-label', floating ? 'Meeting replay' : 'Meeting recording playback');
+        $('replayCaption').textContent = caption;
+        $('replayQuote').textContent = text;
+        const expand = $('btnAudioExpand');
+        expand.textContent = floating ? 'Dock' : 'Pop out';
+        const label = floating ? 'Return to the small player and keep playing' : 'Open the large replay player';
+        expand.setAttribute('aria-label', label);
+        expand.title = label;
+        expand.disabled = !floating && !app.audioAvailable;
+      }
+
+      function setAudioReady(ready, message) {
+        app.audioAvailable = ready;
+        $('audioStatus').textContent = message;
+        for (const id of ['btnAudioPlay', 'audioSeek', 'btnAudioBack', 'btnAudioForward']) {
+          $(id).disabled = !ready;
+        }
+        $('btnAudioExpand').disabled = !ready && !$('audioBar').classList.contains('is-floating');
+        if (!ready) {
+          $('btnAudioPlay').textContent = 'Play';
+          $('audioTime').textContent = '00:00 / 00:00';
+          $('audioSeek').value = '0';
+        }
+      }
+
+      function loadRecording() {
+        if (app.role !== 'host' || !app.meetingId || app.audioLoadedId !== app.meetingId) return;
+        const audio = $('audioEl');
+        setAudioReady(false, 'Loading recording…');
+        $('btnAudioReload').textContent = 'Refresh Audio';
+        audio.src = `/api/meetings/${encodeURIComponent(app.meetingId)}/audio?${qs({ token: app.token, revision: Date.now() })}`;
+        audio.load();
+      }
+
+      function stopReplay() {
+        pendingReplay = null;
+        $('audioEl').pause();
+        setReplayMode(false);
+      }
+
       function maybeSetupAudio() {
         const bar = $('audioBar');
         const el = $('audioEl');
         if (app.role !== 'host' || !app.meetingId || (app.viewingArchive && app.hasAudio === false)) {
-          el.pause();
+          stopReplay();
           if (el.hasAttribute('src')) {
             el.removeAttribute('src');
             el.load();
@@ -1934,26 +2238,47 @@
           bar.classList.add('hidden');
           return;
         }
-        const url = `/api/meetings/${encodeURIComponent(app.meetingId)}/audio?${qs({ token: app.token })}`;
         if (app.audioLoadedId === app.meetingId && el.src) {
           bar.classList.remove('hidden');
           return;
         }
+        stopReplay();
+        retryFrom = 0;
         app.audioLoadedId = app.meetingId;
-        app.audioAvailable = false;
-        $('audioStatus').textContent = 'Checking recording...';
         bar.classList.remove('hidden');
-        el.src = url;
-        el.load();
+        loadRecording();
       }
 
-      function seekAudioTo(seconds) {
-        if (app.role !== 'host' || !app.audioAvailable) return;
+      function positionRecording(seconds) {
         const el = $('audioEl');
-        try {
-          el.currentTime = Math.max(0, Number(seconds) || 0);
-          el.play().catch(() => {});
-        } catch {}
+        if (!app.audioAvailable || !Number.isFinite(el.duration)) return;
+        el.currentTime = Math.max(0, Math.min(seconds, el.duration));
+      }
+
+      function playRecording() {
+        const el = $('audioEl');
+        el.play().catch(error => {
+          if (error.name !== 'AbortError' && app.audioAvailable) {
+            $('audioStatus').textContent = 'Playback did not start. Press Play to try again.';
+          }
+        });
+      }
+
+      function seekAudioTo(seconds, text = 'Listen from this point in the meeting.', kind = 'Selected moment') {
+        const start = Number(seconds);
+        if (app.role !== 'host' || app.audioLoadedId !== app.meetingId || !app.meetingId ||
+            !Number.isFinite(start) || start < 0) return;
+        setReplayMode(true, kind + ' · ' + fmtClock(start), text);
+        retryFrom = start;
+        if (app.audioAvailable && start < $('audioEl').duration) {
+          pendingReplay = null;
+          positionRecording(start);
+          playRecording();
+        } else {
+          // A late live segment can fall beyond the last recording snapshot.
+          pendingReplay = start;
+          loadRecording();
+        }
       }
 
       // ---------- Rendering ----------
@@ -1981,7 +2306,7 @@
               renderHeader();
             });
           }
-        } else {
+        } else if (!$('titleEditInput')) {
           const cur = (st && st.title) || '';
           titleWrap.innerHTML = `
             <input class="title-input" id="titleEditInput" value="${esc(cur)}" maxlength="200" />
@@ -2057,6 +2382,8 @@
 
         // Host controls
         $('hostControls').classList.toggle('hidden', !isHost);
+        $('btnRoom').classList.toggle('hidden', !st);
+        renderVoiceHelp();
         renderAudioCheck();
         $('btnExportJson').classList.toggle('hidden', !isHost);
         $('btnExportTxt').classList.toggle('hidden', !isHost);
@@ -2069,6 +2396,8 @@
           const isLiveMeeting = canEditLive();
           $('btnPauseResume').classList.toggle('hidden', !isLiveMeeting);
           $('btnEndMeeting').classList.toggle('hidden', !isLiveMeeting);
+          $('btnSkipFinalization').classList.toggle('hidden',
+            !app.active || app.viewingArchive || !st?.finalization?.can_skip);
           $('btnCloudToggle').classList.toggle('hidden', !isLiveMeeting);
           $('btnCopyGuest').classList.toggle('hidden', !app.guestUrl || !isLiveMeeting);
           $('btnUndo').classList.toggle('hidden', !isLiveMeeting || app.lastHostSeq === null);
@@ -2086,8 +2415,14 @@
         updateTimer();
       }
 
+      function syncClock(status) {
+        if (!Number.isFinite(status?.elapsed_s)) return;
+        app.clock = {id:app.meetingId, seconds:status.elapsed_s, at:performance.now()};
+      }
+
       function updateTimer() {
         $('durationTimer').textContent = fmtClock(getElapsedSeconds());
+        if ($('roomDisplay').open) $('roomClock').textContent = $('durationTimer').textContent;
       }
 
       function clearLiveSignals() {
@@ -2178,6 +2513,7 @@
       }
 
       function renderPreview() {
+        renderReadiness();
         const el = $('previewStrip');
         const lines = [];
         if (isRecording()) {
@@ -2217,7 +2553,107 @@
         return safe.replace(new RegExp(`(${escapedQ})`, 'gi'), '<mark>$1</mark>');
       }
 
+      // Selection offsets are UTF-16 positions. The server resolves them to
+      // a stable occurrence before writing the shared note.
+      let selection = null;
+      function captureSelection() {
+        const active = document.activeElement;
+        if (document.querySelector('dialog[open]') || active === $('offerCorrection')) return;
+        const current = document.getSelection();
+        const range = current?.rangeCount ? current.getRangeAt(0) : null;
+        const workspace = document.querySelector('.workspace');
+        selection = null;
+        if (canEditLive()) {
+          let selected = '';
+          let row = null;
+          if (workspace.contains(active) && active.selectionEnd > active.selectionStart && (active instanceof HTMLTextAreaElement ||
+              (active instanceof HTMLInputElement && ['text','search'].includes(active.type)))) {
+            selected = active.value.slice(active.selectionStart, active.selectionEnd);
+          } else if (range && workspace.contains(range.commonAncestorContainer)) {
+            selected = range.toString();
+            const startNode = range.startContainer;
+            const segmentText = (startNode.nodeType === Node.ELEMENT_NODE ? startNode : startNode.parentElement)?.closest('.seg-text');
+            if (segmentText?.contains(range.endContainer)) row = segmentText;
+          }
+          const source = [...selected.trim()].slice(0, 1000).join('');
+          if (source) {
+            selection = {source};
+            if (row) {
+              const prefix = document.createRange();
+              prefix.selectNodeContents(row);
+              prefix.setEnd(range.startContainer, range.startOffset);
+              selection.start = prefix.toString().length + selected.indexOf(source);
+              selection.text = row.textContent;
+              selection.id = row.closest('.segment').dataset.segId;
+            }
+          }
+        }
+        $('offerCorrection').classList.toggle('hidden', !selection);
+      }
+      document.addEventListener('selectionchange', captureSelection);
+      document.addEventListener('select', captureSelection, true);
+      $('offerCorrection').addEventListener('mousedown', e => e.preventDefault());
+      $('offerCorrection').addEventListener('click', () => {
+        if (!selection || !canEditLive()) return;
+        $('correctionForm').reset();
+        $('correctionSource').textContent = selection.source;
+        $('correctionScope').querySelector('[value="once"]').disabled = !selection.id;
+        $('correctionScope').value = selection.id ? 'once' : '';
+        $('correctionHint').hidden = Boolean(selection.id);
+        $('correctionTarget').disabled = $('correctionScope').disabled = [...selection.source].length > 120;
+        $('correctionError').textContent = '';
+        $('correctionDialog').showModal();
+        $( $('correctionTarget').disabled ? 'correctionNote' : 'correctionTarget' ).focus();
+      });
+      $('cancelCorrection').addEventListener('click', () => $('correctionDialog').close());
+      $('correctionDialog').addEventListener('close', () => {
+        selection = null;
+        document.getSelection()?.removeAllRanges();
+        $('offerCorrection').classList.add('hidden');
+      });
+      $('correctionForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        if (!selection || !canEditLive() || $('saveCorrection').disabled) return;
+        const {source, start, text, id} = selection;
+        const note = $('correctionNote').value.trim();
+        const replacement = $('correctionTarget').value.trim();
+        if (!note && !replacement) {
+          $('correctionError').textContent = 'Enter a replacement or a note.';
+          return;
+        }
+        const once = replacement && $('correctionScope').value === 'once';
+        if (replacement && (!once || !id) && $('correctionScope').value !== 'all') {
+          $('correctionError').textContent = 'Choose the whole meeting or select a single transcript passage.';
+          return;
+        }
+        const data = { selected_text: source, replacement,
+          kind: once ? 'occurrence_correction' : replacement ? 'term_correction' : 'agent_insight' };
+        if (once) {
+          let hash = 0xcbf29ce484222325n;
+          for (const byte of new TextEncoder().encode(text)) {
+            hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+          }
+          data.display_fingerprint = 'fnv1a64:' + hash.toString(16).padStart(16, '0');
+          data.display_start = start;
+        }
+        const label = replacement
+          ? (once ? 'In this passage, ' : 'Throughout this meeting, ') + 'replace “' + source + '” with “' + replacement + '”.'
+          : 'Regarding “' + source + '”';
+        $('saveCorrection').disabled = true;
+        try {
+          await sendWsAction({op:'add_item', card:'user_notes', text:(label + ' ' + note).trim(), data, evidence:once ? [id] : []});
+          $('correctionDialog').close();
+          toast(replacement ? 'Correction saved' : 'Shared note saved');
+        } catch (err) {
+          $('correctionError').textContent = err.message;
+        } finally {
+          $('saveCorrection').disabled = false;
+        }
+      });
+
       function renderTranscript(added = null) {
+        renderReadiness();
+        renderRoom();
         const list = $('transcriptList');
         const draft = $('editSegInput');
         const keepDraft = draft && app.editingSegId &&
@@ -2227,11 +2663,13 @@
         const ch = app.channelFilter;
         const isHost = app.role === 'host' && canEditLive();
 
+        const people = new Map((app.state?.participants || []).map(p => [p.id,p.display_name]));
+        const speakerOf = seg => people.get(seg.speaker_participant_id) || seg.speaker_label || (seg.channel === 'mic' ? 'Me' : 'Others');
         const append = Array.isArray(added) && !q && ch === 'all';
         const filtered = append ? added : app.segments.filter((seg) => {
           if (ch !== 'all' && seg.channel !== ch) return false;
           if (!q) return true;
-          const spk = (seg.speaker_label || (seg.channel === 'mic' ? 'Me' : 'Others')).toLowerCase();
+          const spk = speakerOf(seg).toLowerCase();
           return (seg.text || '').toLowerCase().includes(q) || spk.includes(q);
         });
 
@@ -2251,13 +2689,14 @@
         const template = document.createElement('template');
         template.innerHTML = filtered.map((seg) => {
           const isMe = seg.channel === 'mic';
-          const speaker = seg.speaker_label || (isMe ? 'Me' : 'Others');
+          const speaker = speakerOf(seg);
+          const badge = `<span class="speaker-tag${isMe ? '' : ' others'}">${highlightText(speaker, app.searchQuery.trim())}</span>`;
           const editing = app.editingSegId === seg.id;
           return `
             <div class="segment" id="seg-${esc(seg.id)}" data-seg-id="${esc(seg.id)}">
               <div class="seg-meta">
                 <div class="seg-meta-left">
-                  <span class="speaker-tag${isMe ? '' : ' others'}">${highlightText(speaker, app.searchQuery.trim())}</span>
+                  ${isHost ? `<button type="button" class="speaker-edit" title="Change speaker" data-speaker="${esc(seg.id)}">${badge}</button>` : badge}
                   <button class="seg-ts" type="button" data-seek="${Number(seg.start_s) || 0}" title="Seek recording to ${fmtClock(seg.start_s)}">${fmtClock(seg.start_s)}</button>
                   ${seg.speaker_pinned ? '<span class="tag">Pinned</span>' : ''}
                 </div>
@@ -2281,7 +2720,8 @@
         }
         // Wire segment event listeners
         batch.querySelectorAll('[data-seek]').forEach((btn) => {
-          btn.addEventListener('click', () => seekAudioTo(btn.getAttribute('data-seek')));
+          btn.addEventListener('click', () => seekAudioTo(btn.getAttribute('data-seek'),
+            btn.closest('.segment')?.querySelector('.seg-text')?.textContent));
         });
         batch.querySelectorAll('[data-edit-seg]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -2300,9 +2740,9 @@
             const inp = $('editSegInput');
             const text = inp ? inp.value.trim() : '';
             if (!text) return;
-            app.editingSegId = null;
             try {
               await sendWsAction({ op: 'revise_segment_text', segment_id: segId, text });
+              app.editingSegId = null;
               toast('Transcript segment updated');
             } catch (e) {
               toast(e.message, true);
@@ -2324,7 +2764,13 @@
       }
 
       function jumpToSegment(segId) {
-        const el = document.getElementById(`seg-${segId}`);
+        if (phone.matches) choosePanel(endedView() ? 'transcript' : 'live');
+        let el = document.getElementById(`seg-${segId}`);
+        if (!el && app.segments.some(s => s.id === segId)) {
+          resetTranscriptFilters();
+          renderTranscript();
+          el = document.getElementById(`seg-${segId}`);
+        }
         if (!el) {
           toast(`Segment ${segId} is not in the current filter`, true);
           return;
@@ -2336,12 +2782,166 @@
         setTimeout(() => el.classList.remove('highlight'), 2200);
       }
 
+      function renderVoiceHelp() {
+        const guide = app.voiceGuide;
+        let hidden = !guide?.enabled || !canEditLive() || app.dismissedVoice === app.meetingId;
+        try { hidden ||= sessionStorage.getItem('ow.voiceHintDismissed') === app.meetingId; } catch {}
+        $('voiceHelp').classList.toggle('hidden', hidden);
+        if (hidden) return;
+        const paused = app.state.status === 'paused' ? ' · Paused' : '';
+        $('voiceHead').textContent = 'Say “' + guide.primary + ', …” to steer the note taker' + paused;
+        $('voiceExamples').innerHTML = '<dl>' + guide.examples.map(example =>
+          '<dt>' + esc(example.label) + '</dt><dd>“' + esc(example.phrase) + '”</dd>').join('') +
+          '</dl><p>Wake names include ' + esc(guide.names.join(', ')) + '.</p>' +
+          '<p class="muted">Speak into the meeting audio. “That” refers to the point just spoken. This page does not open your microphone.</p>';
+      }
+
+      function topicChapters() {
+        const start = Date.parse(app.state?.started_at);
+        const limit = getElapsedSeconds() || Infinity;
+        if (!Number.isFinite(start)) return [];
+        const chapters = [];
+        const revisions = (app.state?.runtime?.topic_history || []).map(rev => ({
+          label: String(rev.text || '').trim(),
+          at: Math.min(limit, Math.max(0, (Date.parse(rev.ts) - start) / 1000))
+        })).filter(rev => rev.label && Number.isFinite(rev.at)).sort((a,b) => a.at - b.at);
+        for (const rev of revisions) {
+          const prior = chapters.at(-1);
+          if (prior && rev.at - prior.at < 20) rev.at = chapters.pop().at;
+          if (chapters.at(-1)?.label.toLowerCase() !== rev.label.toLowerCase()) chapters.push(rev);
+        }
+        if (chapters.length) chapters[0].at = 0;
+        return chapters.filter(c => c.at < limit);
+      }
+
+      function renderMoments() {
+        const marks = topicChapters();
+        for (const p of app.state?.highlights || []) {
+          marks.push({at:p.start_s, label:p.text, segment:p.segment_id, kind:p.kind});
+        }
+        $('momentsCard').classList.toggle('hidden', marks.length === 0);
+        $('moments').replaceChildren(...marks.sort((a,b) => a.at - b.at).map(mark => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'btn btn-sm';
+          const label = mark.kind ? mark.kind.replaceAll('_', ' ') + ' · ' + mark.label : mark.label;
+          button.innerHTML = '<time>' + fmtClock(mark.at) + '</time>' + esc(label);
+          button.addEventListener('click', () => {
+            const row = app.segments.find(s => s.id === mark.segment) ||
+              app.segments.find(s => s.end_s >= mark.at) || app.segments.at(-1);
+            if (row) jumpToSegment(row.id);
+            if (mark.kind) seekAudioTo(mark.at, mark.label, mark.kind.replaceAll('_', ' '));
+            else if (app.audioAvailable) positionRecording(mark.at);
+          });
+          return button;
+        }));
+      }
+
+      function renderRoom() {
+        const state = app.state;
+        if (!$('roomDisplay').open || !state) return;
+        const name = id => state.participants?.find(p => p.id === id)?.display_name;
+        const recent = app.segments.slice(-2).map(s => {
+          const speaker = name(s.speaker_participant_id) || s.speaker_label || (s.channel === 'mic' ? 'Me' : 'Others');
+          return '<p><strong>' + esc(speaker) + '</strong>' + esc(s.text) + '</p>';
+        });
+        const items = (card, count, empty) => {
+          const latest = (state.cards?.[card] || []).filter(item => item.status !== 'removed')
+            .sort((a,b) => b.updated_at.localeCompare(a.updated_at)).slice(0, count);
+          if (!latest.length) return '<p class="muted">' + empty + '</p>';
+          return '<ul>' + latest.map(item => {
+            const owner = name(item.data?.owner_participant_id);
+            return '<li>' + (owner ? '<strong>' + esc(owner) + '</strong>' : '') + esc(item.text) + '</li>';
+          }).join('') + '</ul>';
+        };
+        const open = state.questions?.find(q => q.status === 'open');
+        const title = state.topic || state.title || 'Waiting for the discussion to begin';
+        $('roomBody').innerHTML =
+          '<section><h2>' + (isRecording() ? 'Now discussing' : state.status === 'paused' ? 'Paused' : 'Last topic') +
+          '</h2><h1>' + esc(title) + '</h1>' + recent.join('') + '</section>' +
+          '<aside><h2>Decided</h2>' + items('decisions', 3, 'Nothing decided yet.') +
+          '<h2>To do</h2>' + items('action_items', 4, 'No actions yet.') +
+          (open ? '<h2>Still open</h2><p>' + esc(open.text) + '</p>' : '') + '</aside>';
+        const chapters = topicChapters();
+        $('roomTopics').replaceChildren(...chapters.map((chapter,i) => {
+          const topic = document.createElement('span');
+          topic.textContent = chapter.label;
+          topic.style.flexGrow = String(Math.max(1, (chapters[i+1]?.at || getElapsedSeconds()) - chapter.at));
+          return topic;
+        }));
+        updateTimer();
+      }
+
+      const report = createMeetingReport({
+        root: $('meetingReport'), audio: $('audioEl'), seek: seekAudioTo, jump: jumpToSegment,
+        toast, markdown: renderMarkdownSafe, cards: CARD_SPECS
+      });
+
+      const archive = createArchiveControls({
+        app,$,apiJson,qs,load:loadArchivedMeeting,refresh:renderAll,jump:jumpToSegment,toast,
+        onDelete() {
+          archiveRequest++;
+          selectHistory(null);
+          app.viewingArchive = false;
+          app.archive = null;
+          app.state = null;
+          app.meetingId = null;
+          app.segments = [];
+          stopReplay();
+          renderAll();
+          maybeSetupAudio();
+          void bootstrap();
+        }
+      });
       function renderInsights() {
+        renderPocket();
+        renderReadiness();
+        archive.render();
+        report.render(app, pagesLoaded);
+        renderRoom();
+        renderMoments();
         renderSummary();
         renderCards();
         renderQuestions();
         renderReports();
         renderParticipants();
+      }
+
+      // A remote patch can arrive between any two keystrokes. Keep the draft
+      // and its original revision together so a concurrent change conflicts.
+      function preserveEdits(container) {
+        const fields = () => [...container.querySelectorAll('input,textarea')];
+        const id = e => e.dataset.entity || e.closest('form[data-add-card]')?.dataset.addCard || e.id;
+        const old = new Map();
+        if (container.dataset.meeting === app.meetingId) {
+          for (const e of fields()) {
+            const save = e.parentElement.querySelector('[data-save-item]');
+            old.set(id(e), {value:e.value, start:e.selectionStart, end:e.selectionEnd,
+              focused:document.activeElement === e, revision:save?.dataset.rev});
+          }
+        }
+        container.dataset.meeting = app.meetingId || '';
+        return () => {
+          for (const field of fields()) {
+            const draft = old.get(id(field));
+            if (!draft) continue;
+            field.value = draft.value;
+            if (draft.revision) {
+              const save = field.parentElement.querySelector('[data-save-item]');
+              if (save.dataset.rev !== draft.revision) {
+                save.dataset.rev = draft.revision;
+                const help = document.createElement('small');
+                help.className = 'review-error';
+                help.textContent = 'This item changed. Copy your draft, then cancel and reopen to see the current version.';
+                save.parentElement.append(help);
+              }
+            }
+            if (draft.focused) {
+              field.focus({preventScroll:true});
+              field.setSelectionRange(draft.start, draft.end);
+            }
+          }
+        };
       }
 
       function renderSummary() {
@@ -2351,11 +2951,16 @@
         const body = $('summaryBody');
 
         acts.innerHTML = isHostLive ? `
+          <button class="btn btn-sm btn-ghost" id="btnBrief" type="button">Meeting brief</button>
           <button class="btn btn-sm btn-ghost" id="btnEditTopic" type="button">Edit Topic</button>
           <button class="btn btn-sm btn-ghost" id="btnEditSummary" type="button">Edit Summary</button>
         ` : '';
 
         if (isHostLive) {
+          $('btnBrief').addEventListener('click', () => {
+            $('meetingBrief').value = app.state.meeting_brief || '';
+            $('briefDialog').showModal();
+          });
           $('btnEditTopic').addEventListener('click', () => { app.editingTopic = !app.editingTopic; renderSummary(); });
           $('btnEditSummary').addEventListener('click', () => { app.editingSummary = !app.editingSummary; renderSummary(); });
         }
@@ -2395,7 +3000,7 @@
           html += `<p class="muted" style="margin-top:8px;"><strong>Brief:</strong> ${esc(st.meeting_brief)}</p>`;
         }
 
-        if (isHostLive) {
+        if (canEditLive()) {
           html += `
             <form class="inline-form" id="noteAdjustForm">
               <input class="input" id="noteAdjustInput" type="text" placeholder="Ask AI to refine notes (requires AI insights)..." maxlength="4000" />
@@ -2404,15 +3009,17 @@
           `;
         }
 
+        const restore = preserveEdits(body);
         body.innerHTML = html;
+        restore();
 
         if (app.editingTopic && isHostLive) {
           $('btnSaveTopic').addEventListener('click', async () => {
             const text = $('topicInput').value.trim();
             if (!text) return;
-            app.editingTopic = false;
             try {
               await sendWsAction({ op: 'set_topic', text });
+              app.editingTopic = false;
               toast('Topic updated');
             } catch (e) { toast(e.message, true); }
             renderSummary();
@@ -2422,9 +3029,9 @@
           $('btnSaveSummary').addEventListener('click', async () => {
             const text = $('summaryTextarea').value.trim();
             if (!text) return;
-            app.editingSummary = false;
             try {
               await sendWsAction({ op: 'set_rolling_summary', text });
+              app.editingSummary = false;
               toast('Summary updated');
             } catch (e) { toast(e.message, true); }
             renderSummary();
@@ -2439,18 +3046,76 @@
             const text = inp.value.trim();
             if (!text) return;
             try {
-              await apiJson(`/api/meeting/notes/request?${qs({ token: app.token })}`, {
+              const result = await apiJson(`/api/meeting/notes/request?${qs({ token: app.token })}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ text })
               });
-              inp.value = '';
-              toast('AI note refinement queued');
+              if (!result.ok) throw new Error(result.error || 'Note adjustment failed.');
+              const current = $('noteAdjustInput');
+              if (current?.value.trim() === text) current.value='';
+              toast(`Note adjustment finished. ${result.applied} applied, ${result.rejected} rejected.`);
             } catch (e) {
               toast(e.message, true);
             }
           });
         }
+      }
+
+      let ledgerTab = 'all';
+      function applyLedgerFilter() {
+        for (const b of $('ledger').querySelectorAll('[data-filter]')) {
+          const active = b.dataset.filter === ledgerTab;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed',String(active));
+        }
+        for (const card of $('cardsGrid').querySelectorAll('[data-card]')) {
+          const key = card.dataset.card;
+          const group = ['action_items','decisions','risks'].includes(key) ? key : 'other';
+          card.classList.toggle('ledger-off',ledgerTab !== 'all' && ledgerTab !== group);
+        }
+        $('questionsCard').classList.toggle('ledger-off', !['all','questions'].includes(ledgerTab));
+      }
+
+      function renderLedger(st) {
+        const cards = Object.values(st?.cards || {}).flat().filter(i => i.status !== 'removed');
+        const lookup = new Map(cards.map(item => [item.id,item]));
+        const picks = (st?.spotlight || []).map(id => lookup.get(id)).filter(Boolean);
+        $('spotlight').classList.toggle('hidden',!canEditLive() || !picks.length);
+        $('spotlightItems').replaceChildren(...picks.map(item => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'insight-pick';
+          const tag = document.createElement('strong');
+          tag.textContent = CARD_SPECS.find(spec => spec.key===item.card)?.title || item.card;
+          b.append(tag, item.text);
+          b.onclick = () => {
+            ledgerTab = 'all';
+            applyLedgerFilter();
+            if (phone.matches) choosePanel('captured');
+            const target = [...$('cardsGrid').querySelectorAll('[data-item]')].find(el => el.dataset.item === item.id);
+            target?.scrollIntoView({block:'center'});
+            target?.focus({preventScroll:true});
+          };
+          return b;
+        }));
+        const counts = {all:cards.length, decisions:0, action_items:0, risks:0, questions:st?.questions?.length || 0, other:0};
+        counts.all += counts.questions;
+        for (const i of cards) {
+          if (['decisions','action_items','risks'].includes(i.card)) counts[i.card]++;
+          else counts.other++;
+        }
+        const titles = {all:'All',decisions:'Decisions',action_items:'Actions',risks:'Risks',questions:'Questions',other:'Other'};
+        $('ledger').replaceChildren(...Object.entries(titles).map(([key,label]) => {
+          const b = document.createElement('button');
+          b.type='button';
+          b.className='chip-btn';
+          b.dataset.filter=key;
+          b.textContent=label+' '+counts[key];
+          b.onclick=() => { ledgerTab=key; applyLedgerFilter(); };
+          return b;
+        }));
+        applyLedgerFilter();
       }
 
       function renderCards() {
@@ -2461,6 +3126,7 @@
         const isHost = app.role === 'host';
 
         const turns = new Map(app.segments.map(row => [row.id, row]));
+        const restore = preserveEdits(grid);
         grid.innerHTML = CARD_SPECS.map((spec) => {
           const items = (Array.isArray(cardsMap[spec.key]) ? cardsMap[spec.key] : [])
             .filter(item => item.status !== 'removed');
@@ -2470,7 +3136,11 @@
           const itemsHtml = items.length === 0
             ? `<p class="muted" style="margin:0;">${spec.key === 'user_notes' ? 'No shared notes yet.' : 'No items captured yet.'}</p>`
             : `<ul class="item-list">${items.map((item) => {
-                const editing = app.editingItemId === item.id;
+                const editing = canWrite && app.editingItemId === item.id;
+                const data = item.data || {};
+                const owner = st.participants?.find(p => p.id === data.owner_participant_id)?.display_name || data.owner || data.owner_name;
+                const deadline = data.deadline || data.due_date;
+                const detail = [spec.key === 'action_items' ? owner || 'Unassigned' : '', deadline ? 'Due ' + deadline : '',data.severity].filter(Boolean).join(' · ');
                 const ts = item.data && typeof item.data.start_s === 'number'
                   ? `<button class="evidence-btn" type="button" data-seek="${item.data.start_s}">${fmtClock(item.data.start_s)}</button>`
                   : '';
@@ -2482,16 +3152,18 @@
                   : '';
 
                 return `
-                  <li class="card-item${item.pinned ? ' pinned' : ''}">
+                  <li tabindex="-1" data-item="${esc(item.id)}" class="card-item${item.pinned ? ' pinned' : ''}">
                     ${editing ? `
                       <div class="inline-form" style="margin-top:0;">
-                        <input class="input" id="editItemInput" value="${esc(item.text)}" />
+                        <input class="input" id="editItemInput" data-entity="${esc(item.id)}" value="${esc(item.text)}" />
                         <button class="btn btn-primary btn-sm" type="button" data-save-item="${esc(item.id)}" data-rev="${item.revision || 1}">Save</button>
                         <button class="btn btn-sm" type="button" data-cancel-item>Cancel</button>
                       </div>
                     ` : `
                       <div class="card-item-row">
-                        <p class="card-item-text">${esc(item.text)}</p>
+                        <div style="min-width:0">${data.heading ? `<strong>${esc(data.heading)}</strong>` : ''}
+                          <p class="card-item-text">${esc(item.text)}</p>
+                          ${detail ? `<small class="muted">${esc(detail)}</small>` : ''}</div>
                         ${canWrite ? `
                           <div class="item-actions">
                             ${canPinConfirm ? `<button class="btn btn-sm btn-ghost" type="button" data-pin-item="${esc(item.id)}" data-pinned="${item.pinned ? '1' : '0'}" title="${item.pinned ? 'Unpin' : 'Pin'}">${item.pinned ? 'Unpin' : 'Pin'}</button>` : ''}
@@ -2504,6 +3176,7 @@
                       <div class="item-meta">
                         <span class="tag ${item.confirmed ? 'confirmed' : 'proposed'}">${item.confirmed ? 'Confirmed' : 'Proposed'}</span>
                         ${item.author_type ? `<span class="tag">${esc(item.author_type)}</span>` : ''}
+                        ${meetingItemLabels(st,item).map(label => `<span class="tag advisory">${esc(label)}</span>`).join('')}
                         ${ts}
                         ${evChips}
                       </div>
@@ -2537,6 +3210,8 @@
           `;
         }).join('');
 
+        restore();
+        renderLedger(st);
         // Wire card actions
         grid.querySelectorAll('[data-add-card]').forEach((form) => {
           form.addEventListener('submit', async (ev) => {
@@ -2551,7 +3226,8 @@
             }
             try {
               await sendWsAction(op);
-              inp.value = '';
+              const current = [...grid.querySelectorAll('[data-add-card]')].find(f => f.dataset.addCard === card)?.querySelector('input');
+              if (current?.value.trim() === text) current.value = '';
             } catch (e) { toast(e.message, true); }
           });
         });
@@ -2574,9 +3250,9 @@
             const inp = $('editItemInput');
             const text = inp ? inp.value.trim() : '';
             if (!text) return;
-            app.editingItemId = null;
             try {
               await sendWsAction({ op: 'update_item', id, base_revision: rev, set: { text } });
+              app.editingItemId = null;
             } catch (e) { toast(e.message, true); }
             renderCards();
           });
@@ -2628,6 +3304,7 @@
           return;
         }
 
+        const restore = preserveEdits(list);
         list.innerHTML = questions.map((q) => {
           const resolving = app.resolvingQuestionId === q.id;
           return `
@@ -2636,7 +3313,7 @@
                 <p class="card-item-text"><strong>${esc(q.text)}</strong></p>
                 <span class="tag ${q.status === 'resolved' ? 'confirmed' : ''}">${esc(q.status)}</span>
               </div>
-              ${q.answer_text ? `<div class="q-answer">${esc(q.answer_text)}</div>` : ''}
+              ${q.answer_text ? `<div class="q-answer">${esc(q.answer_text)} <small class="muted">${esc(meetingItemLabels(app.state,q).join(' · '))}</small></div>` : ''}
               ${!q.answer_text && q.suggested_answer ? `
                 <div class="q-suggested">
                   Suggested answer: ${esc(q.suggested_answer)}
@@ -2645,7 +3322,7 @@
               ` : ''}
               ${isHostLive && q.status === 'open' ? (resolving ? `
                 <div class="inline-form">
-                  <input class="input" id="resolveQInput" placeholder="Write answer..." />
+                  <input class="input" id="resolveQInput" data-entity="${esc(q.id)}" placeholder="Write answer..." />
                   <button class="btn btn-primary btn-sm" type="button" data-save-q="${esc(q.id)}">Resolve</button>
                   <button class="btn btn-sm" type="button" data-cancel-q>Cancel</button>
                 </div>
@@ -2659,6 +3336,7 @@
           `;
         }).join('');
 
+        restore();
         list.querySelectorAll('[data-resolve-q]').forEach((btn) => {
           btn.addEventListener('click', () => {
             app.resolvingQuestionId = btn.getAttribute('data-resolve-q');
@@ -2676,9 +3354,9 @@
             const inp = $('resolveQInput');
             const answer = inp ? inp.value.trim() : '';
             if (!answer) return;
-            app.resolvingQuestionId = null;
             try {
               await sendWsAction({ op: 'resolve_question', question_id: qid, answer_text: answer });
+              app.resolvingQuestionId = null;
             } catch (e) { toast(e.message, true); }
             renderQuestions();
           });
@@ -2702,12 +3380,40 @@
         });
       }
 
+      let reportPoll = null;
+      function scheduleReportRefresh() {
+        clearTimeout(reportPoll);
+        const id = app.meetingId;
+        if (app.role !== 'host' || !id || !app.viewingArchive ||
+            !app.state?.custom_reports?.some(r => r.status === 'running')) return;
+        reportPoll = setTimeout(async () => {
+          const current = () => app.viewingArchive && app.meetingId === id;
+          try {
+            const {state} = await apiJson(`/api/meetings/${encodeURIComponent(id)}/state?${qs({token:app.token})}`);
+            if (!current()) return;
+            if (state && state.seq > app.state.seq) {
+              app.state = state;
+              renderInsights();
+              return;
+            }
+          } catch {
+            if (!current()) return;
+            $('reportConsentPending').classList.remove('hidden');
+            $('reportConsentPending').textContent = 'Waiting to reconnect for report updates…';
+          }
+          scheduleReportRefresh();
+        }, 2000);
+      }
+
       function renderReports() {
+        scheduleReportRefresh();
         if (app.role !== 'host') return;
         const reports = (app.state && Array.isArray(app.state.custom_reports)) ? app.state.custom_reports : [];
         $('reportsCount').textContent = String(reports.length);
-        $('reportConsentPending').classList.toggle('hidden', !app.reportPending);
-        $('btnGenerateReport').disabled = app.reportPending || !app.meetingId;
+        const writing = reports.some(r => r.status === 'running');
+        $('reportConsentPending').classList.toggle('hidden', !app.reportPending && !writing);
+        $('reportConsentPending').textContent = writing ? 'Writing the report…' : 'Waiting for desktop approval and the report writer…';
+        $('btnGenerateReport').disabled = app.reportPending || writing || !app.meetingId;
 
         const list = $('reportsList');
         if (reports.length === 0) {
@@ -2741,10 +3447,13 @@
         list.querySelectorAll('[data-del-report]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const rid = btn.getAttribute('data-del-report');
+            const requestedId = app.meetingId;
+            if (!window.confirm('Delete this report from the meeting?')) return;
             try {
               await apiJson(`/api/meetings/${encodeURIComponent(app.meetingId)}/reports/${encodeURIComponent(rid)}?${qs({ token: app.token })}`, {
                 method: 'DELETE'
               });
+              if (app.meetingId !== requestedId) return;
               if (app.state && Array.isArray(app.state.custom_reports)) {
                 app.state.custom_reports = app.state.custom_reports.filter((r) => r.id !== rid);
               }
@@ -2758,12 +3467,16 @@
       function renderParticipants() {
         const participants = (app.state && Array.isArray(app.state.participants)) ? app.state.participants : [];
         const guests = app.guests || [];
-        $('participantsCount').textContent = String(participants.length + guests.length);
+        $('participantsCount').textContent = String(participants.length + guests.filter(g => !participants.some(p => p.id === g.participant_id)).length);
         const body = $('participantsBody');
 
         const parts = [];
         for (const p of participants) {
-          parts.push(`<span class="pill">${esc(p.display_name)} <span class="muted">(${esc(p.kind)})</span></span>`);
+          const online = guests.some(g => g.participant_id === p.id);
+          const label = esc(p.display_name) + ' <span class="muted">(' + esc(online ? 'connected' : p.kind) + (p.is_provisional ? ' · suggested' : '') + ')</span>';
+          parts.push(app.role === 'host' && canEditLive()
+            ? `<button type="button" class="btn btn-sm" data-person="${esc(p.id)}" title="Rename participant">${label} ✎</button>`
+            : `<span class="pill">${label}</span>`);
         }
         for (const g of guests) {
           if (!participants.some((p) => p.id === g.participant_id)) {
@@ -2811,8 +3524,12 @@
         const list = $('historyList');
         if (!cursor) {
           $('historySearch').value = query;
+          $('historyMessage').textContent = '';
           list.replaceChildren();
         }
+        const mode = $('historyMode').value;
+        const searchHits = query && mode !== 'meetings';
+        for (const control of $('historyFilters').querySelectorAll('input,#historyDate')) control.disabled = !!searchHits;
         const more = document.createElement('button');
         more.type = 'button';
         more.className = 'btn btn-sm';
@@ -2820,7 +3537,35 @@
         more.textContent = 'Loading meetings…';
         list.append(more);
         try {
-          const data = await apiJson(`/api/meetings?${qs({ token: app.token, limit: 50, q: query, cursor })}`);
+          if (searchHits) {
+            const data = await apiJson('/api/search?' + qs({token:app.token,mode,q:query}));
+            if (request !== historyRequest) return;
+            more.remove();
+            $('historyMessage').textContent = data.message || '';
+            for (const hit of data.hits || []) {
+              const row = document.createElement('button');
+              row.className = 'history-row history-hit';
+              row.type = 'button';
+              const title = document.createElement('strong');
+              title.textContent = hit.meetingTitle || 'Untitled meeting';
+              const snippet = document.createElement('span');
+              snippet.textContent = [hit.speakerLabel,hit.startMs != null ? fmtClock(hit.startMs/1000) : '',hit.snippet].filter(Boolean).join(' · ');
+              row.append(title,snippet);
+              row.onclick = async () => {
+                await loadArchivedMeeting(hit.meetingId);
+                if (app.meetingId === hit.meetingId && app.segments.some(s => s.id === hit.itemId)) jumpToSegment(hit.itemId);
+              };
+              list.append(row);
+            }
+            if (!list.children.length) list.innerHTML = '<p class="muted">No matches in saved meetings.</p>';
+            return;
+          }
+          const range = $('historyDate').value;
+          const since = range === 'year' ? new Date(new Date().getFullYear(),0,1)
+            : range ? new Date(Date.now() - Number(range)*86400000) : null;
+          const data = await apiJson('/api/meetings?' + qs({token:app.token,limit:50,q:query,cursor,
+            since:since?.toISOString(),has_decisions:$('historyDecisions').checked,
+            has_actions:$('historyActions').checked,needs_attention:$('historyAttention').checked}));
           if (request !== historyRequest) return;
           for (const m of data.meetings || []) {
             const row = document.createElement('button');
@@ -2860,6 +3605,7 @@
 
       async function loadArchivedMeeting(id) {
         const request = ++archiveRequest;
+        historyRequest++;
         $('historyModal').classList.add('hidden');
         const path = `/api/meetings/${encodeURIComponent(id)}`;
         try {
@@ -2887,13 +3633,21 @@
           app.editingSegId = null;
           app.editingTitle = false;
           app.viewingArchive = true;
+          ledgerTab = 'all';
+          if (app.meetingId !== id) $('reportRequestInput').value = '';
+          resetTranscriptFilters();
+          $('personDialog').close();
+          choosePanel('live');
           app.guests = [];
           clearLiveSignals();
           app.meetingId = id;
           app.state = detail.state;
+          app.archive = detail.meeting;
+          pagesLoaded = true;
           app.duration = detail.meeting?.duration_s;
           app.hasAudio = detail.meeting?.has_audio;
           app.segments = segments;
+          $('insightsScroll').scrollTop = 0;
           app.audioLoadedId = null;
           setConnStatus('saved');
           renderAll();
@@ -2907,10 +3661,164 @@
 
       // ---------- Wire UI Events ----------
 
+      const phone = matchMedia('(max-width:639.98px)');
+      let pocketTab = 'live';
+      try { pocketTab = sessionStorage.getItem('openwhisper.pocketTab') || 'live'; } catch {}
+      function endedView() {
+        return app.viewingArchive || ['ended','failed','needs_recovery'].includes(app.state?.status);
+      }
+
+      function renderPocket() {
+        const ended = endedView();
+        const buttons = [...$('pocket').querySelectorAll('[data-pane]')];
+        for (const b of buttons) {
+          b.hidden = b.dataset.pane === (ended ? 'notes' : 'transcript');
+          if (b.dataset.pane === 'live') b.textContent = ended ? 'Report' : 'Live';
+        }
+        if (!buttons.some(b => !b.hidden && b.dataset.pane === pocketTab)) pocketTab = 'live';
+        $('root').dataset.pane = pocketTab;
+        $('root').dataset.ended = String(ended);
+        for (const b of buttons) b.setAttribute('aria-pressed', String(pocketTab === b.dataset.pane));
+      }
+
+      function choosePanel(name) {
+        pocketTab = name;
+        renderPocket();
+        try { sessionStorage.setItem('openwhisper.pocketTab', pocketTab); } catch {}
+        if (phone.matches) document.querySelector('.workspace').scrollTop = 0;
+      }
+
+      function resetTranscriptFilters() {
+        app.searchQuery = $('transcriptSearch').value = '';
+        app.channelFilter = 'all';
+        for (const chip of document.querySelectorAll('[data-ch]')) {
+          chip.classList.toggle('active', chip.dataset.ch === 'all');
+        }
+        renderPreview();
+      }
+
+      function renderReadiness() {
+        const st = app.state;
+        const show = canEditLive() && pagesLoaded && !app.segments.length &&
+          !Object.values(app.previews).some(p => p?.text);
+        $('readiness').classList.toggle('hidden', !show);
+        if (show) {
+          const c = app.capture || st.capture;
+          const source = (key, on, off) => !c ? 'Checking…' : !c[key+'_available'] ? off :
+            c[key+'_receiving'] === false ? 'Connected · waiting for audio' : on;
+          const rows = [
+            ['Microphone', source('mic','Detected','Not detected')],
+            ['System audio', source('loopback','Capturing','Not captured')],
+            ['AI insights', !st.cloud_enabled ? 'Off · transcript only' : st.intelligence_online ? 'Online' : 'Offline'],
+            ['Speaker separation', st.diarization_available ? 'Available' : st.diarization_reason || 'Getting ready…'],
+          ];
+          if (st.speech?.source === 'remote') {
+            rows.push(['Remote speech', st.speech.connected ? st.speech.host : 'Reconnecting · audio saved here']);
+          }
+          const people = (st.participants || []).map(p => p.display_name);
+          for (const g of app.guests || []) {
+            if (!(st.participants || []).some(p => p.id === g.participant_id)) people.push(g.name);
+          }
+          if (people.length) rows.push(['People', people.join(', ')]);
+          const heading = st.status === 'paused' ? 'Paused' : 'Getting started';
+          $('readiness').innerHTML = '<h3>' + esc(st.intent?.text || heading) + '</h3>' +
+            rows.map(([label, detail]) => '<div><strong>' + label + '</strong> · ' + esc(detail) + '</div>').join('');
+        }
+        const final = st?.finalization;
+        const progress = !!final?.status && final.status !== 'idle';
+        $('finalization').classList.toggle('hidden', !progress);
+        if (progress) {
+          $('finalizationHeading').textContent = final.headline || 'Finishing the meeting';
+          $('finalizationSteps').innerHTML = '<p>' + esc(final.detail) + '</p>' +
+            (final.steps || []).map(step => '<p><strong>' + esc(step.label) + '</strong> · ' +
+              esc(step.status) + (step.detail ? ' · ' + esc(step.detail) : '') + '</p>').join('');
+        }
+      }
+
+      function wireMeetingNavigation() {
+        $('pocket').addEventListener('click', event => {
+          const b = event.target.closest('[data-pane]');
+          if (b) choosePanel(b.dataset.pane);
+        });
+        const dialog = $('personDialog');
+        const name = $('personName');
+        const select = $('personSelect');
+        let editing;
+        function openEditor(id, rename) {
+          if (!id || app.role !== 'host' || !canEditLive()) return;
+          const people = app.state.participants || [];
+          const item = (rename ? people : app.segments).find(row => row.id === id);
+          if (!item) return;
+          editing = { id, rename, meetingId:app.meetingId };
+          $('personTitle').textContent = rename ? 'Rename participant' : 'Change speaker';
+          $('personError').textContent = '';
+          $('personSave').disabled = false;
+          name.classList.toggle('hidden', !rename);
+          select.classList.toggle('hidden', rename);
+          if (rename) {
+            name.value = item.display_name;
+          } else {
+            select.replaceChildren(new Option(item.channel === 'mic' ? 'Me' : 'Others', ''),
+              ...people.map(p => new Option(p.display_name, p.id)));
+            select.value = item.speaker_participant_id || '';
+          }
+          dialog.showModal();
+          if (rename) name.select();
+          else select.focus();
+        }
+        $('participantsBody').addEventListener('click', event =>
+          openEditor(event.target.closest('[data-person]')?.dataset.person, true));
+        $('transcriptList').addEventListener('click', event =>
+          openEditor(event.target.closest('[data-speaker]')?.dataset.speaker, false));
+        $('personCancel').addEventListener('click', () => dialog.close());
+        $('personForm').addEventListener('submit', async event => {
+          event.preventDefault();
+          const edit = editing;
+          if (!edit || !dialog.open || $('personSave').disabled || edit.meetingId !== app.meetingId ||
+              !canEditLive() || app.role !== 'host') return;
+          if (edit.rename && !name.value.trim()) {
+            $('personError').textContent = 'Enter a name.';
+            return;
+          }
+          $('personSave').disabled = true;
+          try {
+            await sendWsAction(edit.rename
+              ? {op:'rename_participant', participant_id:edit.id, display_name:name.value.trim()}
+              : {op:'reassign_segment_speaker', segment_id:edit.id, participant_id:select.value || null});
+            if (editing === edit) dialog.close();
+          } catch (error) {
+            if (editing === edit) $('personError').textContent = error.message;
+          } finally {
+            if (editing === edit) $('personSave').disabled = false;
+          }
+        });
+      }
+
       function wireEvents() {
-        $('btnTheme').addEventListener('click', () => {
-          const cur = document.documentElement.getAttribute('data-theme');
-          applyTheme(cur === 'dark' ? 'light' : 'dark');
+        wireMeetingNavigation();
+        $('btnTheme').addEventListener('click', () => $('appearance').showModal());
+        $('btnRoom').addEventListener('click', () => {
+          $('roomDisplay').showModal();
+          renderRoom();
+          if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+        });
+        $('exitRoom').addEventListener('click', () => $('roomDisplay').close());
+        $('roomDisplay').addEventListener('close', () => {
+          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        });
+        $('dismissVoiceHelp').addEventListener('click', () => {
+          app.dismissedVoice = app.meetingId;
+          try { sessionStorage.setItem('ow.voiceHintDismissed', app.meetingId); } catch {}
+          renderVoiceHelp();
+        });
+        $('cancelBrief').addEventListener('click', () => $('briefDialog').close());
+        $('briefForm').addEventListener('submit', async event => {
+          event.preventDefault();
+          try {
+            await sendWsAction({op:'set_meeting_intent', text:$('meetingBrief').value.trim()});
+            $('briefDialog').close();
+            toast('Meeting brief saved');
+          } catch (error) { toast(error.message, true); }
         });
 
         $('btnDismissBanner').addEventListener('click', hideBannerError);
@@ -2989,7 +3897,8 @@
           ev.preventDefault();
           const inp = $('reportRequestInput');
           const request = inp.value.trim();
-          if (!request || !app.meetingId) return;
+          if (!request || !app.meetingId || $('btnGenerateReport').disabled) return;
+          const requestedId = app.meetingId;
           app.reportPending = true;
           hideBannerError();
           renderReports();
@@ -2999,15 +3908,29 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ request })
             });
-            inp.value = '';
+            if (requestedId !== app.meetingId) return;
+            if (inp.value.trim() === request) inp.value = '';
             // Refresh state in case we're viewing an archive without WS
             if (app.viewingArchive) {
               const refreshed = await apiJson(`/api/meetings/${encodeURIComponent(app.meetingId)}/state?${qs({ token: app.token })}`);
-              if (refreshed?.state) app.state = refreshed.state;
+              if (requestedId !== app.meetingId) return;
+              if (refreshed?.state) { app.state = refreshed.state; renderInsights(); }
             }
-            toast(`Report ready: ${(res && res.title) || 'Custom Report'}`);
+            toast(res.status === 'running' ? 'Report requested' : `Report ready: ${res.title || 'Custom Report'}`);
           } catch (e) {
+            if (requestedId !== app.meetingId) return;
             showBannerError(`Custom report failed: ${e.message}`);
+            // A failed writer may leave a saved failed report. Refresh it as
+            // well so the host can inspect or remove it without reloading.
+            if (app.viewingArchive) {
+              try {
+                const {state} = await apiJson(`/api/meetings/${encodeURIComponent(requestedId)}/state?${qs({token:app.token})}`);
+                if (app.meetingId === requestedId && state?.seq > app.state.seq) {
+                  app.state = state;
+                  renderInsights();
+                }
+              } catch {}
+            }
             toast(e.message, true);
           } finally {
             app.reportPending = false;
@@ -3092,6 +4015,20 @@
           } catch (e) { toast(e.message, true); }
         });
 
+        $('btnSkipFinalization').addEventListener('click', async () => {
+          if (!app.active || app.viewingArchive || !app.state?.finalization?.can_skip) return;
+          const button = $('btnSkipFinalization');
+          button.disabled = true;
+          try {
+            const result = await apiJson(`/api/meeting/finalization/skip?${qs({ token: app.token })}`, { method: 'POST' });
+            if (result.skipped) toast('Skipped waiting for assistant');
+          } catch (e) {
+            toast(e.message, true);
+          } finally {
+            button.disabled = false;
+          }
+        });
+
         $('btnEndMeeting').addEventListener('click', async () => {
           if (!canEditLive() || !window.confirm('End this live meeting now?')) return;
           const id = app.meetingId;
@@ -3122,6 +4059,7 @@
         $('btnHistory').addEventListener('click', () => openHistoryDrawer(''));
         $('btnCloseHistory').addEventListener('click', () => $('historyModal').classList.add('hidden'));
         $('btnHistorySearch').addEventListener('click', () => openHistoryDrawer($('historySearch').value.trim()));
+        $('historyFilters').addEventListener('change', () => openHistoryDrawer($('historySearch').value.trim()));
         $('historySearch').addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter') openHistoryDrawer($('historySearch').value.trim());
         });
@@ -3137,40 +4075,74 @@
         // Audio bar controls
         const audio = $('audioEl');
         const seek = $('audioSeek');
+        $('btnAudioExpand').addEventListener('click', () => {
+          if ($('audioBar').classList.contains('is-floating')) {
+            setReplayMode(false);
+          } else {
+            retryFrom = audio.currentTime;
+            setReplayMode(true, 'Full recording', 'Listen to the recording while browsing the meeting.');
+          }
+        });
+        function closePlayer() {
+          stopReplay();
+          $('btnAudioExpand').focus();
+        }
+        $('btnAudioClose').addEventListener('click', closePlayer);
+        $('audioBar').addEventListener('keydown', event => {
+          if (event.key !== 'Escape' || !$('audioBar').classList.contains('is-floating')) return;
+          event.stopPropagation();
+          closePlayer();
+        });
+        $('btnAudioBack').addEventListener('click', () => positionRecording(audio.currentTime - 10));
+        $('btnAudioForward').addEventListener('click', () => positionRecording(audio.currentTime + 10));
         $('btnAudioPlay').addEventListener('click', () => {
-          if (audio.paused) audio.play().catch((e) => toast(e.message, true));
+          if (audio.paused) playRecording();
           else audio.pause();
         });
         $('audioRate').addEventListener('change', (ev) => {
           audio.playbackRate = Number(ev.target.value) || 1;
         });
         $('btnAudioReload').addEventListener('click', () => {
-          if (!app.meetingId) return;
-          audio.src = `/api/meetings/${encodeURIComponent(app.meetingId)}/audio?${qs({ token: app.token, _t: Date.now() })}`;
-          audio.load();
+          if (app.audioAvailable) retryFrom = audio.currentTime;
+          pendingReplay = $('audioBar').classList.contains('is-floating') ? retryFrom : null;
+          loadRecording();
         });
         seek.addEventListener('input', () => {
           if (Number.isFinite(audio.duration) && audio.duration > 0) {
             audio.currentTime = (Number(seek.value) / 100) * audio.duration;
           }
         });
-        audio.addEventListener('loadedmetadata', () => {
-          app.audioAvailable = true;
-          $('btnAudioPlay').disabled = false;
-          $('audioStatus').textContent = 'Recording ready';
-          $('audioTime').textContent = `${fmtClock(audio.currentTime)} / ${fmtClock(audio.duration)}`;
-        });
-        audio.addEventListener('timeupdate', () => {
+        function updateAudioClock() {
           const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-          $('audioTime').textContent = `${fmtClock(audio.currentTime)} / ${fmtClock(dur)}`;
+          const value = `${fmtClock(audio.currentTime)} / ${fmtClock(dur)}`;
+          $('audioTime').textContent = value;
+          seek.setAttribute('aria-valuetext', value);
           if (dur > 0) seek.value = String((audio.currentTime / dur) * 100);
+        }
+        audio.addEventListener('loadedmetadata', () => {
+          if (!app.audioLoadedId || app.meetingId !== app.audioLoadedId) return;
+          setAudioReady(true, 'Recording ready');
+          audio.playbackRate = Number($('audioRate').value) || 1;
+          if (pendingReplay !== null) {
+            positionRecording(pendingReplay);
+            pendingReplay = null;
+            playRecording();
+          }
+          updateAudioClock();
         });
+        audio.addEventListener('timeupdate', updateAudioClock);
         audio.addEventListener('play', () => { $('btnAudioPlay').textContent = 'Pause'; });
-        audio.addEventListener('pause', () => { $('btnAudioPlay').textContent = 'Play'; });
+        audio.addEventListener('playing', () => { $('audioStatus').textContent = 'Playing'; });
+        audio.addEventListener('waiting', () => { $('audioStatus').textContent = 'Buffering…'; });
+        audio.addEventListener('pause', () => {
+          $('btnAudioPlay').textContent = 'Play';
+          if (app.audioAvailable) $('audioStatus').textContent = 'Paused';
+        });
+        audio.addEventListener('ended', () => { $('audioStatus').textContent = 'Replay finished'; });
         audio.addEventListener('error', () => {
-          app.audioAvailable = false;
-          $('audioStatus').textContent = app.viewingArchive ? 'Audio unavailable' : 'No recording available yet';
-          $('btnAudioPlay').disabled = true;
+          pendingReplay = null;
+          setAudioReady(false, app.viewingArchive ? 'Audio unavailable' : 'No recording available yet');
+          $('btnAudioReload').textContent = 'Retry';
         });
       }
 
@@ -3186,6 +4158,7 @@
         try {
           const sess = await apiJson(`/api/session?${qs({ token: app.token })}`);
           app.role = sess.role;
+          app.voiceGuide = sess.voice_commands;
           app.active = Boolean(sess.active);
           app.hasAudio = null;
           app.duration = null;
@@ -3203,12 +4176,19 @@
           renderAll();
           maybeSetupAudio();
 
-          const requested = new URLSearchParams(location.search).get('history');
+          const query = new URLSearchParams(location.search);
+          const requested = query.get('history');
           if (requested && app.role === 'host' && requested !== app.meetingId) {
             await loadArchivedMeeting(requested);
-            if (app.viewingArchive || !app.active) return;
-            selectHistory(null);
+            if (!app.viewingArchive && app.active) selectHistory(null);
           }
+          if (query.get('view') === 'report' && app.role === 'host' && app.state &&
+              (!requested || requested === app.meetingId)) {
+            const target = $('meetingReport').classList.contains('hidden') ? $('summaryCard') : $('meetingReport');
+            target.focus();
+            target.scrollIntoView({ block: 'start' });
+          }
+          if (app.viewingArchive || (requested && app.role === 'host' && !app.active)) return;
           if (app.active) {
             if (app.role === 'guest') {
               try { app.guestName = sessionStorage.getItem(GUEST_NAME_KEY) || ''; } catch {}

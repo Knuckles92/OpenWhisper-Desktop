@@ -221,6 +221,42 @@ async fn saved_hooks_get_events_and_one_that_is_down_does_not_block_the_rest() {
 }
 
 #[test]
+fn unencrypted_hook_warning_is_limited_to_valid_public_http_addresses() {
+    use ow_automation::hooks::models::hook_needs_https;
+    assert!(hook_needs_https(" http://receiver.example/webhook "));
+    for url in [
+        "https://receiver.example/",
+        "http://",
+        "http://localhost:8080",
+        "http://[::1]/",
+        "http://10.2.1.5/",
+        "http://desktop.local/",
+    ] {
+        assert!(!hook_needs_https(url), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn hook_editor_shows_five_newest_results_with_the_event_and_time() {
+    let f = app();
+    f.web.set_handler(|_| Ok(reply(200, &json!({}))));
+    let c = &f.h.controller;
+    let state = c
+        .save_hook(webhook("Journal", "http://localhost:9/up"))
+        .unwrap();
+    let id = &state.webhooks[0].id;
+    for _ in 0..6 {
+        c.test_hook(HookKind::Webhook, id).await.unwrap();
+    }
+    let state = c.hooks_state();
+    assert_eq!(state.recent[id].len(), 5);
+    for row in &state.recent[id] {
+        assert!(row.ok && !row.at.is_empty());
+        assert_eq!(row.event_type.as_deref(), Some("webhook.test"));
+    }
+}
+
+#[test]
 fn filters_change_words_before_and_after_and_can_take_them() {
     let f = app();
     f.web.set_handler(|request| {

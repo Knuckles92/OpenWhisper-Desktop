@@ -102,7 +102,7 @@ pub fn format_sse_frame(event: &BusEvent, with_id: bool) -> String {
     }
 }
 
-fn read_json_object(
+pub(super) fn read_json_object(
     headers: &HeaderMap,
     body: &Bytes,
     limit: usize,
@@ -366,13 +366,10 @@ pub async fn start_recording(
     let obj = read_json_object(&headers, &body, MAX_SMALL_BODY_BYTES)?;
     let settings = state.control.get_settings();
     require_permission(&settings, Permission::ControlRecording)?;
-    let action_id = require_string(&obj, "action_id", false, MAX_ID_CHARS)?;
-    let opt = if action_id.is_empty() {
-        None
-    } else {
-        Some(action_id.as_str())
-    };
-    let job_id = state.control.start_dictation(opt, JobSource::Api)?;
+    let target = super::control::DictationTarget::parse(&obj)?;
+    let job_id = state
+        .control
+        .start_targeted_dictation(target, JobSource::Api)?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response())
 }
 

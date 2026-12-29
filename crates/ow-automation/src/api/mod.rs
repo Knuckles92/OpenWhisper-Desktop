@@ -1,9 +1,11 @@
 //! OpenWhisper History REST API & Live API (`axum` HTTP + SSE).
 
+mod app_routes;
 pub mod auth;
 pub mod control;
 pub mod errors;
 pub mod history;
+pub(crate) mod insights;
 pub mod live;
 pub(crate) mod origin;
 pub mod router;

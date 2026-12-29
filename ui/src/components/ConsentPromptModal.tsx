@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import {
+  macAccess,
   respondConsent,
   subscribeEvent,
   type ConsentRequestEvent,
@@ -59,6 +60,48 @@ export function QuitConfirmation({ request, submitting, onDecision }: {
   );
 }
 
+export function SystemAudioPrompt({ request, submitting, onDecision }: {
+  request: ConsentRequestEvent;
+  submitting: boolean;
+  onDecision: (approved: boolean, retry?: boolean) => void;
+}) {
+  const audio = request.systemAudio!;
+  const [notice, setNotice] = useState("");
+  const mac = audio.platform === "macos";
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(audio.commands);
+      setNotice("Diagnostic commands copied.");
+    } catch { setNotice("Select the commands above and copy them manually."); }
+  };
+  return <Modal open title={audio.title} onClose={() => onDecision(false)} footer={<>
+    <button autoFocus type="button" className="ow-btn ow-btn--neutral" disabled={submitting}
+      onClick={() => onDecision(false)}>{request.denyLabel}</button>
+    <button type="button" className="ow-btn ow-btn--neutral" disabled={submitting}
+      onClick={() => onDecision(false, true)}>Retry detection</button>
+    <button type="button" className="ow-btn ow-btn--primary" disabled={submitting}
+      onClick={() => onDecision(true)}>{request.allowLabel}</button>
+  </>}>
+    <div className="ow-meeting-setup">
+      <p>{audio.detail}</p>
+      <p>Recording with just your microphone may leave other participants out of the transcript.
+        This choice applies to this meeting only.</p>
+      {mac && <button type="button" className="ow-btn ow-btn--neutral"
+        onClick={() => void macAccess("open_screen_recording").catch(error => setNotice(String(error)))}>
+        Open System Settings and request Screen Recording for fallback
+      </button>}
+      <details><summary>Setup guide</summary><p>{audio.guide}</p></details>
+      {audio.commands && <details open={!audio.collapsed}>
+        <summary>Diagnostic commands</summary>
+        <pre className="ow-selectable" style={{whiteSpace: "pre-wrap"}}>{audio.commands}</pre>
+        <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+          onClick={() => void copy()}>Copy commands</button>
+      </details>}
+      {notice && <p role="status">{notice}</p>}
+    </div>
+  </Modal>;
+}
+
 function formatConsentKind(kind: string): string {
   const normalized = kind.trim().toLowerCase();
   if (normalized === "remote_meeting_audio") return "Live meeting audio";
@@ -106,27 +149,31 @@ export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
     return () => window.cancelAnimationFrame(raf);
   }, [current, sendsAudio]);
 
-  const handleDecision = async (approved: boolean) => {
+  const handleDecision = async (approved: boolean, retryAudio = false) => {
     if (!current || submitting) return;
     setSubmitting(true);
     try {
-      const result = await respondConsent(current.requestId, approved);
+      const result = await respondConsent(current.requestId, approved, retryAudio);
       if (!result.ok) {
         onNotify?.("This confirmation is no longer active.");
-      } else if (current.kind !== "quit_busy") onNotify?.(
+      } else if (current.kind !== "quit_busy" && !current.systemAudio) onNotify?.(
         approved
           ? `Approved: ${current.title}`
           : `Declined: ${current.title}`
       );
     } catch (err) {
       onNotify?.(`Consent response error: ${String(err)}`);
-      if (current.kind === "quit_busy") return;
+      if (current.kind === "quit_busy" || current.systemAudio) return;
     } finally {
       setSubmitting(false);
     }
     setQueue((prev) => prev.filter((item) => item.requestId !== current.requestId));
   };
 
+  if (current?.kind === "meeting_system_audio" && current.systemAudio) {
+    return <SystemAudioPrompt key={current.requestId} request={current}
+      submitting={submitting} onDecision={handleDecision} />;
+  }
   if (current?.kind === "quit_busy") {
     return <QuitConfirmation key={current.requestId} request={current}
       submitting={submitting} onDecision={(approved) => void handleDecision(approved)} />;

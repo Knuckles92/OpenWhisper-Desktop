@@ -9,7 +9,9 @@
 //! - Walkthrough result (`walkthrough-ready`): non-activating card on the pointer's display
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use ow_core::window_layout::{DesktopMode, Geometry, WindowKind};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalRect, Size, WebviewUrl, WebviewWindow,
@@ -479,7 +481,7 @@ pub fn toggle_main_window(app: &AppHandle) -> bool {
     let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return false;
     };
-    let visible = win.is_visible().unwrap_or(false);
+    let visible = win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false);
     if visible {
         let _ = win.hide();
         false
@@ -591,6 +593,37 @@ pub fn show_secondary_window(
     app: &AppHandle,
     kind: SecondaryWindowKind,
 ) -> Result<WebviewWindow, String> {
+    show_secondary_window_with_focus(app, kind, true)
+}
+
+/// An action reply may arrive long after the user has returned to another app.
+pub(crate) fn reveal_scratchpad(app: &AppHandle) -> Result<WebviewWindow, String> {
+    show_secondary_window_with_focus(app, SecondaryWindowKind::Scratchpad, false)
+}
+
+fn reveal_without_focus(window: &WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().map_err(|err| err.to_string())?;
+        ow_platform::windows_ext::reveal_without_focus(hwnd.0 as isize).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        if window.is_visible().unwrap_or(false) {
+            return Ok(());
+        }
+        window.set_focusable(false).map_err(|e| e.to_string())?;
+        let shown = window.show();
+        window.set_focusable(true).map_err(|e| e.to_string())?;
+        shown.map_err(|e| e.to_string())
+    }
+}
+
+fn show_secondary_window_with_focus(
+    app: &AppHandle,
+    kind: SecondaryWindowKind,
+    focus: bool,
+) -> Result<WebviewWindow, String> {
     if kind == SecondaryWindowKind::Overlay {
         let window = prepare_overlay(app)?;
         if !window.is_visible().unwrap_or(false) {
@@ -607,6 +640,8 @@ pub fn show_secondary_window(
         } else if kind == SecondaryWindowKind::CallCard {
             place_call_card(&existing);
             let _ = existing.show();
+        } else if !focus {
+            reveal_without_focus(&existing)?;
         } else {
             let _ = existing.show();
             let _ = existing.set_focus();
@@ -624,7 +659,18 @@ pub fn show_secondary_window(
     match kind {
         SecondaryWindowKind::Overlay => unreachable!("handled above"),
         SecondaryWindowKind::Scratchpad => {
-            builder = builder.resizable(true).skip_taskbar(false);
+            builder = builder
+                .resizable(true)
+                .skip_taskbar(false)
+                .visible(false)
+                .focused(focus);
+            if let Some(ctrl) = app.try_state::<Arc<AppController>>() {
+                builder = builder.always_on_top(
+                    ctrl.core_settings_snapshot()
+                        .general
+                        .scratchpad_always_on_top,
+                );
+            }
         }
         SecondaryWindowKind::Snap => {
             return Err("Start Snap through the screenshot controller.".into());
@@ -669,7 +715,26 @@ pub fn show_secondary_window(
     {
         connect_focused_shortcuts(&window, &controller);
     }
-    if kind == SecondaryWindowKind::Walkthrough {
+    if kind == SecondaryWindowKind::Scratchpad {
+        if let Some((rect, screen)) = saved_window(&window, WindowKind::Scratchpad) {
+            let work = screen
+                .work_area()
+                .size
+                .to_logical::<f64>(screen.scale_factor());
+            let size = LogicalSize::new(
+                f64::from(rect.width).max(300.).min(work.width),
+                f64::from(rect.height).max(250.).min(work.height),
+            );
+            let _ = window.set_size(Size::Logical(size));
+            let _ = place_in_work_area(&window, &screen, Some(rect));
+        }
+        if focus {
+            window.show().map_err(|err| err.to_string())?;
+            let _ = window.set_focus();
+        } else {
+            reveal_without_focus(&window)?;
+        }
+    } else if kind == SecondaryWindowKind::Walkthrough {
         show_walkthrough_panel(app, &window)?;
     } else if kind == SecondaryWindowKind::WalkthroughReady {
         show_walkthrough_ready(app, &window)?;
@@ -699,6 +764,15 @@ pub fn hide_secondary_window(app: &AppHandle, kind: SecondaryWindowKind) -> bool
         return crate::snap_windows::dismiss(app);
     }
     if let Some(existing) = app.get_webview_window(kind.label()) {
+        if kind == SecondaryWindowKind::Scratchpad {
+            save_window_geometry(app, kind.label());
+            if let Some(ctrl) = app.try_state::<Arc<AppController>>()
+                && let Err(error) = ctrl.scratchpad.flush(None)
+            {
+                let _ = app.emit_to(kind.label(), "scratchpad:error", error.to_string());
+                return false;
+            }
+        }
         if matches!(
             kind,
             SecondaryWindowKind::Overlay
@@ -776,6 +850,8 @@ pub async fn close_main_window(app: &AppHandle, quit: bool) -> Result<(), String
             .map(|state| Arc::clone(state.inner()))
             .ok_or("OpenWhisper is still starting. Try quitting again shortly.")?;
         if ctrl.reserve_user_quit().await? {
+            save_window_geometry(app, MAIN_WINDOW_LABEL);
+            save_window_geometry(app, SCRATCHPAD_WINDOW_LABEL);
             let _ = ctrl.shutdown();
             app.exit(0);
         }
@@ -827,9 +903,169 @@ pub fn start_dragging_main_window(app: &AppHandle) -> Result<(), String> {
 /// that window each time the user opens and closes it on a small monitor.
 #[derive(Default)]
 pub struct MainWindowLayout {
+    mode: Option<DesktopMode>,
     normal_size: Option<LogicalSize<f64>>,
     normal_visible: bool,
     scale: u16,
+}
+
+fn allows_geometry() -> bool {
+    !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none()
+}
+
+/// Position in the display's logical coordinate system, retaining its desktop
+/// origin (which may be negative). This also accepts original Qt positions.
+fn physical_position(g: Geometry, origin: (i32, i32), scale: f64) -> (i32, i32) {
+    let pixel = |v: i32, base: i32| {
+        ((f64::from(v) - f64::from(base)) * scale + f64::from(base)).round() as i32
+    };
+    (pixel(g.x, origin.0), pixel(g.y, origin.1))
+}
+
+fn saved_window(win: &WebviewWindow, kind: WindowKind) -> Option<(Geometry, tauri::Monitor)> {
+    if !allows_geometry() {
+        return None;
+    }
+    let settings = win
+        .try_state::<Arc<AppController>>()?
+        .core_settings_snapshot();
+    let g = kind.restore(&settings.general)?;
+    let screen = win
+        .available_monitors()
+        .ok()?
+        .into_iter()
+        .filter_map(|screen| {
+            let origin = screen.position();
+            let scale = screen.scale_factor();
+            let (x, y) = physical_position(g, (origin.x, origin.y), scale);
+            let area = screen.work_area();
+            let overlaps = |pos: i32, len: u32, base: i32, size: u32| {
+                let offset = f64::from(pos) - f64::from(base);
+                offset < f64::from(size) && offset + f64::from(len.max(1)) * scale > 0.
+            };
+            if !overlaps(x, g.width, area.position.x, area.size.width)
+                || !overlaps(y, g.height, area.position.y, area.size.height)
+            {
+                return None;
+            }
+            // Prefer the monitor containing the top-left corner for a window
+            // straddling a display boundary, even if another screen is enumerated first.
+            let contains_origin = x >= area.position.x && y >= area.position.y;
+            Some((contains_origin, screen))
+        })
+        .max_by_key(|(contains, _)| *contains)?
+        .1;
+    Some((g, screen))
+}
+
+fn place_in_work_area(
+    win: &WebviewWindow,
+    monitor: &tauri::Monitor,
+    restore: Option<Geometry>,
+) -> Result<(), String> {
+    if !allows_geometry() {
+        return Ok(());
+    }
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    let origin = monitor.position();
+    let (x, y) = restore.map_or((pos.x, pos.y), |g| {
+        physical_position(g, (origin.x, origin.y), monitor.scale_factor())
+    });
+    let x = x.clamp(
+        area.position.x,
+        area.position.x + area.size.width.saturating_sub(size.width) as i32,
+    );
+    let y = y.clamp(
+        area.position.y,
+        area.position.y + area.size.height.saturating_sub(size.height) as i32,
+    );
+    if (x, y) != (pos.x, pos.y) {
+        win.set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn current_geometry(win: &WebviewWindow) -> Option<Geometry> {
+    if !allows_geometry() || win.is_maximized().ok()? || win.is_minimized().ok()? {
+        return None;
+    }
+    let pos = win.outer_position().ok()?;
+    let screen = win.current_monitor().ok()??;
+    let origin = screen.position();
+    let scale = screen.scale_factor();
+    let logical = |v: i32, base: i32| {
+        ((f64::from(v) - f64::from(base)) / scale + f64::from(base)).round() as i32
+    };
+    let size = win.inner_size().ok()?.to_logical::<u32>(scale);
+    Some(Geometry {
+        x: logical(pos.x, origin.x),
+        y: logical(pos.y, origin.y),
+        width: size.width,
+        height: size.height,
+    })
+}
+
+pub(crate) fn save_window_geometry(app: &AppHandle, label: &str) {
+    let Some(ctrl) = app.try_state::<Arc<AppController>>() else {
+        return;
+    };
+    let Some(mut rect) = app
+        .get_webview_window(label)
+        .as_ref()
+        .and_then(current_geometry)
+    else {
+        return;
+    };
+    let kind = match label {
+        MAIN_WINDOW_LABEL => {
+            let Some(state) = app.try_state::<std::sync::Mutex<MainWindowLayout>>() else {
+                return;
+            };
+            let layout = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(mode) = layout.mode else { return };
+            if mode == DesktopMode::Normal
+                && !layout.normal_visible
+                && let Some(size) = layout.normal_size
+            {
+                rect.width = size.width.round() as u32;
+            }
+            WindowKind::Main(mode)
+        }
+        SCRATCHPAD_WINDOW_LABEL => WindowKind::Scratchpad,
+        _ => return,
+    };
+    if let Err(error) = ctrl.remember_geometry(kind, rect) {
+        warn!(%error, "Could not remember window position");
+    }
+}
+
+pub(crate) fn schedule_geometry_save(app: &AppHandle, label: &str) {
+    static MAIN: AtomicU64 = AtomicU64::new(0);
+    static PAD: AtomicU64 = AtomicU64::new(0);
+    let (revision, label) = match label {
+        MAIN_WINDOW_LABEL => (&MAIN, MAIN_WINDOW_LABEL),
+        SCRATCHPAD_WINDOW_LABEL => (&PAD, SCRATCHPAD_WINDOW_LABEL),
+        _ => return,
+    };
+    let this = revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if revision.load(Ordering::Relaxed) == this {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if revision.load(Ordering::Relaxed) == this {
+                    save_window_geometry(&handle, label);
+                }
+            });
+        }
+    });
 }
 
 impl MainWindowLayout {
@@ -893,13 +1129,42 @@ pub fn set_main_window_layout_mode(
             .zip(win.scale_factor().ok())
             .map(|(size, scale)| size.to_logical(scale))
     };
-    let mut spec = app
-        .state::<std::sync::Mutex<MainWindowLayout>>()
-        .lock()
-        .map_err(|err| err.to_string())?
-        .target(mode, sidebar_open, font_scale.clamp(90, 130), current);
-
-    let monitor = win.current_monitor().ok().flatten();
+    let desktop = match mode {
+        MainWindowLayoutMode::Compact => DesktopMode::Compact,
+        MainWindowLayoutMode::Host => DesktopMode::Host,
+        _ => DesktopMode::Normal,
+    };
+    let state = app.state::<std::sync::Mutex<MainWindowLayout>>();
+    let previous = state.lock().map_err(|e| e.to_string())?.mode;
+    let switching = previous != Some(desktop);
+    if switching && previous.is_some() {
+        save_window_geometry(app, MAIN_WINDOW_LABEL);
+    }
+    let stored = switching
+        .then(|| saved_window(&win, WindowKind::Main(desktop)))
+        .flatten();
+    let (rect, monitor) = match stored {
+        Some((rect, monitor)) => (Some(rect), Some(monitor)),
+        None => (None, win.current_monitor().ok().flatten()),
+    };
+    let mut spec = {
+        let mut layout = state.lock().map_err(|e| e.to_string())?;
+        let mut spec = layout.target(mode, sidebar_open, font_scale.clamp(90, 130), current);
+        if desktop != DesktopMode::Compact
+            && let Some(rect) = rect
+        {
+            spec.width = f64::from(rect.width).max(spec.min_width);
+            spec.height = f64::from(rect.height).max(spec.min_height);
+            if desktop == DesktopMode::Normal {
+                layout.normal_size = Some(LogicalSize::new(spec.width, spec.height));
+                if sidebar_open {
+                    spec.width += MAIN_WINDOW_SIDEBAR_WIDTH;
+                }
+            }
+        }
+        layout.mode = Some(desktop);
+        spec
+    };
     if let Some(monitor) = &monitor {
         let scale = monitor.scale_factor().max(1.0);
         let logical = monitor.work_area().size.to_logical::<f64>(scale);
@@ -930,22 +1195,8 @@ pub fn set_main_window_layout_mode(
         win.set_size(Size::Logical(LogicalSize::new(spec.width, spec.height)))
             .map_err(|err| format!("failed to resize main window: {err}"))?;
         // Keep the title bar and right edge reachable when expanding the window.
-        if let (Some(monitor), Ok(pos), Ok(size)) =
-            (monitor, win.outer_position(), win.outer_size())
-        {
-            let area = monitor.work_area();
-            let x = pos.x.clamp(
-                area.position.x,
-                area.position.x + area.size.width.saturating_sub(size.width) as i32,
-            );
-            let y = pos.y.clamp(
-                area.position.y,
-                area.position.y + area.size.height.saturating_sub(size.height) as i32,
-            );
-            if (x, y) != (pos.x, pos.y) {
-                win.set_position(tauri::PhysicalPosition::new(x, y))
-                    .map_err(|err| err.to_string())?;
-            }
+        if let Some(monitor) = monitor {
+            place_in_work_area(&win, &monitor, rect)?;
         }
     }
 
@@ -1001,6 +1252,18 @@ mod tests {
         let card = walkthrough_ready_bounds(&work, 1.25, 1024.0);
         assert_eq!(card.position, (103, 63).into());
         assert_eq!(card.size, (314, 434).into());
+    }
+
+    #[test]
+    fn saved_positions_scale_around_the_monitor_origin() {
+        let rect = Geometry {
+            x: -1200,
+            y: -300,
+            width: 650,
+            height: 620,
+        };
+        assert_eq!(physical_position(rect, (-1600, -400), 1.5), (-1000, -250));
+        assert_eq!(physical_position(rect, (-1600, -400), 1.), (-1200, -300));
     }
 
     #[test]

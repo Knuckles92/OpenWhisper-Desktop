@@ -25,6 +25,7 @@ sha2 = "0.11"
 shlex = "2"
 tempfile = "3"
 thiserror.workspace = true
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tracing.workspace = true
 url = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }

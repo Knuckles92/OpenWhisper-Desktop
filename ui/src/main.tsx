@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { useWalkthroughWriting } from "./components/useWalkthroughWriting";
 import "./pages/pages.css";
 import "./components/SnapPicker.css";
-import { ThemeProvider } from "./theme";
+import { ThemeProvider, useTheme } from "./theme";
 import "./App.css";
 import {
   WaveformOverlay,
@@ -48,12 +48,14 @@ const ScratchpadView = lazy(async () => ({ default: (await import("./pages/Scrat
 const SnapPicker = lazy(async () => ({ default: (await import("./components/SnapPicker")).SnapPicker }));
 const LiveDrawingWindow = lazy(async () => ({ default: (await import("./components/LiveDrawingWindow")).LiveDrawingWindow }));
 const CallCardWindow = lazy(async () => ({ default: (await import("./components/CallCardWindow")).CallCardWindow }));
+const ReaderWindow = lazy(() => import("./components/ReaderWindow"));
+const StatsWindow = lazy(() => import("./components/StatsWindow"));
 
 const WalkthroughReadyWindow = lazy(async () => ({
   default: (await import("./components/WalkthroughReadyWindow")).WalkthroughReadyWindow,
 }));
 
-type WindowMode = "walkthrough-ready" | "ink" | "main" | "overlay" | "scratchpad" | "snap" | "walkthrough-column" | "call-card";
+type WindowMode = "walkthrough-ready" | "ink" | "main" | "overlay" | "scratchpad" | "snap" | "walkthrough-column" | "call-card" | "reader" | "stats";
 
 function resolveWindowMode(): WindowMode {
   if (typeof window === "undefined") return "main";
@@ -61,6 +63,8 @@ function resolveWindowMode(): WindowMode {
   const mode = (params.get("window") ?? "").trim().toLowerCase();
   if (
     mode === "overlay" ||
+    mode === "reader" ||
+    mode === "stats" ||
     mode === "scratchpad" ||
     mode === "ink" ||
     mode === "snap" ||
@@ -73,26 +77,9 @@ function resolveWindowMode(): WindowMode {
   return "main";
 }
 
-function useResolvedDarkTheme(themeMode: AppSettings["themeMode"]): boolean {
-  const [systemDark, setSystemDark] = useState<boolean>(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return true;
-    }
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const sync = () => setSystemDark(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, []);
-
-  if (themeMode === "dark") return true;
-  if (themeMode === "light") return false;
-  return systemDark;
+function ThemedWaveformOverlay(props: React.ComponentProps<typeof WaveformOverlay>) {
+  const { resolvedTheme } = useTheme();
+  return <WaveformOverlay {...props} isDark={resolvedTheme === "dark"} />;
 }
 
 export function StandaloneOverlayWindow() {
@@ -117,8 +104,6 @@ export function StandaloneOverlayWindow() {
     tail: "",
   });
   const audioLevelRef = useRef(0);
-
-  const isDark = useResolvedDarkTheme(settings.themeMode);
 
   const languageChoices = useMemo(
     () => settings.dictationLanguages.filter((code) => settings.languageOptions.includes(code)),
@@ -324,6 +309,7 @@ export function StandaloneOverlayWindow() {
     <ThemeProvider
       initialThemeMode={settings.themeMode}
       initialAccent={settings.accentColor}
+      initialAccentPinned={settings.accentPinned}
       initialFontScale={settings.fontScale}
     >
       <div
@@ -331,7 +317,7 @@ export function StandaloneOverlayWindow() {
         className="ow-standalone-overlay-root"
         style={presentation?.fadeOutMs ? { animation: `ow-overlay-fade ${presentation.fadeOutMs}ms linear forwards` } : undefined}
       >
-        <WaveformOverlay
+        <ThemedWaveformOverlay
           state={overlayState}
           paintGeneration={recording?.recordingGeneration ?? presentation?.paintGeneration}
           startup={recording?.startup ?? presentation?.startup}
@@ -339,7 +325,6 @@ export function StandaloneOverlayWindow() {
           look={look ?? normalizeOverlayLook(settings.overlayLook)}
           audioLevelRef={audioLevelRef}
           normalizedAudio
-          isDark={isDark}
           accentPreset={settings.accentColor}
           previewLayout={settings.previewLayout === "bottom_bar" ? "footer" : "header"}
           previewFontSizePt={settings.previewFontSizePt}
@@ -347,6 +332,7 @@ export function StandaloneOverlayWindow() {
           processingStage={presentation?.processingStage}
           processingLabel={presentation?.processingLabel}
           cleaningLabel={presentation?.cleaningLabel}
+          largeFileSizeMb={presentation?.largeFileSizeMb}
           momentId={presentation?.momentId}
           caption={presentation?.caption}
           noticeText={noticeText}
@@ -374,7 +360,7 @@ export function StandaloneOverlayWindow() {
   );
 }
 
-export function StandaloneScratchpadWindow() {
+function StandaloneTheme({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   useEffect(() => {
     void getSettings().then(setSettings);
@@ -397,15 +383,20 @@ export function StandaloneScratchpadWindow() {
     <ThemeProvider
       initialThemeMode={settings.themeMode}
       initialAccent={settings.accentColor}
+      initialAccentPinned={settings.accentPinned}
       initialFontScale={settings.fontScale}
     >
-      <ScratchpadView standalone />
+      {children}
     </ThemeProvider>
   );
 }
 
+export function StandaloneScratchpadWindow() {
+  return <StandaloneTheme><ScratchpadView standalone /></StandaloneTheme>;
+}
+
 export function StandaloneSnapWindow() {
-  return <ThemeProvider><SnapPicker/></ThemeProvider>;
+  return <StandaloneTheme><SnapPicker/></StandaloneTheme>;
 }
 
 export function StandaloneWalkthroughColumnWindow() {
@@ -459,7 +450,7 @@ export function StandaloneWalkthroughColumnWindow() {
   };
 
   return <ThemeProvider initialThemeMode={settings.themeMode} initialAccent={settings.accentColor}
-    initialFontScale={settings.fontScale}>
+    initialAccentPinned={settings.accentPinned} initialFontScale={settings.fontScale}>
     <div className="ow-standalone-column-root">
       {walkthrough ? <WalkthroughColumn key={walkthrough.id} detail={walkthrough}
         writing={writingId === walkthrough.id ? writing : undefined}
@@ -500,10 +491,14 @@ async function mount() {
         <LiveDrawingWindow />
       ) : windowMode === "snap" ? (
         <StandaloneSnapWindow />
+      ) : windowMode === "reader" ? (
+        <StandaloneTheme><ReaderWindow /></StandaloneTheme>
+      ) : windowMode === "stats" ? (
+        <StandaloneTheme><StatsWindow /></StandaloneTheme>
       ) : windowMode === "call-card" ? (
-        <ThemeProvider>
+        <StandaloneTheme>
           <CallCardWindow />
-        </ThemeProvider>
+        </StandaloneTheme>
       ) : windowMode === "walkthrough-ready" ? (
         <WalkthroughReadyWindow />
       ) : windowMode === "walkthrough-column" ? (

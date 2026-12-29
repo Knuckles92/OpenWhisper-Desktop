@@ -113,7 +113,7 @@ impl AppController {
             profile,
             CleanupJob::Restyle(settings),
         )
-        .map(|result| result.plain)
+        .map(|(result, _)| result.plain)
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| {
             ControllerError::InvalidInput(

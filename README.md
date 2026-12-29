@@ -8,6 +8,10 @@ This Rust port is under active development. It tracks the [Python version of Ope
 
 On Windows the Rust app uses `%LOCALAPPDATA%\OpenWhisper-Rust` by default. Keep the Python app's profile separate. For a fresh local setup, open **File → Guided setup**, choose local recognition and select **Download and install**. To bring over existing history, [restore a Python backup](docs/RUST_PARITY_AUDIT.md#python-backup-compatibility) into the Rust profile.
 
+### Headless commands
+
+Both the desktop executable and `openwhisper-cli` accept Python's public command-line options. Use the console executable for terminal output on Windows. For example, `openwhisper-cli --workflow-smoke report.json` exercises the synthetic dictation pipeline. `openwhisper-cli --export-log yesterday copy.txt` writes raw log entries to a new file. Review that file for private information before sharing it. Use `--diagnostics report.json` for a sanitized report.
+
 ### Prerequisites
 - Rust toolchain (`rustc` + `cargo`, Edition 2024)
 - Node.js and npm. CI uses Node.js 22.

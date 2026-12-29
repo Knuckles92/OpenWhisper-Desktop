@@ -13,7 +13,15 @@
 //!   `Superseded` without touching the installation.
 //! - `a16-helper-command-line`, `a16-helper-without-transaction`, `a16-updater-log-and-unknown-command`.
 
+pub mod delivery;
+mod feed;
 pub mod schedule;
+#[cfg(windows)]
+pub mod windows_gate;
+#[cfg(windows)]
+pub mod windows_recovery;
+#[cfg(windows)]
+pub mod windows_reporter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -28,6 +36,7 @@ use url::Url;
 use zip::write::SimpleFileOptions;
 
 use crate::components::{is_windows_reserved_name, sha256_bytes_hex, sha256_file_cancelable};
+use crate::edition::Edition;
 use crate::error::{PlatformError, PlatformResult};
 use crate::process::CancelToken;
 
@@ -161,6 +170,7 @@ pub enum UpdateSource {
 pub struct FeedConfig {
     pub source: UpdateSource,
     pub loopback_override: Option<String>,
+    pub edition: Edition,
 }
 
 impl FeedConfig {
@@ -186,6 +196,7 @@ impl FeedConfig {
         Self {
             source,
             loopback_override,
+            edition: Edition::Full,
         }
     }
 
@@ -242,6 +253,8 @@ pub struct ReleaseAsset {
     pub download_url: String,
     pub size_bytes: u64,
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub api_url: Option<String>,
 }
 
 /// Parsed release metadata returned by the feed client.
@@ -254,6 +267,8 @@ pub struct ReleaseInfo {
     pub notes: String,
     pub setup_asset: Option<ReleaseAsset>,
     pub archive_asset: Option<ReleaseAsset>,
+    #[serde(default)]
+    pub macos_asset: Option<ReleaseAsset>,
     pub checksums_asset: Option<ReleaseAsset>,
 }
 
@@ -290,7 +305,7 @@ pub fn parse_release_checksums(raw: &str) -> PlatformResult<BTreeMap<String, Str
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.len() < 67 {
+        if trimmed.len() < 67 || !trimmed.is_ascii() {
             return Err(PlatformError::Updater(format!(
                 "invalid SHA256SUMS line: '{trimmed}'"
             )));
@@ -357,7 +372,10 @@ pub fn asset_url_allowed(
             && feed_parsed.port_or_known_default() == asset_parsed.port_or_known_default();
         let file_matches =
             asset_parsed.path_segments().and_then(|mut s| s.next_back()) == Some(expected_name);
-        return same_origin && file_matches;
+        return same_origin
+            && file_matches
+            && is_loopback_feed_url(url)
+            && asset_parsed.fragment().is_none();
     }
 
     match &config.source {
@@ -408,6 +426,14 @@ fn parse_named_asset(
             download_url: url.to_owned(),
             size_bytes: size,
             sha256,
+            api_url: match (&config.source, config.loopback_override.as_ref()) {
+                (UpdateSource::GitHub { repo }, None) => item
+                    .get("id")
+                    .and_then(serde_json::Value::as_u64)
+                    .filter(|id| *id > 0)
+                    .map(|id| format!("https://api.github.com/repos/{repo}/releases/assets/{id}")),
+                _ => None,
+            },
         });
     }
     found
@@ -456,14 +482,17 @@ pub fn parse_release_payload(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
-    let (setup_asset, archive_asset, checksums_asset) = if expose_assets {
+    let (setup_asset, archive_asset, macos_asset, checksums_asset) = if expose_assets {
+        let [setup, archive, macos] = feed::package_names(config.edition, &version);
         (
-            parse_named_asset(config, assets, &setup_asset_name(&version), tag_name),
-            parse_named_asset(config, assets, &archive_asset_name(&version), tag_name),
-            parse_named_asset(config, assets, "SHA256SUMS.txt", tag_name),
+            parse_named_asset(config, assets, &setup, tag_name),
+            parse_named_asset(config, assets, &archive, tag_name),
+            parse_named_asset(config, assets, &macos, tag_name),
+            parse_named_asset(config, assets, "SHA256SUMS.txt", tag_name)
+                .or_else(|| parse_named_asset(config, assets, "SHA256SUMS", tag_name)),
         )
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
 
     Ok(ReleaseInfo {
@@ -474,6 +503,7 @@ pub fn parse_release_payload(
         notes,
         setup_asset,
         archive_asset,
+        macos_asset,
         checksums_asset,
     })
 }
@@ -565,6 +595,7 @@ pub struct FeedHttpResponse {
 /// Injectable HTTP client for [`ReleaseFeedClient`].
 pub trait FeedHttpClient: Send + Sync {
     fn get_text(&self, url: &str) -> PlatformResult<FeedHttpResponse>;
+    fn head(&self, url: &str) -> PlatformResult<FeedHttpResponse>;
 }
 
 /// Production [`FeedHttpClient`] backed by `reqwest::blocking::Client`.
@@ -579,6 +610,7 @@ impl ReqwestFeedClient {
             .user_agent(format!("OpenWhisper/{}", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(30))
+            .redirect(feed::redirect_policy())
             .build()
             .map_err(|err| PlatformError::Updater(format!("failed to build feed client: {err}")))?;
         Ok(Self { client })
@@ -586,6 +618,24 @@ impl ReqwestFeedClient {
 }
 
 impl FeedHttpClient for ReqwestFeedClient {
+    fn head(&self, url: &str) -> PlatformResult<FeedHttpResponse> {
+        let resp = self
+            .client
+            .head(url)
+            .send()
+            .map_err(|e| PlatformError::Updater(e.to_string()))?;
+        Ok(FeedHttpResponse {
+            status: resp.status().as_u16(),
+            headers: resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                .map(|n| ("content-length".into(), n.to_string()))
+                .into_iter()
+                .collect(),
+            body: resp.url().to_string(),
+        })
+    }
     fn get_text(&self, url: &str) -> PlatformResult<FeedHttpResponse> {
         let resp = self
             .client
@@ -600,9 +650,18 @@ impl FeedHttpClient for ReqwestFeedClient {
                 headers.insert(k.as_str().to_ascii_lowercase(), s.to_owned());
             }
         }
-        let body = resp
-            .text()
-            .map_err(|err| PlatformError::Updater(format!("failed reading feed body: {err}")))?;
+        let mut body = String::new();
+        let limit = if url.ends_with("SHA256SUMS") || url.ends_with("SHA256SUMS.txt") {
+            MAX_CHECKSUM_BYTES
+        } else {
+            4 * 1024 * 1024
+        };
+        resp.take(limit as u64 + 1).read_to_string(&mut body)?;
+        if body.len() > limit {
+            return Err(PlatformError::Updater(
+                "Release metadata exceeds its size limit.".into(),
+            ));
+        }
         Ok(FeedHttpResponse {
             status,
             headers,
@@ -641,30 +700,28 @@ impl<'a> ReleaseFeedClient<'a> {
         now_unix_s: u64,
     ) -> PlatformResult<ReleaseInfo> {
         if self.config.loopback_override.is_none() && self.rate_limit.is_cooling_down(now_unix_s) {
-            return Err(PlatformError::Updater(
-                "Update checks are temporarily rate limited. Please try again later.".to_owned(),
-            ));
+            return self.public_release();
         }
 
         let url = self.config.latest_release_url(track)?;
         let resp = self.http.get_text(&url)?;
 
-        if resp.status == 429
-            || (resp.status == 403
-                && resp
-                    .headers
-                    .get("x-ratelimit-remaining")
-                    .map(String::as_str)
-                    == Some("0"))
+        if self.config.loopback_override.is_none()
+            && (resp.status == 429
+                || (resp.status == 403
+                    && (resp
+                        .headers
+                        .get("x-ratelimit-remaining")
+                        .map(String::as_str)
+                        == Some("0")
+                        || resp.headers.contains_key("retry-after"))))
         {
             self.rate_limit.record_rate_limit(
                 now_unix_s,
                 resp.headers.get("x-ratelimit-reset").map(String::as_str),
                 resp.headers.get("retry-after").map(String::as_str),
             );
-            return Err(PlatformError::Updater(
-                "Update server rate limit reached. Please try again later.".to_owned(),
-            ));
+            return self.public_release();
         }
 
         if !(200..300).contains(&resp.status) {
@@ -680,42 +737,42 @@ impl<'a> ReleaseFeedClient<'a> {
             )
         })?;
 
-        let mut release = match track {
-            ReleaseTrack::Stable if payload.is_object() => {
-                parse_release_payload(&self.config, &payload, false)?
+        let mut release = if let Some(entries) = payload.as_array() {
+            let allowed: Vec<_> = entries
+                .iter()
+                .filter(|row| track == ReleaseTrack::Beta || row["prerelease"] != true)
+                .cloned()
+                .collect();
+            select_newest_release(&self.config, &serde_json::Value::Array(allowed))?
+        } else {
+            if payload["draft"] == true
+                || (track == ReleaseTrack::Stable && payload["prerelease"] == true)
+            {
+                return Err(PlatformError::Updater(
+                    "No published release on this channel.".into(),
+                ));
             }
-            ReleaseTrack::Beta if payload.is_array() => {
-                select_newest_release(&self.config, &payload)?
-            }
-            _ if payload.is_array() => select_newest_release(&self.config, &payload)?,
-            _ => parse_release_payload(&self.config, &payload, track == ReleaseTrack::Beta)?,
+            parse_release_payload(&self.config, &payload, track == ReleaseTrack::Beta)?
         };
 
-        // Enrich missing per-asset SHA-256 digests from SHA256SUMS.txt when present.
+        // A missing or malformed sidecar allows notification only for assets
+        // without their own digest. Never infer a digest from a sibling edition.
+        let mut packages = [
+            &mut release.setup_asset,
+            &mut release.archive_asset,
+            &mut release.macos_asset,
+        ];
         if let Some(ref sums_asset) = release.checksums_asset
-            && (release
-                .archive_asset
-                .as_ref()
-                .is_some_and(|a| a.sha256.is_none())
-                || release
-                    .setup_asset
-                    .as_ref()
-                    .is_some_and(|a| a.sha256.is_none()))
+            && packages
+                .iter()
+                .any(|asset| asset.as_ref().is_some_and(|a| a.sha256.is_none()))
+            && let Ok(sums_resp) = self.http.get_text(&sums_asset.download_url)
+            && (200..300).contains(&sums_resp.status)
+            && let Ok(checksums) = parse_release_checksums(&sums_resp.body)
         {
-            let sums_resp = self.http.get_text(&sums_asset.download_url)?;
-            if (200..300).contains(&sums_resp.status) {
-                let checksums = parse_release_checksums(&sums_resp.body)?;
-                if let Some(ref mut archive) = release.archive_asset
-                    && archive.sha256.is_none()
-                    && let Some(digest) = checksums.get(&archive.name)
-                {
-                    archive.sha256 = Some(digest.clone());
-                }
-                if let Some(ref mut setup) = release.setup_asset
-                    && setup.sha256.is_none()
-                    && let Some(digest) = checksums.get(&setup.name)
-                {
-                    setup.sha256 = Some(digest.clone());
+            for package in packages.iter_mut().filter_map(|a| a.as_mut()) {
+                if package.sha256.is_none() {
+                    package.sha256 = checksums.get(&package.name).cloned();
                 }
             }
         }
@@ -1035,6 +1092,7 @@ pub fn check_topology(name: &str, is_dir: bool) -> PlatformResult<()> {
             || name == UPDATER_EXE_NAME
             || name == "THIRD_PARTY_NOTICES.md"
             || name == "THIRD-PARTY-NOTICES.txt"
+            || name == "edition.json"
             || name == MANIFEST_FILE_NAME
             || name == SENTINEL_FILE_NAME
             || lower.ends_with(".dll")
@@ -1621,8 +1679,18 @@ fn prepared_helper_command(
     cmd.current_dir(&paths.transaction_dir)
         .env("OPENWHISPER_INSTALL_DIR", &paths.install_dir)
         .env("OPENWHISPER_DATA_DIR", &paths.data_root)
-        .args(["--apply", "--transaction-id", transaction_id]);
+        .args(["--apply", "--transaction-id", transaction_id, "--restart"]);
     Ok(cmd)
+}
+
+/// Evidence captured before either directory moves. Older journals use the
+/// verified release manifests when they are still available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTreeIdentity {
+    old_exe_sha256: String,
+    new_exe_sha256: String,
+    manifest_sha256: String,
+    uninstaller_sha256: BTreeMap<String, String>,
 }
 
 /// Durable journal persisted at `<data_root>/updates/tx-<id>/journal.json`.
@@ -1640,6 +1708,8 @@ pub struct UpdateJournal {
     pub parent_pid: u32,
     pub preserved_uninstallers: Vec<String>,
     pub cleanup_rollback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<UpdateTreeIdentity>,
 }
 
 /// Atomically persist `journal` (write tmp → `sync_all` → rename), validating binding first.
@@ -1654,16 +1724,9 @@ pub fn save_journal(ctx: &JournalContext, journal: &UpdateJournal) -> PlatformRe
         f.write_all(&json)?;
         f.sync_all()?;
     }
-    match fs::rename(&tmp_path, &paths.journal_file) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            if paths.journal_file.exists() {
-                fs::remove_file(&paths.journal_file)?;
-            }
-            fs::rename(&tmp_path, &paths.journal_file)?;
-            Ok(())
-        }
-    }
+    // Never unlink the last durable state when atomic replacement fails.
+    fs::rename(&tmp_path, &paths.journal_file)?;
+    Ok(())
 }
 
 /// Load and validate `journal.json` for `transaction_id`, rejecting symlinks and untrusted bindings.
@@ -2070,7 +2133,7 @@ impl TransactionHooks for OsTransactionHooks {
                 .or_else(|| std::env::current_exe().ok())
                 .unwrap_or_else(|| PathBuf::from(UPDATER_EXE_NAME));
             let cmd = format!(
-                "\"{}\" --recover --transaction-id \"{}\"",
+                "\"{}\" --recover --transaction-id \"{}\" --restart",
                 helper.display(),
                 journal.transaction_id
             );
@@ -2294,6 +2357,32 @@ pub fn describe_speaker_download_error(err: &SpeakerDownloadError) -> String {
     }
 }
 
+/// An update follows the installed package even when a runtime override is set.
+/// Only the original full edition shipped without a manifest.
+fn verify_update_edition(install: &Path, candidate: &Path) -> PlatformResult<()> {
+    fn read(root: &Path) -> PlatformResult<Edition> {
+        for dir in [
+            root.to_owned(),
+            root.join("resources"),
+            root.join("_internal"),
+        ] {
+            if dir.join("edition.json").try_exists()? {
+                return Edition::read_manifest(&dir).ok_or_else(|| {
+                    PlatformError::Updater("Invalid OpenWhisper edition manifest.".into())
+                });
+            }
+        }
+        Ok(Edition::Full)
+    }
+    if read(install)? != read(candidate)? {
+        return Err(PlatformError::Updater(
+            "This update is for another OpenWhisper edition. Use an installer to switch editions."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Prepare a verified update archive into `candidate_dir` and save a `Prepared` journal.
 pub fn prepare_transaction(
     ctx: &JournalContext,
@@ -2307,11 +2396,16 @@ pub fn prepare_transaction(
     let paths = ctx.paths(transaction_id)?;
     fs::create_dir_all(&paths.transaction_dir)?;
 
-    if paths.candidate_dir.exists() {
-        let _ = fs::remove_dir_all(&paths.candidate_dir);
+    if paths.candidate_dir.try_exists()?
+        || paths.rollback_dir.try_exists()?
+        || paths.journal_file.try_exists()?
+    {
+        return Err(PlatformError::Updater(
+            "This update transaction already exists.".into(),
+        ));
     }
 
-    let _manifest = extract_verified_archive(
+    let manifest = extract_verified_archive(
         archive_path,
         &paths.candidate_dir,
         Some(new_version),
@@ -2320,18 +2414,38 @@ pub fn prepare_transaction(
         cancel,
     )?;
 
+    verify_update_edition(&ctx.install_dir, &paths.candidate_dir)?;
     // Preserve Inno Setup uninstaller files from the current installation into the candidate.
     let mut preserved_uninstallers = Vec::new();
+    let mut uninstaller_sha256 = BTreeMap::new();
     if ctx.install_dir.is_dir() {
         for entry in fs::read_dir(&ctx.install_dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if is_inno_uninstaller_file(&name) && entry.path().is_file() {
+            if is_inno_uninstaller_file(&name) {
+                uninstaller_sha256
+                    .insert(name.clone(), regular_file_digest(&entry.path(), cancel)?);
                 fs::copy(entry.path(), paths.candidate_dir.join(&name))?;
                 preserved_uninstallers.push(name);
             }
         }
     }
+    let old_exe = ctx.install_dir.join(APP_EXE_NAME);
+    let identity = if old_exe.try_exists()? {
+        Some(UpdateTreeIdentity {
+            old_exe_sha256: regular_file_digest(&old_exe, cancel)?,
+            new_exe_sha256: manifest.files[APP_EXE_NAME].sha256.clone(),
+            manifest_sha256: regular_file_digest(
+                &paths.candidate_dir.join(MANIFEST_FILE_NAME),
+                cancel,
+            )?,
+            uninstaller_sha256,
+        })
+    } else {
+        // A staging-only host may have no installed application. Applying
+        // still requires a verifiable previous installation.
+        None
+    };
 
     // Generate deterministic-length high-entropy health token without extra RNG deps.
     let now_ns = SystemTime::now()
@@ -2356,9 +2470,156 @@ pub fn prepare_transaction(
         parent_pid,
         preserved_uninstallers,
         cleanup_rollback: true,
+        identity,
     };
     save_journal(ctx, &journal)?;
     Ok(journal)
+}
+
+fn ordinary_metadata(path: &Path) -> PlatformResult<fs::Metadata> {
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    let linked = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    };
+    #[cfg(not(windows))]
+    let linked = meta.is_symlink();
+    if linked {
+        return Err(PlatformError::Updater(format!(
+            "Update path is a link: {}",
+            path.display()
+        )));
+    }
+    Ok(meta)
+}
+
+fn regular_file_digest(path: &Path, cancel: &CancelToken) -> PlatformResult<String> {
+    if !ordinary_metadata(path)?.is_file() {
+        return Err(PlatformError::Updater(format!(
+            "Expected an ordinary update file: {}",
+            path.display()
+        )));
+    }
+    sha256_file_cancelable(path, cancel)
+}
+
+fn verify_preserved_files(tree: &Path, journal: &UpdateJournal) -> PlatformResult<()> {
+    if !ordinary_metadata(tree)?.is_dir() {
+        return Err(PlatformError::Updater(
+            "Expected an update directory.".into(),
+        ));
+    }
+    for name in &journal.preserved_uninstallers {
+        if !is_inno_uninstaller_file(name) {
+            return Err(PlatformError::Updater(
+                "Invalid uninstaller file name.".into(),
+            ));
+        }
+        let digest = regular_file_digest(&tree.join(name), &CancelToken::new())?;
+        if let Some(identity) = &journal.identity
+            && identity.uninstaller_sha256.get(name) != Some(&digest)
+        {
+            return Err(PlatformError::Updater(
+                "A preserved uninstaller file changed.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// A manifest proves the listed files only. Reject extra files and linked
+// directories before activation or recursive cleanup of a candidate.
+fn verify_candidate_layout(
+    tree: &Path,
+    journal: &UpdateJournal,
+    manifest: &UpdateManifest,
+) -> PlatformResult<()> {
+    let mut pending = vec![tree.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let meta = ordinary_metadata(&path)?;
+            let name = path
+                .strip_prefix(tree)
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(|| PlatformError::Updater("Invalid update path.".into()))?
+                .replace('\\', "/");
+            if meta.is_dir() {
+                let prefix = format!("{name}/");
+                if manifest
+                    .files
+                    .range(prefix.clone()..)
+                    .next()
+                    .is_some_and(|(key, _)| key.starts_with(&prefix))
+                {
+                    pending.push(path);
+                    continue;
+                }
+            } else if meta.is_file()
+                && (matches!(name.as_str(), MANIFEST_FILE_NAME | SENTINEL_FILE_NAME)
+                    || manifest.files.contains_key(&name)
+                    || journal.preserved_uninstallers.contains(&name))
+            {
+                continue;
+            }
+            return Err(PlatformError::Updater(format!(
+                "Unexpected update path: {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn verify_release_tree(tree: &Path, journal: &UpdateJournal, new: bool) -> PlatformResult<()> {
+    verify_preserved_files(tree, journal)?;
+    if !new && let Some(identity) = &journal.identity {
+        let exe = regular_file_digest(&tree.join(APP_EXE_NAME), &CancelToken::new())?;
+        if exe != identity.old_exe_sha256 {
+            return Err(PlatformError::Updater(
+                "The previous executable changed.".into(),
+            ));
+        }
+        return Ok(());
+    }
+
+    // A legacy journal has no hashes. Require a full matching manifest
+    // before moving anything, even when only one directory remains.
+    let manifest_file = tree.join(MANIFEST_FILE_NAME);
+    let meta = ordinary_metadata(&manifest_file)?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES as u64 {
+        return Err(PlatformError::Updater(
+            "Invalid release manifest file.".into(),
+        ));
+    }
+    let bytes = fs::read(manifest_file)?;
+    if let Some(identity) = &journal.identity
+        && sha256_bytes_hex(&bytes) != identity.manifest_sha256
+    {
+        return Err(PlatformError::Updater(
+            "The prepared manifest changed.".into(),
+        ));
+    }
+    let manifest: UpdateManifest = serde_json::from_slice(&bytes)
+        .map_err(|err| PlatformError::Updater(format!("Invalid release manifest: {err}")))?;
+    let version = if new {
+        &journal.new_version
+    } else {
+        &journal.old_version
+    };
+    validate_manifest(&manifest, Some(version), Some(&journal.app_id), None)?;
+    if new {
+        verify_candidate_layout(tree, journal, &manifest)?;
+        let sentinel = tree.join(SENTINEL_FILE_NAME);
+        let meta = ordinary_metadata(&sentinel)?;
+        if !meta.is_file() || meta.len() > 256 || fs::read_to_string(sentinel)?.trim() != version {
+            return Err(PlatformError::Updater(
+                "Incorrect update completion marker.".into(),
+            ));
+        }
+    }
+    verify_tree(tree, &manifest)
 }
 
 fn snapshot_user_data(paths: &JournalPaths) -> PlatformResult<()> {
@@ -2372,7 +2633,7 @@ fn snapshot_user_data(paths: &JournalPaths) -> PlatformResult<()> {
     ];
     for name in files_to_copy {
         let src = paths.data_root.join(&name);
-        if src.is_file() {
+        if src.try_exists()? {
             fs::copy(&src, paths.data_snapshot_dir.join(&name))?;
         }
     }
@@ -2380,8 +2641,13 @@ fn snapshot_user_data(paths: &JournalPaths) -> PlatformResult<()> {
 }
 
 fn restore_user_data(paths: &JournalPaths) -> PlatformResult<()> {
-    if !paths.data_snapshot_dir.is_dir() {
+    if !paths.data_snapshot_dir.try_exists()? {
         return Ok(());
+    }
+    if !ordinary_metadata(&paths.data_snapshot_dir)?.is_dir() {
+        return Err(PlatformError::Updater(
+            "Invalid update snapshot directory.".into(),
+        ));
     }
     let id = AppIdentity::openwhisper();
     let files = [
@@ -2393,29 +2659,29 @@ fn restore_user_data(paths: &JournalPaths) -> PlatformResult<()> {
     for name in files {
         let snap = paths.data_snapshot_dir.join(&name);
         let target = paths.data_root.join(&name);
-        if snap.is_file() {
+        if snap.try_exists()? {
             fs::copy(&snap, &target)?;
-        } else if name.ends_with("-wal") || name.ends_with("-shm") {
-            let _ = fs::remove_file(&target);
+        } else if (name.ends_with("-wal") || name.ends_with("-shm"))
+            && let Err(err) = fs::remove_file(&target)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
         }
     }
     Ok(())
 }
 
-fn move_new_aside_non_destructively(paths: &JournalPaths) -> PlatformResult<()> {
-    if !paths.install_dir.exists() {
-        return Ok(());
-    }
+fn move_new_aside_non_destructively(paths: &JournalPaths) -> PlatformResult<PathBuf> {
     let mut target = paths.failed_dir.clone();
     let mut counter = 1u32;
-    while target.exists() {
+    while target.try_exists()? {
         let mut os = paths.failed_dir.as_os_str().to_os_string();
         os.push(format!(".{counter}"));
         target = PathBuf::from(os);
         counter += 1;
     }
     fs::rename(&paths.install_dir, &target)?;
-    Ok(())
+    Ok(target)
 }
 
 /// Commit a `Prepared` update transaction with atomic swaps, health-check gate, automatic
@@ -2451,83 +2717,147 @@ pub fn apply_prepared(
         });
     }
 
-    snapshot_user_data(&paths)?;
-    hooks.install_recovery_entry(&journal)?;
-
-    // Step 1: Move existing installation -> rollback_dir and persist OldMoved.
-    if paths.rollback_dir.exists() {
+    verify_update_edition(&paths.install_dir, &paths.candidate_dir)?;
+    verify_release_tree(&paths.install_dir, &journal, false)?;
+    verify_release_tree(&paths.candidate_dir, &journal, true)?;
+    if paths.rollback_dir.try_exists()? {
         return Err(PlatformError::Updater(
             "Rollback directory already exists; refusing to overwrite.".to_owned(),
         ));
     }
+    snapshot_user_data(&paths)?;
+    hooks.install_recovery_entry(&journal)?;
+
     fs::rename(&paths.install_dir, &paths.rollback_dir)?;
-    journal.state = TransactionState::OldMoved;
-    save_journal(ctx, &journal)?;
-
-    // Step 2: Move candidate_dir -> install_dir and persist NewActive.
-    if let Err(err) = fs::rename(&paths.candidate_dir, &paths.install_dir) {
-        // Immediate rollback from OldMoved.
-        let _ = fs::rename(&paths.rollback_dir, &paths.install_dir);
-        let _ = restore_user_data(&paths);
-        journal.state = TransactionState::RolledBack;
-        let _ = save_journal(ctx, &journal);
-        let _ = hooks.clear_recovery_entry(&journal);
-        let reason = format!("Could not move new version into place: {err}");
-        let report = finish_rollback_report(&paths, &journal, &reason, hooks);
-        return Ok(ApplyOutcome {
-            final_state: TransactionState::RolledBack,
-            failure_report: report,
-        });
-    }
-    journal.state = TransactionState::NewActive;
-    save_journal(ctx, &journal)?;
-
-    // Step 3: Run health check gate on the new build.
-    let healthy = match hooks.run_health_check(&paths, &journal) {
-        Ok(true) => is_health_acknowledged(&paths, &journal),
-        Ok(false) => false,
-        Err(_) => false,
-    };
-
-    if healthy {
-        hooks.update_registration(&journal.new_version)?;
-        journal.state = TransactionState::Healthy;
+    let activation = (|| -> PlatformResult<()> {
+        journal.state = TransactionState::OldMoved;
         save_journal(ctx, &journal)?;
-        let _ = hooks.clear_recovery_entry(&journal);
-        cleanup_terminal_transaction(&paths, &journal);
-        return Ok(ApplyOutcome {
-            final_state: TransactionState::Healthy,
-            failure_report: FailureReportOutcome::None,
-        });
-    }
-
-    // Health check failed -> automatic non-destructive rollback!
-    let reason = format!(
-        "OpenWhisper {} failed its startup health check and was rolled back to {}.",
-        journal.new_version, journal.old_version
-    );
-    rollback_from_new_active(ctx, &paths, &mut journal, hooks)?;
-    let report = finish_rollback_report(&paths, &journal, &reason, hooks);
+        fs::rename(&paths.candidate_dir, &paths.install_dir)?;
+        journal.state = TransactionState::NewActive;
+        save_journal(ctx, &journal)
+    })();
+    // A journal write can fail after either successful rename. Reconcile
+    // the actual trees just as we would after a process interruption.
+    let failure = match activation {
+        Err(err) => Some(format!("Could not activate the prepared update: {err}")),
+        Ok(())
+            if hooks.run_health_check(&paths, &journal).unwrap_or(false)
+                && is_health_acknowledged(&paths, &journal) =>
+        {
+            None
+        }
+        Ok(()) => Some(format!(
+            "OpenWhisper {} failed its startup health check and was rolled back to {}.",
+            journal.new_version, journal.old_version
+        )),
+    };
+    let final_state = reconcile_swap(ctx, &paths, &mut journal, hooks, failure.is_none())?;
+    let failure_report = match final_state {
+        TransactionState::Healthy => FailureReportOutcome::None,
+        TransactionState::RolledBack => finish_rollback_report(
+            &paths,
+            &journal,
+            failure
+                .as_deref()
+                .unwrap_or("The new installation failed verification and was rolled back."),
+            hooks,
+        ),
+        _ => FailureReportOutcome::HelperMustReport(
+            "The installation changed during the update. The replacement was left untouched."
+                .into(),
+        ),
+    };
     Ok(ApplyOutcome {
-        final_state: TransactionState::RolledBack,
-        failure_report: report,
+        final_state,
+        failure_report,
     })
 }
 
-fn rollback_from_new_active(
+fn finish_transaction(
     ctx: &JournalContext,
     paths: &JournalPaths,
     journal: &mut UpdateJournal,
     hooks: &mut dyn TransactionHooks,
-) -> PlatformResult<()> {
-    move_new_aside_non_destructively(paths)?;
-    fs::rename(&paths.rollback_dir, &paths.install_dir)?;
-    restore_user_data(paths)?;
-    hooks.restore_registration(&journal.old_version)?;
-    journal.state = TransactionState::RolledBack;
+    state: TransactionState,
+) -> PlatformResult<TransactionState> {
+    journal.state = state;
     save_journal(ctx, journal)?;
     let _ = hooks.clear_recovery_entry(journal);
-    Ok(())
+    cleanup_terminal_transaction(paths, journal);
+    Ok(state)
+}
+
+/// The durable state may lag either rename, including a rollback rename.
+/// Never move the active tree without a validated previous installation.
+fn reconcile_swap(
+    ctx: &JournalContext,
+    paths: &JournalPaths,
+    journal: &mut UpdateJournal,
+    hooks: &mut dyn TransactionHooks,
+    acknowledged: bool,
+) -> PlatformResult<TransactionState> {
+    let rollback = paths.rollback_dir.try_exists()?;
+    if rollback {
+        verify_release_tree(&paths.rollback_dir, journal, false)?;
+    }
+    let active = paths.install_dir.try_exists()?;
+    if active && !ordinary_metadata(&paths.install_dir)?.is_dir() {
+        return Err(PlatformError::Updater(
+            "Unexpected installation path.".into(),
+        ));
+    }
+    let active_new = active && verify_release_tree(&paths.install_dir, journal, true).is_ok();
+    if active_new && acknowledged {
+        hooks.update_registration(&journal.new_version)?;
+        return finish_transaction(ctx, paths, journal, hooks, TransactionState::Healthy);
+    }
+    let active_old =
+        active && !active_new && verify_release_tree(&paths.install_dir, journal, false).is_ok();
+    if !active_old {
+        if !rollback {
+            return Err(PlatformError::Updater(
+                "The interrupted update has no validated rollback tree.".into(),
+            ));
+        }
+        let exe = paths.install_dir.join(APP_EXE_NAME);
+        if !active_new && exe.try_exists()? {
+            let identity = journal.identity.as_ref().ok_or_else(|| {
+                PlatformError::Updater(
+                    "Cannot identify the installed application. Recovery files were preserved."
+                        .into(),
+                )
+            })?;
+            let digest = regular_file_digest(&exe, &CancelToken::new())?;
+            if digest != identity.old_exe_sha256
+                && !digest.eq_ignore_ascii_case(&identity.new_exe_sha256)
+            {
+                // A later setup or repair owns this path and its profile.
+                journal.cleanup_rollback = false;
+                return finish_transaction(
+                    ctx,
+                    paths,
+                    journal,
+                    hooks,
+                    TransactionState::Superseded,
+                );
+            }
+        }
+        let moved = active
+            .then(|| move_new_aside_non_destructively(paths))
+            .transpose()?;
+        if let Err(error) = fs::rename(&paths.rollback_dir, &paths.install_dir) {
+            if let Some(failed) = moved
+                && !paths.install_dir.try_exists()?
+            {
+                fs::rename(failed, &paths.install_dir)?;
+            }
+            return Err(error.into());
+        }
+        verify_release_tree(&paths.install_dir, journal, false)?;
+    }
+    restore_user_data(paths)?;
+    hooks.restore_registration(&journal.old_version)?;
+    finish_transaction(ctx, paths, journal, hooks, TransactionState::RolledBack)
 }
 
 fn finish_rollback_report(
@@ -2549,13 +2879,8 @@ fn finish_rollback_report(
     }
 }
 
-/// Non-destructive crash recovery for an interrupted update transaction.
-///
-/// - `Preparing` / `Prepared` → `Superseded` without touching install or data
-///   (`a16-prepared-recovery-superseded`).
-/// - `OldMoved` → restores `rollback_dir` → `install_dir` and marks `RolledBack`.
-/// - `NewActive` → completes to `Healthy` if health ack is present; otherwise moves new tree
-///   aside non-destructively and restores `rollback_dir`, user data, and registration.
+/// Reconcile an interrupted update against the installation and backup.
+/// Only an untouched preparation can be retired without a rollback.
 pub fn recover_transaction(
     ctx: &JournalContext,
     transaction_id: &str,
@@ -2563,53 +2888,41 @@ pub fn recover_transaction(
 ) -> PlatformResult<TransactionState> {
     let mut journal = load_journal(ctx, transaction_id)?;
     let paths = validate_journal_binding(ctx, &journal, transaction_id)?;
-
-    match journal.state {
-        TransactionState::Healthy | TransactionState::RolledBack | TransactionState::Superseded => {
-            cleanup_terminal_transaction(&paths, &journal);
-            Ok(journal.state)
-        }
-        TransactionState::Preparing | TransactionState::Prepared => {
-            // `a16-prepared-recovery-superseded`: installation was never touched.
-            journal.state = TransactionState::Superseded;
-            save_journal(ctx, &journal)?;
-            let _ = hooks.clear_recovery_entry(&journal);
-            cleanup_terminal_transaction(&paths, &journal);
-            Ok(TransactionState::Superseded)
-        }
-        TransactionState::OldMoved => {
-            if !paths.install_dir.exists() && paths.rollback_dir.is_dir() {
-                fs::rename(&paths.rollback_dir, &paths.install_dir)?;
-            }
-            restore_user_data(&paths)?;
-            hooks.restore_registration(&journal.old_version)?;
-            let _ = fs::write(
-                &paths.apply_error_file,
-                "The previous update was interrupted and was rolled back.",
-            );
-            journal.state = TransactionState::RolledBack;
-            save_journal(ctx, &journal)?;
-            let _ = hooks.clear_recovery_entry(&journal);
-            Ok(TransactionState::RolledBack)
-        }
-        TransactionState::NewActive => {
-            if is_health_acknowledged(&paths, &journal) && paths.install_dir.is_dir() {
-                hooks.update_registration(&journal.new_version)?;
-                journal.state = TransactionState::Healthy;
-                save_journal(ctx, &journal)?;
-                let _ = hooks.clear_recovery_entry(&journal);
-                cleanup_terminal_transaction(&paths, &journal);
-                Ok(TransactionState::Healthy)
-            } else {
-                rollback_from_new_active(ctx, &paths, &mut journal, hooks)?;
-                let _ = fs::write(
-                    &paths.apply_error_file,
-                    "The previous update was interrupted and was rolled back.",
-                );
-                Ok(TransactionState::RolledBack)
-            }
-        }
+    if journal.state.is_terminal() {
+        cleanup_terminal_transaction(&paths, &journal);
+        return Ok(journal.state);
     }
+    if matches!(
+        journal.state,
+        TransactionState::Preparing | TransactionState::Prepared
+    ) {
+        if !paths.rollback_dir.try_exists()? && paths.install_dir.is_dir() {
+            // a16-prepared-recovery-superseded: nothing was moved.
+            journal.cleanup_rollback = false;
+            return finish_transaction(
+                ctx,
+                &paths,
+                &mut journal,
+                hooks,
+                TransactionState::Superseded,
+            );
+        }
+        // Persist the interrupted swap before restoring the previous tree.
+        // Otherwise another crash during data or registration recovery
+        // could leave an apparently untouched Prepared transaction.
+        verify_release_tree(&paths.rollback_dir, &journal, false)?;
+        journal.state = TransactionState::OldMoved;
+        save_journal(ctx, &journal)?;
+    }
+    let acknowledged = is_health_acknowledged(&paths, &journal);
+    let state = reconcile_swap(ctx, &paths, &mut journal, hooks, acknowledged)?;
+    if state == TransactionState::RolledBack {
+        let _ = fs::write(
+            &paths.apply_error_file,
+            "The previous update was interrupted and was rolled back.",
+        );
+    }
+    Ok(state)
 }
 
 /// Scan `<data_root>/updates/tx-*` on startup and recover every non-terminal transaction.
@@ -2648,10 +2961,18 @@ fn cleanup_terminal_transaction(paths: &JournalPaths, journal: &UpdateJournal) {
     if !journal.state.is_terminal() {
         return;
     }
-    if paths.candidate_dir.exists() {
+    if paths.candidate_dir.exists()
+        && paths.install_dir.join(APP_EXE_NAME).is_file()
+        && verify_release_tree(&paths.candidate_dir, journal, true).is_ok()
+    {
         let _ = fs::remove_dir_all(&paths.candidate_dir);
     }
-    if journal.cleanup_rollback && paths.rollback_dir.exists() {
+    if journal.state == TransactionState::Healthy
+        && journal.cleanup_rollback
+        && paths.rollback_dir.exists()
+        && verify_release_tree(&paths.rollback_dir, journal, false).is_ok()
+        && verify_release_tree(&paths.install_dir, journal, true).is_ok()
+    {
         let _ = fs::remove_dir_all(&paths.rollback_dir);
     }
     if journal.state == TransactionState::Healthy
@@ -3187,6 +3508,9 @@ mod tests {
     }
 
     impl FeedHttpClient for FakeFeedHttp {
+        fn head(&self, url: &str) -> PlatformResult<FeedHttpResponse> {
+            self.get_text(url)
+        }
         fn get_text(&self, url: &str) -> PlatformResult<FeedHttpResponse> {
             self.responses
                 .get(url)
@@ -3440,6 +3764,102 @@ mod tests {
     }
 
     #[test]
+    fn feed_only_exposes_same_edition_installers_and_archives() {
+        let mut config = FeedConfig::resolve(
+            UpdateSource::GitHub {
+                repo: "Knuckles92/openwhisper-rs".to_owned(),
+            },
+            None,
+        );
+        let mut assets = Vec::new();
+        for prefix in ["OpenWhisper", "OpenWhisper-Client"] {
+            for name in [
+                format!("{prefix}-0.2.0-win64.zip"),
+                format!("{prefix}-Setup-0.2.0.exe"),
+            ] {
+                assets.push(serde_json::json!({
+                    "name": name,
+                    "size": 123,
+                    "browser_download_url": format!("https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/{name}")
+                }));
+            }
+        }
+        let feed = serde_json::json!({"tag_name":"v0.2.0", "assets":assets});
+        for (edition, prefix) in [
+            (Edition::Full, "OpenWhisper"),
+            (Edition::Client, "OpenWhisper-Client"),
+        ] {
+            config.edition = edition;
+            let info = parse_release_payload(&config, &feed, false).unwrap();
+            assert_eq!(
+                info.archive_asset.unwrap().name,
+                format!("{prefix}-0.2.0-win64.zip")
+            );
+            assert_eq!(
+                info.setup_asset.unwrap().name,
+                format!("{prefix}-Setup-0.2.0.exe")
+            );
+        }
+        let only_full = serde_json::json!({"tag_name":"v0.2.0", "assets":assets[..2]});
+        let info = parse_release_payload(&config, &only_full, false).unwrap();
+        assert!(info.archive_asset.is_none() && info.setup_asset.is_none());
+    }
+
+    #[test]
+    fn updates_cannot_switch_edition_by_renaming_the_archive_or_changing_an_install() {
+        let tmp = TempDir::new().unwrap();
+        let ctx = JournalContext {
+            data_root: tmp.path().join("data"),
+            install_dir: tmp.path().join("programs/OpenWhisper"),
+            app_id: DEFAULT_APP_ID.to_owned(),
+        };
+        let stage = tmp.path().join("stage");
+        let archive = tmp.path().join("OpenWhisper-0.2.0-win64.zip");
+        create_release_tree(&ctx.install_dir, "0.1.0");
+        create_release_tree(&stage, "0.2.0");
+        Edition::Client.write_manifest(&stage).unwrap();
+        pack_archive(&stage, "0.2.0", DEFAULT_APP_ID, &archive).unwrap();
+        let prepare = |id: &str| {
+            prepare_transaction(&ctx, id, &archive, "0.1.0", "0.2.0", 0, &CancelToken::new())
+        };
+        assert!(
+            prepare("tx-other")
+                .unwrap_err()
+                .to_string()
+                .contains("edition")
+        );
+        Edition::Client.write_manifest(&ctx.install_dir).unwrap();
+        prepare("tx-matching").unwrap();
+        Edition::Full.write_manifest(&ctx.install_dir).unwrap();
+        let mut hooks = TestTxHooks {
+            parent_exited: true,
+            health_succeeds: true,
+            db_opens: true,
+            relaunch_succeeds: true,
+            registered_version: "0.1.0".into(),
+            recovery_installed: false,
+            recovery_cleared: false,
+            ctx: ctx.clone(),
+        };
+        assert!(
+            apply_prepared(&ctx, "tx-matching", &mut hooks)
+                .unwrap_err()
+                .to_string()
+                .contains("edition")
+        );
+        assert!(!hooks.recovery_installed);
+        assert_eq!(
+            fs::read_to_string(ctx.install_dir.join(APP_EXE_NAME)).unwrap(),
+            "app-0.1.0"
+        );
+        Edition::Client.write_manifest(&ctx.install_dir).unwrap();
+        Edition::Full.write_manifest(&stage).unwrap();
+        assert!(verify_update_edition(&ctx.install_dir, &stage).is_err());
+        fs::write(stage.join("edition.json"), b"broken").unwrap();
+        assert!(verify_update_edition(&ctx.install_dir, &stage).is_err());
+    }
+
+    #[test]
     fn transactional_updater_apply_success_rollback_on_db_fail_and_crash_recovery() {
         let tmp = TempDir::new().expect("tempdir");
         let data_root = tmp.path().join("data");
@@ -3607,7 +4027,7 @@ mod tests {
         assert_eq!(cmd.get_current_dir(), Some(paths.transaction_dir.as_path()));
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
-            ["--apply", "--transaction-id", id]
+            ["--apply", "--transaction-id", id, "--restart"]
         );
         assert_eq!(fs::read(cmd.get_program()).unwrap(), b"helper");
         assert!(prepared_helper_command(&paths, id).is_err());
@@ -3706,6 +4126,282 @@ mod tests {
             1
         );
         assert_eq!(host.boxes, vec!["relaunch failed".to_owned()]);
+    }
+
+    fn staged_swap(legacy: bool) -> (TempDir, JournalPaths, UpdateJournal, TestTxHooks) {
+        let tmp = TempDir::new().unwrap();
+        let ctx = JournalContext {
+            data_root: tmp.path().join("profile"),
+            install_dir: tmp.path().join("OpenWhisper"),
+            app_id: DEFAULT_APP_ID.into(),
+        };
+        let paths = ctx.paths("swap").unwrap();
+        let release = tmp.path().join("release");
+        let archive = tmp.path().join("release.zip");
+        create_release_tree(&ctx.install_dir, "1.0.0");
+        if legacy {
+            write_manifest(&ctx.install_dir, "1.0.0", DEFAULT_APP_ID).unwrap();
+        }
+        fs::write(ctx.install_dir.join("unins000.exe"), b"inno").unwrap();
+        create_release_tree(&release, "2.0.0");
+        pack_archive(&release, "2.0.0", DEFAULT_APP_ID, &archive).unwrap();
+        let mut journal = prepare_transaction(
+            &ctx,
+            "swap",
+            &archive,
+            "1.0.0",
+            "2.0.0",
+            0,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        if legacy {
+            journal.identity = None;
+            save_journal(&ctx, &journal).unwrap();
+            assert!(
+                !fs::read_to_string(&paths.journal_file)
+                    .unwrap()
+                    .contains("identity")
+            );
+        }
+        fs::write(paths.data_root.join("openwhisper.db"), b"previous").unwrap();
+        snapshot_user_data(&paths).unwrap();
+        let hooks = TestTxHooks {
+            parent_exited: true,
+            health_succeeds: true,
+            db_opens: true,
+            relaunch_succeeds: true,
+            registered_version: String::new(),
+            recovery_installed: false,
+            recovery_cleared: false,
+            ctx,
+        };
+        (tmp, paths, journal, hooks)
+    }
+
+    #[test]
+    fn both_rename_crash_windows_recover_with_current_and_legacy_journals() {
+        for legacy in [false, true] {
+            for new_in_place in [false, true] {
+                let (_tmp, paths, mut journal, mut hooks) = staged_swap(legacy);
+                let ctx = hooks.ctx.clone();
+                fs::rename(&paths.install_dir, &paths.rollback_dir).unwrap();
+                if new_in_place {
+                    journal.state = TransactionState::OldMoved;
+                    save_journal(&ctx, &journal).unwrap();
+                    fs::rename(&paths.candidate_dir, &paths.install_dir).unwrap();
+                    fs::write(paths.data_root.join("openwhisper.db"), b"bad").unwrap();
+                }
+                for _ in 0..2 {
+                    assert_eq!(
+                        recover_transaction(&ctx, "swap", &mut hooks).unwrap(),
+                        TransactionState::RolledBack
+                    );
+                    assert_eq!(
+                        fs::read(paths.install_dir.join(APP_EXE_NAME)).unwrap(),
+                        b"app-1.0.0"
+                    );
+                    assert_eq!(
+                        fs::read(paths.data_root.join("openwhisper.db")).unwrap(),
+                        b"previous"
+                    );
+                    assert_eq!(hooks.registered_version, "1.0.0");
+                    assert!(hooks.recovery_cleared);
+                    assert!(!paths.rollback_dir.exists());
+                    assert!(!paths.candidate_dir.exists());
+                    assert_eq!(paths.failed_dir.is_dir(), new_in_place);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_requires_a_valid_backup_before_moving_an_unacknowledged_install() {
+        for damaged in ["missing", APP_EXE_NAME, "unins000.exe"] {
+            let (_tmp, paths, mut journal, mut hooks) = staged_swap(false);
+            let ctx = hooks.ctx.clone();
+            fs::rename(&paths.install_dir, &paths.rollback_dir).unwrap();
+            fs::rename(&paths.candidate_dir, &paths.install_dir).unwrap();
+            journal.state = TransactionState::NewActive;
+            save_journal(&ctx, &journal).unwrap();
+            if damaged == "missing" {
+                fs::remove_dir_all(&paths.rollback_dir).unwrap();
+            } else {
+                fs::write(paths.rollback_dir.join(damaged), b"modified").unwrap();
+            }
+            assert!(recover_transaction(&ctx, "swap", &mut hooks).is_err());
+            assert!(!hooks.recovery_cleared);
+            assert!(!paths.failed_dir.exists());
+            assert_eq!(
+                fs::read(paths.install_dir.join(APP_EXE_NAME)).unwrap(),
+                b"app-2.0.0"
+            );
+            assert_eq!(
+                load_journal(&ctx, "swap").unwrap().state,
+                TransactionState::NewActive
+            );
+        }
+    }
+
+    #[test]
+    fn health_acknowledgement_only_commits_the_verified_release_and_never_a_foreign_repair() {
+        for repair in [false, true] {
+            let (_tmp, paths, mut journal, mut hooks) = staged_swap(false);
+            let ctx = hooks.ctx.clone();
+            fs::rename(&paths.install_dir, &paths.rollback_dir).unwrap();
+            fs::rename(&paths.candidate_dir, &paths.install_dir).unwrap();
+            journal.state = TransactionState::OldMoved;
+            save_journal(&ctx, &journal).unwrap();
+            fs::write(&paths.health_ack_file, &journal.health_token).unwrap();
+            fs::write(paths.data_root.join("openwhisper.db"), b"current").unwrap();
+            if repair {
+                fs::write(paths.install_dir.join(APP_EXE_NAME), b"repair").unwrap();
+            }
+            for _ in 0..2 {
+                let state = recover_transaction(&ctx, "swap", &mut hooks).unwrap();
+                if repair {
+                    assert_eq!(state, TransactionState::Superseded);
+                    assert_eq!(
+                        fs::read(paths.install_dir.join(APP_EXE_NAME)).unwrap(),
+                        b"repair"
+                    );
+                    assert_eq!(
+                        fs::read(paths.rollback_dir.join(APP_EXE_NAME)).unwrap(),
+                        b"app-1.0.0"
+                    );
+                    assert!(hooks.registered_version.is_empty());
+                } else {
+                    assert_eq!(state, TransactionState::Healthy);
+                    assert_eq!(hooks.registered_version, "2.0.0");
+                    assert!(!paths.rollback_dir.exists());
+                }
+                assert_eq!(
+                    fs::read(paths.data_root.join("openwhisper.db")).unwrap(),
+                    b"current"
+                );
+                assert!(!paths.failed_dir.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_rollback_resumes_after_either_restore_rename() {
+        for already_restored in [false, true] {
+            let (_tmp, paths, mut journal, mut hooks) = staged_swap(false);
+            let ctx = hooks.ctx.clone();
+            fs::rename(&paths.install_dir, &paths.rollback_dir).unwrap();
+            fs::rename(&paths.candidate_dir, &paths.failed_dir).unwrap();
+            journal.state = TransactionState::NewActive;
+            save_journal(&ctx, &journal).unwrap();
+            if already_restored {
+                fs::rename(&paths.rollback_dir, &paths.install_dir).unwrap();
+            }
+            fs::write(paths.data_root.join("openwhisper.db"), b"bad").unwrap();
+            assert_eq!(
+                recover_transaction(&ctx, "swap", &mut hooks).unwrap(),
+                TransactionState::RolledBack
+            );
+            assert_eq!(
+                fs::read(paths.install_dir.join(APP_EXE_NAME)).unwrap(),
+                b"app-1.0.0"
+            );
+            assert_eq!(
+                fs::read(paths.failed_dir.join(APP_EXE_NAME)).unwrap(),
+                b"app-2.0.0"
+            );
+            assert_eq!(
+                fs::read(paths.data_root.join("openwhisper.db")).unwrap(),
+                b"previous"
+            );
+            assert!(hooks.recovery_cleared);
+        }
+    }
+
+    #[test]
+    fn failed_immediate_rollback_preserves_the_journal_and_recovery_entry_for_retry() {
+        struct Fault {
+            paths: JournalPaths,
+            block_journal: bool,
+        }
+        impl TransactionHooks for Fault {
+            fn install_recovery_entry(&mut self, _: &UpdateJournal) -> PlatformResult<()> {
+                if self.block_journal {
+                    fs::create_dir(self.paths.transaction_dir.join("journal.json.tmp"))?;
+                } else {
+                    // The candidate disappears after preflight. Prevent the
+                    // rollback from restoring the database on its first try.
+                    fs::remove_dir_all(&self.paths.candidate_dir)?;
+                    let db = self.paths.data_root.join("openwhisper.db");
+                    fs::remove_file(&db)?;
+                    fs::create_dir(db)?;
+                }
+                Ok(())
+            }
+            fn run_health_check(
+                &mut self,
+                _: &JournalPaths,
+                _: &UpdateJournal,
+            ) -> PlatformResult<bool> {
+                panic!("failed activation cannot launch the new application");
+            }
+            fn clear_recovery_entry(&mut self, _: &UpdateJournal) -> PlatformResult<()> {
+                panic!("incomplete rollback cannot clear recovery");
+            }
+            fn relaunch_previous_app(&mut self, _: &JournalPaths, _: &UpdateJournal) -> bool {
+                panic!("incomplete rollback cannot relaunch");
+            }
+        }
+        for block_journal in [false, true] {
+            let (_tmp, paths, _, mut hooks) = staged_swap(false);
+            let ctx = hooks.ctx.clone();
+            let mut fault = Fault {
+                paths: paths.clone(),
+                block_journal,
+            };
+            assert!(apply_prepared(&ctx, "swap", &mut fault).is_err());
+            assert!(!load_journal(&ctx, "swap").unwrap().state.is_terminal());
+            assert_eq!(
+                fs::read(paths.install_dir.join(APP_EXE_NAME)).unwrap(),
+                b"app-1.0.0"
+            );
+            assert!(!paths.apply_error_file.exists());
+            if block_journal {
+                fs::remove_dir(paths.transaction_dir.join("journal.json.tmp")).unwrap();
+            } else {
+                fs::remove_dir(paths.data_root.join("openwhisper.db")).unwrap();
+            }
+            let result = recover_transaction(&ctx, "swap", &mut hooks).unwrap();
+            assert!(result.is_terminal());
+            assert_eq!(
+                fs::read(paths.data_root.join("openwhisper.db")).unwrap(),
+                b"previous"
+            );
+            assert!(hooks.recovery_cleared);
+        }
+    }
+
+    #[test]
+    fn candidate_and_installation_are_rechecked_before_the_first_rename() {
+        for path in ["old", "new", "replacement-manifest", "uninstaller", "extra"] {
+            let (_tmp, paths, _, mut hooks) = staged_swap(false);
+            let ctx = hooks.ctx.clone();
+            match path {
+                "extra" => fs::write(paths.candidate_dir.join("injected.dll"), b"extra").unwrap(),
+                "old" => fs::write(paths.install_dir.join(APP_EXE_NAME), b"repaired").unwrap(),
+                "new" => fs::write(paths.candidate_dir.join(APP_EXE_NAME), b"tampered").unwrap(),
+                "replacement-manifest" => {
+                    fs::remove_file(paths.candidate_dir.join("unins000.exe")).unwrap();
+                    fs::write(paths.candidate_dir.join("openwhisper_rt.dll"), b"changed").unwrap();
+                    write_manifest(&paths.candidate_dir, "2.0.0", DEFAULT_APP_ID).unwrap();
+                    fs::write(paths.candidate_dir.join("unins000.exe"), b"inno").unwrap();
+                }
+                _ => fs::write(paths.candidate_dir.join("unins000.exe"), b"tampered").unwrap(),
+            }
+            assert!(apply_prepared(&ctx, "swap", &mut hooks).is_err());
+            assert!(!hooks.recovery_installed);
+            assert!(!paths.rollback_dir.exists());
+            assert!(paths.install_dir.join(APP_EXE_NAME).is_file());
+        }
     }
 
     #[test]

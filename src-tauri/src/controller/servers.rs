@@ -15,6 +15,25 @@ impl AppController {
         self.servers.statuses(&settings)
     }
 
+    pub fn mcp_connections(&self) -> Result<ow_automation::mcp::setup::McpConnections, String> {
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let profile =
+            std::env::var_os("OPENWHISPER_DATA_DIR").map(|_| self.paths.data_dir.as_path());
+        Ok(ow_automation::mcp::setup::McpConnections::current(
+            self.event_bus(),
+            &self.hook_engines().mcp_events,
+            &executable,
+            profile,
+        ))
+    }
+
+    pub fn clear_mcp_subscriptions(&self) -> Result<usize, String> {
+        self.hook_engines()
+            .mcp_events
+            .try_clear_subscriptions()
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn copy_reviewed_log(&self, bytes: &[u8]) -> Result<(), String> {
         self.clipboard
             .write_text(&String::from_utf8_lossy(bytes))

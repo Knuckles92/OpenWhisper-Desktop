@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FileAudio, FileText, Mic, X } from "lucide-react";
-import { walkthroughDraft, type WalkthroughDetail, type WalkthroughDraftAction } from "../lib/ipc";
+import { openWalkthroughDocument, walkthroughDraft, type WalkthroughDetail, type WalkthroughDraftAction } from "../lib/ipc";
 import { formatDurationSec } from "../lib/format";
 
 interface Props {
@@ -76,6 +76,10 @@ export function WalkthroughDraft({ detail, onChanged, autoMode, writeupStyle, on
         })}
       </div>}
       <div className="ow-row ow-row--wrap">
+        {!confirm && <button type="button" disabled={!!busy} className="ow-btn ow-btn--neutral ow-btn--sm"
+          onClick={() => void openWalkthroughDocument(detail.id, 1, "reveal").catch(err => setError(String(err)))}>
+          Show in folder
+        </button>}
         {confirm && <><span>Delete this draft and its recording?</span>
           <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm" onClick={() => setConfirm(false)}>Keep draft</button></>}
         <button type="button" disabled={!!busy} className="ow-btn ow-btn--danger-outline ow-btn--sm"

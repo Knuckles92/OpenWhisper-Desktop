@@ -19,6 +19,10 @@
     Include devDependencies from ui/package-lock.json (marked as [dev]). Default: false
     (runtime dependencies only).
 
+.PARAMETER TargetTriple
+    Restrict Cargo to the packaged platform. This allows offline generation
+    when crates for unrelated targets have never been downloaded.
+
 .PARAMETER SkipCargo
     Skip running cargo metadata (for testing npm aggregation in isolation).
 
@@ -29,6 +33,7 @@
 param(
     [string]$OutPath,
     [string]$RepoRoot,
+    [string]$TargetTriple,
     [switch]$IncludeDevNpm,
     [switch]$SkipCargo
 )
@@ -74,17 +79,21 @@ function Get-RustCrateNotices {
     }
 
     $lockPath = Join-Path $Root 'Cargo.lock'
+    $targetArgs = @()
+    if ($TargetTriple) {
+        $targetArgs = @('--filter-platform', $TargetTriple, '--features', 'tauri/custom-protocol')
+    }
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $rawLines = & $cargo.Source metadata --manifest-path $manifestPath --format-version 1 --locked 2>&1
+        $rawLines = & $cargo.Source metadata --manifest-path $manifestPath --format-version 1 --locked @targetArgs 2>&1
         if ($LASTEXITCODE -ne 0) {
             # Preserve Cargo.lock if an unlocked metadata read is needed in a dev tree so
             # notice generation never mutates tracked workspace files.
             $hadLock = Test-Path -LiteralPath $lockPath -PathType Leaf
             $savedLock = if ($hadLock) { [IO.File]::ReadAllBytes($lockPath) } else { $null }
             try {
-                $rawLines = & $cargo.Source metadata --manifest-path $manifestPath --format-version 1 2>&1
+                $rawLines = & $cargo.Source metadata --manifest-path $manifestPath --format-version 1 @targetArgs 2>&1
                 if ($LASTEXITCODE -ne 0) {
                     throw "cargo metadata failed (exit code $LASTEXITCODE): $($rawLines -join "`n")"
                 }

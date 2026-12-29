@@ -222,6 +222,30 @@ async fn python_receives_desktop_records_and_returns_a_dictation() {
     assert_eq!(preview.detail.segments[0].text, "A meeting segment");
     assert!(!preview.has_audio);
     assert!(c.list_meetings().unwrap().is_empty());
+    let local = c
+        .checkout_paired_meeting(scope, &meeting.id, false, false)
+        .await
+        .unwrap();
+    assert_ne!(local.id, meeting.id);
+    assert!(!local.has_audio);
+    assert_eq!(local.segments[0].text, "A meeting segment");
+    let rename = serde_json::from_value(json!({"title":"My edited review"})).unwrap();
+    c.update_meeting(&local.id, rename).unwrap().unwrap();
+    assert_eq!(
+        c.checkout_paired_meeting(scope, &meeting.id, false, false)
+            .await
+            .unwrap()
+            .title,
+        "My edited review"
+    );
+    assert_eq!(
+        c.get_paired_meeting(scope, &meeting.id)
+            .await
+            .unwrap()
+            .detail
+            .title,
+        "Daily review"
+    );
     let chunked = c.get_paired_meeting(scope, "chunk-only").await.unwrap();
     assert!(chunked.has_audio);
     let mixed = c.paired_audio(scope, Meeting, "chunk-only").await.unwrap();
@@ -233,11 +257,17 @@ async fn python_receives_desktop_records_and_returns_a_dictation() {
     assert!(pcm == reference, "Rust and Python playback differ");
     let replay = c.paired_audio(scope, Meeting, "chunk-only").await.unwrap();
     assert!(Arc::ptr_eq(&mixed, &replay));
+    let checked = c
+        .checkout_paired_meeting(scope, "chunk-only", true, false)
+        .await
+        .unwrap();
+    let checked_wav = std::path::PathBuf::from(checked.audio_path.unwrap());
     writeln!(input, "remove-chunk").unwrap();
     line.clear();
     output.read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "removed");
     assert!(c.paired_audio(scope, Meeting, "chunk-only").await.is_err());
+    assert!(ow_audio::read_wav_as_16k_mono_i16(&checked_wav).unwrap() == reference);
     assert!(
         !c.get_paired_meeting(scope, "chunk-only")
             .await

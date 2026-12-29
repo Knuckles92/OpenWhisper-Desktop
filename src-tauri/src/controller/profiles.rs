@@ -121,7 +121,12 @@ impl AppController {
                 &load_cleanup_profiles(&settings),
                 &focus.app_id,
                 &focus.app_name,
-                focus.site_hint.as_deref(),
+                ai_styles::focused_site(
+                    &focus.app_id,
+                    &focus.window_title,
+                    focus.site_hint.as_deref(),
+                )
+                .or(focus.site_hint.as_deref()),
                 focus.is_self,
             )
             .cloned()

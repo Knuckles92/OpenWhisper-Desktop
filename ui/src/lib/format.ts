@@ -1,5 +1,34 @@
 import type { MeetingDetail, MeetingSummary } from "./ipc";
 
+/** Copy uses the same date, participant list and clock as the native TXT export.
+ * An empty string means there is no speech to copy. Keep notes out of this path. */
+export function meetingTranscriptText(
+  meeting: Pick<MeetingDetail, "title" | "startedAt" | "speakers" | "segments">,
+  emptyMarker = "",
+): string {
+  const lines = meeting.segments.filter(s => s.text.trim());
+  if (!lines.length && !emptyMarker) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = new Date(meeting.startedAt);
+  const valid = Number.isFinite(date.getTime());
+  const day = valid ? `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` : "";
+  const header = [meeting.title.trim() || (day ? `Meeting ${day}` : "Meeting")];
+  if (valid) header.push(`${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`);
+  else if (meeting.startedAt.trim()) header.push(meeting.startedAt.trim());
+  const participants = [...(meeting.speakers ?? [])].sort((a, b) =>
+    Number(b.key === "p_me") - Number(a.key === "p_me"));
+  const names = new Map(participants.filter(p => p.key).map(p => [p.key, p.name.trim()]));
+  const roster = participants.map(p => p.name.trim()).filter(Boolean);
+  if (roster.length) header.push(`Participants: ${roster.join(", ")}`);
+  const turns = lines.map(line => {
+    const sec = Number.isFinite(line.startSec) ? Math.max(0, Math.floor(line.startSec)) : 0;
+    const stamp = [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map(pad).join(":");
+    const label = names.get(line.speakerKey) || line.speaker.trim() || line.channelLabel || "Others";
+    return `[${stamp}] ${label}: ${line.text.trim()}`;
+  });
+  return header.join("\n") + "\n\n" + (turns.join("\n") || emptyMarker) + "\n";
+}
+
 /** The editable document, timestamped notes and generated summary have separate lifetimes. */
 export function meetingNotesText(meeting?: MeetingDetail | null): string {
   return [meeting?.notesMarkdown, meeting?.capturedNotesMarkdown, meeting?.summaryMarkdown]
@@ -37,6 +66,11 @@ export function formatDurationSec(totalSec: number): string {
     return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/** The live meeting clock uses MM:SS until the first hour. */
+export function formatMeetingClock(seconds: number): string {
+  return formatDurationSec(seconds).padStart(5, "0");
 }
 
 /** Python's recording metadata keeps tenths of a second on short clips. */

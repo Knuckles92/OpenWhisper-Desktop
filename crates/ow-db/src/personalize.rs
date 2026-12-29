@@ -14,7 +14,7 @@ use crate::fts::{format_utc, parse_utc};
 pub const VALID_APP_CATEGORIES: &[&str] = &["email", "work", "personal", "other"];
 
 /// Valid OpenWhisper tones for writing styles.
-pub const VALID_APP_TONES: &[&str] = &["formal", "casual", "very_casual"];
+pub const VALID_APP_TONES: &[&str] = &["formal", "casual", "very_casual", "inherit"];
 
 const MAX_PHRASE_CHARS: usize = 128;
 const MAX_TRIGGER_CHARS: usize = 60;
@@ -31,6 +31,92 @@ impl PersonalizeRepository {
     #[must_use]
     pub fn new(db: Database) -> Self {
         Self { db }
+    }
+
+    /// Older Rust profiles may have imported words and snippets already.
+    /// Claim rules separately, in the same transaction as their initial rows.
+    pub fn import_python_rules(&self, rules: &[String]) -> DbResult<usize> {
+        if rules.is_empty() {
+            return Ok(0);
+        }
+        self.db.with_tx(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS python_list_imports (
+                collection TEXT PRIMARY KEY NOT NULL, imported_at TEXT NOT NULL
+            )",
+            )?;
+            let now = Utc::now();
+            if tx.execute(
+                "INSERT OR IGNORE INTO python_list_imports(collection, imported_at)
+                 VALUES ('transcript_cleanup_rules', ?1)",
+                [format_utc(now)],
+            )? == 0
+            {
+                return Ok(0);
+            }
+            let mut inserted = 0;
+            for (index, instruction) in rules
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .enumerate()
+            {
+                let timestamp = format_utc(now + chrono::Duration::milliseconds(index as i64));
+                inserted += tx.execute(
+                    "INSERT INTO cleanup_rules (id, name, instruction, created_at, updated_at)
+                     SELECT ?1, ?2, ?3, ?4, ?4
+                     WHERE NOT EXISTS (SELECT 1 FROM cleanup_rules WHERE trim(instruction)=?3)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        format!("Learned rule {}", index + 1),
+                        instruction,
+                        timestamp
+                    ],
+                )?;
+            }
+            Ok(inserted)
+        })
+    }
+
+    /// Read and merge against one transaction snapshot. The language-specific
+    /// planner returns only rules completely represented by the resulting word.
+    pub fn move_spelling_rules(
+        &self,
+        apply: bool,
+        plan: impl FnOnce(
+            Vec<DictionaryTerm>,
+            Vec<CleanupRule>,
+        ) -> Vec<(String, ow_core::DictionaryEntry)>,
+    ) -> DbResult<Vec<String>> {
+        self.db.with_tx(|tx| {
+            let words = tx.prepare(
+                "SELECT id, phrase, replacement, case_sensitive, starred, learned, protected, notes, created_at, updated_at
+                 FROM dictionary_terms ORDER BY starred DESC, created_at DESC, id ASC"
+            )?.query_map([], row_to_dictionary_term)?.collect::<Result<Vec<_>, _>>()?;
+            let rules = tx.prepare(
+                "SELECT id, name, pattern, replacement, instruction, enabled, priority, app_scope, created_at, updated_at
+                 FROM cleanup_rules WHERE enabled=1 AND app_scope IS NULL AND pattern IS NULL
+                 ORDER BY priority ASC, created_at ASC, id ASC"
+            )?.query_map([], row_to_cleanup_rule)?.collect::<Result<Vec<_>, _>>()?;
+            let moves = plan(words, rules);
+            if apply {
+                for (id, word) in &moves {
+                    word.validate().map_err(|err| DbError::Validation(err.to_string()))?;
+                    let phrase = if word.heard.is_empty() { word.term.to_lowercase() } else { word.heard.join(", ") };
+                    tx.execute(
+                        "INSERT INTO dictionary_terms (id, phrase, phrase_lower, replacement, starred, learned, protected, created_at, updated_at)
+                         VALUES (?1,?2,?3,?4,?5,0,?6,?7,?7)
+                         ON CONFLICT(id) DO UPDATE SET phrase=excluded.phrase, phrase_lower=excluded.phrase_lower,
+                         replacement=excluded.replacement, learned=0, updated_at=excluded.updated_at",
+                        params![word.id, phrase, phrase.to_lowercase(), word.term, word.starred, word.protected, format_utc(Utc::now())],
+                    )?;
+                    if tx.execute("DELETE FROM cleanup_rules WHERE id=?1 AND enabled=1 AND app_scope IS NULL AND pattern IS NULL", [id])? != 1 {
+                        return Err(DbError::Validation("The spelling rules changed. Try again.".into()));
+                    }
+                }
+            }
+            Ok(moves.into_iter().map(|(id, _)| id).collect())
+        })
     }
 
     /// Seed a Python profile's lists once, keeping edits and deletions in SQLite thereafter.
@@ -69,10 +155,22 @@ impl PersonalizeRepository {
                     let changed = tx.execute(
                         "INSERT OR IGNORE INTO dictionary_terms
                          (id, phrase, phrase_lower, replacement, starred, learned, protected, created_at, updated_at)
-                         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?8
-                         WHERE NOT EXISTS(SELECT 1 FROM dictionary_terms WHERE phrase_lower=?3)",
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)",
                         params![word.id, phrase, phrase.to_lowercase(), word.term, word.starred, word.learned, word.protected, stamp])?;
                     if changed == 1 { spellings.insert(key); inserted_words += 1; }
+                }
+            }
+            // A prior Rust import may have saved the words without Python's New badges.
+            // Restore those badges once, and only for untouched matching learned entries.
+            if !words.is_empty() && claim("dictation_dictionary_reviews")? == 1 {
+                ensure_correction_reviews(tx)?;
+                for word in words.iter().filter(|w| w.learned && w.new) {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO dictionary_reviews (term_id)
+                         SELECT id FROM dictionary_terms WHERE id=?1 AND replacement=?2
+                         AND learned=1 AND starred=0 AND created_at=updated_at",
+                        params![word.id, word.term],
+                    )?;
                 }
             }
             if !snippets.is_empty() && claim("dictation_snippets")? == 1 {
@@ -164,13 +262,72 @@ pub struct DictionaryRepository {
     db: Database,
 }
 
+// Older profiles have no review table. Create it on the first correction or
+// import, never on read. Edits through MCP or rule conversion count as review
+// too, while a protected-only update may be automatic.
+fn ensure_correction_reviews(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS dictionary_reviews (
+            term_id TEXT PRIMARY KEY NOT NULL REFERENCES dictionary_terms(id) ON DELETE CASCADE
+         );
+         CREATE TRIGGER IF NOT EXISTS dictionary_review_after_edit
+         AFTER UPDATE ON dictionary_terms
+         WHEN NEW.learned=0 OR NEW.starred<>OLD.starred
+         BEGIN DELETE FROM dictionary_reviews WHERE term_id=NEW.id; END;",
+    )?;
+    Ok(())
+}
+
+fn has_correction_reviews(conn: &rusqlite::Connection) -> DbResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dictionary_reviews')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 impl DictionaryRepository {
     #[must_use]
     pub fn new(db: Database) -> Self {
         Self { db }
     }
 
-    /// Add a new dictionary term. Rejects blank or duplicate phrases.
+    pub fn pending_corrections(&self) -> DbResult<std::collections::HashSet<String>> {
+        self.db.with_conn(|conn| {
+            if !has_correction_reviews(conn)? {
+                return Ok(Default::default());
+            }
+            let mut stmt = conn.prepare("SELECT term_id FROM dictionary_reviews")?;
+            Ok(stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+    }
+
+    pub fn keep_corrections(&self) -> DbResult<usize> {
+        self.db.with_tx(|tx| {
+            if !has_correction_reviews(tx)? {
+                return Ok(0);
+            }
+            Ok(tx.execute("DELETE FROM dictionary_reviews", [])?)
+        })
+    }
+
+    /// A stale Undo must never delete a word already kept, starred or edited.
+    pub fn undo_correction(&self, id: &str) -> DbResult<bool> {
+        self.db.with_tx(|tx| {
+            if !has_correction_reviews(tx)? {
+                return Ok(false);
+            }
+            Ok(tx.execute(
+                "DELETE FROM dictionary_terms WHERE id=?1 AND learned=1
+                 AND EXISTS(SELECT 1 FROM dictionary_reviews WHERE term_id=?1)",
+                [id],
+            )? == 1)
+        })
+    }
+
+    /// Add a new dictionary term. Different terms may share a spoken variant.
     pub fn add(&self, input: NewDictionaryTerm) -> DbResult<DictionaryTerm> {
         let phrase = validate_phrase(&input.phrase, "phrase")?;
         let replacement = validate_phrase(&input.replacement, "replacement")?;
@@ -180,7 +337,7 @@ impl DictionaryRepository {
         let id = Uuid::new_v4().to_string();
 
         self.db.with_tx(|tx| {
-            check_dictionary_duplicate(tx, &phrase, &phrase_lower, input.case_sensitive, None)?;
+            check_dictionary_duplicate(tx, &replacement, input.case_sensitive, None)?;
             let count: usize =
                 tx.query_row("SELECT COUNT(*) FROM dictionary_terms", [], |row| {
                     row.get(0)
@@ -211,6 +368,10 @@ impl DictionaryRepository {
                     now_str,
                 ],
             )?;
+            if input.learned && !input.starred {
+                ensure_correction_reviews(tx)?;
+                tx.execute("INSERT INTO dictionary_reviews(term_id) VALUES (?1)", [&id])?;
+            }
             Ok(())
         })?;
 
@@ -364,7 +525,7 @@ impl DictionaryRepository {
             }
 
             let phrase_lower = term.phrase.to_lowercase();
-            check_dictionary_duplicate(tx, &term.phrase, &phrase_lower, term.case_sensitive, Some(id))?;
+            check_dictionary_duplicate(tx, &term.replacement, term.case_sensitive, Some(id))?;
 
             term.updated_at = Utc::now();
             let updated_str = format_utc(term.updated_at);
@@ -405,19 +566,16 @@ impl DictionaryRepository {
 
 fn check_dictionary_duplicate(
     tx: &rusqlite::Transaction<'_>,
-    phrase: &str,
-    phrase_lower: &str,
+    replacement: &str,
     case_sensitive: bool,
     exclude_id: Option<&str>,
 ) -> DbResult<()> {
-    // Conflict if:
-    // - new term is case-insensitive and any other term shares phrase_lower, OR
-    // - an existing term is case-insensitive and shares phrase_lower, OR
-    // - both are case-sensitive and share exact phrase.
-    let mut stmt = tx.prepare(
-        "SELECT id, phrase, case_sensitive FROM dictionary_terms WHERE phrase_lower = ?1",
-    )?;
-    let rows = stmt.query_map(params![phrase_lower], |row| {
+    // The replacement is the word being taught. Several words can sound
+    // alike, in which case Star determines the winner during dictation.
+    // Scan the bounded library so Unicode names also match outside ASCII.
+    let key = replacement.to_lowercase();
+    let mut stmt = tx.prepare("SELECT id, replacement, case_sensitive FROM dictionary_terms")?;
+    let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -425,14 +583,16 @@ fn check_dictionary_duplicate(
         ))
     })?;
     for row in rows {
-        let (existing_id, existing_phrase, existing_cs) = row?;
+        let (existing_id, existing, existing_cs) = row?;
         if exclude_id == Some(existing_id.as_str()) {
             continue;
         }
-        if !case_sensitive || !existing_cs || existing_phrase == phrase {
+        if existing == replacement
+            || ((!case_sensitive || !existing_cs) && existing.to_lowercase() == key)
+        {
             return Err(DbError::Duplicate {
                 kind: "dictionary_term",
-                value: phrase.to_owned(),
+                value: replacement.to_owned(),
             });
         }
     }
@@ -774,10 +934,47 @@ pub struct CleanupRuleRepository {
     db: Database,
 }
 
+fn validate_instruction(
+    conn: &rusqlite::Connection,
+    text: &str,
+    editing: Option<&str>,
+) -> DbResult<()> {
+    let key = text.trim().to_lowercase();
+    if key.is_empty() {
+        return Err(DbError::Validation("Type or dictate a rule first.".into()));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT instruction FROM cleanup_rules WHERE pattern IS NULL AND app_scope IS NULL
+         AND (?1 IS NULL OR id<>?1)",
+    )?;
+    let rows = stmt.query_map([editing], |row| row.get::<_, Option<String>>(0))?;
+    let mut count = 0;
+    for row in rows {
+        if row?.is_some_and(|s| s.trim().to_lowercase() == key) {
+            return Err(DbError::Validation("That rule already exists.".into()));
+        }
+        count += 1;
+    }
+    let limit = ow_core::domain::MAX_CLEANUP_RULES;
+    if editing.is_none() && count >= limit {
+        return Err(DbError::Validation(format!(
+            "Rule limit reached ({limit})."
+        )));
+    }
+    Ok(())
+}
+
 impl CleanupRuleRepository {
     #[must_use]
     pub fn new(db: Database) -> Self {
         Self { db }
+    }
+
+    /// Validate before sending user text for polishing. Check again on save
+    /// under the write lock because the approved wording or library can change.
+    pub fn check_instruction(&self, text: &str) -> DbResult<()> {
+        self.db
+            .with_conn(|conn| validate_instruction(conn, text, None))
     }
 
     /// Add a new cleanup rule. Requires a non-empty `name` and at least one of
@@ -808,6 +1005,9 @@ impl CleanupRuleRepository {
         let now_str = format_utc(now);
 
         self.db.with_tx(|tx| {
+            if input.pattern.is_none() && input.app_scope.is_none() {
+                validate_instruction(tx, input.instruction.as_deref().unwrap_or_default(), None)?;
+            }
             tx.execute(
                 r#"
                 INSERT INTO cleanup_rules (
@@ -937,6 +1137,9 @@ impl CleanupRuleRepository {
                 rule.replacement = replacement;
             }
             if let Some(instruction) = changes.instruction {
+                if rule.pattern.is_none() && rule.app_scope.is_none() && instruction != rule.instruction {
+                    validate_instruction(tx, instruction.as_deref().unwrap_or_default(), Some(id))?;
+                }
                 rule.instruction = instruction;
             }
             if let Some(enabled) = changes.enabled {

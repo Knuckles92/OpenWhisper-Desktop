@@ -10,6 +10,9 @@ use std::sync::Arc;
 use ow_core::{AppInfo, DictationState};
 use ow_db::RecordAnnotation;
 use ow_db::backup::BackupArchiveInfo;
+use ow_meeting::export::collection::{
+    CollectionMode, CollectionOptions, CollectionResult, ExportJobs, ExportProgress,
+};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -169,6 +172,12 @@ impl TauriEventEmitter {
 }
 
 impl EventEmitter for TauriEventEmitter {
+    fn tray_meeting_starting(&self, starting: bool) {
+        crate::tray::meeting_starting(&self.app, starting);
+    }
+    fn insert_into_scratchpad(&self, text: &str) -> bool {
+        crate::scratchpad::deliver(&self.app, text, true)
+    }
     fn walkthrough_click(&self, id: &str, point: ow_walkthrough::snap::Point) -> bool {
         crate::live_windows::click(&self.app, id, point)
     }
@@ -180,6 +189,15 @@ impl EventEmitter for TauriEventEmitter {
     }
 
     fn emit(&self, event_name: &str, payload: Value) {
+        // Verified component completions come from a download worker, never
+        // from the webview. Load before notifying setup, even if it was closed.
+        if event_name == "download:progress"
+            && payload["status"] == "installed"
+            && let Some(id) = payload["id"].as_str()
+            && let Some(ctrl) = self.app.try_state::<Arc<AppController>>()
+        {
+            ctrl.activate_installed_speech(id);
+        }
         #[cfg(target_os = "linux")]
         if matches!(
             event_name,
@@ -196,7 +214,12 @@ impl EventEmitter for TauriEventEmitter {
         if event_name == "consent:request"
             && matches!(
                 payload["kind"].as_str(),
-                Some("remote_meeting_audio" | "meeting_backup" | "quit_busy")
+                Some(
+                    "remote_meeting_audio"
+                        | "meeting_backup"
+                        | "quit_busy"
+                        | "meeting_system_audio"
+                )
             )
         {
             let app = self.app.clone();
@@ -231,11 +254,9 @@ impl EventEmitter for TauriEventEmitter {
                 }
                 Some("scratchpad_toggle") => {
                     let kind = SecondaryWindowKind::Scratchpad;
-                    if self
-                        .app
-                        .get_webview_window(kind.label())
-                        .is_some_and(|w| w.is_visible().unwrap_or(false))
-                    {
+                    if self.app.get_webview_window(kind.label()).is_some_and(|w| {
+                        w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+                    }) {
                         hide_secondary_window(&self.app, kind);
                     } else {
                         let _ = show_secondary_window(&self.app, kind);
@@ -245,7 +266,9 @@ impl EventEmitter for TauriEventEmitter {
             }
         }
         if event_name == "walkthrough:writing" {
-            let automatic = payload["automatic"] == true;
+            // During transcription the recording panel is already held open.
+            // Only the later AI write-up extends its life past publication.
+            let automatic = payload["automatic"] == true && payload["section"].is_null();
             if payload.is_null() || automatic {
                 let finished = self
                     .panel
@@ -390,6 +413,13 @@ impl EventEmitter for TauriEventEmitter {
             crate::snap_windows::discard_for(&self.app, id);
         }
         if event_name == "window:control" {
+            if payload["action"] == "show_in_scratchpad" {
+                if let Some(text) = payload["text"].as_str() {
+                    crate::scratchpad::deliver(&self.app, text, false);
+                }
+                control_window(&self.app, &payload);
+                return;
+            }
             control_window(&self.app, &payload);
         }
         if matches!(event_name, "dictation:preview" | "audio:level") {
@@ -455,7 +485,10 @@ fn control_window(app: &AppHandle, request: &Value) {
             "minimize_to_tray" => {
                 let _ = hide_main_window_to_tray(&app);
             }
-            "open_scratchpad" | "show_in_scratchpad" => {
+            "show_in_scratchpad" => {
+                let _ = crate::windows::reveal_scratchpad(&app);
+            }
+            "open_scratchpad" => {
                 let _ = show_secondary_window(&app, SecondaryWindowKind::Scratchpad);
             }
             "show_walkthrough" => {
@@ -524,14 +557,30 @@ pub fn get_settings(ctrl: State<'_, Arc<AppController>>) -> UiAppSettings {
 }
 
 #[tauri::command]
+pub async fn get_desktop_palette(
+    preference: ow_core::settings::UiTheme,
+) -> Result<ow_platform::desktop_theme::DesktopPalette, String> {
+    blocking(move || ow_platform::desktop_theme::palette(preference)).await
+}
+
+#[tauri::command]
 pub async fn update_settings(
+    app: AppHandle,
     ctrl: State<'_, Arc<AppController>>,
     patch: UiAppSettingsPatch,
 ) -> Result<UiAppSettings, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    tauri::async_runtime::spawn_blocking(move || ctrl.update_settings(patch).map_err(map_err))
-        .await
-        .map_err(|err| err.to_string())?
+    let pin = patch.scratchpad_always_on_top;
+    let saved =
+        tauri::async_runtime::spawn_blocking(move || ctrl.update_settings(patch).map_err(map_err))
+            .await
+            .map_err(|err| err.to_string())??;
+    if let Some(pin) = pin
+        && let Some(window) = app.get_webview_window(crate::windows::SCRATCHPAD_WINDOW_LABEL)
+    {
+        window.set_always_on_top(pin).map_err(|e| e.to_string())?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -724,6 +773,31 @@ pub async fn list_audio_devices(
 }
 
 #[tauri::command]
+pub async fn speech_endpoint_choices(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<ow_core::speech_endpoints::SpeechChoice>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ow_core::speech_endpoints::choices(
+            &ctrl.core_settings_snapshot().speech,
+            &chrono::Utc::now().date_naive().to_string(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_speech_server_models(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<Vec<String>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || ctrl.list_speech_server_models(&id))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn list_speech_models(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<Vec<UiSpeechModelInfo>, String> {
@@ -731,6 +805,218 @@ pub async fn list_speech_models(
     tauri::async_runtime::spawn_blocking(move || ctrl.list_speech_models())
         .await
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn open_models_folder(
+    ctrl: State<'_, Arc<AppController>>,
+    id: Option<String>,
+) -> Result<(), String> {
+    ctrl.require_local_models().map_err(map_err)?;
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = ow_engine::model_files::folder(
+            &ctrl.paths().models_dir,
+            &ctrl.core_settings_snapshot(),
+            id.as_deref(),
+        )?;
+        crate::logging::open_folder(&path)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+fn check_hub_access(ctrl: &AppController, consent: bool) -> Result<(), String> {
+    ctrl.require_local_models().map_err(map_err)?;
+    if ctrl.is_shutting_down() {
+        return Err("OpenWhisper is shutting down.".into());
+    }
+    ow_platform::speech_hub::authorize(
+        ctrl.core_settings_snapshot().speech.hf_access_policy,
+        std::env::var("HF_HUB_OFFLINE").ok().as_deref(),
+        consent,
+    )
+    .map_err(|blocked| blocked.message.to_owned())
+}
+
+#[tauri::command]
+pub async fn list_hub_speech_models(
+    ctrl: State<'_, Arc<AppController>>,
+    repository: String,
+    subfolder: String,
+    consent: bool,
+) -> Result<Vec<ow_platform::speech_hub::HubFile>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        use ow_platform::speech_hub as hub;
+        check_hub_access(&ctrl, consent)?;
+        hub::discover(&hub::transport()?, &repository, &subfolder)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn download_hub_speech_model(
+    ctrl: State<'_, Arc<AppController>>,
+    file: ow_platform::speech_hub::HubFile,
+    consent: bool,
+) -> Result<ow_engine::custom_speech::ModelInspection, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        use ow_engine::custom_speech::inspect;
+        use ow_platform::speech_hub as hub;
+        let transfer = ctrl.hub_downloads.start()?;
+        check_hub_access(&ctrl, consent)?;
+        let mut progress = None;
+        let path =
+            hub::download(
+                &hub::transport()?,
+                &ctrl.paths().models_dir,
+                &file,
+                &transfer.cancel,
+                |path| {
+                    let model = inspect(path, false)?;
+                    if model.backend.is_none() {
+                        return Err(
+                            "This GGUF does not declare a recognized speech architecture.".into(),
+                        );
+                    }
+                    Ok(())
+                },
+                |phase, done, total| {
+                    let percent = done.saturating_mul(100) / total.max(1);
+                    if progress != Some((phase, percent)) {
+                        progress = Some((phase, percent));
+                        ctrl.emit_ui_event("speech:hub-progress", serde_json::json!({
+                    "sha256":file.sha256, "percent":percent,
+                    "verifying":phase == ow_platform::components::DownloadPhase::Verifying
+                }));
+                    }
+                },
+            )?;
+        let mut info = inspect(&path, false)?;
+        if info.label == file.sha256 {
+            info.label = std::path::Path::new(&file.filename)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn cancel_hub_speech_download(ctrl: State<'_, Arc<AppController>>) -> Result<(), String> {
+    ctrl.require_local_models().map_err(map_err)?;
+    ctrl.hub_downloads.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn discover_speech_models(
+    ctrl: State<'_, Arc<AppController>>,
+    folder: Option<String>,
+    unseen_only: bool,
+) -> Result<Vec<ow_engine::custom_speech::ModelInspection>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        use ow_engine::custom_speech::discovery;
+        if ctrl.client_only() {
+            return Vec::new();
+        }
+        let roots = folder
+            .filter(|p| !p.trim().is_empty())
+            .map(|path| vec![std::path::PathBuf::from(path)])
+            .unwrap_or_else(discovery::cache_roots);
+        discovery::scan(
+            &ctrl.core_settings_snapshot(),
+            &ctrl.paths().models_dir,
+            &roots,
+            unseen_only,
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn dismiss_speech_models(
+    ctrl: State<'_, Arc<AppController>>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    ctrl.require_local_models().map_err(map_err)?;
+    ctrl.commit_core_settings(|settings| {
+        let mut next = settings.clone();
+        ow_engine::custom_speech::discovery::dismiss(&mut next, &paths);
+        Ok(next)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn pick_speech_model_file(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Option<String>, String> {
+    ctrl.require_local_models().map_err(map_err)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::adapters::pick_speech_model_file()
+            .map(|file| file.map(|p| p.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn inspect_custom_speech_model(
+    ctrl: State<'_, Arc<AppController>>,
+    path: String,
+) -> Result<ow_engine::custom_speech::ModelInspection, String> {
+    ctrl.require_local_models().map_err(map_err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        ow_engine::custom_speech::inspect(std::path::Path::new(&path), true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_custom_speech_models(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<ow_core::custom_speech::CustomSpeechModel>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        if ctrl.client_only() {
+            return Vec::new();
+        }
+        ow_core::custom_speech::registered(&ctrl.core_settings_snapshot()).collect()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn register_custom_speech_model(
+    ctrl: State<'_, Arc<AppController>>,
+    model: ow_core::custom_speech::CustomSpeechModel,
+) -> Result<String, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ctrl.register_custom_speech_model(model).map_err(map_err)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn forget_custom_speech_model(
+    ctrl: State<'_, Arc<AppController>>,
+    key: String,
+) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.forget_custom_speech_model(&key).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -744,14 +1030,43 @@ pub async fn reload_runtime(
 }
 
 #[tauri::command]
+pub async fn retranscribe_recording(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+    scope: Option<String>,
+    destination: crate::controller::RecordingDestination,
+) -> Result<UiHistoryEntry, String> {
+    let paired = match scope {
+        Some(scope) => Some(
+            ctrl.paired_audio(&scope, ow_core::host_records::HostedKind::Dictation, &id)
+                .await
+                .map_err(map_err)?,
+        ),
+        None => None,
+    };
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ctrl.transcribe_saved_recording(&id, paired, destination)
+            .map_err(map_err)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn retry_recording(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
+    destination: crate::controller::RecordingDestination,
+    queued: bool,
 ) -> Result<UiHistoryEntry, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    tauri::async_runtime::spawn_blocking(move || ctrl.retry_recording(&id).map_err(map_err))
-        .await
-        .map_err(|err| err.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        ctrl.retry_recording_to(&id, destination, queued)
+            .map_err(map_err)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -767,10 +1082,10 @@ pub fn get_runtime_status(ctrl: State<'_, Arc<AppController>>) -> UiRuntimeStatu
 pub async fn query_history(
     ctrl: State<'_, Arc<AppController>>,
     query: Option<UiHistoryQuery>,
-) -> Result<Vec<UiHistoryEntry>, String> {
+) -> Result<Vec<crate::controller::AnnotatedCard<UiHistoryEntry>>, String> {
     let ctrl = Arc::clone(ctrl.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        ctrl.query_history(query.unwrap_or_default())
+        ctrl.history_sidebar_cards(query.unwrap_or_default())
             .map_err(map_err)
     })
     .await
@@ -781,13 +1096,9 @@ pub async fn query_history(
 pub async fn search_history(
     ctrl: State<'_, Arc<AppController>>,
     query: Option<UiHistoryQuery>,
-) -> Result<Vec<UiHistoryEntry>, String> {
-    let ctrl = Arc::clone(ctrl.inner());
-    blocking(move || {
-        ctrl.query_history(query.unwrap_or_default())
-            .map_err(map_err)
-    })
-    .await?
+) -> Result<Vec<crate::controller::AnnotatedCard<UiHistoryEntry>>, String> {
+    ctrl.history_sidebar_cards(query.unwrap_or_default())
+        .map_err(map_err)
 }
 
 #[tauri::command]
@@ -834,12 +1145,100 @@ pub async fn annotate_history_entry(
 }
 
 #[tauri::command]
+pub async fn record_annotation(
+    ctrl: State<'_, Arc<AppController>>,
+    kind: ow_db::refs::RecordKind,
+    id: String,
+    edit: Option<ow_db::history::RecordAnnotationEdit>,
+) -> Result<Option<RecordAnnotation>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.record_annotation(kind, &id, edit).map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn open_record_reference(
+    ctrl: State<'_, Arc<AppController>>,
+    kind: ow_db::refs::RecordKind,
+    id: String,
+    url: String,
+) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.open_record_reference(kind, &id, &url).map_err(map_err)).await?
+}
+
+#[tauri::command]
 pub async fn delete_history_entry(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+    delete_audio: Option<bool>,
+    failed_only: Option<bool>,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.delete_history_entry_guarded(
+            &id,
+            delete_audio.unwrap_or(false),
+            failed_only.unwrap_or(false),
+        )
+        .map_err(map_err)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn clear_local_history(
+    ctrl: State<'_, Arc<AppController>>,
+    delete_audio: bool,
+) -> Result<ow_db::history::HistoryClearResult, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ctrl.clear_local_history(delete_audio).map_err(map_err)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn recording_retry_queue(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<UiHistoryEntry>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || ctrl.recording_retry_queue().map_err(map_err))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn keep_failed_recording(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
 ) -> Result<bool, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    blocking(move || ctrl.delete_history_entry(&id).map_err(map_err)).await?
+    blocking(move || ctrl.keep_failed_recording(&id).map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn open_recordings_folder(
+    ctrl: State<'_, Arc<AppController>>,
+    id: Option<String>,
+) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        if let Some(id) = id {
+            let path = ctrl
+                .get_history_entry(&id)
+                .map_err(map_err)?
+                .and_then(|entry| entry.audio_path)
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute() && path.is_file())
+                .ok_or("Recording no longer available.")?;
+            return crate::logging::reveal(&path);
+        }
+        let recordings = ctrl.save_folders().recordings;
+        std::fs::create_dir_all(&recordings).map_err(|e| e.to_string())?;
+        crate::logging::open_folder(&recordings)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -850,11 +1249,58 @@ pub async fn export_history(
     entry_ids: Option<Vec<String>>,
 ) -> Result<String, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         ctrl.export_history(&format, entry_ids.or(ids))
             .map_err(map_err)
     })
-    .await?
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_history_export(
+    ctrl: State<'_, Arc<AppController>>,
+    format: ow_platform::export::HistoryFormat,
+    separate: bool,
+    documents: Vec<ow_platform::export::HistoryDocument>,
+) -> Result<Option<String>, String> {
+    let picker = Arc::clone(&ctrl.file_picker);
+    let recordings = ctrl.save_folders().recordings;
+    tauri::async_runtime::spawn_blocking(move || {
+        if documents.is_empty() {
+            return Err("Select at least one transcription.".into());
+        }
+        let path = if separate {
+            let Some(folder) = picker.pick_folder()? else {
+                return Ok(None);
+            };
+            ow_platform::export::save_history_folder(&folder, format, &documents)?;
+            folder
+        } else {
+            let [document] = documents.as_slice() else {
+                return Err("Choose a single combined document.".into());
+            };
+            let extension = format.extension();
+            let name = format!("openwhisper_history.{extension}");
+            let suggested = recordings.parent().unwrap_or(&recordings).join(name);
+            let Some(path) =
+                picker.pick_export_destination(&suggested.to_string_lossy(), extension)?
+            else {
+                return Ok(None);
+            };
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            {
+                return Err(format!("Choose a file ending in .{extension}."));
+            }
+            ow_platform::export::save_file(&path, document.content.as_bytes())?;
+            path
+        };
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -885,6 +1331,32 @@ pub async fn list_dictionary(
 ) -> Result<Vec<UiDictionaryEntry>, String> {
     let ctrl = Arc::clone(ctrl.inner());
     blocking(move || ctrl.list_dictionary().map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn keep_dictionary_corrections(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<usize, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.keep_dictionary_corrections().map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn undo_dictionary_correction(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.undo_dictionary_correction(&id).map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn dictionary_spelling_rules(
+    ctrl: State<'_, Arc<AppController>>,
+    apply: bool,
+) -> Result<usize, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.dictionary_spelling_rules(apply).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -931,6 +1403,15 @@ pub async fn list_snippets(
 ) -> Result<Vec<UiSnippetEntry>, String> {
     let ctrl = Arc::clone(ctrl.inner());
     blocking(move || ctrl.list_snippets().map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn snippet_hints(
+    ctrl: State<'_, Arc<AppController>>,
+    draft: ow_core::SnippetEntry,
+) -> Result<ow_ai::text::snippets::SnippetHints, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.snippet_hints(&draft).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -984,6 +1465,42 @@ pub fn delete_app_style(ctrl: State<'_, Arc<AppController>>, id: String) -> Resu
 }
 
 #[tauri::command]
+pub async fn dictate_cleanup_rule(
+    ctrl: State<'_, Arc<AppController>>,
+    request_id: String,
+    on_progress: tauri::ipc::Channel<crate::controller::RuleProgress>,
+) -> Result<Option<String>, String> {
+    let ctrl = ctrl.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ctrl.dictate_cleanup_rule(request_id, |event| on_progress.send(event).is_ok())
+            .map_err(map_err)
+    })
+    .await
+    .map_err(|_| "Rule recording failed.".to_owned())?
+}
+
+#[tauri::command]
+pub fn stop_cleanup_rule(
+    ctrl: State<'_, Arc<AppController>>,
+    request_id: String,
+    discard: bool,
+) -> bool {
+    ctrl.stop_cleanup_rule(&request_id, discard)
+}
+
+#[tauri::command]
+pub async fn polish_cleanup_rule(
+    ctrl: State<'_, Arc<AppController>>,
+    instruction: String,
+    provider: String,
+    model: String,
+) -> Result<Option<String>, String> {
+    ctrl.polish_cleanup_rule(&instruction, &provider, &model)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub async fn list_cleanup_rules(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<Vec<UiCleanupRule>, String> {
@@ -1021,15 +1538,69 @@ pub fn recording_meeting_id(ctrl: State<'_, Arc<AppController>>) -> Option<Strin
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+struct ModeRecording {
+    id: String,
+    paused: bool,
+    elapsed_sec: i64,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct ModeRecordings {
+    meeting: Option<ModeRecording>,
+    walkthrough: Option<ModeRecording>,
+}
+
+/// Restore the rail after switching layouts without fetching recordings or transcripts.
+#[tauri::command]
+pub fn get_mode_recordings(ctrl: State<'_, Arc<AppController>>) -> ModeRecordings {
+    let engine = ctrl.meeting_engine();
+    let meeting = recording_meeting_id(ctrl.clone()).and_then(|id| {
+        Some(ModeRecording {
+            elapsed_sec: engine.elapsed_seconds(&id)?,
+            paused: engine.lifecycle_state() == ow_core::MeetingState::Paused,
+            id,
+        })
+    });
+    let walkthrough = ctrl
+        .walkthroughs
+        .library
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find_map(|item| {
+            let recorder = item.recorder.as_ref()?;
+            Some(ModeRecording {
+                id: item.detail.id.clone(),
+                paused: recorder.is_paused(),
+                elapsed_sec: recorder.elapsed_seconds() as i64,
+            })
+        });
+    ModeRecordings {
+        meeting,
+        walkthrough,
+    }
+}
+
 #[tauri::command]
 pub async fn list_meetings(
     ctrl: State<'_, Arc<AppController>>,
     local_only: Option<bool>,
     limit: Option<usize>,
-) -> Result<Vec<UiMeetingSummary>, String> {
+    offset: Option<usize>,
+    search: Option<String>,
+) -> Result<Vec<crate::controller::AnnotatedCard<UiMeetingSummary>>, String> {
     let ctrl = Arc::clone(ctrl.inner());
     tokio::task::spawn_blocking(move || {
-        ctrl.meeting_cards(local_only.unwrap_or(false), limit.unwrap_or(100))
+        ctrl.meeting_sidebar_search(
+            local_only.unwrap_or(false),
+            limit.unwrap_or(100),
+            offset.unwrap_or_default(),
+            search.as_deref().unwrap_or_default(),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1040,7 +1611,7 @@ pub async fn list_meetings(
 pub async fn annotate_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
-    edit: crate::controller::MeetingAnnotationEdit,
+    edit: ow_db::history::RecordAnnotationEdit,
 ) -> Result<Option<RecordAnnotation>, String> {
     let ctrl = Arc::clone(ctrl.inner());
     blocking(move || ctrl.annotate_meeting(&id, edit).map_err(map_err)).await?
@@ -1109,16 +1680,25 @@ pub async fn start_meeting(
     capture_system_audio: Option<bool>,
     external_notes: Option<bool>,
     capture_only: Option<bool>,
+    demo: Option<bool>,
 ) -> Result<UiMeetingDetail, String> {
-    ctrl.start_meeting_capture(
+    ctrl.start_desktop_meeting_capture(
         title,
         with_insights,
         capture_system_audio.unwrap_or(true),
         external_notes,
         capture_only.unwrap_or(false),
+        demo.unwrap_or(false),
     )
     .await
     .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn skip_meeting_finalization(ctrl: State<'_, Arc<AppController>>, id: String) -> bool {
+    ctrl.meeting_engine()
+        .external_notes_for(&id)
+        .is_some_and(|notes| notes.skip_finalization())
 }
 
 #[tauri::command]
@@ -1144,9 +1724,30 @@ pub async fn end_meeting(
 #[tauri::command]
 pub async fn list_walkthroughs(
     ctrl: State<'_, Arc<AppController>>,
-) -> Result<Vec<UiWalkthroughSummary>, String> {
+    query: Option<String>,
+) -> Result<Vec<crate::controller::AnnotatedCard<UiWalkthroughSummary>>, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    blocking(move || ctrl.list_walkthroughs()).await
+    blocking(move || ctrl.walkthrough_sidebar_cards(query.as_deref().unwrap_or_default())).await
+}
+
+#[tauri::command]
+pub async fn walkthrough_annotation(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+    edit: Option<ow_db::history::RecordAnnotationEdit>,
+) -> Result<Option<RecordAnnotation>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.walkthrough_annotation(&id, edit).map_err(map_err)).await?
+}
+
+#[tauri::command]
+pub async fn open_walkthrough_reference(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+    url: String,
+) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.open_walkthrough_reference(&id, &url).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -1301,6 +1902,19 @@ pub async fn finish_walkthrough(
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn set_walkthrough_review_dirty(
+    window: tauri::WebviewWindow,
+    ctrl: State<'_, Arc<AppController>>,
+    dirty: bool,
+) -> Result<(), String> {
+    if window.label() != crate::windows::MAIN_WINDOW_LABEL {
+        return Err("Only the main window can change the Walkthrough review state.".into());
+    }
+    ctrl.set_walkthrough_review_dirty(dirty);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1729,6 +2343,14 @@ pub async fn open_tailscale_download() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_full_edition_download() -> Result<(), String> {
+    blocking(move || {
+        ow_platform::launch::open_action_link("https://github.com/Knuckles92/OpenWhisper/releases")
+    })
+    .await?
+}
+
+#[tauri::command]
 pub async fn get_remote_tailnet_status(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<crate::phase8_dtos::RemoteTailnetStatus, String> {
@@ -1832,11 +2454,17 @@ pub async fn play_meeting_audio(
 #[tauri::command]
 pub async fn open_meeting_folder(
     ctrl: State<'_, Arc<AppController>>,
-    id: String,
+    id: Option<String>,
 ) -> Result<(), String> {
     let ctrl = Arc::clone(ctrl.inner());
     blocking(move || {
-        let folder = ctrl.meeting_audio_folder(&id).map_err(map_err)?;
+        let folder = if let Some(id) = id {
+            ctrl.meeting_audio_folder(&id).map_err(map_err)?
+        } else {
+            let path = ctrl.save_folders().meetings;
+            std::fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+            path
+        };
         crate::logging::open_folder(&folder)
     })
     .await?
@@ -1881,6 +2509,77 @@ pub async fn window_close(app: AppHandle, force: Option<bool>) -> Result<(), Str
 }
 
 #[tauri::command]
+pub async fn mac_access(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    action: ow_platform::mac_access::AccessAction,
+) -> Result<ow_platform::mac_access::AccessStatus, String> {
+    if window.label() != crate::windows::MAIN_WINDOW_LABEL {
+        return Err("Open Accessibility setup in the main window.".into());
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(
+        action,
+        ow_platform::mac_access::AccessAction::OpenScreenRecording
+    ) {
+        // Only this explicit button may register a new system permission
+        // request. A probe or opening the Meeting tab must never prompt.
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = done.send(ow_audio::request_screen_audio_permission());
+        })
+        .map_err(|err| err.to_string())?;
+        let _ = wait.await;
+    }
+    let identifier = app.config().identifier.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ow_platform::mac_access::perform(action, &identifier)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn sync_tray(app: tauri::AppHandle, host: bool, version: Option<String>) -> Result<(), String> {
+    crate::tray::sync_tray(&app, host, version.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn mac_access_trusted() -> bool {
+    ow_platform::mac_access::trusted()
+}
+
+#[tauri::command]
+pub fn updated_app_needs_restart(
+    ctrl: State<'_, Arc<AppController>>,
+    installed: State<'_, ow_platform::updater::CodeIdentityTracker>,
+) -> bool {
+    ctrl.core_settings_snapshot()
+        .updates
+        .update_restart_prompt_enabled
+        && installed.changed_since_launch()
+        && ctrl.busy_reasons().is_empty()
+}
+
+#[tauri::command]
+pub async fn restart_updated_app(
+    app: AppHandle,
+    ctrl: State<'_, Arc<AppController>>,
+    installed: State<'_, ow_platform::updater::CodeIdentityTracker>,
+) -> Result<(), String> {
+    if !installed.changed_since_launch() {
+        return Err("The updated app is no longer available.".into());
+    }
+    if ctrl.reserve_user_quit().await? {
+        crate::windows::save_window_geometry(&app, crate::windows::MAIN_WINDOW_LABEL);
+        crate::windows::save_window_geometry(&app, crate::windows::SCRATCHPAD_WINDOW_LABEL);
+        let _ = ctrl.shutdown();
+        app.request_restart();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn window_hide_to_tray(app: AppHandle) -> Result<(), String> {
     hide_main_window_to_tray(&app)
 }
@@ -1899,6 +2598,10 @@ pub fn window_set_layout_mode(
 ) -> Result<(), String> {
     let layout_mode = MainWindowLayoutMode::parse(&mode)
         .ok_or_else(|| format!("Unknown window layout mode: `{mode}`"))?;
+    if layout_mode == MainWindowLayoutMode::Host && app.state::<Arc<AppController>>().client_only()
+    {
+        return Err("Host Mode requires the full edition of OpenWhisper.".into());
+    }
     set_main_window_layout_mode(
         &app,
         layout_mode,
@@ -1970,6 +2673,80 @@ pub async fn delete_api_key(
 }
 
 #[tauri::command]
+pub async fn list_text_endpoints(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<ow_ai::llm::endpoints::TextEndpoint>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.list_text_endpoints()).await
+}
+
+#[tauri::command]
+pub async fn save_text_endpoint(
+    ctrl: State<'_, Arc<AppController>>,
+    edit: ow_ai::llm::endpoints::TextEndpointEdit,
+) -> Result<ow_ai::llm::endpoints::TextEndpoint, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.save_text_endpoint(edit).map_err(|err| err.to_string())).await?
+}
+
+#[tauri::command]
+pub async fn delete_text_endpoint(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        ctrl.delete_text_endpoint(&id)
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn detect_local_text_servers(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    ctrl.detect_local_text_servers()
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn list_cleanup_providers(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.cleanup_providers()).await
+}
+
+#[tauri::command]
+pub async fn list_cleanup_models(
+    ctrl: State<'_, Arc<AppController>>,
+    provider: String,
+    sort: String,
+) -> Result<Vec<String>, String> {
+    ctrl.cleanup_models(&provider, &sort)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn fast_judge_options(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<ow_ai::judge::JudgeOptions, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.fast_judge_options()).await
+}
+
+#[tauri::command]
+pub async fn verify_fast_judge(
+    ctrl: State<'_, Arc<AppController>>,
+    expected: ow_ai::judge::JudgeDestination,
+) -> Result<ow_ai::judge::JudgeVerifyResult, String> {
+    ctrl.verify_fast_judge(expected).await
+}
+
+#[tauri::command]
 pub async fn verify_api_key(
     ctrl: State<'_, Arc<AppController>>,
     provider: String,
@@ -1988,6 +2765,24 @@ pub async fn list_components(
 ) -> Result<Vec<UiComponentInfo>, String> {
     let ctrl = Arc::clone(ctrl.inner());
     blocking(move || ctrl.list_components()).await
+}
+
+#[tauri::command]
+pub async fn download_profiles(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<Vec<ow_core::download_profiles::DownloadProfile>, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.download_profiles()).await
+}
+
+#[tauri::command]
+pub async fn open_download_link(
+    ctrl: State<'_, Arc<AppController>>,
+    id: String,
+    kind: ow_core::download_profiles::LinkKind,
+) -> Result<(), String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || ctrl.open_download_link(&id, kind).map_err(map_err)).await?
 }
 
 #[tauri::command]
@@ -2018,8 +2813,21 @@ pub fn download_component(
     ctrl: State<'_, Arc<AppController>>,
     component_id: String,
     hf_consent_accepted: bool,
+    once_offline_model: Option<String>,
 ) -> DownloadComponentResult {
-    ctrl.download_component(&component_id, hf_consent_accepted)
+    ctrl.download_with_consent(
+        &component_id,
+        hf_consent_accepted,
+        once_offline_model.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn cancel_component_download(
+    ctrl: State<'_, Arc<AppController>>,
+    component_id: String,
+) -> bool {
+    ctrl.cancel_component_download(&component_id)
 }
 
 #[tauri::command]
@@ -2097,7 +2905,13 @@ pub fn respond_consent(
     ctrl: State<'_, Arc<AppController>>,
     request_id: String,
     approved: bool,
+    retry_audio: Option<bool>,
 ) -> RespondConsentResult {
+    if retry_audio == Some(true) {
+        return RespondConsentResult {
+            ok: !approved && ctrl.desktop_consent_gate().retry_audio(&request_id),
+        };
+    }
     ctrl.respond_consent(&request_id, approved)
 }
 
@@ -2108,6 +2922,21 @@ pub fn respond_consent(
 #[tauri::command]
 pub fn get_server_statuses(ctrl: State<'_, Arc<AppController>>) -> ServerStatuses {
     ctrl.get_server_statuses()
+}
+
+#[tauri::command]
+pub fn mcp_connections(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<ow_automation::mcp::setup::McpConnections, String> {
+    ctrl.mcp_connections()
+}
+
+#[tauri::command]
+pub async fn clear_mcp_subscriptions(ctrl: State<'_, Arc<AppController>>) -> Result<usize, String> {
+    let controller = Arc::clone(&ctrl);
+    tauri::async_runtime::spawn_blocking(move || controller.clear_mcp_subscriptions())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2407,6 +3236,13 @@ pub fn disable_plugins(ctrl: State<'_, Arc<AppController>>) -> Result<PluginsSta
 }
 
 #[tauri::command]
+pub async fn test_meeting_connection(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Result<String, String> {
+    ctrl.inner().test_meeting_connection().await
+}
+
+#[tauri::command]
 pub async fn remote_engine_request(
     ctrl: State<'_, Arc<AppController>>,
     request: ow_remote::controls::ControlRequest,
@@ -2483,6 +3319,17 @@ pub async fn get_host_stats(
     ctrl: State<'_, Arc<AppController>>,
 ) -> Result<crate::controller_host::HostStatsInfo, String> {
     ctrl.get_host_stats().map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn get_host_telemetry(
+    ctrl: State<'_, Arc<AppController>>,
+    include_storage: bool,
+) -> Result<crate::controller_host::HostTelemetry, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tokio::task::spawn_blocking(move || ctrl.get_host_telemetry(include_storage))
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -2571,6 +3418,41 @@ pub async fn get_host_folders(
 }
 
 #[tauri::command]
+pub async fn open_host_folder(
+    ctrl: State<'_, Arc<AppController>>,
+    path: String,
+) -> Result<(), String> {
+    if ctrl.client_only() {
+        return Err("Host storage is unavailable in the client edition.".into());
+    }
+    let ctrl = Arc::clone(&ctrl);
+    tokio::task::spawn_blocking(move || {
+        let folder = ctrl
+            .host_folders()
+            .folder_to_open(&path)
+            .map_err(|err| err.to_string())?;
+        crate::logging::open_folder(&folder)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn clean_host_temporary_files(
+    ctrl: State<'_, Arc<AppController>>,
+    confirmed: bool,
+) -> Result<ow_remote::records::RecordKindSummary, String> {
+    if ctrl.client_only() || !confirmed {
+        return Err("Confirm cleanup on the host first.".into());
+    }
+    let store = Arc::clone(ctrl.remote_host_record_store());
+    tokio::task::spawn_blocking(move || store.clean_temporary())
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub async fn recover_host_records(
     ctrl: State<'_, Arc<AppController>>,
     owner_id: String,
@@ -2610,6 +3492,11 @@ pub async fn delete_host_storage(
 #[tauri::command]
 pub fn get_hooks(ctrl: State<'_, Arc<AppController>>) -> HooksState {
     ctrl.hooks_state()
+}
+
+#[tauri::command]
+pub fn hook_needs_https(url: String) -> bool {
+    ow_automation::hooks::models::hook_needs_https(&url)
 }
 
 #[tauri::command]
@@ -2781,6 +3668,19 @@ pub async fn list_paired_records(
 }
 
 #[tauri::command]
+pub async fn checkout_paired_meeting(
+    ctrl: State<'_, Arc<AppController>>,
+    scope: String,
+    id: String,
+    include_audio: bool,
+    include_screenshots: bool,
+) -> Result<crate::controller::UiMeetingDetail, String> {
+    ctrl.checkout_paired_meeting(&scope, &id, include_audio, include_screenshots)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub async fn get_paired_meeting(
     ctrl: State<'_, Arc<AppController>>,
     scope: String,
@@ -2825,13 +3725,14 @@ pub async fn delete_paired_record(
 #[tauri::command]
 pub async fn transfer_remote_records(
     ctrl: State<'_, Arc<AppController>>,
+    scope: String,
     record_ids: Vec<String>,
     kind: String,
     include_audio: bool,
 ) -> Result<TransferRemoteRecordsResult, String> {
     let ctrl = Arc::clone(ctrl.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        ctrl.transfer_remote_records(record_ids, &kind, include_audio)
+        ctrl.transfer_remote_records_for(Some(&scope), record_ids, &kind, include_audio)
             .map_err(map_err)
     })
     .await
@@ -2841,10 +3742,12 @@ pub async fn transfer_remote_records(
 #[tauri::command]
 pub async fn bring_back_remote_dictations(
     ctrl: State<'_, Arc<AppController>>,
+    scope: String,
 ) -> Result<BringBackRemoteDictationsResult, String> {
     let ctrl = Arc::clone(ctrl.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        ctrl.bring_back_remote_dictations().map_err(map_err)
+        ctrl.bring_back_remote_dictations_for(Some(&scope))
+            .map_err(map_err)
     })
     .await
     .map_err(|err| err.to_string())?
@@ -3056,16 +3959,91 @@ pub async fn update_meeting(
     patch: MeetingUpdatePatch,
 ) -> Result<Option<UiMeetingDetail>, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    blocking(move || ctrl.update_meeting(&id, patch).map_err(map_err)).await?
+    tokio::task::spawn_blocking(move || ctrl.update_meeting(&id, patch))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(map_err)
 }
 
 #[tauri::command]
 pub async fn delete_meeting(
     ctrl: State<'_, Arc<AppController>>,
     id: String,
+    recordings: Option<bool>,
 ) -> Result<bool, String> {
     let ctrl = Arc::clone(ctrl.inner());
-    blocking(move || ctrl.delete_meeting(&id).map_err(map_err)).await?
+    blocking(move || {
+        ctrl.delete_meeting_with_recordings(&id, recordings.unwrap_or(false))
+            .map_err(map_err)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn clear_past_meetings(
+    ctrl: State<'_, Arc<AppController>>,
+    recordings: bool,
+) -> Result<ow_meeting::recovery::ClearedMeetings, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        ctrl.clear_past_meetings(recordings).map_err(map_err)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn cancel_meeting_export(jobs: State<'_, Arc<ExportJobs>>, request_id: String) {
+    jobs.cancel(&request_id);
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn export_meeting_collection(
+    ctrl: State<'_, Arc<AppController>>,
+    jobs: State<'_, Arc<ExportJobs>>,
+    ids: Vec<String>,
+    format: String,
+    mode: CollectionMode,
+    include_transcript: bool,
+    include_intelligence: bool,
+    request_id: String,
+    on_progress: tauri::ipc::Channel<ExportProgress>,
+) -> Result<Option<CollectionResult>, String> {
+    let options = CollectionOptions {
+        format: ow_meeting::export::ExportFormat::parse(&format)
+            .ok_or("Unsupported meeting format.")?,
+        mode,
+        include_transcript,
+        include_intelligence,
+    };
+    let job = jobs.begin(request_id, ids).map_err(|e| e.to_string())?;
+    let picker = Arc::clone(&ctrl.file_picker);
+    let repo = Arc::clone(ctrl.meetings_repo());
+    let meetings = ctrl.save_folders().meetings;
+    tauri::async_runtime::spawn_blocking(move || {
+        if job.canceled() {
+            return Ok(None);
+        }
+        let destination = if let Some(extension) = options.file_extension() {
+            let suggestion = meetings
+                .parent()
+                .unwrap_or(&meetings)
+                .join(format!("openwhisper_meetings.{extension}"));
+            picker.pick_export_destination(&suggestion.to_string_lossy(), extension)?
+        } else {
+            picker.pick_folder()?
+        };
+        let Some(path) = destination else {
+            return Ok(None);
+        };
+        job.run(&repo, options, &path, |event| {
+            on_progress.send(event).is_ok()
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3209,8 +4187,31 @@ pub async fn resolve_recoverable_meeting(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn meeting_agent_levels(agent_id: String, model: String) -> Vec<ow_core::ReasoningEffort> {
-    ow_ai::llm::catalog::agent_levels(&agent_id, &model)
+pub async fn meeting_agent_levels(
+    ctrl: State<'_, Arc<AppController>>,
+    agent_id: String,
+    model: String,
+) -> Result<Vec<ow_core::ReasoningEffort>, String> {
+    let runner = ctrl.agent_runner();
+    tauri::async_runtime::spawn_blocking(move || runner.thinking_levels(&agent_id, &model))
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn cleanup_thinking_levels(
+    ctrl: State<'_, Arc<AppController>>,
+    provider: String,
+    model: String,
+) -> Result<Vec<ow_core::ReasoningEffort>, String> {
+    if ow_ai::agents::is_installed_cleanup_agent(&provider) {
+        return meeting_agent_levels(ctrl, provider, model).await;
+    }
+    Ok(ow_ai::llm::levels_for(
+        &provider,
+        &model,
+        &ctrl.core_settings_snapshot(),
+    ))
 }
 
 #[tauri::command]
@@ -3233,6 +4234,36 @@ pub fn apply_cleanup_runner(
 ) -> Result<ApplyCleanupRunnerResult, String> {
     ctrl.apply_cleanup_runner(provider, model, agent_id, consent_approved)
         .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn update_release_page(
+    ctrl: State<'_, Arc<AppController>>,
+    open: bool,
+) -> Result<bool, String> {
+    let ctrl = Arc::clone(ctrl.inner());
+    blocking(move || {
+        let Some(url) = ctrl.update_release_page() else {
+            return Ok(false);
+        };
+        if open {
+            ow_platform::launch::open_action_link(&url)?;
+        }
+        Ok(true)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub fn cancel_app_update(ctrl: State<'_, Arc<AppController>>, transaction_id: String) -> bool {
+    ctrl.cancel_app_update(&transaction_id)
+}
+
+#[tauri::command]
+pub fn app_update_progress(
+    ctrl: State<'_, Arc<AppController>>,
+) -> Option<ow_platform::updater::delivery::UpdateProgress> {
+    ctrl.app_update_progress()
 }
 
 #[tauri::command]
@@ -3277,8 +4308,12 @@ mod tests {
         take_startup_invite get_hooks generate_remote_pair_code respond_remote_pair_approval
         revoke_remote_client grant_remote_session revoke_remote_session
         hold_walkthrough_note pause_walkthrough walkthrough_retention walkthrough_styles
-        get_walkthrough_writing cancel_walkthrough_writeup meeting_agent_levels
-        apply_cleanup_runner download_and_apply_update
+        get_walkthrough_writing cancel_walkthrough_writeup
+        apply_cleanup_runner download_and_apply_update cancel_hub_speech_download
+        dismiss_speech_models stop_cleanup_rule get_mode_recordings skip_meeting_finalization
+        set_walkthrough_review_dirty sync_tray mac_access_trusted updated_app_needs_restart
+        cancel_component_download mcp_connections hook_needs_https cancel_meeting_export
+        cancel_app_update app_update_progress
     ";
 
     #[test]

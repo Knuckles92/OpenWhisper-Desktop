@@ -26,7 +26,7 @@ async function candidates(kind: Kind, offset: number): Promise<Row[]> {
 }
 
 // Mount for one destination. Opening discovery alone never needs local records.
-export function RecordTransfer({ host }: { host: string }) {
+export function RecordTransfer({ host, scope }: { host: string; scope?: string | null }) {
   const [kind, setKind] = useState<Kind | null>(null);
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState<Row[] | null>(null);
@@ -59,11 +59,11 @@ export function RecordTransfer({ host }: { host: string }) {
   }, [kind, offset]);
 
   async function send() {
-    if (!kind || !selected.length || busy) return;
+    if (!kind || !selected.length || busy || !scope) return;
     setBusy(true);
     setMessage("");
     try {
-      const result = await transferRemoteRecords(selected, kind, audio);
+      const result = await transferRemoteRecords(selected, kind, audio, scope);
       if (result.transferred === selected.length) choose(null);
       setMessage(result.message);
     } catch (err) {
@@ -74,11 +74,11 @@ export function RecordTransfer({ host }: { host: string }) {
   }
 
   async function bringBack() {
-    if (busy) return;
+    if (busy || !scope) return;
     setBusy(true);
     setMessage("");
     try {
-      setMessage((await bringBackRemoteDictations()).message);
+      setMessage((await bringBackRemoteDictations(scope)).message);
     } catch (err) {
       setMessage(`Could not bring back dictations. ${String(err)}`);
     } finally {
@@ -86,6 +86,7 @@ export function RecordTransfer({ host }: { host: string }) {
     }
   }
 
+  if (!scope) return <span role="status">Refresh the paired computer before transferring records.</span>;
   return (
     <div style={{ display: "grid", gap: 8, minWidth: 0, overflowWrap: "anywhere" }}>
       {!kind ? (

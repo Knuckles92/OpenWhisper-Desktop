@@ -177,6 +177,7 @@ impl AppController {
         include_recordings: bool,
         create: impl FnOnce(&mut BackupManager, &BackupCreateOptions) -> ow_db::BackupResult<T>,
     ) -> ControllerResult<T> {
+        self.scratchpad.flush(None)?;
         let remote_gate = self.remote_host_record_store.gate();
         let _remote_guard = remote_gate
             .pause(Duration::from_secs(10))

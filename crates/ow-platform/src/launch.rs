@@ -3,12 +3,14 @@ mod agents;
 #[cfg(any(windows, test))]
 mod explorer;
 mod handler;
+mod media;
 mod terminal;
 #[cfg(windows)]
 mod windows_links;
 
 pub use agents::installed_agent_candidates;
 pub use handler::handler_available;
+pub use media::{MediaTools, media_tools};
 use ow_core::error::LinkOpenError;
 use std::ffi::OsStr;
 use std::path::Path;

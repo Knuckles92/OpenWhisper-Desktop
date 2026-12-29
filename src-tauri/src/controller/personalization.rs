@@ -26,6 +26,7 @@ fn db_dict_to_ui(t: DictionaryTerm) -> UiDictionaryEntry {
     UiDictionaryEntry {
         starred: t.starred,
         learned: t.learned,
+        new: false,
         protected: t.protected,
         id: t.id,
         phrase: t.phrase,
@@ -47,57 +48,8 @@ fn db_snippet_to_ui(s: DbSnippet, allow_clipboard: bool) -> UiSnippetEntry {
     }
 }
 
-fn ui_style_category_to_db(cat: &str) -> &'static str {
-    match cat.trim().to_ascii_lowercase().as_str() {
-        "email" => "email",
-        "chat" | "personal" => "personal",
-        "code" | "docs" | "work" => "work",
-        _ => "other",
-    }
-}
-
-fn ui_style_tone_to_db(tone: &str) -> &'static str {
-    match tone.trim().to_ascii_lowercase().as_str() {
-        "casual" => "casual",
-        "very_casual" => "very_casual",
-        _ => "formal",
-    }
-}
-
-fn db_style_to_ui(
-    row: AppStyleOverride,
-    label_override: Option<&(String, String)>,
-) -> UiAppStyleRule {
-    let (category, tone) = match label_override {
-        Some((cat, t)) => (cat.clone(), t.clone()),
-        None => {
-            let cat = match row.category.as_str() {
-                "email" => "email",
-                "personal" => "chat",
-                "work" => "code",
-                _ => "general",
-            }
-            .to_owned();
-            let t = match row.tone.as_str() {
-                "casual" | "very_casual" => "casual",
-                _ => "professional",
-            }
-            .to_owned();
-            (cat, t)
-        }
-    };
-    UiAppStyleRule {
-        id: row.id,
-        app_name: row.app_pattern,
-        category,
-        tone,
-        custom_instruction: row.custom_prompt.unwrap_or_default(),
-        enabled: row.enabled,
-    }
-}
-
 impl AppController {
-    fn persist_personalize_ui_meta(&self) {
+    pub(super) fn persist_personalize_ui_meta(&self) {
         if !self.persist_settings {
             return;
         }
@@ -134,19 +86,57 @@ impl AppController {
             .dictionary()
             .list()?
             .into_iter()
-            .map(|t| CoreDictionaryEntry {
-                id: t.id,
-                starred: t.starred,
-                heard: ai_dict::parse_heard(&t.phrase)
-                    .into_iter()
-                    .filter(|p| !p.eq_ignore_ascii_case(&t.replacement))
-                    .collect(),
-                term: t.replacement,
-                learned: t.learned,
-                new: false,
-                protected: t.protected,
-            })
+            .map(Self::dictionary_term)
             .collect())
+    }
+
+    pub(super) fn dictionary_term(t: DictionaryTerm) -> CoreDictionaryEntry {
+        CoreDictionaryEntry {
+            id: t.id,
+            starred: t.starred,
+            heard: ai_dict::parse_heard(&t.phrase)
+                .into_iter()
+                .filter(|p| !p.eq_ignore_ascii_case(&t.replacement))
+                .collect(),
+            term: t.replacement,
+            learned: t.learned,
+            new: false,
+            protected: t.protected,
+        }
+    }
+
+    pub fn dictionary_spelling_rules(&self, apply: bool) -> ControllerResult<usize> {
+        let moved = self
+            .personalization
+            .repo
+            .move_spelling_rules(apply, |words, rules| {
+                let words = words
+                    .into_iter()
+                    .map(Self::dictionary_term)
+                    .map(|term| ai_dict::term_to_json(&term))
+                    .collect::<Vec<_>>();
+                let mut document = AppSettings::default();
+                document.personalize.dictation_dictionary = words;
+                rules
+                    .into_iter()
+                    .filter_map(|rule| {
+                        let entry = ai_dict::apply_spelling_rule(
+                            &mut document,
+                            rule.instruction.as_deref()?,
+                        )?;
+                        Some((rule.id, entry))
+                    })
+                    .collect()
+            })?;
+        if apply && !moved.is_empty() {
+            self.personalization
+                .rule_sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|id, _| !moved.contains(id));
+            self.persist_personalize_ui_meta();
+        }
+        Ok(moved.len())
     }
 
     pub(super) fn supports_recognition_hints(&self) -> bool {
@@ -171,28 +161,59 @@ impl AppController {
     }
 
     pub fn list_dictionary(&self) -> ControllerResult<Vec<UiDictionaryEntry>> {
-        let terms = self.personalization.repo.dictionary().list()?;
-        Ok(terms.into_iter().map(db_dict_to_ui).collect())
+        let repo = self.personalization.repo.dictionary();
+        let pending = repo.pending_corrections()?;
+        Ok(repo
+            .list()?
+            .into_iter()
+            .map(db_dict_to_ui)
+            .map(|mut word| {
+                word.new = word.learned && !word.starred && pending.contains(&word.id);
+                word
+            })
+            .collect())
+    }
+
+    pub fn keep_dictionary_corrections(&self) -> ControllerResult<usize> {
+        Ok(self.personalization.repo.dictionary().keep_corrections()?)
+    }
+
+    pub fn undo_dictionary_correction(&self, id: &str) -> ControllerResult<bool> {
+        Ok(self.personalization.repo.dictionary().undo_correction(id)?)
     }
 
     pub fn upsert_dictionary_entry(
         &self,
-        input: UiDictionaryEntryInput,
+        mut input: UiDictionaryEntryInput,
     ) -> ControllerResult<UiDictionaryEntry> {
         let repo = self.personalization.repo.dictionary();
-        let (replacement, heard) = ai_dict::validate_term_and_heard(
+        let (replacement, mut heard) = ai_dict::validate_term_and_heard(
             &input.replacement,
             &ai_dict::parse_heard(&input.phrase),
         )
         .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
+        let mut edit = input.id.filter(|s| !s.trim().is_empty());
+        if edit.is_none() {
+            let key = ow_ai::text::vocabulary::fold_str(&replacement);
+            if let Some(existing) = repo
+                .list()?
+                .into_iter()
+                .find(|entry| ow_ai::text::vocabulary::fold_str(&entry.replacement) == key)
+            {
+                let mut variants = ai_dict::parse_heard(&existing.phrase);
+                variants.append(&mut heard);
+                (_, heard) = ai_dict::validate_term_and_heard(&replacement, &variants)
+                    .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
+                edit = Some(existing.id);
+                input.notes = input.notes.or(existing.notes);
+            }
+        }
         let phrase = if heard.is_empty() {
             replacement.to_lowercase()
         } else {
             heard.join(", ")
         };
-        let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty())
-            && repo.get(&id)?.is_some()
-        {
+        let saved = if let Some(id) = edit {
             repo.update(
                 &id,
                 DictionaryTermUpdate {
@@ -252,11 +273,42 @@ impl AppController {
             .collect())
     }
 
+    pub(super) fn snippet_library(&self) -> ControllerResult<Vec<CoreSnippetEntry>> {
+        Ok(self
+            .personalization
+            .repo
+            .snippets()
+            .list(false)?
+            .into_iter()
+            .map(|s| CoreSnippetEntry {
+                id: s.id,
+                trigger: s.trigger,
+                text: s.expansion,
+                formatted: s.formatted,
+            })
+            .collect())
+    }
+
+    pub fn snippet_hints(
+        &self,
+        draft: &CoreSnippetEntry,
+    ) -> ControllerResult<ai_snippets::SnippetHints> {
+        Ok(ai_snippets::draft_hints(draft, &self.snippet_library()?))
+    }
+
     pub fn upsert_snippet_entry(
         &self,
         input: UiSnippetEntryInput,
     ) -> ControllerResult<UiSnippetEntry> {
         let repo = self.personalization.repo.snippets();
+        let draft = CoreSnippetEntry {
+            id: input.id.clone().unwrap_or_default(),
+            trigger: input.trigger.clone(),
+            text: input.expansion.clone(),
+            formatted: input.formatted,
+        };
+        ai_snippets::validate_in_library(&draft, &self.snippet_library()?)
+            .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
         let notes = Some(input.category);
         let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty())
             && repo.get(&id)?.is_some()
@@ -315,60 +367,6 @@ impl AppController {
         Ok(deleted)
     }
 
-    pub fn list_app_styles(&self) -> ControllerResult<Vec<UiAppStyleRule>> {
-        let items = self.personalization.repo.app_styles().list(false)?;
-        let labels = self
-            .personalization
-            .style_labels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(items
-            .into_iter()
-            .map(|row| {
-                let label_pair = labels.get(&row.id);
-                db_style_to_ui(row, label_pair)
-            })
-            .collect())
-    }
-
-    pub fn upsert_app_style(&self, input: UiAppStyleRuleInput) -> ControllerResult<UiAppStyleRule> {
-        let db_category = ui_style_category_to_db(&input.category);
-        let db_tone = ui_style_tone_to_db(&input.tone);
-        let saved = self
-            .personalization
-            .repo
-            .app_styles()
-            .upsert(UpsertAppStyle {
-                app_pattern: input.app_name,
-                category: db_category.to_owned(),
-                tone: db_tone.to_owned(),
-                custom_prompt: Some(input.custom_instruction),
-                enabled: input.enabled,
-            })?;
-        let label_pair = {
-            let mut labels = self
-                .personalization
-                .style_labels
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            labels.insert(saved.id.clone(), (input.category, input.tone));
-            labels.get(&saved.id).cloned()
-        };
-        self.persist_personalize_ui_meta();
-        Ok(db_style_to_ui(saved, label_pair.as_ref()))
-    }
-
-    pub fn delete_app_style(&self, id: &str) -> ControllerResult<bool> {
-        let deleted = self.personalization.repo.app_styles().delete(id)?;
-        self.personalization
-            .style_labels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
-        self.persist_personalize_ui_meta();
-        Ok(deleted)
-    }
-
     pub fn list_cleanup_rules(&self) -> ControllerResult<Vec<UiCleanupRule>> {
         let items = self.personalization.repo.cleanup_rules().list(false)?;
         let sources = self
@@ -400,24 +398,15 @@ impl AppController {
     ) -> ControllerResult<UiCleanupRule> {
         let repo = self.personalization.repo.cleanup_rules();
         let saved = if let Some(id) = input.id.filter(|s| !s.trim().is_empty()) {
-            if repo.get(&id)?.is_some() {
-                repo.update(
-                    &id,
-                    CleanupRuleUpdate {
-                        name: Some(input.name),
-                        instruction: Some(Some(input.instruction)),
-                        enabled: Some(input.enabled),
-                        ..CleanupRuleUpdate::default()
-                    },
-                )?
-            } else {
-                repo.add(NewCleanupRule {
-                    name: input.name,
-                    instruction: Some(input.instruction),
-                    enabled: input.enabled,
-                    ..NewCleanupRule::default()
-                })?
-            }
+            repo.update(
+                &id,
+                CleanupRuleUpdate {
+                    name: Some(input.name),
+                    instruction: Some(Some(input.instruction)),
+                    enabled: Some(input.enabled),
+                    ..CleanupRuleUpdate::default()
+                },
+            )?
         } else {
             repo.add(NewCleanupRule {
                 name: input.name,

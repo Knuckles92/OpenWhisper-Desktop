@@ -38,7 +38,19 @@ fn media_command(program: &Path) -> Command {
     command
 }
 
+pub const MISSING_FFMPEG: &str = "This format needs FFmpeg. Add its bin folder to PATH or set OPENWHISPER_FFMPEG to the full executable path, then restart OpenWhisper. You can also choose a PCM WAV file.";
+
+/// Standalone metadata probes do not require a decoder.
 pub fn probe_media(path: &Path, ffprobe: Option<&Path>) -> Result<MediaInfo, String> {
+    probe_for_upload(path, ffprobe, true)
+}
+
+/// Check local decode readiness while staging an upload. Native WAV requires neither executable.
+pub fn probe_for_upload(
+    path: &Path,
+    ffprobe: Option<&Path>,
+    can_decode_compressed: bool,
+) -> Result<MediaInfo, String> {
     let metadata = path.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
         return Err("Select a local recording.".into());
@@ -51,6 +63,9 @@ pub fn probe_media(path: &Path, ffprobe: Option<&Path>) -> Result<MediaInfo, Str
             channels: info.channels,
             file_size_bytes,
         });
+    }
+    if !can_decode_compressed {
+        return Err(MISSING_FFMPEG.into());
     }
     let out = media_command(ffprobe.ok_or("FFprobe unavailable.")?)
         .args([
@@ -184,8 +199,7 @@ pub fn decode_media(
             }
         }
     } else {
-        let decoder =
-            ffmpeg.ok_or("This format needs FFmpeg. Install it or select a WAV recording.")?;
+        let decoder = ffmpeg.ok_or(MISSING_FFMPEG)?;
         decode_compressed(decoder, path, push)?;
     }
     if canceled() {
@@ -303,6 +317,28 @@ mod tests {
             .unwrap();
         assert!(
             decode_media(&path, None, DecodeMode::SpeechWindows, || false, |_| Ok(())).is_err()
+        );
+    }
+
+    #[test]
+    fn missing_tools_only_block_compressed_audio_without_a_decoder() {
+        let temp = tempfile::tempdir().unwrap();
+        let wav = temp.path().join("sample.wav");
+        write_wav_pcm16(&wav, &[1, -2, 3], 16000, 1).unwrap();
+        assert_eq!(probe_for_upload(&wav, None, false).unwrap().channels, 1);
+        let mp3 = temp.path().join("compressed.mp3");
+        std::fs::write(&mp3, b"ID3").unwrap();
+        assert_eq!(
+            probe_for_upload(&mp3, None, true).unwrap_err(),
+            "FFprobe unavailable."
+        );
+        assert_eq!(
+            probe_for_upload(&mp3, None, false).unwrap_err(),
+            MISSING_FFMPEG
+        );
+        assert_eq!(
+            decode_media(&mp3, None, DecodeMode::SpeechWindows, || false, |_| Ok(())).unwrap_err(),
+            MISSING_FFMPEG
         );
     }
 

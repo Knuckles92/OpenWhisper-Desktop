@@ -1,6 +1,9 @@
+import { checkMicrophone, type MicVerdict } from "../lib/micMonitor";
 import { shortcutLabel } from "../lib/format";
+import { MicrophoneOptions } from "../components/RecordingInputs";
+import { IS_MAC } from "../lib/platform";
 import { SpeechSetup } from "../components/SpeechSetup";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Check,
   FolderInput,
@@ -20,12 +23,9 @@ import {
 } from "../components";
 import {
   DEFAULT_SETTINGS,
-  isTauriRuntime,
+  macAccess,
   listAudioDevices,
   listSpeechModels,
-  setRemoteHostMode,
-  startMicTest,
-  stopMicTest,
   subscribeEvent,
   type AppSettings,
   type AudioDevice,
@@ -37,8 +37,7 @@ import { isLocalBackend } from "../lib/speechEngines";
 import { ProfileImport } from "../components/ProfileImport";
 import "./settings/settingsDialog.css";
 
-import { SETUP_COMPLETED_STORAGE_KEY } from "../lib/storageKeys";
-export { SETUP_COMPLETED_STORAGE_KEY };
+const GuidedRemoteStep = lazy(() => import("./GuidedRemoteStep"));
 
 export type SetupWizardNotify =
   | ((message: string) => void)
@@ -46,17 +45,34 @@ export type SetupWizardNotify =
 
 export interface SetupWizardProps {
   open: boolean;
+  clientOnly?: boolean;
+  wayland?: boolean;
   speechReady: boolean;
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onClose: () => void;
+  onProgress: (state: "started" | "completed" | "skipped") => Promise<boolean>;
   onComplete?: () => void;
   onOpenAllSettings?: (destination?: string) => void;
   onNotify?: SetupWizardNotify;
 }
 
-type GuidedStep = "welcome" | "record" | "cleanup" | "output" | "ready";
 type SetupRole = "local" | "client" | "host";
+const steps = {
+  connect: {label: "Connect", icon: Laptop, detail: "Pair with a host over your network or Tailscale."},
+  hostAI: {label: "Host AI", icon: Server, detail: "Choose which jobs to send to the paired computer."},
+  share: {label: "Host setup", icon: Server, detail: "Turn on sharing, choose services and invite a computer."},
+  record: {label: "Record", icon: Mic, detail: "Your microphone and the shortcut that starts dictation."},
+  cleanup: {label: "Clean up", icon: Sparkles, detail: "Optional AI tidying for punctuation and filler words."},
+  output: {label: "Output", icon: Zap, detail: "Paste into the app you’re using, copy it, or both."},
+};
+type SetupPage = keyof typeof steps;
+type GuidedStep = "welcome" | SetupPage | "ready";
+const paths: Record<SetupRole, SetupPage[]> = {
+  local: ["record", "cleanup", "output"],
+  host: ["share", "record", "cleanup", "output"],
+  client: ["connect", "hostAI", "record", "output"],
+};
 
 function emitNotify(
   onNotify: SetupWizardNotify | undefined,
@@ -86,99 +102,125 @@ const CLEANUP_EXAMPLES: Record<"light" | "medium" | "high", { said: string; got:
   },
 };
 
+function TryDictation({shortcut, autoPaste}: {shortcut: string; autoPaste: boolean}) {
+  const [text, setText] = useState("");
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    let active = true;
+    let timer: number | undefined;
+    const stops = [
+      subscribeEvent("openwhisper://history-added", entry => {
+        if (!active || entry.source !== "dictation" || entry.originDeviceId || !entry.text?.trim()) return;
+        setStatus("That worked. Your speech was transcribed.");
+        window.clearTimeout(timer);
+        // Give the operating system time to deliver its paste first. Never
+        // duplicate the transcript or replace something the user typed.
+        timer = window.setTimeout(() => {
+          if (active) setText(current => current.trim() ? current : entry.text);
+        }, autoPaste ? 1500 : 300);
+      }),
+      subscribeEvent("overlay:state", event => {
+        if (!active || event.state !== "Error") return;
+        window.clearTimeout(timer);
+        setStatus(event.errorMessage || "That recording didn't come through. Try again.");
+      }),
+    ];
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      stops.forEach(stop => void stop.then(unsubscribe => unsubscribe()));
+    };
+  }, [autoPaste]);
+  return <>
+    <textarea autoFocus className="ow-gs-trybox" aria-label="Try dictation"
+      placeholder={shortcut ? `Press ${shortcut} and say something.` : "Try dictation here."}
+      value={text} onChange={event => setText(event.target.value)} />
+    <div role="status" className="ow-muted" style={{fontSize: "12px"}}>
+      {status || (autoPaste && shortcut ? "Keep the box focused while using your shortcut." : "Your transcript will appear here and in History.")}
+    </div>
+  </>;
+}
+
 export function SetupWizard({
   open,
+  clientOnly = false,
+  wayland = false,
   speechReady,
   settings,
   onUpdateSettings,
-  onClose,
+  onClose: close,
+  onProgress,
   onComplete,
   onOpenAllSettings,
   onNotify,
 }: SetupWizardProps) {
-  const [step, setStep] = useState<GuidedStep>("welcome");
-  const [role, setRole] = useState<SetupRole>("local");
+  const [step, setStep] = useState<GuidedStep>(clientOnly ? "connect" : "welcome");
+  const [role, setRole] = useState<SetupRole>(clientOnly ? "client" : "local");
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [models, setModels] = useState<SpeechModelInfo[]>([]);
   const [micTesting, setMicTesting] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
-  const [tryText, setTryText] = useState("");
+  const [verdict, setVerdict] = useState<MicVerdict | "failed">();
+  const [micError, setMicError] = useState("");
+  const releaseCheck = useRef<() => Promise<void>>(undefined);
+  const panel = useRef<HTMLDivElement>(null);
+  const onClose = async () => {
+    if (await onProgress("skipped")) close();
+  };
 
   // Optional import disclosure on Welcome
   const [showImport, setShowImport] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setStep("welcome");
+    setStep(clientOnly ? "connect" : "welcome");
     setMicTesting(false);
-    setTryText("");
-    setRole(settings.selectedBackend === "remote" ? "client" : "local");
+    setRole(clientOnly || settings.selectedBackend === "remote" ? "client" : "local");
     void Promise.all([listAudioDevices(), listSpeechModels()])
       .then(([d, m]) => {
         setDevices(d);
         setModels(m);
       })
       .catch((err) => emitNotify(onNotify, "error", `Could not load setup options: ${String(err)}`));
-  }, [open, onNotify]);
+  }, [open, onNotify, clientOnly]);
 
-  // Real startMicTest / stopMicTest + audio:level listener
   useEffect(() => {
-    if (!open || !micTesting) {
-      setMicLevel(0);
-      return;
-    }
-    let active = true;
-    let receivedReal = false;
-    let startedBackend = false;
-    let unlisten: (() => void) | null = null;
+    setVerdict(undefined);
+    setMicError("");
+  }, [open, step, settings.audioInputDeviceId]);
 
-    void startMicTest(settings.audioInputDeviceId)
-      .then((res) => {
-        if (!active) {
-          void stopMicTest();
-          return;
-        }
-        startedBackend = res.active;
-      })
-      .catch((err) => {
-        if (active) {
-          emitNotify(onNotify, "error", `Could not start mic test: ${String(err)}`);
-          setMicTesting(false);
-        }
+  useEffect(() => {
+    if (!open || !micTesting) return;
+    setMicLevel(0);
+    setMicError("");
+    const release = checkMicrophone(settings.audioInputDeviceId, setMicLevel, setVerdict,
+      () => setMicTesting(false), error => {
+        setMicError(String(error));
+        setVerdict("failed");
+        setMicTesting(false);
       });
+    releaseCheck.current = release;
+    return () => { void release(); };
+  }, [open, micTesting, settings.audioInputDeviceId]);
 
-    void subscribeEvent("audio:level", ({ level }) => {
-      if (!active) return;
-      receivedReal = true;
-      setMicLevel(Math.max(0, Math.min(1, level)));
-    }).then((fn) => {
-      if (!active) fn();
-      else unlisten = fn;
-    });
+  function stopCheck() {
+    setMicTesting(false);
+    if (verdict !== "heard") setVerdict("silent");
+  }
 
-    const timer = !isTauriRuntime()
-      ? window.setInterval(() => {
-          if (!receivedReal) {
-            setMicLevel(0.2 + Math.abs(Math.sin(Date.now() / 185)) * 0.48 + Math.random() * 0.2);
-          }
-        }, 90)
-      : null;
-
-    return () => {
-      active = false;
-      unlisten?.();
-      if (timer !== null) window.clearInterval(timer);
-      if (startedBackend || isTauriRuntime()) {
-        void stopMicTest().catch(() => {});
-      }
-    };
-  }, [open, micTesting, settings.audioInputDeviceId, onNotify]);
+  async function openMicrophoneSettings() {
+    if (micTesting) stopCheck();
+    await releaseCheck.current?.();
+    try { await macAccess("open_microphone"); }
+    catch (err) { emitNotify(onNotify, "error", String(err)); }
+  }
 
   // Escape closes wizard cleanly
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented && !panel.current?.querySelector('[role="dialog"]')
+          && !document.querySelector(".ow-modal-backdrop")) {
         e.preventDefault();
         setMicTesting(false);
         onClose();
@@ -188,57 +230,64 @@ export function SetupWizard({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [step]);
+
   if (!open) return null;
 
   const recordShortcut = settings.globalHotkeysEnabled ? shortcutLabel(settings.recordToggleHotkey) : "";
+  const pasteBlocked = IS_MAC && settings.autoPaste && settings.macosAccessibilityGranted === false;
+  const access = pasteBlocked && (
+    <div className="ow-row ow-row--wrap">
+      <span>Auto-paste needs Accessibility access. For now, paste with ⌘V.</span>
+      <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+        onClick={() => window.dispatchEvent(new Event("openwhisper:mac-access"))}>
+        Set up auto-paste
+      </button>
+    </div>
+  );
   const activeModel = models.find((m) => m.id === settings.selectedModelId);
-  const local = isLocalBackend(settings.selectedBackend);
+  const local = role !== "client" && isLocalBackend(settings.selectedBackend);
+  const multilingual = local && activeModel?.englishOnly
+    ? ["parakeet", "local_whisper", "qwen_asr", "cohere_transcribe"].flatMap(backend => {
+        const model = models.find(m => m.backend === backend && !m.englishOnly);
+        return model ? [model] : [];
+      })
+    : [];
   const activeCleanupLevel: "light" | "medium" | "high" =
     settings.cleanupLevel === "light" || settings.cleanupLevel === "high"
       ? settings.cleanupLevel
       : "medium";
 
-  const handleSelectRole = async (next: SetupRole) => {
-    setRole(next);
-    if (next === "local") {
-      if (!local) await onUpdateSettings({ selectedBackend: DEFAULT_SETTINGS.selectedBackend });
-    } else if (next === "client") {
-      await onUpdateSettings({ selectedBackend: "remote" });
-    } else if (next === "host") {
-      if (!local) await onUpdateSettings({ selectedBackend: DEFAULT_SETTINGS.selectedBackend });
-      try {
-        await setRemoteHostMode(true);
-      } catch {
-        // Ignore if host server cannot bind in browser preview
-      }
+  const path = paths[role];
+  const stepIndex = step === "ready" ? path.length : step === "welcome" ? -1 : path.indexOf(step);
+  const begin = async () => {
+    if (!await onProgress("started")) return;
+    if (role !== "client" && settings.selectedBackend === "remote") {
+      await onUpdateSettings({selectedBackend: DEFAULT_SETTINGS.selectedBackend});
     }
+    setStep(path[0]);
   };
 
   const handleFinish = () => {
-    try {
-      window.localStorage.setItem(SETUP_COMPLETED_STORAGE_KEY, "1");
-    } catch {
-      // Ignore storage errors
-    }
     setMicTesting(false);
     if (speechReady && onComplete) {
       onComplete();
     } else {
-      onClose();
+      close();
     }
   };
 
-  const openSettingsDest = (dest?: string) => {
+  const openSettingsDest = async (dest?: string) => {
     setMicTesting(false);
+    if (!await onProgress("skipped")) return;
     if (onOpenAllSettings) {
       onOpenAllSettings(dest);
     } else {
-      onClose();
+      close();
     }
   };
-
-  const stepIndex =
-    step === "record" ? 1 : step === "cleanup" ? 2 : step === "output" ? 3 : step === "ready" ? 4 : 0;
 
   return (
     <div
@@ -272,21 +321,16 @@ export function SetupWizard({
           </button>
         </header>
 
-        {/* 3-Step Progress Bar (shown on Record, Clean up, Output, Ready) */}
         {step !== "welcome" && (
-          <div className="ow-gs-steps" role="tablist" aria-label="Guided setup steps">
-            {(
-              [
-                { id: "record", num: 1, label: "Record" },
-                { id: "cleanup", num: 2, label: "Clean up" },
-                { id: "output", num: 3, label: "Output" },
-              ] as const
-            ).map((s) => {
-              const done = stepIndex > s.num;
-              const active = stepIndex === s.num;
+          <div className="ow-gs-steps" role="group" aria-label="Guided setup steps"
+            style={{gridTemplateColumns: "repeat(" + path.length + ", minmax(0, 1fr))"}}>
+            {path.map((id, index) => {
+              const done = stepIndex > index;
+              const active = stepIndex === index;
               return (
                 <button
-                  key={s.id}
+                  key={id}
+                  aria-current={active ? "step" : undefined}
                   type="button"
                   className={[
                     "ow-gs-step",
@@ -297,11 +341,11 @@ export function SetupWizard({
                     .join(" ")}
                   onClick={() => {
                     setMicTesting(false);
-                    setStep(s.id);
+                    setStep(id);
                   }}
                 >
-                  {done ? <Check size={13} /> : <span>{s.num}</span>}
-                  <span>{s.label}</span>
+                  {done ? <Check size={13} /> : <span>{index + 1}</span>}
+                  <span>{steps[id].label}</span>
                 </button>
               );
             })}
@@ -309,7 +353,7 @@ export function SetupWizard({
         )}
 
         {/* Step Body */}
-        <div className="ow-gs-body">
+        <div className="ow-gs-body" ref={panel}>
           {/* ── Step 0: Welcome ── */}
           {step === "welcome" && (
             <>
@@ -325,8 +369,7 @@ export function SetupWizard({
                     Welcome to OpenWhisper
                   </h2>
                   <p className="ow-muted" style={{ fontSize: "13.5px", marginTop: "4px" }}>
-                    Speak, and your words appear wherever you&apos;re typing. Three quick choices
-                    and you&apos;re ready.
+                    Choose how you want to use OpenWhisper on this computer.
                   </p>
                 </div>
               </div>
@@ -359,7 +402,8 @@ export function SetupWizard({
                     key={r.id}
                     type="button"
                     className={`ow-gs-role-card ${role === r.id ? "ow-gs-role-card--active" : ""}`}
-                    onClick={() => void handleSelectRole(r.id)}
+                    aria-pressed={role === r.id}
+                    onClick={() => setRole(r.id)}
                   >
                     <div className="ow-row" style={{ gap: "7px" }}>
                       {r.icon}
@@ -372,35 +416,17 @@ export function SetupWizard({
                 ))}
               </div>
 
-              {/* 3-Step Overview Card */}
               <div className="ow-gs-card" style={{ gap: "12px" }}>
-                <div className="ow-row" style={{ gap: "12px", alignItems: "flex-start" }}>
-                  <Mic size={17} className="ow-ic-blue" style={{ marginTop: "2px" }} />
-                  <div>
-                    <strong style={{ fontSize: "13.5px" }}>Record</strong>
-                    <div className="ow-muted" style={{ fontSize: "12.5px" }}>
-                      Your microphone and the shortcut that starts dictation.
+                {path.map(id => {
+                  const {label, icon: Icon, detail} = steps[id];
+                  return <div key={id} className="ow-row" style={{ gap: "12px", alignItems: "flex-start" }}>
+                    <Icon size={17} className={id === "output" ? "ow-ic-green" : id === "cleanup" || id === "hostAI" ? "ow-ic-purple" : "ow-ic-blue"} />
+                    <div>
+                      <strong style={{fontSize: "13.5px"}}>{label}</strong>
+                      <div className="ow-muted" style={{fontSize: "12.5px"}}>{detail}</div>
                     </div>
-                  </div>
-                </div>
-                <div className="ow-row" style={{ gap: "12px", alignItems: "flex-start" }}>
-                  <Sparkles size={17} className="ow-ic-purple" style={{ marginTop: "2px" }} />
-                  <div>
-                    <strong style={{ fontSize: "13.5px" }}>Clean up</strong>
-                    <div className="ow-muted" style={{ fontSize: "12.5px" }}>
-                      Optional AI tidying for punctuation and filler words.
-                    </div>
-                  </div>
-                </div>
-                <div className="ow-row" style={{ gap: "12px", alignItems: "flex-start" }}>
-                  <Zap size={17} className="ow-ic-green" style={{ marginTop: "2px" }} />
-                  <div>
-                    <strong style={{ fontSize: "13.5px" }}>Output</strong>
-                    <div className="ow-muted" style={{ fontSize: "12.5px" }}>
-                      Paste into the app you&apos;re using, copy it, or both.
-                    </div>
-                  </div>
-                </div>
+                  </div>;
+                })}
               </div>
 
               {/* Optional Bring Over Existing Data */}
@@ -428,7 +454,14 @@ export function SetupWizard({
             </>
           )}
 
-          {/* ── Step 1: Record ── */}
+          {(step === "connect" || step === "hostAI" || step === "share") && (
+            <Suspense fallback={<div role="status">Loading connection settings…</div>}>
+              <GuidedRemoteStep step={step} settings={settings} models={models} clientOnly={clientOnly}
+                onNotify={(kind, text) => emitNotify(onNotify, kind, text)}
+                onNavigate={dest => void openSettingsDest(dest)} />
+            </Suspense>
+          )}
+
           {step === "record" && (
             <>
               <div>
@@ -458,17 +491,12 @@ export function SetupWizard({
                         void onUpdateSettings({ audioInputDeviceId: e.target.value || null })
                       }
                     >
-                      <option value="">System default</option>
-                      {devices.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                        </option>
-                      ))}
+                      <MicrophoneOptions devices={devices} settings={settings} />
                     </select>
                     <button
                       type="button"
                       className={`ow-btn ow-btn--sm ${micTesting ? "ow-btn--danger" : "ow-btn--neutral"}`}
-                      onClick={() => setMicTesting((v) => !v)}
+                      onClick={() => micTesting ? stopCheck() : setMicTesting(true)}
                     >
                       {micTesting ? "Stop" : "Test"}
                     </button>
@@ -485,6 +513,18 @@ export function SetupWizard({
                     }
                   />
                 )}
+
+                {verdict && <div role="status" className="ow-muted" style={{ fontSize: 13 }}>
+                  {verdict === "listening" ? "Listening for 15 seconds. Speak to test the meter. No audio is saved."
+                    : verdict === "heard" ? "Hearing you. This microphone works."
+                    : verdict === "failed" ? "Could not open this microphone. " + micError
+                    : (verdict === "quiet" ? "No sound yet." : "No sound detected.") + " Check the mute switch or pick another microphone."}
+                  {IS_MAC && verdict !== "listening" && verdict !== "heard" && <>
+                    <p>Check System Settings → Privacy &amp; Security → Microphone, then test again.</p>
+                    <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+                      onClick={() => void openMicrophoneSettings()}>Open Microphone Settings</button>
+                  </>}
+                </div>}
 
                 {/* Shortcut */}
                 <div style={{ borderTop: "1px solid var(--ow-border-subtle)", paddingTop: "12px" }}>
@@ -535,7 +575,7 @@ export function SetupWizard({
                   <div>
                     <strong style={{ fontSize: "13.5px" }}>Speech engine</strong>
                     <div style={{ fontSize: "12px", color: "var(--ow-success-text)", marginTop: "2px" }}>
-                      {settings.selectedBackend === "remote"
+                      {role === "client" || settings.selectedBackend === "remote"
                         ? `Remote Host · ${settings.remotePairedHost || "Configure in Remote engine"}`
                         : `${activeModel?.name ?? settings.selectedModelId} · ${
                             speechReady ? "Ready" : "Setup needed"
@@ -551,6 +591,22 @@ export function SetupWizard({
                     Change
                   </button>
                 </div>
+                {multilingual.length > 0 && (
+                  <label className="ow-field">
+                    <span className="ow-field__label">This model only understands English.</span>
+                    <select aria-label="Other languages" className="ow-select" value="" onChange={e => {
+                      if (e.target.value === "more") void openSettingsDest("voice_model");
+                      const model = multilingual.find(m => m.id === e.target.value);
+                      if (model) void onUpdateSettings({selectedBackend:model.backend, selectedModelId:model.id});
+                    }}>
+                      <option value="" disabled>Other languages</option>
+                      {multilingual.map(m => <option key={m.id} value={m.id}>{m.name} · {m.languages}</option>)}
+                      <option value="more">More speech engines…</option>
+                    </select>
+                  </label>
+                )}
+                {local && !speechReady && <SpeechSetup key={settings.selectedModelId} settings={settings} onUpdateSettings={onUpdateSettings}
+                  onSettings={() => void openSettingsDest("downloads")} />}
               </div>
 
               <button
@@ -676,7 +732,8 @@ export function SetupWizard({
                   <div>
                     <strong style={{ fontSize: "13.5px" }}>Paste automatically</strong>
                     <div className="ow-muted" style={{ fontSize: "12px" }}>
-                      Insert the text into the app you&apos;re typing in.
+                      {wayland ? "Hyprland uses the desktop paste shortcut. On other Wayland desktops, paste manually."
+                        : "Insert the text into the app you’re typing in."}
                     </div>
                   </div>
                   <Switch
@@ -685,6 +742,7 @@ export function SetupWizard({
                     label="Paste automatically"
                   />
                 </div>
+                {access}
 
                 <div className="ow-row ow-row--between">
                   <div>
@@ -739,8 +797,9 @@ export function SetupWizard({
                 </p>
               </div>
 
+              {access}
               {!speechReady ? local ? (
-                <SpeechSetup settings={settings} onSettings={() => openSettingsDest("downloads")} />
+                <SpeechSetup settings={settings} onUpdateSettings={onUpdateSettings} onSettings={() => openSettingsDest("downloads")} />
               ) : (
                 <button className="ow-btn ow-btn--primary" onClick={() => openSettingsDest(settings.selectedBackend === "remote" ? "remote" : "voice_model")}>Configure speech provider</button>
               ) : (
@@ -754,16 +813,7 @@ export function SetupWizard({
                   </span>
                 </div>
 
-                {recordShortcut && <textarea
-                  className="ow-gs-trybox"
-                  placeholder={`Try it here: press ${recordShortcut} and say something.`}
-                  value={tryText}
-                  onChange={(e) => setTryText(e.target.value)}
-                />}
-
-                <div className="ow-muted" style={{ fontSize: "12px" }}>
-                  {recordShortcut && settings.autoPaste ? "Click in the box before using your shortcut." : "Your transcript will appear in History."}
-                </div>
+                <TryDictation shortcut={recordShortcut} autoPaste={settings.autoPaste && !pasteBlocked} />
               </div>
               )}
 
@@ -793,7 +843,7 @@ export function SetupWizard({
               <button
                 type="button"
                 className="ow-btn ow-btn--primary"
-                onClick={() => setStep("record")}
+                onClick={() => void begin()}
               >
                 Get started
               </button>
@@ -837,10 +887,9 @@ export function SetupWizard({
                   className="ow-btn ow-btn--neutral"
                   onClick={() => {
                     setMicTesting(false);
-                    if (step === "record") setStep("welcome");
-                    else if (step === "cleanup") setStep("record");
-                    else if (step === "output") setStep("cleanup");
+                    setStep(path[stepIndex - 1] ?? (clientOnly ? "connect" : "welcome"));
                   }}
+                  disabled={clientOnly && stepIndex === 0}
                 >
                   Back
                 </button>
@@ -849,9 +898,10 @@ export function SetupWizard({
                   className="ow-btn ow-btn--primary"
                   onClick={() => {
                     setMicTesting(false);
-                    if (step === "record") setStep("cleanup");
-                    else if (step === "cleanup") setStep("output");
-                    else if (step === "output") setStep("ready");
+                    if (step !== "output") setStep(path[stepIndex + 1]);
+                    else void onProgress("completed").then(saved => {
+                      if (saved) setStep("ready");
+                    });
                   }}
                 >
                   {step === "output" ? "Finish" : "Continue"}

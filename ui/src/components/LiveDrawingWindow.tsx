@@ -7,6 +7,7 @@ import {
   type DrawingAction, type LiveDrawing, type LiveCanvas, type LiveMark,
 } from "../lib/ipc";
 import { inBounds, selection, snapPoint } from "../lib/snapSelection";
+import { arrowControl, fitEndpoint, meaningfulMark, tagInk } from "../lib/snapMarkup";
 import { constrainSnapPoint, TOOL_ITEMS } from "./SnapCanvas";
 import "./LiveDrawingWindow.css";
 import { ScreenshotFlight } from "./ScreenshotFlight";
@@ -89,23 +90,26 @@ function Ink({ mark, canvas, source }: { mark: LiveMark; canvas: LiveCanvas; sou
   const outline={stroke:color,strokeWidth:3,fill:fill ? color : "none",fillOpacity:.095};
   switch (tool) {
     case "arrow": {
-      const angle=Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI;
+      const ctrl=arrowControl(a,b);
+      const angle=Math.atan2(b.y-ctrl.y,b.x-ctrl.x)*180/Math.PI;
       return <g stroke={color} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round">
-        <line x1={a.x} y1={a.y} x2={b.x} y2={b.y}/>
+        <path d={`M${a.x},${a.y} Q${ctrl.x},${ctrl.y} ${b.x},${b.y}`} fill="none"/>
         <path d="M-14,-7 L0,0 L-14,7 Z" fill={color} transform={`translate(${b.x} ${b.y}) rotate(${angle})`}/>
       </g>;
     }
     case "box": return <rect {...rect} rx={6} {...outline}/>;
     case "ellipse": return <ellipse cx={(a.x+b.x)/2} cy={(a.y+b.y)/2} rx={rect.width/2} ry={rect.height/2} {...outline}/>;
     case "highlight":
-    case "pen": return <polyline points={points.map(p=>`${p.x},${p.y}`).join(" ")}
+    case "pen": return points.length === 1
+      ? <circle cx={a.x} cy={a.y} r={tool==="pen"?2:9} fill={color} opacity={tool==="pen"?1:.47}/>
+      : <polyline points={points.map(p=>`${p.x},${p.y}`).join(" ")}
       stroke={color} strokeWidth={tool==="pen"?4:18} opacity={tool==="pen"?1:.47} strokeLinecap="round" strokeLinejoin="round" fill="none"/>;
     case "redact": return <LiveRedaction rect={rect} style={mark.redactStyle} source={source}
       scale={canvas.scale} screenWidth={canvas.width} screenHeight={canvas.height}/>;
     case "step": return <g><circle cx={a.x} cy={a.y} r={13} fill={color} stroke="white" strokeWidth={2}/>
-      <text x={a.x} y={a.y+5} textAnchor="middle" fontWeight={700} fontSize="14" fill="white">{step}</text></g>;
+      <text x={a.x} y={a.y+5} textAnchor="middle" fontWeight={700} fontSize={step>=100?11:14} fill={tagInk(color)}>{step}</text></g>;
     case "text": return <g><rect x={a.x} y={a.y} width={text.length*10+16} height={24} rx={6} fill={color}/>
-      <text x={a.x+8} y={a.y+17} fontSize="16" fontWeight={600} fill="#101114">{text}</text></g>;
+      <text x={a.x+8} y={a.y+17} fontSize="16" fontWeight={600} fill={tagInk(color)}>{text}</text></g>;
     case "region": return <Frame rect={rect}/>;
     case "window": return null;
   }
@@ -185,19 +189,19 @@ function Surface({state:s, canvas:c, send}: {state:LiveDrawing;canvas:LiveCanvas
     const a=m.points[0];
     if(m.tool==="pen" || m.tool==="highlight") {
       const prev=m.points[m.points.length-1];
-      if(Math.hypot(prev.x-p.x,prev.y-p.y)<.45) return;
+      if(Math.hypot(prev.x-p.x,prev.y-p.y)<1.5) return;
       m.points.push(p);
     } else {
-      m.points=[a,m.tool==="region" ? p : inBounds(constrainSnapPoint(m.tool,a,p,e.shiftKey),bounds)];
+      m.points=[a,m.tool==="region" ? p : fitEndpoint(a,constrainSnapPoint(m.tool,a,p,e.shiftKey),bounds)];
     }
     setDraft({...m});
   }
   function end(e:PointerEvent<SVGSVGElement>) {
     const m=active.current;
-    if(!m || m.tool==="text") return;
+    if(!m || m.tool==="text" || m.tool==="window") return;
     move(e);
     const a=m.points[0],b=m.points[m.points.length-1];
-    if(m.points.length<=2 && Math.hypot(a.x-b.x,a.y-b.y)<4){abort();return;}
+    if(m.tool==="region" ? Math.hypot(a.x-b.x,a.y-b.y)<4 : !meaningfulMark(m.tool,a,b)){abort();return;}
     m.pinned ||= e.ctrlKey || e.metaKey;
     commit(m);
   }
@@ -210,16 +214,16 @@ function Surface({state:s, canvas:c, send}: {state:LiveDrawing;canvas:LiveCanvas
 
   useEffect(()=>{
     function keys(e:KeyboardEvent) {
-      if(e.target instanceof HTMLInputElement || e.repeat) return;
+      if(e.target instanceof HTMLInputElement || e.repeat || e.altKey) return;
       const key=e.key.toLowerCase();
       if(e.ctrlKey || e.metaKey) {
-        if(!s.autoMode && ["z","y"].includes(key)) {
+        if(!s.autoMode && (key==="z" || (key==="y" && !e.shiftKey))) {
           e.preventDefault();
           send({kind:key==="y"||e.shiftKey?"redo":"undo"});
         }
         return;
       }
-      if(e.altKey) return;
+      if(e.shiftKey) return;
       if(key==="escape") {reset();send({kind:"drop"});return;}
       if(active.current) return;
       const item=TOOL_ITEMS.find(t=>t.shortcut.toLowerCase()===key);
@@ -245,11 +249,18 @@ function Surface({state:s, canvas:c, send}: {state:LiveDrawing;canvas:LiveCanvas
     {(s.tool==="region" || s.tool==="window") && <div className="ink-tip">
       {s.tool==="region"?"Drag a capture region":"Click a window to capture"} · Esc to cancel
     </div>}
-    {draft?.tool==="text" && <input ref={editor} autoFocus maxLength={256} className="ink-editor"
+    {draft?.tool==="text" && <input ref={editor} autoFocus maxLength={200} className="ink-editor"
       aria-label="Text label" style={{left:`min(${100*draft.points[0].x/bounds.width}%, 100% - 220px)`,
         top:`min(${100*draft.points[0].y/bounds.height}%, 100% - 36px)`,borderColor:swatches[draft.color]}}
       onBlur={finishText} onKeyDown={e=>{
-        if(e.key==="Escape"){e.stopPropagation();abort();}
+        if(e.nativeEvent.isComposing) return;
+        if(!s.autoMode && (e.ctrlKey || e.metaKey) && ["z","y"].includes(e.key.toLowerCase())) {
+          e.preventDefault();
+          if(e.key.toLowerCase()==="z" && !e.shiftKey) abort();
+          return;
+        }
+        if(e.key==="Tab")e.preventDefault();
+        if(e.key==="Escape"){e.stopPropagation();reset();send({kind:"drop"});}
         if(e.key==="Enter" && !e.nativeEvent.isComposing){e.preventDefault();finishText();}
       }}/>}
   </div>;

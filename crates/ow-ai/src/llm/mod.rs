@@ -3,6 +3,7 @@
 
 pub mod catalog;
 pub mod client;
+pub mod endpoints;
 pub mod errors;
 pub mod profiles;
 pub mod protocol;

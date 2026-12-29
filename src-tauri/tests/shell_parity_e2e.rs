@@ -13,7 +13,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -151,6 +151,25 @@ fn push_speech_text(speech: &FakeSpeechBackend, text: &str) {
         text: text.to_owned(),
         ..Transcript::default()
     }));
+}
+
+// Starting capture schedules the fake microphone on another thread. Wait for
+// samples from this take before asking Stop to publish its audio journal.
+fn start_and_wait_for_audio(events: &RecordingEventEmitter, start: impl FnOnce()) {
+    let first = events.events().len();
+    start();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !events.events()[first..].iter().any(|(name, payload)| {
+        name == "audio:level"
+            && payload["source"] == "mic"
+            && payload["peak"].as_f64().is_some_and(|v| v > 0.0)
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "No fake microphone audio"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 struct CapturingAgentRunner {
@@ -296,8 +315,9 @@ fn dictation_engine_error_persists_failed_recording_and_recovers_journal() {
     harness
         .speech
         .push_response(Err(EngineError::Inference("simulated gpu OOM".to_owned())));
-    ctrl.start_dictation().expect("start dictation");
-    std::thread::sleep(Duration::from_millis(45));
+    start_and_wait_for_audio(&harness.emitter, || {
+        ctrl.start_dictation().unwrap();
+    });
     let err = ctrl
         .stop_dictation()
         .expect_err("engine failure must return Err");
@@ -342,9 +362,9 @@ fn dictation_engine_error_persists_failed_recording_and_recovers_journal() {
         .expect("history before")
         .len();
     harness.clipboard.write_text("existing clip").unwrap();
-    ctrl.start_command_dictation()
-        .expect("start command dictation");
-    std::thread::sleep(Duration::from_millis(45));
+    start_and_wait_for_audio(&harness.emitter, || {
+        ctrl.start_command_dictation().unwrap();
+    });
     let cmd_res = ctrl
         .stop_dictation()
         .expect("command refusal returns Ok(Idle, None)");
@@ -386,8 +406,9 @@ fn dictation_engine_error_persists_failed_recording_and_recovers_journal() {
 
     // 5. Refused preview (`a04-refused-preview-no-fallback`) emits MomentNotice without stale text.
     push_speech_text(&harness.speech, "");
-    ctrl.start_dictation().expect("start silent dictation");
-    std::thread::sleep(Duration::from_millis(35));
+    start_and_wait_for_audio(&harness.emitter, || {
+        ctrl.start_dictation().unwrap();
+    });
     let empty_res = ctrl.stop_dictation().expect("stop empty dictation");
     assert!(empty_res.entry.is_none());
     assert!(
@@ -454,6 +475,12 @@ fn installed_agent_scope_is_strictly_isolated_and_builtin_llm_uses_db_rules() {
     // Configure approved installed-agent cleanup + inject capturing runner.
     let agent_runner = Arc::new(CapturingAgentRunner::new("Cleaned by CLI agent."));
     ctrl.set_installed_agent_runner(Some(agent_runner.clone()));
+    ctrl.patch_core_settings(
+        serde_json::json!({"transcript_cleanup_reasoning":"ultra"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
     ctrl.update_settings(UiAppSettingsPatch {
         cleanup_enabled: Some(true),
         ..Default::default()
@@ -470,8 +497,9 @@ fn installed_agent_scope_is_strictly_isolated_and_builtin_llm_uses_db_rules() {
     assert!(applied.applied);
 
     push_speech_text(&harness.speech, "hello acmecorp world");
-    ctrl.start_dictation().expect("start dictation");
-    std::thread::sleep(Duration::from_millis(45));
+    start_and_wait_for_audio(&harness.emitter, || {
+        ctrl.start_dictation().unwrap();
+    });
     let res = ctrl.stop_dictation().expect("stop dictation");
     assert_eq!(
         res.entry.as_ref().map(|e| e.text.as_str()),
@@ -480,6 +508,11 @@ fn installed_agent_scope_is_strictly_isolated_and_builtin_llm_uses_db_rules() {
 
     let reqs = agent_runner.take_requests();
     assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].effort, "max");
+    assert_eq!(
+        ctrl.get_core_settings()["transcript_cleanup_reasoning"],
+        "ultra"
+    );
     let combined = format!("{}\n{}", reqs[0].system_prompt, reqs[0].user_prompt);
     assert!(
         !combined.contains("TOP_SECRET_SELECTION_DO_NOT_LEAK"),
@@ -604,8 +637,9 @@ fn builtin_llm_cleanup_applies_db_app_styles_and_cleanup_rules() {
     .unwrap();
 
     push_speech_text(&speech, "hello world");
-    ctrl.start_dictation().unwrap();
-    std::thread::sleep(Duration::from_millis(45));
+    start_and_wait_for_audio(&events, || {
+        ctrl.start_dictation().unwrap();
+    });
     let res = ctrl.stop_dictation().unwrap();
     assert_eq!(
         res.entry.as_ref().map(|e| e.text.as_str()),
@@ -1051,6 +1085,15 @@ async fn updater_prepare_transaction_helper_launch_and_update_health_work() {
         Ok("Helper launched in test".to_owned())
     })));
 
+    ctrl.set_walkthrough_review_dirty(true);
+    let refused = ctrl.download_and_apply_update(
+        format!("http://{addr}/OpenWhisper-9.9.9.zip"),
+        archive_sha.clone(),
+        "9.9.9".to_owned(),
+    );
+    assert!(!refused.started && refused.message.contains("save your edits"));
+    assert!(ctrl.app_update_progress().is_none());
+    ctrl.set_walkthrough_review_dirty(false);
     let res = ctrl.download_and_apply_update(
         format!("http://{addr}/OpenWhisper-9.9.9.zip"),
         archive_sha,
@@ -1071,6 +1114,30 @@ async fn updater_prepare_transaction_helper_launch_and_update_health_work() {
             .rev()
             .find(|(name, _)| name == "download:progress");
         panic!("Update helper did not launch. Last progress event {progress:?}");
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ctrl
+            .app_update_progress()
+            .is_some_and(|p| p.status == "applying")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("helper handoff never appeared in the update dialog");
+    let attempt = res.transaction_id.unwrap();
+    assert_eq!(ctrl.app_update_progress().unwrap().transaction_id, attempt);
+    assert!(!ctrl.cancel_app_update(&attempt));
+    let events = harness.emitter.events();
+    let stages: Vec<_> = events
+        .iter()
+        .filter(|(name, payload)| {
+            name == "download:progress" && payload["transactionId"] == attempt
+        })
+        .filter_map(|(_, payload)| payload["status"].as_str())
+        .collect();
+    for stage in ["downloading", "verifying", "preparing", "handoff"] {
+        assert!(stages.contains(&stage), "{stage}: {stages:?}");
     }
     srv_handle.abort();
 
@@ -1117,6 +1184,7 @@ async fn updater_prepare_transaction_helper_launch_and_update_health_work() {
         parent_pid: std::process::id(),
         preserved_uninstallers: Vec::new(),
         cleanup_rollback: true,
+        identity: None,
     };
     save_journal(&ctx, &journal).unwrap();
     let code2 = maybe_run_update_health(
@@ -1148,18 +1216,34 @@ fn settings_allowlist_overlay_looks_annotations_and_personalize_meta_work() {
     let mut bad = BTreeMap::new();
     bad.insert("developer_mode".to_owned(), json!(true));
     assert!(
-        ctrl.apply_raw_settings_changes(bad).is_err(),
+        ctrl.apply_raw_settings_changes(&bad).is_err(),
         "disallowed setting key must be refused"
     );
 
     let mut good = BTreeMap::new();
     good.insert("auto_paste".to_owned(), json!(false));
     good.insert("ui_font_scale".to_owned(), json!(115));
-    let updated_core = ctrl
-        .apply_raw_settings_changes(good)
+    assert!(ctrl.apply_raw_settings_changes(&good).is_err());
+    ctrl.update_settings(UiAppSettingsPatch {
+        mcp_allow_write_tools: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    let grants = |map| {
+        ctrl.patch_core_settings(json!({"mcp_writable_settings": map}).as_object().unwrap())
+            .unwrap()
+    };
+    grants(json!({"auto_paste": true}));
+    assert!(ctrl.apply_raw_settings_changes(&good).is_err());
+    assert!(ctrl.core_settings_snapshot().paste.auto_paste);
+    grants(json!({"ui_font_scale": true}));
+    let (_, updated_core) = ctrl
+        .apply_raw_settings_changes(&good)
         .expect("allowlisted keys succeed");
     assert!(!updated_core.paste.auto_paste);
     assert_eq!(updated_core.appearance.ui_font_scale, 115);
+    grants(json!({"ui_font_scale": false}));
+    assert!(ctrl.apply_raw_settings_changes(&good).is_err());
 
     // 2. All 11 RecordingOverlayLook variants + overlayLabelParts round-trip losslessly.
     let all_looks = [
@@ -1349,8 +1433,9 @@ async fn hotkey_runtime_dispatch_capture_suspend_enable_disable_and_hands_free_l
     assert_eq!(initial.language, "en");
     let generation = harness.speech.runtime_info().generation;
     push_speech_text(&harness.speech, "Language switch");
-    ctrl.start_dictation().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(65));
+    start_and_wait_for_audio(&harness.emitter, || {
+        ctrl.start_dictation().unwrap();
+    });
     rt.handle_event(
         &ctrl,
         ev(BINDING_CYCLE_LANGUAGE, HotkeyEventKind::Triggered, 7.0),
@@ -1439,12 +1524,11 @@ fn single_instance_secondary_launch_wakes_primary_instance() {
 
     let ctx1 = run_bootstrap(opts()).expect("primary bootstrap succeeds");
     let guard = ctx1.single_instance_guard.expect("single_instance_guard");
-    let woken = Arc::new(AtomicBool::new(false));
-    let woken_cb = Arc::clone(&woken);
+    let (wake, woken) = std::sync::mpsc::channel();
     let _wake_srv = guard
         .start_wake_server(move |cmd| {
             if cmd == "WAKE" {
-                woken_cb.store(true, Ordering::SeqCst);
+                let _ = wake.send(());
             }
         })
         .expect("start wake server");
@@ -1456,16 +1540,9 @@ fn single_instance_secondary_launch_wakes_primary_instance() {
         Ok(_) => panic!("secondary launch must be rejected"),
     }
 
-    for _ in 0..40 {
-        if woken.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    assert!(
-        woken.load(Ordering::SeqCst),
-        "secondary launch must deliver WAKE signal to primary instance"
-    );
+    woken
+        .recv_timeout(Duration::from_secs(5))
+        .expect("secondary launch must deliver WAKE signal to primary instance");
 }
 
 // ---------------------------------------------------------------------------
@@ -1853,8 +1930,9 @@ fn cancel_after_stop_during_agent_cleanup_drops_even_a_late_success() {
     );
     h.clipboard.write_text("before").unwrap();
     push_speech_text(&h.speech, "Never expose these canceled words.");
-    ctrl.start_dictation().unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    start_and_wait_for_audio(&h.emitter, || {
+        ctrl.start_dictation().unwrap();
+    });
     assert!(ctrl.stop_dictation().unwrap().entry.is_none());
     assert_eq!(runner.take_requests().len(), 1);
     assert_eq!(ctrl.get_dictation_state(), DictationState::Idle);

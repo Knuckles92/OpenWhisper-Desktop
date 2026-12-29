@@ -7,6 +7,7 @@
 pub mod api_mcp_channel;
 pub mod backup_import;
 pub mod diagnostics;
+mod log_export;
 pub mod perf_bench;
 pub mod self_test;
 pub mod transcribe;
@@ -24,12 +25,15 @@ Commands & flags:
       Show this help message and exit.
   --version
       Print OpenWhisper version and platform and exit.
+  --export-log <YYYY-MM-DD|yesterday> <output.txt>
+      Copy a local day's unredacted retained log entries to a new file.
   --diagnostics <out.json> [--force]
       Write a privacy-safe diagnostics JSON report (refuses overwrite unless --force).
   --self-test [--installed] [--install-dir <dir>]
       Verify settings, SQLite/FTS5, audio resampling/WAV, speech scheduler, backups,
       TLS/CA roots, and bundled assets. With --installed, also validate staged install manifest.
   --workflow-smoke [N] [--out <report.json>]
+  --workflow-smoke <report.json>
       Run N synthetic end-to-end dictation cycles (default: 5) and emit JSON metrics.
   perf-bench [--out-dir <dir>] [--iterations <N>]
       Run deterministic non-GUI performance benchmarks and emit schema-1 JSON files
@@ -93,6 +97,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             0
         }
         "--diagnostics" => diagnostics::run_diagnostics_command(rest),
+        "--export-log" => log_export::run(rest),
         "--self-test" => self_test::run_self_test_command(rest),
         "--workflow-smoke" => workflow_smoke::run_workflow_smoke_command(rest),
         "perf-bench" | "--perf-bench" => perf_bench::run_perf_bench_command(rest),

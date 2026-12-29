@@ -10,7 +10,8 @@ import { WalkthroughWritingStatus } from "../components/WalkthroughWritingStatus
 import { useWalkthroughCancel } from "../components/useWalkthroughCancel";
 import { WalkthroughNote } from "../components/WalkthroughNote";
 import { WalkthroughDraft } from "../components/WalkthroughDraft";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { OtherRecording } from "../components/useModeRecordings";
 import {
   Camera,
   ChevronDown,
@@ -95,6 +96,14 @@ export function WalkthroughTab({
   const [sessions, setSessions] = useState<WalkthroughSummary[]>([]);
   const [recentThumbs, setRecentThumbs] = useState<Record<string, WalkthroughShot | null>>({});
   const [openDetail, setOpenDetail] = useState<WalkthroughDetail | null>(null);
+  const closed = useRef(settings.walkthroughClosed);
+  const newestId = sessions[0]?.id;
+  const closeStoryboard = () => {
+    closed.current = newestId ?? "";
+    setOpenDetail(null);
+    void updateSettings({ walkthroughClosed: closed.current }).catch(error =>
+      onNotify("error", "Could not remember the closed walkthrough. " + String(error)));
+  };
   const [core, setCore] = useState<CoreSettings | null>(null);
   const [host, setHost] = useState<RemoteJobs>();
   const hostJob = host?.jobs.find(j => j.id === "walkthrough_writeup");
@@ -134,10 +143,26 @@ export function WalkthroughTab({
   const [capturingShot, setCapturingShot] = useState(false);
 
   const [review, setReview] = useState(idleReview);
+  const dictating = useContext(OtherRecording) === "dictation";
   const writing = useWalkthroughWriting();
   const automatic = writing.job?.automatic ? writing.job : null;
   const { dirty, busy: generatingWriteup, mode: reviewMode } = review;
   useEffect(() => {
+    if (!capturingId || settings.walkthroughIntroSeen) return;
+    void updateSettings({ walkthroughIntroSeen: true }).catch(error => onNotify("error", String(error)));
+  }, [capturingId, settings.walkthroughIntroSeen, onNotify]);
+
+  // A specific History, library or tray choice always wins over automatic restore.
+  useEffect(() => {
+    if (!newestId || newestId === closed.current || capturingId || requestedReview ||
+        openDetail || dirty || generatingWriteup || review.modal || finishing) return;
+    let active = true;
+    void getWalkthroughDetail(newestId).then(detail => {
+      if (active && detail && newestId !== closed.current) setOpenDetail(current => current ?? detail);
+    }).catch(error => { if (active) onNotify("error", String(error)); });
+    return () => { active = false; };
+  }, [newestId, capturingId, requestedReview, openDetail, dirty, generatingWriteup, review.modal, finishing, onNotify]);
+  useLayoutEffect(() => {
     onReviewChange?.(review);
     return () => onReviewChange?.(idleReview);
   }, [review, onReviewChange]);
@@ -252,7 +277,7 @@ export function WalkthroughTab({
 
   // Finishing from the tray can mount this tab after the final update.
   useEffect(() => {
-    if (!requestedReview || dirty) return;
+    if (!requestedReview || dirty || generatingWriteup || review.modal) return;
     let active = true;
     void getWalkthroughDetail(requestedReview).then((detail) => {
       if (!active) return;
@@ -263,7 +288,7 @@ export function WalkthroughTab({
       if (active) onNotify("error", String(err));
     });
     return () => { active = false; };
-  }, [requestedReview, dirty, onReviewOpened, onNotify]);
+  }, [requestedReview, dirty, generatingWriteup, review.modal, onReviewOpened, onNotify]);
 
   const handleOpenWalkthrough = async (id: string) => {
     try {
@@ -388,7 +413,7 @@ export function WalkthroughTab({
         if (!active) return;
         void loadSessions();
         const completed = (ev.status === "ready" || ev.status === "interrupted") && capturingId === ev.walkthroughId;
-        if (ev.walkthroughId && (completed || (openDetail?.id === ev.walkthroughId && !dirty))) {
+        if (ev.walkthroughId && !dirty && (completed || openDetail?.id === ev.walkthroughId)) {
           void getWalkthroughDetail(ev.walkthroughId).then((d) => {
             if (active && d) setOpenDetail(d);
           });
@@ -398,7 +423,7 @@ export function WalkthroughTab({
         if (!active) return;
         if (action === "walkthrough_cancel" && automatic) {
           writing.cancel();
-        } else if (action === "walkthrough_start" && !capturingId && !writing.job) {
+        } else if (action === "walkthrough_start" && !capturingId && !writing.job && !dirty) {
           void handleStartWalkthrough();
         } else if (action === "walkthrough_stop" && capturingId) {
           void handleFinishWalkthrough();
@@ -483,7 +508,8 @@ export function WalkthroughTab({
               id="successButton"
               type="button"
               className="ow-cta-success"
-              disabled={finishing || dirty || editingWriter || generatingWriteup || !!writing.job}
+              disabled={dictating || finishing || dirty || editingWriter || generatingWriteup || !!writing.job}
+              title={dictating ? "Finish Quick Record before starting a Walkthrough." : undefined}
               onClick={() => void handleStartWalkthrough()}
             >
               Start Walkthrough
@@ -500,13 +526,26 @@ export function WalkthroughTab({
           )}
 
           {/* Fixed-height keys_slot: idle shortcut rows OR active Cancel button */}
+          {(settings.selectedBackend === "remote" || settings.selectedBackend === "openai_api") && (
+            <div className="ow-muted" style={{fontSize:"12px", overflowWrap:"anywhere"}}>
+              {settings.selectedBackend === "remote"
+                ? `Narration and spoken notes go to ${settings.remotePairedHost || "your paired computer"}.`
+                : `${settings.speechDestination} This includes narration and spoken notes.`}
+            </div>
+          )}
           <div className="ow-wt-keys-slot">
             {!capturingId || automatic ? (
               [["Start / finish", toggleShortcut], ["Screenshot", shortcut]].map(([label, key]) => (
                 <div key={label} className="ow-wt-key-row">
-                  <button type="button" className="ow-studio-link" onClick={() => onOpenSettings("walkthroughs")}>
-                    {label}
-                  </button>
+                  <span className="ow-wt-key-left">
+                    <button type="button" className="ow-studio-link" onClick={() => onOpenSettings("walkthroughs")}>
+                      {label}
+                    </button>
+                    {label === "Start / finish" && <span className="ow-wt-new-badge"
+                      title="Talk while taking screenshots. Your words and pictures go into one document, in order. Choose how to copy it below.">
+                      {settings.walkthroughIntroSeen ? "?" : "New"}
+                    </span>}
+                  </span>
                   <kbd className={`ow-keycap ${!key ? "ow-keycap--unset" : ""}`}>
                     {key || (settings.globalHotkeysEnabled ? "Set shortcut" : "Disabled")}
                   </kbd>
@@ -853,7 +892,7 @@ export function WalkthroughTab({
               key={openDetail.id} detail={openDetail} previews={previews} autoMode={autoMode}
               writeupStyle={aiWriteupOn ? writeupStyle : undefined}
               onBusy={setFinishing}
-              onClose={() => setOpenDetail(null)}
+              onClose={closeStoryboard}
               onDelete={() => void deleteDraft(openDetail.id)}
               onChanged={(updated) => {
                 if (updated.status === "capturing") {
@@ -873,7 +912,7 @@ export function WalkthroughTab({
             <WalkthroughReview key={openDetail.id} writing={writing} openDetail={openDetail} setOpenDetail={setOpenDetail}
               exportFormat={exportFormat} aiWriteupOn={aiWriteupOn} instructions={instructions}
               styles={styles} onSaved={applyPrompt} onStatus={setReview}
-              onNotify={onNotify} onOpenLibrary={onOpenLibrary}
+              onNotify={onNotify} onOpenLibrary={onOpenLibrary} onCloseStoryboard={closeStoryboard}
               onWalkthroughsChanged={() => { void loadSessions(); onWalkthroughsChanged?.(); }}/>
           ) : (
             /* PANE 1: EMPTY STAGE (exact match to walkthrough_tab/empty PNG) */
