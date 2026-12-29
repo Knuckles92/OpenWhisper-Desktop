@@ -595,7 +595,7 @@ mod tests {
         // The change to an item the host had just made found the one made here.
         assert_eq!(decisions[0].text, "Ship on Monday");
         assert_eq!(decisions[0].evidence, ["sg_1"]);
-        assert_eq!(decisions[0].author_type, "agent");
+        assert_eq!(decisions[0].author_type, crate::state::AuthorType::Agent);
     }
 
     #[test]

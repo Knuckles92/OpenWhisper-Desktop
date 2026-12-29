@@ -13,7 +13,9 @@ use ow_ai::judge::FastJudge;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::state::{ActorType, HighlightPulse, MeetingState, MeetingStateStore, StoredSegment};
+use crate::state::{
+    ActorType, HighlightPulse, MeetingState, MeetingStateStore, QuestionStatus, StoredSegment,
+};
 
 const HIGHLIGHT_THRESHOLD: f64 = 0.8;
 const QUESTION_THRESHOLD: f64 = 0.85;
@@ -407,8 +409,10 @@ fn request(
                 }),
             );
         }
-        let (open, closed): (Vec<_>, Vec<_>) =
-            meeting.questions.iter().partition(|q| q.status == "open");
+        let (open, closed): (Vec<_>, Vec<_>) = meeting
+            .questions
+            .iter()
+            .partition(|q| q.status == QuestionStatus::Open);
         let recent = closed.len().saturating_sub(RECENT_CLOSED_QUESTIONS);
         for q in open.iter().take(MAX_OPEN_QUESTIONS) {
             asked.insert(
@@ -489,7 +493,7 @@ fn ask_ops(candidates: &[(String, String)], answers: &Value, meeting: &MeetingSt
     let open = meeting
         .questions
         .iter()
-        .filter(|q| q.status == "open")
+        .filter(|q| q.status == QuestionStatus::Open)
         .count();
     let mut known: HashSet<String> = meeting
         .questions
@@ -510,7 +514,7 @@ fn answer_ops(passages: &[Passage], answers: &Value, meeting: &MeetingState) -> 
     meeting
         .questions
         .iter()
-        .filter(|q| q.status == "open")
+        .filter(|q| q.status == QuestionStatus::Open)
         .filter_map(|q| {
             let key = format!("answer_{}", q.id);
             let sure = answers[&key]["confidence"].as_f64().unwrap_or(0.0);
@@ -631,7 +635,7 @@ mod tests {
         worker.observe(&store.segments()[2..]);
         settle(&judge, 2).await;
         let closed = store.snapshot().questions[0].clone();
-        assert_ne!(closed.status, "open");
+        assert_ne!(closed.status, QuestionStatus::Open);
         assert_eq!(
             closed.answer_text.as_deref(),
             Some("Sam will test the build.")

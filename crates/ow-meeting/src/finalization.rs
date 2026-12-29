@@ -421,7 +421,7 @@ pub fn summary_stats(state: &MeetingState, segments: &[StoredSegment]) -> Meetin
         open_questions: state
             .questions
             .iter()
-            .filter(|q| q.status == "open")
+            .filter(|q| q.status == crate::state::QuestionStatus::Open)
             .count(),
     }
 }

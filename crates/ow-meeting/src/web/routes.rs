@@ -758,7 +758,7 @@ async fn download_report(
     let Some(rep) = state.custom_reports.iter().find(|r| r.id == rid) else {
         return json_err(StatusCode::NOT_FOUND, "report not found");
     };
-    if rep.status != "ready" {
+    if rep.status != crate::state::ReportStatus::Ready {
         return json_err(StatusCode::CONFLICT, "report is not ready");
     }
     (
