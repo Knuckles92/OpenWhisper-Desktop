@@ -2927,6 +2927,13 @@ async fn remote_recording_holds_until_save_cancel_or_refusal_and_recovers_before
         .expect("recording state did not settle");
     }
 
+    // A take stops counting as a recording before the host finishes its request
+    // or job, and the host refuses an update until those end too.
+    fn idle(host: &RemoteHostServer) -> bool {
+        let status = host.update_status();
+        status.active_recordings == 0 && status.active_requests == 0 && status.active_jobs == 0
+    }
+
     let speech = Arc::new(FakeSpeechBackend::ready());
     let identity = HostIdentity::generate("OpenWhisper", "Test PC").unwrap();
     let config = RemoteHostConfig::new("127.0.0.1:0".parse().unwrap(), "Test PC", identity);
@@ -2956,7 +2963,7 @@ async fn remote_recording_holds_until_save_cancel_or_refusal_and_recovers_before
     assert!(host.prepare_update().get("reason").is_some());
     assert_eq!(speech.transcribe_calls(), 0);
     c.cancel_dictation().unwrap();
-    until(|| host.update_status().active_recordings == 0).await;
+    until(|| idle(&host)).await;
     assert!(c.query_history(Default::default()).unwrap().is_empty());
 
     let hold = host.prepare_update();
@@ -3003,7 +3010,7 @@ async fn remote_recording_holds_until_save_cancel_or_refusal_and_recovers_before
         c.stop_dictation().unwrap().entry.unwrap().raw_text,
         "Recovered once"
     );
-    until(|| host.update_status().active_recordings == 0).await;
+    until(|| idle(&host)).await;
     assert!(!host.update_status().reconnecting_recording);
     assert_eq!(speech.transcribe_calls(), 1);
     assert!(h.keys.actions().is_empty());
