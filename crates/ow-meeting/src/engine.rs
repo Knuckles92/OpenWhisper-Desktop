@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::agent::charter::{ActivityTick, ReportView};
 use crate::agent::external::ExternalNotes;
+use crate::agent::external::NoteOutcome;
 use crate::agent::loop_runner::{CheckpointPayload, MeetingAgentCore};
 use crate::agent::scheduler::{CheckpointScheduler, SchedulerConfig};
 use crate::agent::tools::{
@@ -45,7 +46,7 @@ use crate::finalization::{
 use crate::intel::citations::CitationVerifier;
 use crate::intel::highlights::LiveHighlightsWorker;
 use crate::intel::review::InsightReviewer;
-use crate::intel::voice::VoiceCommandListener;
+use crate::intel::voice::{LiveVoice, VoiceCommandListener};
 use crate::live::{ActivityLog, CaptionFeed, Captions, PreviewWorker};
 use crate::state::{
     ActorType, FinalizationDocument, MeetingState, MeetingStateStore, OpResult, Participant,
@@ -53,7 +54,7 @@ use crate::state::{
 };
 
 /// Periodic heartbeat interval for refreshing local highlights status & scheduled live checkpoints.
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Exact refusal sentence when `set_cloud_enabled(true)` is called without per-meeting
 /// destination approval (`a24-insights-on-after-approval`).
@@ -69,6 +70,44 @@ pub const NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG: &str =
 pub type AgentCoreFactory =
     Arc<dyn Fn(&ConsentDestination) -> MeetingResult<Arc<dyn MeetingAgentCore>> + Send + Sync>;
 
+/// An accepted notes pass can outlive an MCP caller's wait budget.
+pub enum QueuedNote {
+    External(tokio::sync::oneshot::Receiver<NoteOutcome>),
+    Builtin {
+        scheduler: Arc<CheckpointScheduler>,
+        text: String,
+        activity: Arc<dyn Fn(ActivityTick) + Send + Sync>,
+    },
+}
+
+impl QueuedNote {
+    pub async fn finish(self) -> MeetingResult<NoteOutcome> {
+        match self {
+            Self::External(done) => done
+                .await
+                .map_err(|_| MeetingError::InvalidState("The meeting ended first.".to_owned())),
+            Self::Builtin {
+                scheduler,
+                text,
+                activity,
+            } => {
+                let (result, applied, rejected) = scheduler
+                    .run_counted(true, Some(text), Some(activity))
+                    .await
+                    .ok_or_else(|| {
+                        MeetingError::InvalidState(NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG.to_owned())
+                    })?;
+                Ok(NoteOutcome {
+                    ok: result.ok,
+                    applied,
+                    rejected,
+                    error: result.error,
+                })
+            }
+        }
+    }
+}
+
 /// Options passed to [`MeetingEngine::start`].
 #[derive(Debug, Clone)]
 pub struct MeetingStartOptions {
@@ -77,6 +116,8 @@ pub struct MeetingStartOptions {
     pub spool_root: PathBuf,
     pub request_ai_insights: bool,
     pub insights_destination: Option<ConsentDestination>,
+    /// Snapshot the spoken language at Start. None keeps the worker's own default.
+    pub asr_language: Option<String>,
     pub redecode_at_end: bool,
     pub redecode_coverage_guard: bool,
     pub polish_at_end: bool,
@@ -109,11 +150,12 @@ impl Default for MeetingStartOptions {
             spool_root: PathBuf::from("meetings"),
             request_ai_insights: false,
             insights_destination: None,
+            asr_language: None,
             redecode_at_end: false,
             redecode_coverage_guard: false,
             polish_at_end: true,
             report_at_end: true,
-            citations_enabled: true,
+            citations_enabled: false,
             topic_shift_enabled: true,
             highlights_enabled: false,
             questions_enabled: false,
@@ -177,8 +219,18 @@ pub struct MeetingEngineDeps {
     pub fast_judge: Option<Arc<dyn FastJudge>>,
 }
 
+mod demo;
 mod notes;
 pub mod screenshots;
+
+pub use demo::TITLE as DEMO_TITLE;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionInput {
+    Live,
+    Desktop,
+    Demo,
+}
 
 /// Capture can be ahead of both the transcript and the last processed callback.
 /// Keep the pause-aware clock and the latest sample time on the same timeline.
@@ -189,6 +241,7 @@ struct CaptureClock {
 
 struct ActiveSession {
     meeting_id: String,
+    demo: bool,
     screenshot_epoch: Uuid,
     options: MeetingStartOptions,
     diarizer: Option<Arc<OnlineDiarizer>>,
@@ -199,17 +252,19 @@ struct ActiveSession {
     host_token: String,
     guest_token: String,
     notes: Arc<notes::LiveNotes>,
-    voice_listener: Option<Arc<VoiceCommandListener>>,
+    voice_listener: Option<Arc<LiveVoice>>,
     highlights_worker: Arc<LiveHighlightsWorker>,
     accepting_frames: Arc<AtomicBool>,
     bg_stop_tx: watch::Sender<bool>,
     audio_task: Option<JoinHandle<()>>,
     heartbeat_task: Option<JoinHandle<()>>,
+    citation_task: Option<JoinHandle<()>>,
     external_notes: Arc<ExternalNotes>,
 }
 
 impl Drop for ActiveSession {
     fn drop(&mut self) {
+        self.external_notes.close_requests();
         if let Some(scheduler) = self.notes.finish().scheduler {
             scheduler.shutdown();
         }
@@ -217,6 +272,9 @@ impl Drop for ActiveSession {
         self.captions.set_paused(true);
         let _ = self.bg_stop_tx.send(true);
         if let Some(h) = self.audio_task.take() {
+            h.abort();
+        }
+        if let Some(h) = self.citation_task.take() {
             h.abort();
         }
         if let Some(h) = self.heartbeat_task.take() {
@@ -233,6 +291,18 @@ pub(crate) struct DashboardSession {
     pub host: String,
     pub guest: String,
     pub store: Arc<MeetingStateStore>,
+    voice_names: Option<Vec<String>>,
+    voice_enabled: bool,
+}
+
+impl DashboardSession {
+    pub(crate) fn voice_guide(&self) -> Value {
+        let mut guide = crate::intel::voice::voice_command_guide(
+            self.voice_names.as_deref().unwrap_or_default(),
+        );
+        guide["enabled"] = json!(self.voice_enabled);
+        guide
+    }
 }
 
 /// Core Meeting Mode orchestration engine.
@@ -240,6 +310,7 @@ pub struct MeetingEngine {
     deps: MeetingEngineDeps,
     saved_asr: Arc<MeetingAsrWorker>,
     segments: Option<crate::state::SegmentListener>,
+    events: Option<crate::state::MeetingEventListener>,
     lifecycle: Mutex<MeetingStateMachine>,
     session: Mutex<Option<ActiveSession>>,
     archive_host: Mutex<Option<String>>,
@@ -266,6 +337,7 @@ impl MeetingEngine {
         Self {
             saved_asr: Arc::clone(&deps.asr_worker),
             segments: None,
+            events: None,
             deps,
             lifecycle: Mutex::new(MeetingStateMachine::default()),
             session: Mutex::new(None),
@@ -291,6 +363,19 @@ impl MeetingEngine {
         self
     }
 
+    /// Deliver live assistant events to the desktop bus, even without a dashboard.
+    #[must_use]
+    pub fn with_event_listener(mut self, listener: crate::state::MeetingEventListener) -> Self {
+        self.events = Some(listener);
+        self
+    }
+
+    fn publish(&self, event: ow_core::AppEvent) {
+        if let Some(listener) = &self.events {
+            listener(event);
+        }
+    }
+
     /// Clean the microphone of meetings started from now on. `None` leaves it as recorded.
     pub fn set_echo_canceller(&self, echo: Option<Arc<dyn EchoCanceller>>) {
         *self
@@ -309,13 +394,20 @@ impl MeetingEngine {
     /// The user's own assistant for the running meeting, when it takes the notes.
     #[must_use]
     pub fn external_notes(&self) -> Option<Arc<ExternalNotes>> {
+        self.external_notes_for(&self.active_meeting_id()?)
+    }
+
+    /// Resolve against the requested meeting, even if a different meeting has
+    /// started while a client was reading a saved transcript.
+    #[must_use]
+    pub fn external_notes_for(&self, id: &str) -> Option<Arc<ExternalNotes>> {
         let session = self
             .session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         session
             .as_ref()
-            .filter(|s| s.options.external_notes)
+            .filter(|s| s.meeting_id == id && s.options.external_notes && !s.options.capture_only)
             .map(|s| Arc::clone(&s.external_notes))
     }
 
@@ -376,6 +468,11 @@ impl MeetingEngine {
             store: s.store.clone(),
             captions: s.captions.clone(),
             activity: self.activity_log(),
+            voice_names: s.options.voice_wake_names.clone(),
+            voice_enabled: s
+                .voice_listener
+                .as_ref()
+                .is_some_and(|listener| listener.enabled()),
         })
     }
 
@@ -393,7 +490,9 @@ impl MeetingEngine {
         else {
             return frame;
         };
-        let capture = self.current_capture_status();
+        let demo = s.demo;
+        let capture = self.current_capture_status(demo);
+        frame["elapsed_s"] = json!(s.notes.capture().clock.elapsed_s());
         let backlog = s.captions.backlog();
         let online = s.notes.scheduler().is_some_and(|s| s.health().online);
         let diarizer = s.diarizer.clone();
@@ -402,7 +501,9 @@ impl MeetingEngine {
         drop(guard);
         let diarization = diarizer.as_ref().is_some_and(|d| d.is_available());
         frame["diarization_available"] = json!(diarization);
-        frame["diarization_reason"] = json!(if diarizer.is_none() {
+        frame["diarization_reason"] = json!(if demo {
+            "The demo meeting uses channel labels."
+        } else if diarizer.is_none() {
             "disabled"
         } else if diarization {
             ""
@@ -444,7 +545,39 @@ impl MeetingEngine {
             .collect()
     }
 
-    fn current_capture_status(&self) -> CaptureStatus {
+    /// Use the current session's host-only activity stream for MCP assistants,
+    /// including while an external report is waiting for completion.
+    pub fn report_external_activity(
+        &self,
+        id: &str,
+        tick: ActivityTick,
+        pass_kind: &str,
+    ) -> MeetingResult<()> {
+        let session = self
+            .dashboard_session()
+            .filter(|s| s.id == id)
+            .ok_or_else(|| {
+                MeetingError::InvalidState("No such meeting is open for activity updates.".into())
+            })?;
+        let pass = match pass_kind {
+            "cards" => "cards",
+            "polish" => "polish",
+            "notes" => "notes",
+            "consolidation" => "consolidation",
+            _ => "",
+        };
+        session.activity.record(tick, pass);
+        Ok(())
+    }
+
+    fn current_capture_status(&self, demo: bool) -> CaptureStatus {
+        if demo {
+            return crate::capture::CaptureHealth {
+                warning: Some(demo::MESSAGE.into()),
+                ..Default::default()
+            }
+            .status(false);
+        }
         let mut health = self.deps.audio_port.health();
         let worker = self
             .capture
@@ -478,8 +611,8 @@ impl MeetingEngine {
 
     pub fn capture_status(&self, meeting_id: &str) -> Option<CaptureStatus> {
         let session = self.session.lock().ok()?;
-        session.as_ref().filter(|s| s.meeting_id == meeting_id)?;
-        Some(self.current_capture_status())
+        let s = session.as_ref().filter(|s| s.meeting_id == meeting_id)?;
+        Some(self.current_capture_status(s.demo))
     }
 
     pub fn subscribe_captions(&self, meeting_id: &str) -> Option<watch::Receiver<Captions>> {
@@ -514,14 +647,30 @@ impl MeetingEngine {
                 "Audio-only meetings require start_capturing.".into(),
             ));
         }
-        self.start_session(options, true).await
+        self.start_session(options, SessionInput::Live).await
+    }
+
+    /// Open a sample transcript for a real End and report pass without
+    /// taking ownership of any audio devices or invoking speech recognition.
+    pub async fn start_demo(
+        &self,
+        mut options: MeetingStartOptions,
+    ) -> MeetingResult<MeetingStartOutcome> {
+        options.title = DEMO_TITLE.into();
+        options.engine_name = "Demo meeting".into();
+        options.speakers_enabled = false;
+        options.voice_commands_enabled = false;
+        options.redecode_at_end = false;
+        options.capture_only = false;
+        self.start_session(options, SessionInput::Demo).await
     }
 
     async fn start_session(
         &self,
         options: MeetingStartOptions,
-        consume_audio: bool,
+        input: SessionInput,
     ) -> MeetingResult<MeetingStartOutcome> {
+        let demo = input == SessionInput::Demo;
         {
             let mut sm = self
                 .lifecycle
@@ -575,34 +724,66 @@ impl MeetingEngine {
             }
         }
 
-        // Open crash-safe spool and capture port.
+        // A denied system audio grant must leave no empty recovery entry.
+        // start_capturing already subscribed so early frames wait in its queue.
+        let preopen = !demo && self.deps.audio_port.system_audio_required();
+        if preopen && let Err(err) = self.deps.audio_port.start() {
+            self.mark_failed();
+            return Err(err);
+        }
         let spool = match MeetingSpool::open(&options.spool_root, &meeting_id, &title, false) {
             Ok(sp) => Arc::new(sp),
             Err(err) => {
+                if preopen {
+                    let _ = self.deps.audio_port.stop();
+                }
                 self.mark_failed();
                 return Err(err);
             }
         };
 
-        let clock = MeetingClock::start_now();
-        if let Err(err) = self.deps.audio_port.start() {
+        let elapsed = if demo { demo::DURATION_SECS } else { 0 };
+        let clock = MeetingClock::start_with_elapsed(Duration::from_secs(elapsed));
+        if !demo
+            && !preopen
+            && let Err(err) = self.deps.audio_port.start()
+        {
             self.mark_failed();
             return Err(err);
         }
 
         let mut initial_state = MeetingState::new(&meeting_id, &title);
+        if demo {
+            initial_state.started_at =
+                (Utc::now() - chrono::Duration::seconds(elapsed as i64)).to_rfc3339();
+            initial_state
+                .runtime
+                .insert("demo_mode".into(), json!(true));
+        }
         initial_state.meeting_brief = options.meeting_brief.clone();
         initial_state.cloud_enabled = cloud_enabled;
+        if options.insight_review_enabled {
+            initial_state.runtime.insert(
+                "insight_review_sensitivity".into(),
+                json!(options.insight_review_sensitivity),
+            );
+        }
+        initial_state
+            .runtime
+            .insert("report_views".into(), json!(options.report_views));
 
         let store = Arc::new(
             MeetingStateStore::new(initial_state, Some(Arc::clone(&self.deps.repo)))
-                .with_segment_listener(self.segments.clone()),
+                .with_segment_listener(self.segments.clone())
+                .with_event_listener(self.events.clone()),
         );
         if let Err(err) = store.ensure_persisted(
             Some(&spool.dir().to_string_lossy()),
             Some(&options.engine_name),
         ) {
-            let _ = self.deps.audio_port.stop();
+            if !demo {
+                let _ = self.deps.audio_port.stop();
+            }
             self.mark_failed();
             return Err(err);
         }
@@ -630,6 +811,13 @@ impl MeetingEngine {
             })],
         );
 
+        if demo && let Err(err) = demo::seed(&store) {
+            let _ = spool.finalize();
+            let _ = self.deps.repo.delete(&meeting_id);
+            self.mark_failed();
+            return Err(err);
+        }
+
         let notes = Arc::new(notes::LiveNotes::new(
             store.clone(),
             &self.deps,
@@ -639,16 +827,6 @@ impl MeetingEngine {
         if let Some(dest) = approved_destination {
             notes.start(dest).await;
         }
-
-        let voice_listener = if options.voice_commands_enabled {
-            Some(Arc::new(VoiceCommandListener::new(
-                Arc::clone(&store),
-                self.deps.fast_judge.clone(),
-                options.voice_wake_names.clone(),
-            )))
-        } else {
-            None
-        };
 
         let highlights_worker = Arc::new(
             LiveHighlightsWorker::new(
@@ -668,20 +846,42 @@ impl MeetingEngine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::default();
 
+        let external_notes = Arc::new(ExternalNotes::default());
+        let captions = Arc::new(CaptionFeed::default());
+        let voice_listener = options.voice_commands_enabled.then(|| {
+            let destination = options.external_notes.then(|| external_notes.clone());
+            let recap =
+                notes.voice_recap(destination, self.events.clone(), self.activity_callback());
+            Arc::new(LiveVoice::start(
+                VoiceCommandListener::new(
+                    store.clone(),
+                    self.deps.fast_judge.clone(),
+                    options.voice_wake_names.clone(),
+                )
+                .with_recap(recap),
+                captions.clone(),
+            ))
+        });
+
         let session_diarizer = self
             .deps
             .diarizer
             .as_ref()
             .filter(|_| options.speakers_enabled)
             .map(|d| Arc::new(d.fresh()));
-        let session_asr = Arc::new(self.deps.asr_worker.fresh());
+        let session_asr = Arc::new(
+            self.deps
+                .asr_worker
+                .for_session(&store)
+                .with_language(options.asr_language.as_deref()),
+        );
         let accepting_frames = Arc::new(AtomicBool::new(true));
         let (bg_stop_tx, bg_stop_rx) = watch::channel(false);
 
         // Background audio consumer task subscribing to `audio_port.subscribe()` and feeding
         // incoming live frames into the exact same ingest pipeline as `ingest_frame()`. Desktop
         // capture feeds the engine itself, in longer pieces, and must not be fed twice.
-        let audio_task = consume_audio.then(|| {
+        let audio_task = (input == SessionInput::Live).then(|| {
             let mut frame_rx = self.deps.audio_port.subscribe();
             let asr_worker = Arc::clone(&session_asr);
             let diarizer = session_diarizer.clone();
@@ -691,7 +891,6 @@ impl MeetingEngine {
             let hl_bg = Arc::clone(&highlights_worker);
             let sched_bg = Arc::clone(&notes);
             let accepting_bg = Arc::clone(&accepting_frames);
-            let activity_bg = self.activity_log();
             let mut stop_rx = bg_stop_rx.clone();
             tokio::spawn(async move {
                 let cancel = CancellationToken::none();
@@ -710,8 +909,6 @@ impl MeetingEngine {
                                         continue;
                                     }
                                     sched_bg.observe_audio(frame.end_s);
-                                    let sched = sched_bg.scheduler();
-                                    let cb = make_activity_callback(Arc::clone(&activity_bg));
                                     let _ = ingest_frame_inner(
                                         None,
                                         None,
@@ -721,8 +918,6 @@ impl MeetingEngine {
                                         &spool_bg,
                                         vl_bg.as_ref(),
                                         &hl_bg,
-                                        sched.as_ref(),
-                                        Some(cb),
                                         &frame,
                                         &cancel,
                                     )
@@ -737,6 +932,12 @@ impl MeetingEngine {
             })
         });
 
+        let citation_task = if options.citations_enabled {
+            CitationVerifier::new(self.deps.fast_judge.clone())
+                .start(store.clone(), bg_stop_rx.clone())
+        } else {
+            None
+        };
         // Periodic heartbeat task refreshing `highlights_worker.refresh_status()` and running
         // scheduled (non-forced) live checkpoints cleanly until `end()` / `stop()`.
         let heartbeat_task = {
@@ -766,7 +967,7 @@ impl MeetingEngine {
                             sched_hb.check_backup().await;
                             if let Some(s) = sched_hb.scheduler() {
                                 let cb = make_activity_callback(Arc::clone(&activity_hb));
-                                let _ = s.run_checkpoint(false, None, Some(cb)).await;
+                                s.run_due(sched_hb.captured_through(),Some(cb)).await;
                             }
                         }
                     }
@@ -782,11 +983,12 @@ impl MeetingEngine {
             self.forget_archive_host();
             *sess = Some(ActiveSession {
                 meeting_id: meeting_id.clone(),
+                demo,
                 screenshot_epoch: Uuid::new_v4(),
                 options,
                 diarizer: session_diarizer,
                 asr_worker: session_asr,
-                captions: Arc::default(),
+                captions,
                 store,
                 spool,
                 host_token: host_token.clone(),
@@ -797,8 +999,9 @@ impl MeetingEngine {
                 accepting_frames,
                 bg_stop_tx,
                 audio_task,
-                external_notes: Arc::new(ExternalNotes::default()),
+                external_notes,
                 heartbeat_task: Some(heartbeat_task),
+                citation_task,
             });
         }
 
@@ -829,7 +1032,7 @@ impl MeetingEngine {
         use tokio::sync::broadcast::error::{RecvError, TryRecvError};
         let mut rx = self.deps.audio_port.subscribe();
         let capture_only = options.capture_only;
-        let outcome = self.start_session(options, false).await?;
+        let outcome = self.start_session(options, SessionInput::Desktop).await?;
         let echo = self.echo_canceller();
         let (spool, asr, captions, notes) = self
             .session
@@ -1056,10 +1259,16 @@ impl MeetingEngine {
         let sess = guard
             .as_mut()
             .ok_or_else(|| MeetingError::InvalidState("No active meeting.".into()))?;
-        let apply_audio = self.deps.audio_port.prepare_pause(paused)?;
+        let apply_audio = if sess.demo {
+            None
+        } else {
+            Some(self.deps.audio_port.prepare_pause(paused)?)
+        };
         let store = Arc::clone(&sess.store);
         store.change_pause(paused, || {
-            apply_audio();
+            if let Some(apply) = apply_audio {
+                apply();
+            }
             if paused {
                 sess.screenshot_epoch = Uuid::new_v4();
                 sess.notes.capture().clock.pause();
@@ -1110,42 +1319,52 @@ impl MeetingEngine {
             .ok_or_else(|| MeetingError::InvalidState("No active meeting.".into()))
     }
 
-    /// Trigger a live note adjustment pass through the approved live scheduler.
-    pub async fn request_note_adjustment(&self, text: &str) -> MeetingResult<()> {
+    /// Validate and enqueue a request before telling the client it was accepted.
+    pub fn queue_note_adjustment(&self, id: &str, text: &str) -> MeetingResult<QueuedNote> {
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > 4_000 {
+        if trimmed.is_empty() || text.chars().count() > 4_000 {
             return Err(MeetingError::Validation(
                 "Note request must be between 1 and 4000 characters.".to_owned(),
             ));
         }
-        let sched = {
+        if !self.is_active() {
+            return Err(MeetingError::InvalidState(
+                NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG.into(),
+            ));
+        }
+        let (scheduler, external) = {
             let guard = self
                 .session
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(sess) = guard.as_ref() else {
+            let Some(sess) = guard.as_ref().filter(|session| session.meeting_id == id) else {
                 return Err(MeetingError::InvalidState(
                     NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG.to_owned(),
                 ));
             };
-            let active_sched = sess.notes.scheduler();
-            if !sess.store.snapshot().cloud_enabled || active_sched.is_none() {
-                return Err(MeetingError::InvalidState(
-                    NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG.to_owned(),
-                ));
+            if sess.store.snapshot().cloud_enabled {
+                (sess.notes.scheduler(), None)
+            } else if sess.options.external_notes && !sess.options.capture_only {
+                (None, Some(sess.external_notes.ask(text)?))
+            } else {
+                (None, None)
             }
-            active_sched
         };
-        if let Some(s) = sched {
-            let _ = s
-                .run_checkpoint(
-                    true,
-                    Some(trimmed.to_owned()),
-                    Some(self.activity_callback()),
-                )
-                .await;
+        if let Some((request_id, done)) = external {
+            self.publish(ow_core::AppEvent::MeetingNoteAdjustmentRequested {
+                meeting_id: id.to_owned(),
+                request_id,
+                text: trimmed.to_owned(),
+            });
+            return Ok(QueuedNote::External(done));
         }
-        Ok(())
+        let inactive =
+            || MeetingError::InvalidState(NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG.to_owned());
+        Ok(QueuedNote::Builtin {
+            scheduler: scheduler.ok_or_else(inactive)?,
+            text: trimmed.to_owned(),
+            activity: self.activity_callback(),
+        })
     }
 
     /// Ingest one live dual-channel audio frame: spool -> ASR -> diarize -> store ->
@@ -1168,7 +1387,7 @@ impl MeetingEngine {
         frame: &AudioFrame,
         cancel: &CancellationToken,
     ) -> MeetingResult<IngestFrameOutcome> {
-        let (store, spool, voice_listener, highlights_worker, scheduler, diarizer, asr, captions) = {
+        let (store, spool, voice_listener, highlights_worker, diarizer, asr, captions) = {
             let guard = self
                 .session
                 .lock()
@@ -1176,6 +1395,9 @@ impl MeetingEngine {
             let Some(sess) = guard.as_ref() else {
                 return Ok(IngestFrameOutcome::default());
             };
+            if sess.demo {
+                return Ok(IngestFrameOutcome::default());
+            }
             if registered.is_none() {
                 sess.notes.observe_audio(frame.end_s);
             }
@@ -1184,7 +1406,6 @@ impl MeetingEngine {
                 Arc::clone(&sess.spool),
                 sess.voice_listener.clone(),
                 Arc::clone(&sess.highlights_worker),
-                sess.notes.scheduler(),
                 sess.diarizer.clone(),
                 sess.asr_worker.clone(),
                 sess.captions.clone(),
@@ -1200,8 +1421,6 @@ impl MeetingEngine {
             &spool,
             voice_listener.as_ref(),
             &highlights_worker,
-            scheduler.as_ref(),
-            Some(self.activity_callback()),
             frame,
             cancel,
         )
@@ -1256,6 +1475,7 @@ impl MeetingEngine {
         // Pull active session handles out while keeping store visible for finalization updates.
         let (
             meeting_id,
+            demo,
             options,
             store,
             spool,
@@ -1267,6 +1487,7 @@ impl MeetingEngine {
             highlights_worker,
             audio_task,
             heartbeat_task,
+            citation_task,
         ) = {
             let mut guard = self
                 .session
@@ -1276,6 +1497,10 @@ impl MeetingEngine {
                 return Err(MeetingError::InvalidState("No active meeting.".to_owned()));
             };
             sess.accepting_frames.store(false, Ordering::Release);
+            sess.external_notes.close_requests();
+            if let Some(voice) = &sess.voice_listener {
+                voice.stop();
+            }
             sess.captions.set_paused(true);
             let _ = sess.bg_stop_tx.send(true);
             let end_time = Utc::now().to_rfc3339();
@@ -1292,6 +1517,7 @@ impl MeetingEngine {
             let route = sess.notes.finish();
             (
                 sess.meeting_id.clone(),
+                sess.demo,
                 sess.options.clone(),
                 Arc::clone(&sess.store),
                 Arc::clone(&sess.spool),
@@ -1303,11 +1529,16 @@ impl MeetingEngine {
                 Arc::clone(&sess.highlights_worker),
                 sess.audio_task.take(),
                 sess.heartbeat_task.take(),
+                sess.citation_task.take(),
             )
         };
 
         // 1. Drain capture, stop background consumer & heartbeat tasks, and stop live core/scheduler (`a24-native-agent-cores`).
-        let mut capture_warning = self.deps.audio_port.stop().err().map(|e| e.to_string());
+        let mut capture_warning = if demo {
+            None
+        } else {
+            self.deps.audio_port.stop().err().map(|e| e.to_string())
+        };
         let worker = self
             .capture
             .lock()
@@ -1330,6 +1561,10 @@ impl MeetingEngine {
                 .is_err()
         {
             handle.abort();
+        }
+        if let Some(task) = citation_task {
+            task.abort();
+            let _ = task.await;
         }
         if let Some(mut handle) = heartbeat_task
             && tokio::time::timeout(Duration::from_secs(2), &mut handle)
@@ -1387,12 +1622,15 @@ impl MeetingEngine {
         }
 
         let cloud_enabled = store.snapshot().cloud_enabled && approved_dest.is_some();
+        let external = self.external_notes_for(&meeting_id).filter(|_| {
+            approved_dest.is_none() && (options.polish_at_end || options.report_at_end)
+        });
         let mut end_run = EndRun::plan(&FinalizationPlanOptions {
             engine_name: options.engine_name.clone(),
             redecode_enabled: options.redecode_at_end,
-            cloud_insights_enabled: cloud_enabled,
+            cloud_insights_enabled: cloud_enabled || external.is_some(),
             highlights_enabled: options.highlights_enabled,
-            insight_review_enabled: options.insight_review_enabled,
+            insight_review_enabled: cloud_enabled && options.insight_review_enabled,
         });
         end_run.observe(progress);
         end_run.sync(&store);
@@ -1408,7 +1646,8 @@ impl MeetingEngine {
             let saved_store = Arc::clone(&store);
             let asr = self
                 .saved_asr
-                .for_saved_audio(options.redecode_coverage_guard, options.speakers_enabled);
+                .for_saved_audio(options.redecode_coverage_guard, options.speakers_enabled)
+                .with_language(options.asr_language.as_deref());
             let token = cancel.clone();
             let mut updates = end_run.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -1478,9 +1717,26 @@ impl MeetingEngine {
             Some(&store),
         );
 
-        // Release capture and speech exactly once. A new meeting can now
-        // start while this meeting's notes and local review finish.
         store.update_runtime(|s| s.status = "finalizing".to_owned());
+        if let Some(notes) = external {
+            let redecoded = end_run.document().steps.iter().any(|step| {
+                step.key == FinalizationStepKey::Redecode.as_str() && step.status == "done"
+            });
+            end_run
+                .await_external(&store, &notes, cancel, || {
+                    self.publish(ow_core::AppEvent::MeetingFinalizationReady {
+                        meeting_id: meeting_id.clone(),
+                        want_polish: options.polish_at_end,
+                        want_report: options.report_at_end,
+                        redecoded,
+                        timeout_s: crate::agent::external::FINALIZATION_TIMEOUT.as_secs_f64(),
+                    });
+                })
+                .await;
+        }
+
+        // Release capture and speech exactly once. A new meeting can now
+        // start while this meeting's built-in notes and local review finish.
         let log = self.activity_log();
         let activity_cb: Arc<dyn Fn(ActivityTick) + Send + Sync> =
             Arc::new(move |tick| log.record(tick, "final"));
@@ -1564,6 +1820,7 @@ impl MeetingEngine {
                                 let payload = CheckpointPayload {
                                     request_id: Uuid::new_v4().simple().to_string(),
                                     state_snapshot: store.snapshot(),
+                                    recent_segments: Vec::new(),
                                     new_segments: approved_segments(),
                                     is_polish: false,
                                     is_consolidation: true,
@@ -1650,7 +1907,7 @@ impl MeetingEngine {
         }
 
         // Step 6: Insight Review (strictly local Fast Judgments).
-        if options.insight_review_enabled {
+        if cloud_enabled && options.insight_review_enabled {
             end_run.set_step(
                 FinalizationStepKey::InsightReview,
                 "running",
@@ -1663,10 +1920,10 @@ impl MeetingEngine {
                 12.0,
             );
             let review_out = reviewer.run(&store).await;
-            let step_status = if review_out.status == "unavailable" {
-                "skipped"
-            } else {
-                "done"
+            let step_status = match review_out.status.as_str() {
+                "unavailable" => "skipped",
+                "failed" | "partial" => "failed",
+                _ => "done",
             };
             end_run.set_step(
                 FinalizationStepKey::InsightReview,
@@ -1677,8 +1934,8 @@ impl MeetingEngine {
         }
 
         let final_doc = end_run.finish(Some(&store));
-        let final_state = store.update_runtime(|s| s.status = "ended".to_owned());
-        let stats = summary_stats(&final_state, &store.segments());
+        store.update_runtime(|s| s.status = "ended".to_owned());
+        let stats = final_doc.summary_stats.clone().unwrap_or_default();
 
         Ok(MeetingEndOutcome {
             capture_warning,
@@ -1824,13 +2081,14 @@ impl MeetingEngine {
         if results.first().is_some_and(|r| r.ok)
             && actor_type == ActorType::Host
             && op.get("op").and_then(Value::as_str) == Some("reassign_segment_speaker")
-            && let (Some(seg_id), Some(pid)) = (
-                op.get("segment_id").and_then(Value::as_str),
-                op.get("participant_id").and_then(Value::as_str),
-            )
+            && let Some(seg_id) = op.get("segment_id").and_then(Value::as_str)
             && let Some(diarizer) = diarizer
         {
-            diarizer.pin(seg_id, pid);
+            if let Some(pid) = op.get("participant_id").and_then(Value::as_str) {
+                diarizer.pin(seg_id, pid);
+            } else {
+                diarizer.restore_labels(&store.segments());
+            }
         }
         Ok(results)
     }
@@ -1910,13 +2168,12 @@ async fn ingest_frame_inner(
     diarizer: Option<&Arc<OnlineDiarizer>>,
     store: &Arc<MeetingStateStore>,
     spool: &Arc<MeetingSpool>,
-    voice_listener: Option<&Arc<VoiceCommandListener>>,
+    voice_listener: Option<&Arc<LiveVoice>>,
     highlights_worker: &Arc<LiveHighlightsWorker>,
-    scheduler: Option<&Arc<CheckpointScheduler>>,
-    on_activity: Option<Arc<dyn Fn(ActivityTick) + Send + Sync>>,
     frame: &AudioFrame,
     cancel: &CancellationToken,
 ) -> MeetingResult<IngestFrameOutcome> {
+    let background_voice = registered.is_some();
     let saved;
     let registered = match registered {
         Some(chunk) => chunk,
@@ -1971,8 +2228,7 @@ async fn ingest_frame_inner(
     let mut voice_triggered = false;
     if let Some(vl) = voice_listener {
         for seg in &committed {
-            let res = vl.observe(seg).await;
-            if res.triggered {
+            if vl.observe(seg, background_voice).await {
                 voice_triggered = true;
             }
         }
@@ -1980,10 +2236,7 @@ async fn ingest_frame_inner(
 
     highlights_worker.observe(&committed);
 
-    // Live checkpoint if AI insights are enabled.
-    if let Some(sched) = scheduler {
-        let _ = sched.run_checkpoint(false, None, on_activity).await;
-    }
+    // The heartbeat owns all scheduled work. Audio ingestion must never wait for an agent.
 
     Ok(IngestFrameOutcome {
         preview: None,
@@ -2038,6 +2291,9 @@ mod tests {
             _timeout_s: Option<f64>,
             _cancel: &CancelToken,
         ) -> Option<Value> {
+            if _questions["q"]["type"] == "choice" {
+                return Some(json!({"q":{"choice":"supported","confidence":0.92}}));
+            }
             Some(json!({ "q": 0.92 }))
         }
 
@@ -2293,6 +2549,7 @@ mod tests {
         let started = engine
             .start(MeetingStartOptions {
                 title: "Background Consumer Test".to_owned(),
+                citations_enabled: true,
                 spool_root: tmp.path().to_path_buf(),
                 request_ai_insights: true,
                 insights_destination: Some(dest),
@@ -2348,6 +2605,13 @@ mod tests {
         assert!(added[0].ok);
         let item_id = store.snapshot().cards["decisions"][0].id.clone();
 
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !store.snapshot().citation_checks.contains_key(&item_id) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("citation check must be visible before End");
         // Live checkpoint populates `recent_agent_activity`
         assert!(engine.run_live_checkpoint().await.expect("live checkpoint"));
         assert!(

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Copy,
   Download,
@@ -16,7 +16,8 @@ import {
 } from "lucide-react";
 import { Badge, Card } from "../components";
 import {
-  getDictationState,
+  getDictationState, getSettings, updateSettings, listTransforms, type TextTransform,
+  readScratchpad, editScratchpad, takeScratchpadInput, transformScratchpad,
   isTauriRuntime,
   queryHistory,
   saveScratchpadToHistory,
@@ -26,6 +27,7 @@ import {
   subscribeEvent,
   type DictationState,
 } from "../lib/ipc";
+import { addInput, transformRange } from "../lib/scratchpad";
 import { SCRATCHPAD_STORAGE_KEY } from "../lib/storageKeys";
 import "./pages.css";
 
@@ -93,8 +95,9 @@ export function ScratchpadView({
   standalone = false,
   onNotify,
 }: ScratchpadViewProps) {
+  const native = standalone && isTauriRuntime();
   const [text, setText] = useState<string>(() => {
-    if (typeof window === "undefined") return "";
+    if (native || typeof window === "undefined") return "";
     try {
       return window.localStorage?.getItem(SCRATCHPAD_STORAGE_KEY) ?? "";
     } catch {
@@ -118,7 +121,12 @@ export function ScratchpadView({
   const [dictationState, setDictationState] = useState<DictationState>("idle");
   const [livePreview, setLivePreview] = useState("");
   const [localToast, setLocalToast] = useState<string | null>(null);
-  const [ipcRestored, setIpcRestored] = useState(false);
+  const [loaded, setLoaded] = useState(!native);
+  const [legacyDraft, setLegacyDraft] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [transforms, setTransforms] = useState<TextTransform[]>([]);
+  const [working, setWorking] = useState(false);
+  const lastDraft = useRef("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const transformMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -131,46 +139,81 @@ export function ScratchpadView({
     window.setTimeout(() => setLocalToast(null), 2000);
   };
 
-  // IPC-backed persistence fallback: if localStorage draft is empty, hydrate from latest Scratchpad history entry
+  // An empty file is intentional, even when History has older snapshots.
   useEffect(() => {
-    if (text.trim().length > 0 || ipcRestored) return;
+    if (!native) return;
     let active = true;
-    void queryHistory({ localOnly: true, tag: "scratchpad", limit: 1 })
-      .then((rows) => {
-        if (!active) return;
-        setIpcRestored(true);
-        if (rows.length > 0 && rows[0].text) {
-          setText((current) => (current.trim().length === 0 ? rows[0].text : current));
-        }
-      })
-      .catch(() => {
-        if (active) setIpcRestored(true);
-      });
+    void Promise.all([readScratchpad(), getSettings()]).then(([saved, settings]) => {
+      if (!active) return;
+      lastDraft.current = saved ?? "";
+      // The old webview key was shared across profiles. Offer explicit
+      // recovery only on first use, never after a deliberate clear.
+      if (saved == null) {
+        try { setLegacyDraft(window.localStorage.getItem(SCRATCHPAD_STORAGE_KEY) ?? ""); }
+        catch { /* The profile file works without webview storage. */ }
+      }
+      setText(lastDraft.current);
+      setAlwaysOnTop(settings.scratchpadAlwaysOnTop);
+      setLoaded(true);
+    }).catch(err => {
+      if (active) setSaveError("Could not load your saved notes. " + String(err));
+    });
+    return () => { active = false; };
+  }, [native]);
+
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    if (native && lastDraft.current !== text) {
+      lastDraft.current = text;
+      setSaveError("");
+      void editScratchpad(text).catch(err => setSaveError(String(err)));
+    }
+    if (!native) {
+      try {
+        window.localStorage.setItem(SCRATCHPAD_STORAGE_KEY, text);
+        window.localStorage.setItem(SCRATCHPAD_PIN_STORAGE_KEY, alwaysOnTop ? "1" : "0");
+      } catch { setSaveError("Browser storage is unavailable."); }
+    }
+  }, [text, loaded, native, alwaysOnTop]);
+
+  useEffect(() => {
+    if (!native || !loaded) return;
+    let active = true;
+    let pending = Promise.resolve();
+    const receive = () => {
+      if (!active) return;
+      pending = pending.then(async () => {
+        const field = textareaRef.current;
+        if (!field || !active) return;
+        const items = await takeScratchpadInput(lastDraft.current, field.selectionStart, field.selectionEnd);
+        if (!items.length) return;
+        const next = addInput(lastDraft.current, field.selectionStart, field.selectionEnd, items);
+        lastDraft.current = next.text;
+        setUndoSnapshot(null);
+        setText(next.text);
+        requestAnimationFrame(() => {
+          if (field.value === next.text) field.setSelectionRange(next.start, next.end);
+        });
+        await editScratchpad(next.text);
+      }).catch(err => setSaveError(String(err)));
+    };
+    const incoming = subscribeEvent("scratchpad:input", receive);
+    const errors = subscribeEvent("scratchpad:error", setSaveError);
+    void incoming.then(receive);
     return () => {
       active = false;
+      void incoming.then(stop => stop());
+      void errors.then(stop => stop());
     };
-  }, [ipcRestored, text]);
+  }, [native, loaded]);
 
   useEffect(() => {
-    try {
-      window.localStorage?.setItem(SCRATCHPAD_STORAGE_KEY, text);
-    } catch {
-      // Ignore storage errors
-    }
-  }, [text]);
-
-  useEffect(() => {
-    try {
-      window.localStorage?.setItem(SCRATCHPAD_PIN_STORAGE_KEY, alwaysOnTop ? "1" : "0");
-    } catch {
-      // Ignore storage errors
-    }
-    if (isTauriRuntime()) {
-      void import("@tauri-apps/api/window")
-        .then(({ getCurrentWindow }) => getCurrentWindow().setAlwaysOnTop(alwaysOnTop))
-        .catch(() => {});
-    }
-  }, [alwaysOnTop]);
+    if (!transformOpen) return;
+    let active = true;
+    void listTransforms().then(rows => { if (active) setTransforms(rows); })
+      .catch(err => { if (active) setSaveError(String(err)); });
+    return () => { active = false; };
+  }, [transformOpen]);
 
   useEffect(() => {
     if (!transformOpen) return;
@@ -187,9 +230,6 @@ export function ScratchpadView({
     let active = true;
     const unlisteners: Array<() => void> = [];
     void Promise.all([
-      subscribeEvent("window:control", ({ action, text }) => {
-        if (action.includes("scratchpad") && text) setText(text);
-      }),
       subscribeEvent("dictation:state", ({ state }) => {
         if (!active) return;
         setDictationState(state);
@@ -234,7 +274,7 @@ export function ScratchpadView({
       if (dictationState === "recording") {
         const res = await stopDictation();
         setDictationState(res.state);
-        if (res.entry?.text) {
+        if (!native && res.entry?.text) {
           appendText(res.entry.text);
           notify("Appended dictated text to Scratchpad");
         }
@@ -260,13 +300,27 @@ export function ScratchpadView({
     }
   };
 
-  const handleTransform = (kind: ScratchpadTransformId, label: string) => {
-    if (!text.trim()) return;
-    setUndoSnapshot({ text, reason: `Undo "${label}"` });
-    const next = applyScratchpadTransform(text, kind);
-    setText(next);
+  const handleTransform = async (kind: ScratchpadTransformId | TextTransform, label: string) => {
+    const field = textareaRef.current;
+    if (!field || !text.trim() || working) return;
+    const { start, end, input } = transformRange(text, field.selectionStart, field.selectionEnd);
     setTransformOpen(false);
-    notify(`Applied transform: ${label}`);
+    if (!input.trim()) return;
+    setWorking(true);
+    try {
+      const next = typeof kind === "string" ? applyScratchpadTransform(input, kind)
+        : await transformScratchpad(kind.id, input);
+      if (!next.trim()) throw Error("The transform returned no text.");
+      const current = field.value;
+      if (current.slice(start, end) !== input) throw Error("The selected text has changed.");
+      setUndoSnapshot({ text: current, reason: `Undo "${label}"` });
+      setText(current.slice(0, start) + next + current.slice(end));
+      notify(`Applied transform: ${label}`);
+    } catch (err) {
+      notify(String(err));
+    } finally {
+      setWorking(false);
+    }
   };
 
   const handleClear = () => {
@@ -303,13 +357,15 @@ export function ScratchpadView({
 
   const handleRestoreLastSaved = async () => {
     const rows = await queryHistory({ localOnly: true, tag: "scratchpad", limit: 1 });
+    if (textareaRef.current?.value !== text) {
+      notify("Your notes changed. Choose Restore again to replace them.");
+      return;
+    }
     if (rows.length === 0) {
       notify("No saved scratchpad snapshot in History yet");
       return;
     }
-    if (text.trim()) {
-      setUndoSnapshot({ text, reason: "Undo Restore" });
-    }
+    setUndoSnapshot({ text, reason: "Undo Restore" });
     setText(rows[0].text);
     notify("Loaded latest Scratchpad snapshot from History");
   };
@@ -338,6 +394,7 @@ export function ScratchpadView({
               isRecording ? "ow-btn--danger" : "ow-btn--success"
             }`}
             onClick={() => void handleToggleDictate()}
+            disabled={!loaded || working}
           >
             {isRecording ? <Square size={13} /> : <Mic size={14} />}
             {isRecording ? "Stop & Append" : "Dictate & Append"}
@@ -348,16 +405,22 @@ export function ScratchpadView({
             <button
               type="button"
               className="ow-btn ow-btn--neutral ow-btn--sm"
-              disabled={!text.trim()}
+              disabled={!loaded || working || !text.trim()}
               onClick={() => setTransformOpen((v) => !v)}
               aria-haspopup="menu"
               aria-expanded={transformOpen}
             >
               <Sparkles size={13} style={{ color: "var(--ow-purple)" }} />
-              Transform
+              {working ? "Applying…" : "Transform"}
             </button>
             {transformOpen && (
               <div className="ow-menu-dropdown" role="menu">
+                {transforms.map(item => (
+                  <button key={item.id} type="button" role="menuitem" className="ow-menu-item"
+                    onClick={() => void handleTransform(item, item.name)}>
+                    <span>{item.name}</span>
+                  </button>
+                ))}
                 <button
                   type="button"
                   role="menuitem"
@@ -418,6 +481,7 @@ export function ScratchpadView({
             type="button"
             className="ow-btn ow-btn--ghost ow-btn--sm"
             onClick={() => void handleRestoreLastSaved()}
+            disabled={!loaded || working}
             title="Load latest saved scratchpad snapshot from History DB"
           >
             <History size={13} />
@@ -462,12 +526,14 @@ export function ScratchpadView({
             className={`ow-btn ow-btn--sm ${
               alwaysOnTop ? "ow-btn--primary" : "ow-btn--ghost"
             }`}
-            onClick={() => {
-              setAlwaysOnTop((v) => {
-                const next = !v;
+            disabled={!loaded}
+            onClick={async () => {
+              const next = !alwaysOnTop;
+              try {
+                if (native) await updateSettings({scratchpadAlwaysOnTop: next});
+                setAlwaysOnTop(next);
                 notify(next ? "Always-on-top enabled" : "Always-on-top disabled");
-                return next;
-              });
+              } catch (err) { notify(String(err)); }
             }}
             title="Toggle always-on-top floating window behavior"
             aria-pressed={alwaysOnTop}
@@ -493,19 +559,34 @@ export function ScratchpadView({
         </div>
       )}
 
+      {legacyDraft && !text && loaded && (
+        <div className="ow-row ow-row--wrap">
+          <span>An earlier version saved notes on this device. They may belong to another profile.</span>
+          <button type="button" className="ow-btn ow-btn--sm ow-btn--neutral" onClick={() => {
+            setText(legacyDraft);
+            setLegacyDraft("");
+          }}>Import earlier notes</button>
+          <button type="button" className="ow-btn ow-btn--sm ow-btn--ghost" onClick={() => setLegacyDraft("")}>Dismiss</button>
+        </div>
+      )}
       <textarea
         ref={textareaRef}
         className="ow-scratchpad__editor ow-selectable"
         placeholder="Dictate or type freely here… Press 'Dictate & Append' to append voice paragraphs without overwriting existing notes."
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        readOnly={!loaded || working}
+        onChange={(e) => {
+          setUndoSnapshot(null);
+          setText(e.target.value);
+        }}
       />
 
       <div className="ow-scratchpad__footer">
         <span>
           {stats.words} words &middot; {stats.chars} characters &middot; {stats.lines} lines
         </span>
-        <span>Auto-saved locally &amp; History IPC synced</span>
+        {saveError ? <span role="alert">{saveError}</span> :
+          <span>{loaded ? "Autosaves locally" : "Loading notes…"}</span>}
       </div>
 
       {localToast && (

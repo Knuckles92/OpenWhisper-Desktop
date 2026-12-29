@@ -143,10 +143,17 @@ impl HostAiProvider for DesktopAi {
             }
             AiService::FastJudgments => {
                 let route = ow_ai::judge::route_from_settings(&settings);
+                if route.uses_paired_host() {
+                    // The paired computer's private name is for local consent only.
+                    return ServiceState {
+                        label: "Not configured".to_owned(),
+                        ..ServiceState::default()
+                    };
+                }
                 let mut on = settings;
                 on.meetings.typesafe_enabled = true;
                 ServiceState {
-                    available: route.id != REMOTE_HOST && app.build_fast_judge(&on).is_some(),
+                    available: app.build_fast_judge(&on).is_some(),
                     label: named(&route.name, &route.model),
                     provider: route.id,
                     model: route.model,
@@ -250,8 +257,10 @@ impl HostAiProvider for DesktopAi {
         let mut settings = app.core_settings_snapshot();
         // The switch for judgments here is about this computer's own features.
         settings.meetings.typesafe_enabled = true;
-        let about = self.state(AiService::FastJudgments);
-        no_relay(about.provider == REMOTE_HOST, "fast judgments")?;
+        // Validate the same settings snapshot the judge will use. A route can
+        // change while the host is handling a request from another computer.
+        let route = ow_ai::judge::route_from_settings(&settings);
+        no_relay(route.uses_paired_host(), "fast judgments")?;
         let judge = app
             .build_fast_judge(&settings)
             .ok_or_else(|| not_set_up("Fast judgments"))?;
@@ -271,7 +280,7 @@ impl HostAiProvider for DesktopAi {
             })?;
         Ok(Answer {
             value,
-            provider: about.provider,
+            provider: route.id,
             model: judge.model(),
         })
     }

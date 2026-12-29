@@ -106,6 +106,77 @@ fn configured_store(paths: &AppPaths, settings: &Arc<RwLock<AppSettings>>) -> Ho
 }
 
 #[test]
+fn host_locations_are_scoped_and_cleaning_only_removes_transfer_scratch_space() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::for_data_dir(&temp.path().join("data"), AppIdentity::openwhisper());
+    let custom = temp.path().join("desk");
+    fs::create_dir_all(&custom).unwrap();
+    fs::create_dir_all(&paths.data_dir).unwrap();
+    fs::write(paths.database_file(), b"snapshot").unwrap();
+    let settings = Arc::new(RwLock::new(
+        serde_json::from_value(json!({
+            "remote_host_client_directories": {"desk": custom},
+        }))
+        .unwrap(),
+    ));
+    let store = configured_store(&paths, &settings);
+    let device = computer("desk");
+    upload(&store, "desk", "dictation", "saved");
+    let header = json!({"kind":"dictation", "record_id":"saved"});
+    store.handle("records_open", &header, &[], &device).unwrap();
+    store
+        .handle(
+            "records_begin",
+            &json!({
+                "kind":"dictation","record_id":"pending","files":1,"bytes":99
+            }),
+            &[],
+            &device,
+        )
+        .unwrap();
+    let scratch = paths.data_dir.join("remote_records");
+    let unrelated = scratch.join("staging/desk/dictation/unrelated");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(unrelated.join("keep"), b"unrelated").unwrap();
+    let state = store.folder_state(&paths, &settings.read().unwrap());
+    let location = |name| state.locations.iter().find(|row| row.kind == name).unwrap();
+    assert_eq!(location("temporary").count, 2);
+    assert!(location("temporary").bytes > 0);
+    assert_eq!(location("dictation").count, 1);
+    assert_eq!(location("database").bytes, 8);
+    assert_eq!(
+        state.folder_to_open(&location("database").path).unwrap(),
+        paths.data_dir
+    );
+    assert_eq!(
+        state.folder_to_open(&location("temporary").path).unwrap(),
+        scratch
+    );
+    assert_eq!(
+        state.folder_to_open(&state.computers[0].folder).unwrap(),
+        custom
+    );
+    assert!(
+        state
+            .folder_to_open(&temp.path().to_string_lossy())
+            .is_err()
+    );
+    assert!(state.folder_to_open("").is_err());
+    let gate = store.gate();
+    let pause = gate.pause(std::time::Duration::ZERO).unwrap();
+    assert!(store.clean_temporary().is_err());
+    drop(pause);
+    let removed = store.clean_temporary().unwrap();
+    assert_eq!(removed.count, 2);
+    assert_eq!(removed.bytes, location("temporary").bytes);
+    assert_eq!(store.clean_temporary().unwrap().count, 0);
+    assert_eq!(fs::read(unrelated.join("keep")).unwrap(), b"unrelated");
+    assert_eq!(fs::read(paths.database_file()).unwrap(), b"snapshot");
+    assert_eq!(store.usage()["desk"].count, 1);
+    store.handle("records_open", &header, &[], &device).unwrap();
+}
+
+#[test]
 fn free_space_is_checked_on_both_volumes_for_only_the_remaining_upload() {
     const MARGIN: u64 = 1 << 30;
     let temp = tempfile::tempdir().unwrap();
@@ -132,6 +203,7 @@ fn free_space_is_checked_on_both_volumes_for_only_the_remaining_upload() {
             Ok(client)
         }
     });
+    assert_eq!(store.usable_free_bytes(), Some(99));
     let device = computer("desk");
     let begin = |kind: &str| {
         store.handle(

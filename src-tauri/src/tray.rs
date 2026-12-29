@@ -5,18 +5,18 @@
 //! Take Screenshot, Start/End Meeting, Open Meeting Dashboard, Scratchpad, Stats, Settings, Quit.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use ow_automation::actions::runtime::LinkOpener;
-use ow_core::DictationState;
+use ow_core::MeetingState;
+use ow_core::tray::Activity;
 use serde_json::json;
 use tauri::menu::{
-    CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder,
+    CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder,
     PredefinedMenuItem, Submenu, SubmenuBuilder,
 };
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::adapters::OsLinkOpener;
 use crate::controller::AppController;
@@ -35,15 +35,19 @@ pub const MENU_TOGGLE_MEETING: &str = "tray_toggle_meeting";
 pub const MENU_OPEN_MEETING_DASHBOARD: &str = "tray_open_meeting_dashboard";
 pub const MENU_SCRATCHPAD: &str = "tray_scratchpad";
 pub const MENU_SHARE: &str = "tray_share";
+const MENU_HOST_MODE: &str = "tray_host_mode";
+const MENU_UPDATE: &str = "tray_update";
 pub const MENU_STATS: &str = "tray_stats";
 /// Followed by a language code.
 const MENU_LANGUAGE: &str = "tray_language:";
 pub const MENU_SETTINGS: &str = "tray_settings";
 pub const MENU_QUIT: &str = "tray_quit";
 
-const BUSY_QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(10);
-
 struct TrayMenuHandles {
+    state: Mutex<TrayState>,
+    menu: Menu<Wry>,
+    update: MenuItem<Wry>,
+    host_mode: CheckMenuItem<Wry>,
     languages: Submenu<Wry>,
     /// What `languages` lists now, by code.
     listed: Mutex<Vec<(String, CheckMenuItem<Wry>)>>,
@@ -53,7 +57,39 @@ struct TrayMenuHandles {
     copy_raw: MenuItem<Wry>,
     walkthrough: MenuItem<Wry>,
     toggle_meeting: MenuItem<Wry>,
-    last_busy_quit_click: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct TrayState {
+    starting: bool,
+    activity: Activity,
+    version: Option<String>,
+}
+
+impl TrayMenuHandles {
+    fn state(&self) -> std::sync::MutexGuard<'_, TrayState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn set_tooltip(app: &AppHandle, handles: &TrayMenuHandles) -> tauri::Result<()> {
+    if let Some(icon) = app.tray_by_id(TRAY_ID) {
+        let tip = {
+            let state = handles.state();
+            state.activity.tooltip(state.version.as_deref())
+        };
+        icon.set_tooltip(Some(tip))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn meeting_starting(app: &AppHandle, starting: bool) {
+    if let Some(handles) = app.try_state::<TrayMenuHandles>() {
+        handles.state().starting = starting;
+        refresh_tray_labels(app);
+    }
 }
 
 /// Install the OpenWhisper system tray icon and menu on `app`.
@@ -80,6 +116,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .item(&choose)
         .build()?;
     let share = CheckMenuItemBuilder::with_id(MENU_SHARE, "Share This Computer").build(app)?;
+    let host_mode = CheckMenuItemBuilder::with_id(MENU_HOST_MODE, "Host Mode").build(app)?;
+    let update = MenuItemBuilder::with_id(MENU_UPDATE, "Update…").build(app)?;
     let stats = MenuItemBuilder::with_id(MENU_STATS, "Stats").build(app)?;
     let settings = MenuItemBuilder::with_id(MENU_SETTINGS, "Settings...").build(app)?;
     let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit OpenWhisper").build(app)?;
@@ -102,15 +140,19 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &open_dashboard,
             &scratchpad,
             &sep3,
-            &share,
             &stats,
             &settings,
             &quit,
         ])
         .build()?;
+    let controller = app.state::<Arc<AppController>>();
+    if !controller.client_only() {
+        menu.insert(&host_mode, 11)?;
+        menu.insert(&share, 12)?;
+    }
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("OpenWhisper")
+        .tooltip(controller.app_info().name)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -123,7 +165,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let _ = toggle_main_window(tray.app_handle());
+                let _ = show_main_window(tray.app_handle());
             }
         });
 
@@ -133,6 +175,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let _tray = builder.build(app)?;
     app.manage(TrayMenuHandles {
+        state: Mutex::default(),
+        menu,
+        update,
+        host_mode,
         languages,
         listed: Mutex::default(),
         share,
@@ -141,11 +187,36 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         copy_raw,
         walkthrough: start_wt,
         toggle_meeting,
-        last_busy_quit_click: Mutex::new(None),
     });
     refresh_tray_labels(app);
     refresh_original_availability(app);
     Ok(())
+}
+
+/// Match the main window's active release channel and notification preferences.
+/// The menu can only open the update dialog. The updater selects and verifies its own asset.
+pub(crate) fn sync_tray(app: &AppHandle, host: bool, version: Option<&str>) -> tauri::Result<()> {
+    let Some(handles) = app.try_state::<TrayMenuHandles>() else {
+        return Ok(());
+    };
+    handles.host_mode.set_checked(host)?;
+    let shown = handles.menu.get(MENU_UPDATE).is_some();
+    let version = version
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 64);
+    if let Some(version) = version {
+        handles.update.set_text(format!("Update to {version}…"))?;
+        if !shown {
+            handles.menu.insert(
+                &handles.update,
+                handles.menu.items()?.len().saturating_sub(1),
+            )?;
+        }
+    } else if shown {
+        handles.menu.remove(&handles.update)?;
+    }
+    handles.state().version = version.map(str::to_owned);
+    set_tooltip(app, &handles)
 }
 
 /// Only History changes require a lookup, never audio levels or tray clicks.
@@ -158,6 +229,34 @@ pub(crate) fn refresh_original_availability(app: &AppHandle) {
     }
 }
 
+fn capture(
+    ctrl: &AppController,
+    handles: &TrayMenuHandles,
+) -> (Activity, Option<String>, Option<String>) {
+    let engine = ctrl.meeting_engine();
+    let meeting_id = engine.active_meeting_id();
+    let mut phase = engine.lifecycle_state();
+    let jobs = ctrl.refinalize_coordinator().in_flight_ids();
+    if handles.state().starting {
+        phase = MeetingState::Starting;
+    } else if meeting_id.as_ref().is_some_and(|id| jobs.contains(id)) {
+        // The controller claims the live ID before releasing the audio devices.
+        phase = MeetingState::Ending;
+    }
+    let guide = ctrl
+        .list_walkthroughs()
+        .into_iter()
+        .find(|w| matches!(w.status.as_str(), "capturing" | "paused"))
+        .map(|w| w.id);
+    let activity = Activity::current(
+        phase,
+        guide.is_some(),
+        ctrl.get_dictation_state(),
+        !jobs.is_empty(),
+    );
+    (activity, meeting_id, guide)
+}
+
 /// Update dynamic system tray menu labels to match active dictation, meeting, and walkthrough state.
 pub fn refresh_tray_labels(app: &AppHandle) {
     let Some(handles) = app.try_state::<TrayMenuHandles>() else {
@@ -167,22 +266,18 @@ pub fn refresh_tray_labels(app: &AppHandle) {
         return;
     };
 
-    let rec_label = match ctrl.get_dictation_state() {
-        DictationState::Recording => "Stop Recording",
-        DictationState::Transcribing | DictationState::CleaningUp | DictationState::Pasting => {
-            "Processing Dictation..."
-        }
-        DictationState::Idle => "Start Recording",
-    };
-    let _ = handles.toggle_rec.set_text(rec_label);
-
-    let wt_active = ctrl
-        .list_walkthroughs()
-        .iter()
-        .any(|w| w.status == "capturing" || w.status == "paused");
+    let (activity, meeting, _) = capture(&ctrl, &handles);
+    handles.state().activity = activity;
+    let _ = set_tooltip(app, &handles);
+    let _ = handles.toggle_rec.set_text(activity.primary_label());
+    let _ = handles.toggle_rec.set_enabled(activity.primary_enabled());
     let writing = ctrl.walkthrough_writing();
-    let wt_label = if wt_active {
-        "Finish Walkthrough"
+    let wt_label = if let Some(job) = writing.as_ref().filter(|w| w.section.is_some()) {
+        if job.stopping {
+            "Stopping transcription..."
+        } else {
+            "Transcribing walkthrough..."
+        }
     } else if let Some(job) = &writing {
         if job.stopping {
             "Stopping write-up..."
@@ -195,17 +290,20 @@ pub fn refresh_tray_labels(app: &AppHandle) {
     let _ = handles.walkthrough.set_text(wt_label);
     let _ = handles
         .walkthrough
-        .set_enabled(writing.is_none() || wt_active);
+        .set_enabled(writing.is_none() && activity.can_start_walkthrough());
 
-    let meeting_label = if ctrl.meeting_engine().active_meeting_id().is_some() {
+    let meeting_label = if meeting.is_some() {
         "End Meeting"
     } else {
         "Start Meeting"
     };
     let _ = handles.toggle_meeting.set_text(meeting_label);
     let _ = handles
-        .dashboard
-        .set_enabled(ctrl.meeting_engine().is_active());
+        .toggle_meeting
+        .set_enabled(activity.meeting_enabled());
+    let _ = handles.dashboard.set_enabled(
+        ctrl.meeting_engine().is_active() || ctrl.get_server_statuses().meeting_dashboard.running,
+    );
     let _ = handles
         .share
         .set_checked(ctrl.get_remote_status().host_mode_enabled);
@@ -258,18 +356,37 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
             let _ = toggle_main_window(app);
         }
         MENU_TOGGLE_RECORDING => {
-            if let Some(ctrl) = controller {
+            if let (Some(ctrl), Some(handles)) = (controller, app.try_state::<TrayMenuHandles>()) {
                 // Starting capture may create an overlay on the main thread.
                 let ctrl = Arc::clone(ctrl.inner());
                 let app_clone = app.clone();
+                let displayed = handles.state().activity;
                 tauri::async_runtime::spawn_blocking(move || {
-                    let result = match ctrl.get_dictation_state() {
-                        DictationState::Idle => ctrl.start_dictation().map(|_| ()),
-                        DictationState::Recording => ctrl.stop_dictation().map(|_| ()),
+                    let handles = app_clone.state::<TrayMenuHandles>();
+                    let (action, meeting, guide) = capture(&ctrl, &handles);
+                    // A delayed Finish click must never start a recording.
+                    if action != displayed {
+                        refresh_tray_labels(&app_clone);
+                        return;
+                    }
+                    let result = match (action, meeting, guide) {
+                        (Activity::Meeting, Some(id), _) => ctrl.pause_meeting(&id).map(|_| ()),
+                        (Activity::Paused, Some(id), _) => ctrl.resume_meeting(&id).map(|_| ()),
+                        (Activity::Walkthrough, _, Some(id)) => {
+                            ctrl.finish_walkthrough_capture(&id)
+                        }
+                        (Activity::Idle | Activity::Finalizing, _, _) => {
+                            ctrl.start_dictation().map(|_| ())
+                        }
+                        (Activity::Recording, _, _) => ctrl.stop_dictation().map(|_| ()),
                         _ => return,
                     };
                     if let Err(err) = result {
                         warn!("Tray toggle recording failed: {err}");
+                        ctrl.emit_ui_event(
+                            "toast",
+                            json!({"tone":"warning","message":err.to_string()}),
+                        );
                     }
                     refresh_tray_labels(&app_clone);
                 });
@@ -283,10 +400,10 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
         MENU_START_WALKTHROUGH | MENU_TAKE_SCREENSHOT => {
             if let Some(ctrl) = controller {
                 let ctrl = Arc::clone(ctrl.inner());
-                let toggle = item_id == MENU_START_WALKTHROUGH;
+                let start = item_id == MENU_START_WALKTHROUGH;
                 tauri::async_runtime::spawn_blocking(move || {
-                    let result = if toggle {
-                        ctrl.toggle_walkthrough()
+                    let result = if start {
+                        ctrl.start_walkthrough_with_preferences()
                     } else {
                         ctrl.request_snap(ow_walkthrough::snap_session::Source::Tray, None, None)
                     };
@@ -300,11 +417,18 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
             }
         }
         MENU_TOGGLE_MEETING => {
-            if let Some(ctrl) = controller {
+            if let (Some(ctrl), Some(handles)) = (controller, app.try_state::<TrayMenuHandles>()) {
                 let ctrl_clone = Arc::clone(ctrl.inner());
                 let app_clone = app.clone();
+                let displayed = handles.state().activity;
                 tauri::async_runtime::spawn(async move {
-                    if let Some(active_id) = ctrl_clone.meeting_engine().active_meeting_id() {
+                    let (activity, id, _) =
+                        capture(&ctrl_clone, &app_clone.state::<TrayMenuHandles>());
+                    if activity != displayed || !activity.meeting_enabled() {
+                        refresh_tray_labels(&app_clone);
+                        return;
+                    }
+                    if let Some(active_id) = id {
                         if let Err(err) = ctrl_clone.stop_meeting(&active_id).await {
                             warn!("Tray stop_meeting failed: {err}");
                         }
@@ -318,7 +442,7 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
                         // Start transcript-only from tray (per-meeting AI insights always require
                         // explicit desktop consent, never silently enabled from tray).
                         if let Err(err) = ctrl_clone
-                            .start_meeting("Live Meeting".to_owned(), false)
+                            .start_desktop_meeting("Live Meeting".to_owned(), false)
                             .await
                         {
                             warn!("Tray start_meeting failed: {err}");
@@ -356,6 +480,17 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
         MENU_SCRATCHPAD => {
             let _ = show_secondary_window(app, SecondaryWindowKind::Scratchpad);
         }
+        MENU_HOST_MODE => {
+            // The window may decline to leave an unsaved review. Until it
+            // accepts the change, undo the native menu's automatic toggle.
+            if let (Some(handles), Some(ctrl)) = (app.try_state::<TrayMenuHandles>(), controller) {
+                let host = ctrl.core_settings_snapshot().general.desktop_mode()
+                    == ow_core::window_layout::DesktopMode::Host;
+                let _ = handles.host_mode.set_checked(host);
+            }
+            navigate_main_window(app, "toggle_host_mode");
+        }
+        MENU_UPDATE => navigate_main_window(app, "updates"),
         MENU_SHARE => {
             if let Some(ctrl) = controller {
                 let ctrl = Arc::clone(ctrl.inner());
@@ -389,53 +524,7 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
         MENU_SETTINGS => {
             navigate_main_window(app, "settings");
         }
-        MENU_QUIT => {
-            if let Some(ctrl) = controller {
-                let busy = ctrl.busy_reasons();
-                if !busy.is_empty() {
-                    let confirmed = app.try_state::<TrayMenuHandles>().is_some_and(|handles| {
-                        let mut guard = handles
-                            .last_busy_quit_click
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let within_window =
-                            guard.is_some_and(|t| t.elapsed() <= BUSY_QUIT_CONFIRM_WINDOW);
-                        if within_window {
-                            *guard = None;
-                            true
-                        } else {
-                            *guard = Some(Instant::now());
-                            false
-                        }
-                    });
-                    if !confirmed {
-                        let summary = busy.join(", ");
-                        warn!(reasons = %summary, "Quit requested while busy; prompting confirmation");
-                        let _ = show_main_window(app);
-                        let _ = app.emit(
-                            "openwhisper://tray-action",
-                            serde_json::json!({
-                                "action": "confirm_quit",
-                                "reasons": busy,
-                            }),
-                        );
-                        ctrl.emit_ui_event(
-                            "toast",
-                            serde_json::json!({
-                                "message": format!("Work in progress ({summary}). Click Quit again within 10s to force exit."),
-                                "tone": "warning",
-                            }),
-                        );
-                        return;
-                    }
-                }
-                info!("Quit requested from system tray");
-                let _ = ctrl.shutdown();
-            } else {
-                info!("Quit requested from system tray");
-            }
-            app.exit(0);
-        }
+        MENU_QUIT => crate::windows::request_native_quit(app),
         other => {
             warn!(menu_id = other, "Unhandled tray menu action");
         }

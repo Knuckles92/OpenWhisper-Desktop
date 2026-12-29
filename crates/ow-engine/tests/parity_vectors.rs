@@ -1313,6 +1313,7 @@ fn openai_retirement_dates_gone_errors_fallback_and_error_sanitization() {
             timeout_s: 60.0,
             response_format: CloudResponseFormat::Text,
             auto_language: None,
+            clean_transcript: true,
         },
     );
     let res = backend
@@ -2122,6 +2123,7 @@ fn loopback_http_api_upload_ms_overhead() {
             timeout_s: 5.0,
             response_format: CloudResponseFormat::Json,
             auto_language: None,
+            clean_transcript: true,
         },
     );
 

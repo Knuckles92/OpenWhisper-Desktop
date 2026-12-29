@@ -176,6 +176,7 @@ async fn perf_budgets_agent_loop_ttft_and_pass_overhead() {
         let payload = CheckpointPayload {
             request_id: format!("req_{run_idx}"),
             state_snapshot: store.snapshot(),
+            recent_segments: Vec::new(),
             new_segments: vec![seg.clone()],
             is_consolidation: false,
             is_polish: false,

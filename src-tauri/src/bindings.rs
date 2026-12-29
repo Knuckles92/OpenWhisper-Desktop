@@ -35,6 +35,7 @@ pub fn export(path: &Path) -> Result<(), Error> {
 fn command_map(generated: &str) -> String {
     let mut map = String::from(
         "// Generated from the Rust commands by `npm run bindings`. Do not edit.\n\n\
+         import type { Channel } from \"@tauri-apps/api/core\";\n\n\
          export interface Commands {\n",
     );
     for line in generated.lines() {

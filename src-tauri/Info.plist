@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>OpenWhisper uses your microphone to record dictation, walkthrough narration, and meetings for speech-to-text transcription.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>OpenWhisper captures system audio during Meeting Mode so remote participants can be transcribed alongside your microphone.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OpenWhisper uses Apple Events to detect the active application for writing styles and to paste transcribed text into your focused app.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>OpenWhisper uses Screen Recording to capture screenshots for Walkthrough Snap and to record system audio during Meeting Mode.</string>
+</dict>
+</plist>

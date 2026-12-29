@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use ow_ai::llm::endpoints;
+use ow_ai::llm::profiles::{self, TextLlmSnapshot};
 use ow_core::host_jobs::REMOTE_HOST;
 use ow_core::{AppSettings, MeetingSpeakerIdBackend};
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,9 @@ pub struct ConsentDestination {
     /// Saved client metadata at prompt creation. Never take an approval from IPC or storage.
     #[serde(skip)]
     pub paired_host: Option<BTreeMap<String, Value>>,
+    /// Frozen editable connection. Never accept a destination supplied by the UI.
+    #[serde(skip)]
+    pub text_endpoint: Option<TextLlmSnapshot>,
 }
 
 impl ConsentDestination {
@@ -59,6 +64,7 @@ impl ConsentDestination {
             is_remote,
             backup: None,
             paired_host: None,
+            text_endpoint: None,
         }
     }
 
@@ -77,6 +83,7 @@ impl ConsentDestination {
             is_remote: true,
             backup: None,
             paired_host: None,
+            text_endpoint: None,
         }
     }
 
@@ -91,6 +98,16 @@ impl ConsentDestination {
     /// matches the exact destination being invoked.
     #[must_use]
     pub fn route_key(&self) -> String {
+        if let Some(snapshot) = &self.text_endpoint {
+            return serde_json::json!([
+                self.kind,
+                self.provider_id,
+                self.model,
+                self.is_remote,
+                endpoints::credential_account(&snapshot.to_profile())
+            ])
+            .to_string();
+        }
         if let Some(pair) = &self.paired_host {
             // ClientPairing::same_pairing ignores a rename or a move to a new address.
             return serde_json::json!([
@@ -131,8 +148,7 @@ pub fn notes_destination(settings: &AppSettings) -> ConsentDestination {
     let m = &settings.meetings;
     let primary = primary_notes_destination(settings);
     let backup = m.meeting_backup_agent.as_str();
-    if backup != m.meeting_agent_core
-        && !matches!(m.meeting_agent_core.as_str(), "none" | "external_mcp")
+    if m.builtin_note_taker().is_some_and(|core| backup != core)
         && let Some(agent) = installed_destination(settings, backup)
     {
         return primary.with_backup(agent);
@@ -153,7 +169,7 @@ fn installed_destination(settings: &AppSettings, core: &str) -> Option<ConsentDe
 
 fn primary_notes_destination(settings: &AppSettings) -> ConsentDestination {
     let m = &settings.meetings;
-    let core = m.meeting_agent_core.as_str();
+    let core = m.builtin_note_taker().unwrap_or_default();
     if core == REMOTE_HOST {
         let mut paired_host = settings.remote.remote_engine_client.clone();
         if let Some(client) = &mut paired_host {
@@ -203,8 +219,23 @@ fn model_destination(settings: &AppSettings, provider: &str, model: &str) -> Con
         other => other,
     };
     let profile = ow_ai::llm::profiles::get_profile(Some(provider), settings);
+    if let Some(profile) = profile.as_ref().filter(|p| endpoints::editable(p)) {
+        return endpoint_destination(profiles::snapshot_for_model(profile, model), model);
+    }
     let is_remote = profile.is_none_or(|p| !p.is_local());
     ConsentDestination::builtin_llm(provider, format!("{provider} ({model})"), model, is_remote)
+}
+
+fn endpoint_destination(snapshot: TextLlmSnapshot, model: &str) -> ConsentDestination {
+    let profile = snapshot.to_profile();
+    let label = format!(
+        "{} ({} · {model})",
+        profile.name,
+        profile.effective_base_url()
+    );
+    let mut dest = ConsentDestination::builtin_llm(&profile.id, label, model, !profile.is_local());
+    dest.text_endpoint = Some(snapshot);
+    dest
 }
 
 /// Reports and retries follow the note taker that actually handled this meeting.
@@ -236,6 +267,23 @@ pub fn saved_destination(
     }
     if let Some((id, name)) = NOTE_AGENTS.iter().find(|(id, _)| *id == provider) {
         return Some(ConsentDestination::installed_agent(*id, *name, model));
+    }
+    // The legacy database importer stores Python's JSON string at the same key.
+    // A malformed snapshot must not fall through to an unrelated live server.
+    if (profiles::is_local_server_id(provider) || provider.starts_with("custom_"))
+        && let Some(meta) = meeting.metadata_json.as_deref()
+    {
+        let meta = serde_json::from_str::<Value>(meta).ok()?;
+        if let Some(raw) = meta.get("agent_endpoint_json").filter(|raw| !raw.is_null()) {
+            let snapshot = endpoints::saved_connection(provider, raw)?;
+            if let Some(metadata) = &snapshot.model_metadata
+                && (metadata["model"] != model
+                    || metadata["protocol"] != snapshot.protocol.as_str())
+            {
+                return None;
+            }
+            return Some(endpoint_destination(snapshot, model));
+        }
     }
     Some(model_destination(settings, provider, model))
 }

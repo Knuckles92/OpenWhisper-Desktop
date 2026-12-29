@@ -29,7 +29,9 @@ export function DesktopHeader({
       ? "Theme: Dark (click to cycle)"
       : themeMode === "light"
         ? "Theme: Light (click to cycle)"
-        : "Theme: System (click to cycle)";
+        : themeMode === "omarchy"
+          ? "Theme: Omarchy (click to cycle)"
+          : "Theme: System (click to cycle)";
 
   return (
     <header className="ow-header">

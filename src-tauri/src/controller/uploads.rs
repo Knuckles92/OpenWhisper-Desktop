@@ -22,8 +22,13 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|(_, cancel)| !cancel.is_canceled())
-            .map(|(job, _)| job.clone())
+            .map(|(job, cancel)| {
+                let mut snapshot = job.clone();
+                if cancel.is_canceled() {
+                    snapshot.status = "canceling".into();
+                }
+                snapshot
+            })
             .collect()
     }
 
@@ -48,6 +53,7 @@ impl AppController {
                 "fileName":job.file_name, "durationSec":job.duration_sec,
                 "fileSizeBytes":job.file_size_bytes, "combined":job.combined,
                 "transcript":job.transcript,"rawTranscript":job.raw_transcript,"error":job.error,
+                "sourcePart":job.source_part,"cleanupApplied":job.cleanup_applied,
             }),
         );
     }
@@ -90,6 +96,7 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.check_desktop_maintenance()?;
+            self.check_rule_idle()?;
             let settings = self.get_settings();
             if runtime_discovery::normalize_component_id(&model_id) != settings.selected_model_id {
                 return Err(ControllerError::InvalidInput(
@@ -117,6 +124,8 @@ impl AppController {
                         duration_sec: None,
                         combined: request.combine(),
                         raw_transcript: None,
+                        source_part: None,
+                        cleanup_applied: false,
                         status: "queued".into(),
                         progress: 0,
                         model_id: settings.selected_model_id.clone(),
@@ -184,6 +193,11 @@ impl AppController {
                     job.duration_sec = Some(duration_s);
                     job.progress = 95;
                     self.publish_upload(job);
+                    // Keep source boundaries even when a file contains blank lines.
+                    // Publish them only after all parts have decoded successfully.
+                    if job.combined {
+                        job.source_part = Some(text.trim().to_owned());
+                    }
                     Ok(ow_engine::batch::DecodedPart {
                         text,
                         duration_s,
@@ -210,12 +224,21 @@ impl AppController {
                     Ok(())
                 });
             if cancel.is_canceled() {
+                let canceled = &batch[group];
                 let ids: std::collections::HashSet<_> =
-                    batch[group].iter().map(|(job, _, _)| &job.id).collect();
+                    canceled.iter().map(|(job, _, _)| &job.id).collect();
                 self.upload_jobs
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .retain(|(row, _)| !ids.contains(&row.id));
+                // A Stop request only signals the worker. Notify a re-opened
+                // queue too, once the worker has released the pinned route.
+                for (job, _, _) in canceled {
+                    self.event_emitter.emit(
+                        "upload:progress",
+                        json!({"jobId": job.id, "status": "stopped", "progress": job.progress}),
+                    );
+                }
                 continue;
             }
             for (job, _, _) in &mut batch[group] {
@@ -226,6 +249,7 @@ impl AppController {
                     }
                     Err(error) => {
                         job.status = "failed".into();
+                        job.source_part = None;
                         job.error = Some(error.clone());
                     }
                 }
@@ -358,14 +382,22 @@ impl AppController {
                     },
                     coalesce_key: None,
                     progress_cb: Some(std::sync::Arc::new(move |update| {
-                        if let (Some(fraction), Some(seconds)) = (update.fraction, total) {
-                            let done = offset + f64::from(fraction) * length;
-                            let progress = 10 + (84. * (done / seconds).clamp(0., 1.)) as u8;
-                            emitter.emit(
-                                "upload:progress",
-                                json!({"jobId":id,"status":"transcribing","progress":progress}),
-                            );
+                        let progress = match (update.fraction, total) {
+                            (Some(fraction), Some(seconds)) => {
+                                let done = offset + f64::from(fraction) * length;
+                                10 + (84. * (done / seconds).clamp(0., 1.)) as u8
+                            }
+                            // The split is worth showing even when the length is unknown.
+                            _ if update.split.is_some() => 10,
+                            _ => return,
+                        };
+                        let mut payload =
+                            json!({"jobId":id,"status":"transcribing","progress":progress});
+                        if let Some(split) = update.split {
+                            payload["splitSizeMb"] = json!(split.size_mb);
+                            payload["splitChunks"] = json!(split.chunks);
                         }
+                        emitter.emit("upload:progress", payload);
                     })),
                 };
                 let part = self
@@ -385,7 +417,7 @@ impl AppController {
 
     pub(crate) fn finish_upload(
         &self,
-        job: &crate::controller::UiUploadJob,
+        job: &mut crate::controller::UiUploadJob,
         path: Option<&str>,
         transcript: &ow_engine::batch::UploadTranscript,
         profile: Option<&ow_ai::text::profiles::CleanupProfile>,
@@ -418,6 +450,7 @@ impl AppController {
         } else {
             None
         };
+        let (cleaned, cleanup) = cleaned.unzip();
         let by_ai = cleaned.is_some();
         let final_text = cleaned.unwrap_or_else(|| prepared.local()).plain;
         let was_cleaned = by_ai || final_text != transcript.raw_text;
@@ -447,12 +480,12 @@ impl AppController {
             starred: false,
             archived: false,
             metadata_json: Some(
-                json!({
-                    "file_size": transcript.file_size,
-                    "transcription_time_s": transcript.transcription_time_s,
-                    "cleanup_time_s": cleanup_time_s,
-                })
-                .to_string(),
+                ow_db::history::TranscriptionDetails {
+                    seconds: transcript.transcription_time_s,
+                    file_size: Some(transcript.file_size),
+                    cleanup,
+                }
+                .into_metadata(json!({"cleanup_time_s": cleanup_time_s})),
             ),
         }) {
             Ok(saved) => {
@@ -467,6 +500,7 @@ impl AppController {
             }
         };
 
+        job.cleanup_applied = by_ai;
         Ok((final_text, saved_id))
     }
 

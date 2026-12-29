@@ -79,6 +79,43 @@ fn auto_click_keeps_pinned_redaction_aligned_with_retina_pixels() {
 }
 
 #[test]
+fn a_single_pen_or_highlighter_click_survives_capture_and_undo_reuses_the_step_number() {
+    for tool in [Tool::Pen, Tool::Highlight] {
+        let mut b = board(false);
+        b.apply(None, Action::Tool { tool }, 0).unwrap();
+        b.apply(
+            Some(0),
+            Action::Draw {
+                tool,
+                points: vec![PointF::new(24., 24.)],
+                text: String::new(),
+                pinned: false,
+            },
+            1,
+        )
+        .unwrap();
+        b.manual(Some(0), false, 2);
+        let shot = b.due(2).unwrap();
+        let paper = Color::rgb(255, 255, 255);
+        let mut image = RgbaImage::new_solid(800, 600, paper);
+        shot.paint(&mut image);
+        assert_ne!(image.get_pixel(24, 24), Some(paper));
+        assert_eq!(image.get_pixel(24, 36), Some(paper));
+    }
+    let mut b = board(false);
+    draw(&mut b, 1, Tool::Step, false, 0);
+    draw(&mut b, 0, Tool::Step, false, 1);
+    b.apply(None, Action::Undo, 2).unwrap();
+    assert_eq!(b.view(Some(0), 3).canvas.unwrap().step, 1);
+    assert_eq!(b.view(Some(1), 3).canvas.unwrap().step, 2);
+    b.apply(None, Action::Redo, 4).unwrap();
+    assert_eq!(b.view(Some(0), 5).canvas.unwrap().step, 2);
+    b.apply(None, Action::Undo, 6).unwrap();
+    draw(&mut b, 0, Tool::Step, false, 7);
+    assert_eq!(b.view(Some(0), 8).canvas.unwrap().marks[0].step, 1);
+}
+
+#[test]
 fn manual_history_keeps_pins_and_resets_step_numbers_after_clear() {
     let mut b = board(false);
     draw(&mut b, 1, Tool::Step, true, 0);

@@ -59,7 +59,8 @@ describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overl
     );
     expect(statsHtml).toContain("Stats");
     // The counts themselves load after the first paint.
-    expect(statsHtml).toContain("As a host");
+    expect(statsHtml).toContain("Hosting");
+    expect(statsHtml).toContain("Connected host");
 
     const exportHtml = renderToStaticMarkup(
       <ThemeProvider>
@@ -73,13 +74,16 @@ describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overl
       </ThemeProvider>
     );
     expect(exportHtml).toContain("Export Transcripts");
-    expect(exportHtml).toContain("Only entries with saved audio");
+    expect(exportHtml).toContain("Selected transcriptions");
+    expect(exportHtml).toContain("1 of 1 selected");
+    expect(exportHtml).toContain("Include raw transcript");
     expect(exportHtml).toContain("One file per entry");
 
     const wizardHtml = renderToStaticMarkup(
       <ThemeProvider>
         <SetupWizard
           open
+          onProgress={async () => true}
           settings={DEFAULT_SETTINGS}
           speechReady={false}
           onUpdateSettings={noopAsync}
@@ -90,6 +94,16 @@ describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overl
       </ThemeProvider>
     );
     expect(wizardHtml).toContain("OpenWhisper");
+    const clientHtml = renderToStaticMarkup(
+      <ThemeProvider>
+        <SetupWizard open clientOnly settings={DEFAULT_SETTINGS} speechReady={false}
+          onProgress={async () => true} onUpdateSettings={noopAsync} onClose={noop} />
+      </ThemeProvider>
+    );
+    expect(clientHtml).toContain("Connect");
+    expect(clientHtml).toContain("Host AI");
+    expect(clientHtml).not.toContain("Get started");
+    expect(clientHtml).not.toContain("Host setup");
 
     const consentHtml = renderToStaticMarkup(
       <ThemeProvider>

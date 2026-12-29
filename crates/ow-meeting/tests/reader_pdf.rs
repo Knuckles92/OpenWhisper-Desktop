@@ -23,6 +23,18 @@ fn import_reader_exports_as_meeting_knowledge() {
     ] {
         assert_eq!(notes.matches(phrase).count(), 1, "{phrase} in {notes}");
     }
+    let rtl = read("rtl");
+    for phrase in [
+        "التقرير عن OpenWhisper 2026 متاح الآن.",
+        "דוח OpenWhisper 2026 מוכן עכשיו.",
+        "Server: التقرير 42 test and שלום עולם.",
+        "[02:14] مريم: مرحبا بك في OpenWhisper!",
+        "הערות עבור Project 17 מוכנות.",
+        "تغيير old إلى new",
+        "العَرَبِيَّةُ 12:30 اجتماع — نُسخة",
+    ] {
+        assert_eq!(rtl.matches(phrase).count(), 1, "{phrase} in {rtl}");
+    }
     let long = read("long");
     assert_eq!(long.matches("Guest ").count(), 1200);
     assert!(long.contains("Guest 1199 said"));

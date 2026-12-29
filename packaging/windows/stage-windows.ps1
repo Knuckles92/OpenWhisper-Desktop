@@ -35,6 +35,9 @@
 .PARAMETER CreateArchive
     Also pack the staged tree into out\installer\OpenWhisper-<Version>-win64.zip.
 
+.PARAMETER Edition
+    Build "full" (default) or "client". Both use the same per-user installation ID.
+
 .PARAMETER RefreshManifest
     Keep the existing staged files in -StageDir (e.g. after in-place Authenticode signing),
     validate them, rewrite .openwhisper-update.json, and optionally pack the archive.
@@ -60,7 +63,8 @@ param(
     [switch]$CreateArchive,
     [switch]$RefreshManifest,
     [string]$ArchiveOutDir,
-    [switch]$AllowExternalStage
+    [switch]$AllowExternalStage,
+    [ValidateSet('full', 'client')][string]$Edition = 'full'
 )
 
 Set-StrictMode -Version Latest
@@ -158,7 +162,12 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
 }
 
 if (-not $TargetDir) { $TargetDir = Join-Path $RepoRoot 'target\release' }
-if (-not $StageDir) { $StageDir = Join-Path $OutRoot 'stage\win64' }
+$Edition = $Edition.ToLowerInvariant()
+$OutputPrefix = if ($Edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
+if (-not $StageDir) {
+    $StageName = if ($Edition -eq 'client') { 'stage\win64-client' } else { 'stage\win64' }
+    $StageDir = Join-Path $OutRoot $StageName
+}
 if (-not $ArchiveOutDir) { $ArchiveOutDir = Join-Path $OutRoot 'installer' }
 
 $TargetDir = [IO.Path]::GetFullPath([IO.Path]::Combine($RepoRoot, $TargetDir))
@@ -228,7 +237,30 @@ if ($RefreshManifest) {
         if (-not (Test-Path -LiteralPath $NoticeScript -PathType Leaf)) {
             throw "License notice generator not found at $NoticeScript"
         }
-        & $NoticeScript -OutPath $NoticeDest
+        & $NoticeScript -OutPath $NoticeDest -TargetTriple 'x86_64-pc-windows-msvc'
+    }
+}
+
+# Write before hashing the update payload. Signing must never accidentally
+# change the edition selected during the initial stage.
+$EditionPath = Join-Path $StageDir 'edition.json'
+if ($RefreshManifest) {
+    $existing = Get-Content -LiteralPath $EditionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($existing.schema_version -ne 1 -or $existing.edition -cne $Edition) {
+        throw "Staged edition does not match requested edition '$Edition'."
+    }
+} else {
+    $identity = [ordered]@{ edition = $Edition; schema_version = 1 } | ConvertTo-Json
+    Write-Utf8NoBom -Path $EditionPath -Content ($identity + [char]10)
+}
+if ($Edition -eq 'client') {
+    # The speech catalog is compiled into ow-core. Client bundles contain no
+    # additional native engines, downloadable data or Python libraries.
+    $allowed = $RequiredBins + @('WebView2Loader.dll', 'THIRD-PARTY-NOTICES.txt', 'edition.json', '.openwhisper-update.json')
+    foreach ($item in Get-ChildItem -LiteralPath $StageDir -Force) {
+        if ($item.PSIsContainer -or $item.Name -notin $allowed -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected client payload: $($item.Name)"
+        }
     }
 }
 
@@ -295,7 +327,7 @@ Write-Host "    manifest records $($FileMap.Count) file(s)"
 if ($CreateArchive) {
     Write-Step 'Packing win64 update archive'
     New-Item -ItemType Directory -Force -Path $ArchiveOutDir | Out-Null
-    $ArchivePath = Join-Path $ArchiveOutDir "OpenWhisper-$Version-win64.zip"
+    $ArchivePath = Join-Path $ArchiveOutDir "$OutputPrefix-$Version-win64.zip"
     if (Test-Path -LiteralPath $ArchivePath) {
         Remove-Item -LiteralPath $ArchivePath -Force
     }

@@ -12,7 +12,9 @@ use crate::connection::Database;
 use crate::error::DbResult;
 
 /// What a reference points to, as `record_annotations` names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum RecordKind {
     Transcription,
     Meeting,
@@ -58,6 +60,42 @@ BEGIN
             (SELECT COALESCE(MAX(number), 0) + 1 FROM record_refs WHERE prefix = 'M'));
 END;
 "#;
+
+// A guide and its transcription share W-001. Each can be resolved and
+// deleted independently. Preserve reserved numbers for deleted records.
+pub(crate) const SHARED_WALKTHROUGH_REFS: &str = r#"
+DROP TRIGGER IF EXISTS transcription_history_ref;
+DROP TRIGGER IF EXISTS meetings_ref;
+CREATE TABLE record_refs_v9 (
+    record_kind TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (record_kind, record_id),
+    UNIQUE (record_kind, prefix, number)
+);
+INSERT INTO record_refs_v9 SELECT record_kind, record_id, prefix, number FROM record_refs;
+DROP TABLE record_refs;
+ALTER TABLE record_refs_v9 RENAME TO record_refs;
+"#;
+
+pub(crate) fn import_walkthrough_numbers(conn: &Connection) -> DbResult<()> {
+    let present: bool = conn.query_row(
+        "SELECT COUNT(*)=2 FROM pragma_table_info('transcription_history')
+         WHERE name IN ('ref_prefix', 'record_number')",
+        [],
+        |r| r.get(0),
+    )?;
+    if present {
+        conn.execute(
+            "UPDATE OR IGNORE record_refs AS r SET prefix='W', number=h.record_number
+             FROM transcription_history h WHERE r.record_kind='transcription'
+             AND r.record_id=h.id AND h.ref_prefix='W' AND h.record_number >= 1",
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 /// Number the records that were saved before references existed, oldest first. Numbers the Python
 /// app already gave are kept.
@@ -122,6 +160,27 @@ pub(crate) fn backfill(conn: &Connection) -> DbResult<()> {
 
 fn format_ref(prefix: &str, number: i64) -> String {
     format!("{prefix}-{number:03}")
+}
+
+/// History has three numbering sequences. A bare number cannot choose one.
+pub(crate) fn transcription_reference(text: &str) -> Option<String> {
+    let text = text.trim().to_ascii_lowercase();
+    let text = text.strip_prefix('#').unwrap_or(&text);
+    let (name, digits) = text.split_at(text.find(|c: char| !c.is_ascii_alphabetic())?);
+    let prefix = match name {
+        "r" | "rec" | "record" | "dict" | "dictation" => "R",
+        "u" | "upload" | "file" => "U",
+        "w" | "wt" | "walkthrough" => "W",
+        _ => return None,
+    };
+    let digits = digits
+        .strip_prefix(|c: char| matches!(c, '-' | '_' | '#') || c.is_whitespace())
+        .unwrap_or(digits)
+        .trim_start_matches('0');
+    if digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format_ref(prefix, digits.parse().ok()?))
 }
 
 /// Reads and resolves references.
@@ -228,7 +287,7 @@ impl RefRepository {
                 "SELECT id FROM meetings WHERE CASE WHEN json_valid(metadata_json) THEN nullif(json_extract(metadata_json, '$.origin_device_id'), '') END IS NULL ORDER BY started_at DESC, id DESC LIMIT 1"
             }
             RecordKind::Walkthrough => {
-                "SELECT record_id FROM record_refs WHERE prefix = 'W' ORDER BY number DESC LIMIT 1"
+                "SELECT record_id FROM record_refs WHERE record_kind='walkthrough' AND prefix = 'W' ORDER BY number DESC LIMIT 1"
             }
         };
         self.db
@@ -241,6 +300,23 @@ mod tests {
     use super::*;
     use crate::history::{HistoryRepository, NewHistoryEntry};
     use crate::meetings::{MeetingsRepository, NewMeeting};
+
+    #[test]
+    fn history_search_understands_short_references_and_aliases() {
+        for (input, expected) in [
+            ("rec 1", "R-001"),
+            ("#Dictation001", "R-001"),
+            ("u-10", "U-010"),
+            ("File#12", "U-012"),
+            ("#Wt_034", "W-034"),
+            ("Walkthrough 1234", "W-1234"),
+        ] {
+            assert_eq!(transcription_reference(input).as_deref(), Some(expected));
+        }
+        for input in ["", "1", "#1", "R-000", "U+3", "W--1", "M-1", "W1000000000"] {
+            assert_eq!(transcription_reference(input), None);
+        }
+    }
 
     #[test]
     fn numbers_are_stable_per_kind_and_never_reused() {
@@ -295,6 +371,38 @@ mod tests {
         refs.assign_walkthrough("wt-b").unwrap();
         refs.assign_walkthrough("wt-a").unwrap();
         assert_eq!(refs.all(RecordKind::Walkthrough).unwrap()["wt-b"], "W-002");
+        let transcript = history
+            .insert_walkthrough(
+                "wt-b",
+                NewHistoryEntry {
+                    raw_text: "Open the panel".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(get(&transcript.id), "W-002");
+        assert_eq!(resolve("W-2"), Some(transcript.id.clone()));
+        for term in ["W-002", "#wt2", "walkthrough 2"] {
+            let page = history
+                .list_matching(&Default::default(), crate::OriginFilter::All, term)
+                .unwrap();
+            assert_eq!(page.total, 1, "{term}");
+            assert_eq!(page.entries[0].id, transcript.id);
+        }
+        assert_eq!(
+            refs.resolve(RecordKind::Walkthrough, "latest")
+                .unwrap()
+                .as_deref(),
+            Some("wt-b")
+        );
+        history.delete(&transcript.id).unwrap();
+        assert_eq!(
+            refs.resolve(RecordKind::Walkthrough, "W-002")
+                .unwrap()
+                .as_deref(),
+            Some("wt-b")
+        );
+        assert_eq!(get(&add("dictation")), "R-004");
     }
 
     #[test]

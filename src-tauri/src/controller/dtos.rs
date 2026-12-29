@@ -37,6 +37,10 @@ pub struct UiAppSettings {
     // Speech Engine & Models
     pub selected_backend: String,
     pub selected_model_id: String,
+    pub speech_endpoint_id: String,
+    pub speech_destination: String,
+    pub speech_service_name: String,
+    pub speech_service_local: bool,
     pub compute_device: String,
     pub language: String,
     pub engine_language: String,
@@ -67,8 +71,20 @@ pub struct UiAppSettings {
     // Overlays & Appearance
     pub theme_mode: String,
     pub accent_color: String,
+    pub accent_pinned: bool,
     pub font_scale: u16,
     pub last_tab_index: u8,
+    pub desktop_mode: ow_core::window_layout::DesktopMode,
+    pub host_view: Option<ow_core::window_layout::HostView>,
+    pub scratchpad_always_on_top: bool,
+    pub guided_setup_state: ow_core::window_layout::GuidedSetup,
+    pub whats_new_seen: String,
+    pub macos_accessibility_intro_seen: bool,
+    pub macos_accessibility_granted: Option<bool>,
+    pub macos_signing_notice_seen: bool,
+    pub update_restart_prompt_enabled: bool,
+    pub walkthrough_intro_seen: bool,
+    pub walkthrough_closed: String,
     pub meeting_mode_notice: Option<ow_core::settings::MeetingModeNotice>,
     pub overlay_look: String,
     pub overlay_visible_look: String,
@@ -84,6 +100,11 @@ pub struct UiAppSettings {
     pub cleanup_preset: String,
     pub cleanup_provider: String,
     pub cleanup_model: String,
+    pub cleanup_endpoint_provider: String,
+    pub cleanup_installed_agent_id: Option<String>,
+    pub cleanup_model_memory: BTreeMap<String, String>,
+    pub cleanup_model_sort: String,
+    pub cleanup_agent_offer_pending: bool,
     pub cleanup_custom_prompt: String,
 
     // Meetings
@@ -92,13 +113,16 @@ pub struct UiAppSettings {
     #[serde(default)]
     pub meeting_mode_intro_seen: bool,
     pub meeting_separate_engine: bool,
+    pub meeting_resolved_model: String,
     pub meeting_auto_notes: bool,
     pub meeting_insights_enabled: bool,
     pub meeting_past_recall_enabled: bool,
     pub meeting_dashboard_bind: String,
     pub meeting_dashboard_port: u16,
+    pub meeting_builtin_available: bool,
     pub meeting_llm_provider: String,
     pub meeting_llm_model: String,
+    pub meeting_model_memory: BTreeMap<String, String>,
 
     // Walkthroughs
     pub walkthrough_default_export: String,
@@ -156,6 +180,8 @@ pub struct UiAppSettingsPatch {
 
     pub selected_backend: Option<String>,
     pub selected_model_id: Option<String>,
+    pub speech_endpoint_id: Option<String>,
+    pub speech_server: Option<ow_core::speech_endpoints::SpeechServerEdit>,
     pub compute_device: Option<String>,
     pub language: Option<String>,
     pub dictation_languages: Option<Vec<String>>,
@@ -185,6 +211,17 @@ pub struct UiAppSettingsPatch {
     pub accent_color: Option<String>,
     pub font_scale: Option<u16>,
     pub last_tab_index: Option<u8>,
+    pub desktop_mode: Option<ow_core::window_layout::DesktopMode>,
+    pub host_view: Option<ow_core::window_layout::HostView>,
+    pub scratchpad_always_on_top: Option<bool>,
+    pub guided_setup_state: Option<ow_core::window_layout::GuidedSetup>,
+    pub whats_new_seen: Option<String>,
+    pub macos_accessibility_intro_seen: Option<bool>,
+    pub macos_accessibility_granted: Option<bool>,
+    pub macos_signing_notice_seen: Option<bool>,
+    pub update_restart_prompt_enabled: Option<bool>,
+    pub walkthrough_intro_seen: Option<bool>,
+    pub walkthrough_closed: Option<String>,
     pub acknowledge_meeting_mode: Option<ow_core::settings::MeetingModeNotice>,
     pub overlay_look: Option<String>,
     pub overlay_show_labels: Option<bool>,
@@ -196,6 +233,8 @@ pub struct UiAppSettingsPatch {
     pub cleanup_level: Option<String>,
     pub cleanup_provider: Option<String>,
     pub cleanup_model: Option<String>,
+    pub cleanup_model_sort: Option<String>,
+    pub cleanup_agent_offer_answered: Option<bool>,
     pub cleanup_custom_prompt: Option<String>,
 
     pub meeting_mode_intro_seen: Option<bool>,
@@ -236,6 +275,8 @@ pub struct UiHistoryEntry {
     /// Present only on the live result. Historical records don't retain host timings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation_stats: Option<UiDictationStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ow_db::history::HistoryDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,11 +404,32 @@ pub struct UiMeetingInsight {
     pub timestamp_sec: Option<f64>,
 }
 
+/// Desktop card metadata stays out of the remote and export summaries.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct AnnotatedCard<T> {
+    #[serde(flatten)]
+    pub item: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_badge: Option<ow_db::history::AnnotationBadge>,
+}
+
 /// Mirrors `MeetingSummary` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct UiMeetingSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_text: Option<String>,
+    #[serde(default)]
+    pub content_match: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_recording_folder: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_audio: Option<bool>,
+    #[serde(default)]
+    pub failed_start: bool,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_device_id: Option<String>,
@@ -391,18 +453,6 @@ pub struct UiMeetingSummary {
     pub engine_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
-#[cfg_attr(feature = "bindings", derive(specta::Type))]
-pub enum MeetingAnnotationEdit {
-    Save {
-        summary: String,
-        notes: String,
-        tags: Vec<String>,
-    },
-    Clear,
 }
 
 /// Mirrors `MeetingDetail` in `ui/src/lib/ipc.ts`.
@@ -467,6 +517,8 @@ pub struct UiMeetingDetail {
 pub struct UiDictionaryEntry {
     pub starred: bool,
     pub learned: bool,
+    #[serde(default)]
+    pub new: bool,
     pub protected: bool,
     pub id: String,
     pub phrase: String,
@@ -603,11 +655,14 @@ pub struct UiSpeechModelInfo {
     pub backend: String,
     pub family: String,
     pub size_mb: u64,
+    pub storage_bytes: Option<u64>,
     pub languages: String,
     pub installed: bool,
     pub active: bool,
     pub description: String,
     pub streaming_supported: bool,
+    #[serde(default)]
+    pub meeting_supported: bool,
     #[serde(default)]
     pub english_only: bool,
 }
@@ -630,6 +685,23 @@ pub struct UiRuntimeStatus {
     pub message: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct RecordingDestination {
+    pub backend: String,
+    pub speech_destination: Option<String>,
+    pub model: String,
+    pub host: Option<String>,
+    pub cleanup_provider: Option<String>,
+    pub cleanup_model: Option<String>,
+}
+
+pub(super) enum SavedTake {
+    New(Option<ow_remote::record_browser::PreviewAudio>),
+    Retry { queued: bool },
+}
+
 /// Mirrors `UploadJob` in `ui/src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -644,6 +716,11 @@ pub struct UiUploadJob {
     pub combined: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_transcript: Option<String>,
+    /// The original words for one file in a successful combined transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_part: Option<String>,
+    #[serde(default)]
+    pub cleanup_applied: bool,
     pub status: String,
     pub progress: u8,
     pub model_id: String,

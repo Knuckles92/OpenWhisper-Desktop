@@ -35,7 +35,7 @@ import {
 import { LocalMcpConfirmation } from "./LocalMcpConfirmation";
 import { formatBytes } from "../lib/format";
 import { SegmentedControl } from "./SegmentedControl";
-import { hoursText } from "./StatsCharts";
+import { HostActivityTiles, computerActivity } from "./HostActivity";
 import { HOST_SERVICES } from "./StatsModal";
 
 export type HostViewMode = "flow" | "deck" | "map";
@@ -99,21 +99,6 @@ function HostBeacon({ active }: { active: boolean }) {
         <line x1="25" y1="21" x2="37" y2="21" stroke="var(--ow-text-secondary)" strokeWidth="1.4" strokeLinecap="round" />
         <line x1="25" y1="35" x2="37" y2="35" stroke="var(--ow-text-secondary)" strokeWidth="1.4" strokeLinecap="round" />
       </svg>
-    </div>
-  );
-}
-
-function MiniBars({ values }: { values: number[] }) {
-  const max = Math.max(1, ...values);
-  return (
-    <div className="ow-host-minibars" aria-hidden="true">
-      {values.map((v, idx) => (
-        <span
-          key={idx}
-          className="ow-host-minibars__bar"
-          style={{ height: `${Math.max(14, Math.round((v / max) * 100))}%` }}
-        />
-      ))}
     </div>
   );
 }
@@ -351,12 +336,7 @@ export function HostDashboard({
     pushEvent("warning", `Switched served engine to ${picked?.name ?? modelId}`);
   };
 
-  const today = hostStats?.summary.periods.find((p) => p.key === "week");
-  const speech = today?.services.find((s) => s.key === "transcribe");
-  const speed =
-    today && today.decode_host_seconds > 0
-      ? today.decode_audio_seconds / today.decode_host_seconds
-      : 0;
+  const today = hostStats?.today;
   const storedBytes = stored?.reduce((sum, s) => sum + s.bytes, 0) ?? 0;
 
   const heroCard = (
@@ -404,41 +384,7 @@ export function HostDashboard({
     </div>
   );
 
-  const statTiles = (
-    <div className="ow-host-stats-grid">
-      <div className="ow-host-tile">
-        <span className="ow-host-tile__label">Connected</span>
-        <strong className="ow-host-tile__value">{onlineClients.length}</strong>
-        <span className="ow-host-tile__sub">of {clients.length} paired</span>
-      </div>
-      <div className="ow-host-tile">
-        <span className="ow-host-tile__label">Transcriptions</span>
-        <div className="ow-host-tile__row">
-          <strong className="ow-host-tile__value">
-            {(today?.transcriptions ?? 0).toLocaleString()}
-          </strong>
-          {speech && <MiniBars values={speech.trend} />}
-        </div>
-        <span className="ow-host-tile__sub">last 7 days</span>
-      </div>
-      <div className="ow-host-tile">
-        <span className="ow-host-tile__label">Audio transcribed</span>
-        <strong className="ow-host-tile__value">
-          {hoursText(today?.decode_audio_seconds ?? 0)}
-        </strong>
-        <span className="ow-host-tile__sub">last 7 days</span>
-      </div>
-      <div className="ow-host-tile">
-        <span className="ow-host-tile__label">Speed</span>
-        <strong className="ow-host-tile__value">
-          {speed ? `${speed.toFixed(speed < 10 ? 1 : 0)}×` : "–"}
-        </strong>
-        <span className="ow-host-tile__sub">
-          {speed ? "faster than real time" : "known after the first audio"}
-        </span>
-      </div>
-    </div>
-  );
+  const statTiles = <HostActivityTiles day={today} connected={onlineClients} sharing={sharingOn} />;
 
   const engineCard = (
     <div className="ow-host-card">
@@ -499,13 +445,17 @@ export function HostDashboard({
       ) : (
         <div className="ow-host-list">
           {onlineClients.map((client) => (
-            <div key={client.id} className="ow-host-client-row">
+            <div key={client.id} className="ow-host-client-row" title={computerActivity(today, client.id)}>
               <div className="ow-host-client-row__icon">
                 <Laptop size={15} />
               </div>
               <div className="ow-host-client-row__main">
                 <strong>{client.name}</strong>
-                <span className="ow-mono">{client.address}</span>
+                <span className="ow-mono">
+                  {today?.computers[client.id]?.transcriptions
+                    ? today.computers[client.id].transcriptions.toLocaleString() + " today · " : ""}
+                  {client.address}
+                </span>
               </div>
               <span className="ow-host-client-row__status">Connected</span>
             </div>
@@ -570,7 +520,7 @@ export function HostDashboard({
       ) : (
         <div className="ow-host-list">
           {clients.map((c) => (
-            <div key={c.id} className="ow-host-client-row">
+            <div key={c.id} className="ow-host-client-row" title={computerActivity(today, c.id)}>
               <span className={`ow-host-dot ${c.online ? "ow-host-dot--on" : ""}`} />
               <div className="ow-host-client-row__main">
                 <strong>{c.name}</strong>
@@ -828,7 +778,8 @@ export function HostDashboard({
                       stroke={client.online ? "var(--ow-success)" : "var(--ow-border-strong)"}
                       strokeWidth="1.5"
                     />
-                    <title>{client.name} · {client.address} · {client.online ? "Connected" : "Offline"}</title>
+                    <title>{[client.name, client.address, client.online ? "Connected" : "Offline",
+                      computerActivity(today, client.id)].filter(Boolean).join(" · ")}</title>
                     <Laptop x={nx - 8} y={ny - 8} width="16" height="16"
                       color={client.online ? "var(--ow-success)" : "var(--ow-text-secondary)"} />
                     <foreignObject x={nx - 53} y={ny - 180 > 120 ? ny - 37 : ny + 16} width="106" height="20">

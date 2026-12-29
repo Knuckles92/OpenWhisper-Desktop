@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -27,7 +28,8 @@ import {
   X,
 } from "lucide-react";
 import { Badge } from "./Badge";
-import { getCoreSettings, patchCoreSettings, subscribeEvent, type SnapRedactStyle } from "../lib/ipc";
+import { getCoreSettings, patchCoreSettings, subscribeEvent, type CaptureRegion, type SnapRedactStyle } from "../lib/ipc";
+import { arrowControl, changeHistory, fitEndpoint, historyAt, markedPoint, meaningfulMark, tagInk, type MarkupHistory } from "../lib/snapMarkup";
 import { paintRedaction, redactBounds, RedactionStyles } from "./Redaction";
 
 export type SnapTool =
@@ -70,6 +72,10 @@ export interface SnapAnnotationItem {
 export interface SnapCanvasProps {
   title?: string;
   initialImageUrl?: string;
+  historyRef?: React.MutableRefObject<MarkupHistory | null>;
+  origin?: SnapPoint;
+  targets?: CaptureRegion[];
+  onSnappingChange?: (enabled: boolean) => void;
   standalone?: boolean;
   saveLabel?: string;
   saveRef?: React.Ref<HTMLButtonElement>;
@@ -80,17 +86,16 @@ export interface SnapCanvasProps {
   onNotify?: (message: string) => void;
 }
 
-const INFILL_STORAGE_KEY = "openwhisper.snap.infill.v1";
 const KEEP_MARKS_STORAGE_KEY = "openwhisper.snap.keep_marks.v1";
 
 export const SNAP_CANVAS_W = 840;
 export const SNAP_CANVAS_H = 480;
 
 export const SNAP_COLOR_SWATCHES: ReadonlyArray<string> = [
-  "#ff453a", // 1: Red
-  "#ff9f0a", // 2: Amber
-  "#30d158", // 3: Green
-  "#0a84ff", // 4: Blue
+  "#ff4f3a", // 1: Coral
+  "#f5a524", // 2: Amber
+  "#3a7bfd", // 3: Blue
+  "#1fa463", // 4: Green
   "#ffd60a",
   "#bf5af2",
   "#ffffff",
@@ -223,9 +228,10 @@ export function resolveSnapShortcut(
   const lower = key.toLowerCase();
   if (modKey) {
     if (lower === "z" && !shiftKey) return { kind: "undo" };
-    if (lower === "y" || (lower === "z" && shiftKey)) return { kind: "redo" };
+    if ((lower === "y" && !shiftKey) || (lower === "z" && shiftKey)) return { kind: "redo" };
     return null;
   }
+  if (shiftKey) return null;
 
   if (key === "F8") return { kind: "toggle_keep_marks" };
   if (key === "F9") return { kind: "clear_marks" };
@@ -291,21 +297,19 @@ function drawArrowHead(
   size: number
 ) {
   const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const ux = Math.cos(angle), uy = Math.sin(angle);
+  const x = to.x - size * ux, y = to.y - size * uy;
+  const half = size * 0.62;
   ctx.beginPath();
   ctx.moveTo(to.x, to.y);
-  ctx.lineTo(
-    to.x - size * Math.cos(angle - Math.PI / 6),
-    to.y - size * Math.sin(angle - Math.PI / 6)
-  );
-  ctx.lineTo(
-    to.x - size * Math.cos(angle + Math.PI / 6),
-    to.y - size * Math.sin(angle + Math.PI / 6)
-  );
+  ctx.lineTo(x - uy * half, y + ux * half);
+  ctx.lineTo(to.x - ux * size * 0.78, to.y - uy * size * 0.78);
+  ctx.lineTo(x + uy * half, y - ux * half);
   ctx.closePath();
   ctx.fill();
 }
 
-function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem, dpr: number) {
+export function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem, dpr: number) {
   ctx.save();
   ctx.strokeStyle = item.color;
   ctx.fillStyle = item.color;
@@ -315,11 +319,16 @@ function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem,
 
   switch (item.tool) {
     case "arrow": {
+      const control = arrowControl(item.start, item.end);
+      const length = Math.hypot(item.end.x-item.start.x, item.end.y-item.start.y);
+      const size = Math.min(4 + item.strokeWidth * 3.2, length * 0.6);
+      const angle = Math.atan2(item.end.y-control.y, item.end.x-control.x);
       ctx.beginPath();
       ctx.moveTo(item.start.x, item.start.y);
-      ctx.lineTo(item.end.x, item.end.y);
+      ctx.quadraticCurveTo(control.x, control.y,
+        item.end.x - Math.cos(angle)*size*0.6, item.end.y - Math.sin(angle)*size*0.6);
       ctx.stroke();
-      drawArrowHead(ctx, item.start, item.end, Math.max(12, item.strokeWidth * 3.4));
+      drawArrowHead(ctx, control, item.end, size);
       break;
     }
     case "box": {
@@ -327,13 +336,15 @@ function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem,
       const y = Math.min(item.start.y, item.end.y);
       const w = Math.abs(item.end.x - item.start.x);
       const h = Math.abs(item.end.y - item.start.y);
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 6);
       if (item.infill) {
         ctx.save();
-        ctx.globalAlpha = 0.2;
-        ctx.fillRect(x, y, w, h);
+        ctx.globalAlpha = 24 / 255;
+        ctx.fill();
         ctx.restore();
       }
-      ctx.strokeRect(x, y, w, h);
+      ctx.stroke();
       break;
     }
     case "ellipse": {
@@ -345,20 +356,11 @@ function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem,
       ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
       if (item.infill) {
         ctx.save();
-        ctx.globalAlpha = 0.2;
+        ctx.globalAlpha = 24 / 255;
         ctx.fill();
         ctx.restore();
       }
       ctx.stroke();
-      break;
-    }
-    case "highlight": {
-      const x = Math.min(item.start.x, item.end.x);
-      const y = Math.min(item.start.y, item.end.y);
-      const w = Math.abs(item.end.x - item.start.x);
-      const h = Math.abs(item.end.y - item.start.y);
-      ctx.globalAlpha = 0.34;
-      ctx.fillRect(x, y, w, h);
       break;
     }
     case "redact": {
@@ -370,28 +372,38 @@ function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem,
       paintRedaction(ctx, item.redactStyle ?? "blackout", rect, dpr);
       break;
     }
+    case "highlight":
     case "pen": {
       const pts = item.points ?? [item.start, item.end];
-      if (pts.length > 1) {
-        ctx.beginPath();
+      if (item.tool === "highlight") {
+        ctx.lineWidth = 4.5 * item.strokeWidth;
+        ctx.globalAlpha = 120 / 255;
+      }
+      ctx.beginPath();
+      if (pts.length === 1) {
+        ctx.arc(pts[0].x, pts[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pts.length > 1) {
         ctx.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) {
-          ctx.lineTo(pts[i].x, pts[i].y);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const a = pts[i], b = pts[i + 1];
+          ctx.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
         }
+        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
         ctx.stroke();
       }
       break;
     }
     case "step": {
-      const r = 15 + item.strokeWidth;
+      const r = 13;
       ctx.beginPath();
       ctx.arc(item.start.x, item.start.y, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = "#ffffff";
       ctx.stroke();
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `700 ${Math.round(r * 0.95)}px "Segoe UI", sans-serif`;
+      ctx.fillStyle = tagInk(item.color);
+      ctx.font = `700 ${(item.stepNumber ?? 1) < 100 ? 14 : 11}px "Segoe UI", sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(String(item.stepNumber ?? 1), item.start.x, item.start.y + 1);
@@ -399,28 +411,18 @@ function drawAnnotation(ctx: CanvasRenderingContext2D, item: SnapAnnotationItem,
     }
     case "text": {
       const label = item.text || "Note";
-      ctx.font = `600 ${14 + item.strokeWidth * 2}px "Segoe UI", sans-serif`;
+      ctx.font = '600 16px "Segoe UI", sans-serif';
       const metrics = ctx.measureText(label);
       const padX = 8;
-      const padY = 5;
-      const h = 20 + item.strokeWidth * 2;
-      ctx.fillStyle = "rgba(18, 18, 22, 0.82)";
+      const h = 24;
+      const width = metrics.width + 2 * padX;
       ctx.beginPath();
-      ctx.roundRect(
-        item.start.x - padX,
-        item.start.y - h / 2 - padY,
-        metrics.width + padX * 2,
-        h + padY * 2,
-        6
-      );
+      ctx.roundRect(item.start.x, item.start.y, width, h, 6);
       ctx.fill();
-      ctx.strokeStyle = item.color;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = item.color === "#111113" ? "#ffffff" : item.color;
+      ctx.fillStyle = tagInk(item.color);
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(label, item.start.x, item.start.y);
+      ctx.fillText(label, item.start.x + padX, item.start.y + h / 2);
       break;
     }
   }
@@ -441,6 +443,10 @@ export function summarizeAnnotations(items: SnapAnnotationItem[]): string {
 export function SnapCanvas({
   title = "Snap Screenshot Markup",
   initialImageUrl,
+  historyRef,
+  origin = { x: 0, y: 0 },
+  targets = [],
+  onSnappingChange,
   standalone = false,
   saveLabel = "Save to Shot",
   saveRef,
@@ -451,7 +457,12 @@ export function SnapCanvas({
   onNotify,
 }: SnapCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const bgImageRef = useRef<HTMLImageElement | null>(null);
+  const [background, setBackground] = useState<{ src?: string; image: HTMLImageElement }>();
+  const image = background?.src === initialImageUrl ? background?.image : undefined;
+  const dpr = image ? window.devicePixelRatio || 1 : 1;
+  const width = image ? image.naturalWidth / dpr : SNAP_CANVAS_W;
+  const height = image ? image.naturalHeight / dpr : SNAP_CANVAS_H;
+  const area = { x: 0, y: 0, width, height };
 
   const [tool, setTool] = useState<SnapTool>("arrow");
   const [redactStyle, setRedactStyle] = useState<SnapRedactStyle>("blackout");
@@ -461,7 +472,10 @@ export function SnapCanvas({
     const sync = () => {
       const token = ++revision.current;
       void getCoreSettings().then(settings => {
-        if (revision.current === token) setRedactStyle(settings.snap_redact_style ?? "blackout");
+        if (revision.current !== token) return;
+        setRedactStyle(settings.snap_redact_style ?? "blackout");
+        setInfill(settings.snap_box_infill ?? false);
+        setSnapping(settings.snap_to_edges !== false);
       }).catch(() => { /* Keep the opaque default. */ });
     };
     sync();
@@ -477,8 +491,9 @@ export function SnapCanvas({
   };
   const [color, setColor] = useState<string>(SNAP_COLOR_SWATCHES[0]);
   const [strokeWidth, setStrokeWidth] = useState<number>(4);
-  const [textDraft, setTextDraft] = useState<string>("Click here");
-  const [infill, setInfill] = useState<boolean>(() => loadStoredBool(INFILL_STORAGE_KEY, false));
+  const [label, setLabel] = useState<SnapAnnotationItem | null>(null);
+  const labelRef = useRef<HTMLInputElement>(null);
+  const [infill, setInfill] = useState(false);
   const [snapping, setSnapping] = useState<boolean>(true);
   const [keepMarks, setKeepMarks] = useState<boolean>(() =>
     loadStoredBool(KEEP_MARKS_STORAGE_KEY, false)
@@ -491,28 +506,24 @@ export function SnapCanvas({
     y: null,
   });
 
-  const [items, setItems] = useState<SnapAnnotationItem[]>([]);
-  const [redoStack, setRedoStack] = useState<SnapAnnotationItem[][]>([]);
-  const [undoStack, setUndoStack] = useState<SnapAnnotationItem[][]>([]);
+  const [history, setHistory] = useState(() => historyAt(historyRef?.current, origin));
+  const { items, undo: undoStack, redo: redoStack } = history;
+  useLayoutEffect(() => {
+    if (historyRef) historyRef.current = history;
+  }, [history, historyRef]);
   const [draft, setDraft] = useState<SnapAnnotationItem | null>(null);
-  const [bgVersion, setBgVersion] = useState(0);
 
   useEffect(() => {
     setRegionLimit(initialRegionLimit);
   }, [initialRegionLimit]);
 
   useEffect(() => {
-    if (!initialImageUrl) {
-      bgImageRef.current = null;
-      setBgVersion((v) => v + 1);
-      return;
-    }
+    if (!initialImageUrl) return;
     const img = new Image();
-    img.onload = () => {
-      bgImageRef.current = img;
-      setBgVersion((v) => v + 1);
-    };
+    img.onload = () => setBackground({ src: initialImageUrl, image: img });
+    img.onerror = () => setSaveError("Could not open this screenshot.");
     img.src = initialImageUrl;
+    return () => { img.onload = img.onerror = null; };
   }, [initialImageUrl]);
 
   const nextStepNumber = items.filter((i) => i.tool === "step").length + 1;
@@ -523,11 +534,15 @@ export function SnapCanvas({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, SNAP_CANVAS_W, SNAP_CANVAS_H);
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // Draw background image or crisp simulated desktop capture canvas
-    if (bgImageRef.current) {
-      ctx.drawImage(bgImageRef.current, 0, 0, SNAP_CANVAS_W, SNAP_CANVAS_H);
+    if (image) {
+      ctx.drawImage(image, 0, 0);
+      ctx.scale(dpr, dpr);
+    } else if (initialImageUrl) {
+      return;
     } else {
       const grad = ctx.createLinearGradient(0, 0, SNAP_CANVAS_W, SNAP_CANVAS_H);
       grad.addColorStop(0, "#1c2432");
@@ -594,64 +609,45 @@ export function SnapCanvas({
       if (activeSnapLines.x !== null) {
         ctx.beginPath();
         ctx.moveTo(activeSnapLines.x, 0);
-        ctx.lineTo(activeSnapLines.x, SNAP_CANVAS_H);
+        ctx.lineTo(activeSnapLines.x, height);
         ctx.stroke();
       }
       if (activeSnapLines.y !== null) {
         ctx.beginPath();
         ctx.moveTo(0, activeSnapLines.y);
-        ctx.lineTo(SNAP_CANVAS_W, activeSnapLines.y);
+        ctx.lineTo(width, activeSnapLines.y);
         ctx.stroke();
       }
       ctx.restore();
     }
 
-    const image = bgImageRef.current;
-    const dpr = window.devicePixelRatio * (image ? SNAP_CANVAS_W / image.naturalWidth : 1);
     for (const item of items) drawAnnotation(ctx, item, dpr);
     if (draft) drawAnnotation(ctx, draft, dpr);
-  }, [items, draft, title, bgVersion, regionLimit, regionDraft, snapping, activeSnapLines]);
+  }, [items, draft, title, image, initialImageUrl, width, height, dpr, regionLimit, regionDraft, snapping, activeSnapLines]);
 
   useEffect(() => {
     renderCanvas();
   }, [renderCanvas]);
 
-  const commitItems = useCallback(
-    (next: SnapAnnotationItem[]) => {
-      setUndoStack((prev) => [...prev, items]);
-      setRedoStack([]);
-      setItems(next);
-    },
-    [items]
-  );
-
-  const handleUndo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const previous = prev[prev.length - 1];
-      setRedoStack((r) => [...r, items]);
-      setItems(previous);
-      return prev.slice(0, -1);
-    });
-  }, [items]);
-
-  const handleRedo = useCallback(() => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const restored = prev[prev.length - 1];
-      setUndoStack((u) => [...u, items]);
-      setItems(restored);
-      return prev.slice(0, -1);
-    });
-  }, [items]);
+  const commitItems = useCallback((next: SnapAnnotationItem[]) =>
+    setHistory(prev => changeHistory(prev, next)), []);
+  const handleUndo = useCallback(() => setHistory(prev => changeHistory(prev, "undo")), []);
+  const handleRedo = useCallback(() => setHistory(prev => changeHistory(prev, "redo")), []);
 
   const handleToggleInfill = useCallback(() => {
-    setInfill((prev) => {
-      const next = !prev;
-      saveStoredBool(INFILL_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+    ++revision.current;
+    setInfill(!infill);
+    void patchCoreSettings({ snap_box_infill: !infill }).catch(() =>
+      setSaveError("Couldn't save the infill setting for future screenshots."));
+  }, [infill]);
+
+  const handleToggleSnapping = useCallback(() => {
+    ++revision.current;
+    setSnapping(!snapping);
+    onSnappingChange?.(!snapping);
+    void patchCoreSettings({ snap_to_edges: !snapping }).catch(() =>
+      setSaveError("Couldn't save the edge snapping setting for future screenshots."));
+  }, [snapping, onSnappingChange]);
 
   const handleToggleKeepMarks = useCallback(() => {
     setKeepMarks((prev) => {
@@ -679,9 +675,7 @@ export function SnapCanvas({
           target.isContentEditable);
 
       const mod = e.ctrlKey || e.metaKey;
-      if (isEditable && !mod && e.key !== "F8" && e.key !== "F9") {
-        return;
-      }
+      if (isEditable || e.altKey || e.isComposing || e.defaultPrevented) return;
 
       if (e.key === "Escape" && pickingRegion) {
         e.preventDefault();
@@ -703,13 +697,13 @@ export function SnapCanvas({
           setColor(action.color);
           break;
         case "toggle_snap":
-          setSnapping((s) => !s);
+          handleToggleSnapping();
           break;
         case "toggle_infill":
           handleToggleInfill();
           break;
         case "toggle_keep_marks":
-          handleToggleKeepMarks();
+          if (!initialImageUrl) handleToggleKeepMarks();
           break;
         case "clear_marks":
           handleClearMarks();
@@ -728,121 +722,109 @@ export function SnapCanvas({
     handleUndo,
     handleRedo,
     handleToggleInfill,
+    handleToggleSnapping,
     handleToggleKeepMarks,
+    initialImageUrl,
     handleClearMarks,
     pickingRegion,
   ]);
 
-  const canvasPoint = (e: ReactPointerEvent<HTMLCanvasElement>): SnapPoint => {
+  function position(e: ReactPointerEvent<HTMLCanvasElement>, magnetic: boolean) {
     const rect = e.currentTarget.getBoundingClientRect();
-    const scaleX = SNAP_CANVAS_W / rect.width;
-    const scaleY = SNAP_CANVAS_H / rect.height;
-    return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
+    const raw = {
+      x: (e.clientX - rect.left) * width / rect.width,
+      y: (e.clientY - rect.top) * height / rect.height,
     };
-  };
-
-  const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0) return;
-    const rawPt = canvasPoint(e);
-    const shouldSnap = snapping && (pickingRegion || tool === "arrow" || tool === "box" || tool === "ellipse");
-    const snapped = applyEdgeSnap(rawPt, shouldSnap);
-    const pt = snapped.point;
+    const enabled = magnetic && snapping && !e.altKey;
+    const snapped = image ? markedPoint(raw, area, targets, enabled) : applyEdgeSnap(raw, enabled);
     setActiveSnapLines({ x: snapped.snappedX, y: snapped.snappedY });
+    return snapped.point;
+  }
 
+  function withPendingLabel() {
+    const text = labelRef.current?.value.trim();
+    const ctx = canvasRef.current?.getContext("2d");
+    if (!label || !text || !ctx) return items;
+    ctx.save();
+    ctx.font = '600 16px "Segoe UI", sans-serif';
+    const size = ctx.measureText(text).width + 16;
+    ctx.restore();
+    const pt = {
+      x: Math.max(0, Math.min(width - size, label.start.x)),
+      y: Math.max(0, Math.min(height - 24, label.start.y)),
+    };
+    return [...items, { ...label, text, start: pt, end: pt }];
+  }
+
+  function finishLabel() {
+    const next = withPendingLabel();
+    setLabel(null);
+    if (next !== items) commitItems(next);
+  }
+
+  function handlePointerDown(e: ReactPointerEvent<HTMLCanvasElement>) {
+    if (e.button !== 0 || (initialImageUrl && !image) || draft || regionDraft) return;
+    if (label) {
+      e.preventDefault();
+      finishLabel();
+      return;
+    }
+    const pt = position(e, pickingRegion || ["arrow", "box", "ellipse"].includes(tool));
     if (pickingRegion) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setRegionDraft({ start: pt, end: pt });
       return;
     }
-
-    const pinned = keepMarks || e.ctrlKey || e.metaKey;
-
+    const mark = {
+      id: `ann-${Date.now()}`, tool, color, start: pt, end: pt,
+      strokeWidth: strokeWidth === 4 && (tool === "box" || tool === "ellipse") ? 3 : strokeWidth,
+      pinned: keepMarks || e.ctrlKey || e.metaKey,
+    };
     if (tool === "step") {
-      commitItems([
-        ...items,
-        {
-          id: `ann-${Date.now()}`,
-          tool: "step",
-          color,
-          strokeWidth,
-          start: pt,
-          end: pt,
-          stepNumber: nextStepNumber,
-          pinned,
-        },
-      ]);
+      commitItems([...items, { ...mark, stepNumber: nextStepNumber }]);
       return;
     }
-
     if (tool === "text") {
-      commitItems([
-        ...items,
-        {
-          id: `ann-${Date.now()}`,
-          tool: "text",
-          color,
-          strokeWidth,
-          start: pt,
-          end: pt,
-          text: textDraft.trim() || "Annotation",
-          pinned,
-        },
-      ]);
+      e.preventDefault();
+      setLabel(mark);
       return;
     }
-
     e.currentTarget.setPointerCapture(e.pointerId);
     setDraft({
-      id: `ann-${Date.now()}`,
-      tool,
-      color,
-      strokeWidth,
-      start: pt,
-      end: pt,
+      ...mark,
       redactStyle: tool === "redact" ? redactStyle : undefined,
-      points: tool === "pen" ? [pt] : undefined,
+      points: tool === "pen" || tool === "highlight" ? [pt] : undefined,
       infill: tool === "box" || tool === "ellipse" ? infill : undefined,
-      pinned,
     });
-  };
+  }
 
-  const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    const rawPt = canvasPoint(e);
+  function extend(e: ReactPointerEvent<HTMLCanvasElement>, mark: SnapAnnotationItem) {
+    const point = position(e, ["arrow", "box", "ellipse"].includes(mark.tool));
+    const end = fitEndpoint(mark.start, constrainSnapPoint(mark.tool, mark.start, point, e.shiftKey), area);
+    if (!mark.points) return { ...mark, end };
+    const prev = mark.points.at(-1) ?? mark.start;
+    if (Math.hypot(prev.x - end.x, prev.y - end.y) < 1.5) return mark;
+    return { ...mark, end, points: [...mark.points, end] };
+  }
 
-    if (regionDraft) {
-      const snapped = applyEdgeSnap(rawPt, snapping);
-      setActiveSnapLines({ x: snapped.snappedX, y: snapped.snappedY });
-      setRegionDraft((prev) => (prev ? { ...prev, end: snapped.point } : null));
-      return;
-    }
+  function handlePointerMove(e: ReactPointerEvent<HTMLCanvasElement>) {
+    if (regionDraft) setRegionDraft({ ...regionDraft, end: position(e, true) });
+    else if (draft) setDraft(extend(e, draft));
+  }
 
-    if (!draft) return;
-    const shouldSnap = snapping && (draft.tool === "arrow" || draft.tool === "box" || draft.tool === "ellipse");
-    const snapped = applyEdgeSnap(rawPt, shouldSnap);
-    setActiveSnapLines({ x: snapped.snappedX, y: snapped.snappedY });
-    const constrained = constrainSnapPoint(draft.tool, draft.start, snapped.point, e.shiftKey);
-
-    setDraft((prev) => {
-      if (!prev) return null;
-      return {
-        ...prev,
-        end: constrained,
-        points: prev.tool === "pen" ? [...(prev.points ?? [prev.start]), rawPt] : undefined,
-      };
-    });
-  };
-
-  const handlePointerUp = () => {
+  function cancelGesture() {
     setActiveSnapLines({ x: null, y: null });
+    setRegionDraft(null);
+    setDraft(null);
+  }
 
+  function handlePointerUp(e: ReactPointerEvent<HTMLCanvasElement>) {
     if (regionDraft) {
-      const x = Math.round(Math.min(regionDraft.start.x, regionDraft.end.x));
-      const y = Math.round(Math.min(regionDraft.start.y, regionDraft.end.y));
-      const w = Math.round(Math.abs(regionDraft.end.x - regionDraft.start.x));
-      const h = Math.round(Math.abs(regionDraft.end.y - regionDraft.start.y));
-      setRegionDraft(null);
+      const { start } = regionDraft, end = position(e, true);
+      const x = Math.round(Math.min(start.x, end.x));
+      const y = Math.round(Math.min(start.y, end.y));
+      const w = Math.round(Math.abs(end.x - start.x));
+      const h = Math.round(Math.abs(end.y - start.y));
       setPickingRegion(false);
       if (w >= 24 && h >= 24) {
         const nextRegion = { x, y, w, h };
@@ -850,13 +832,12 @@ export function SnapCanvas({
         onRegionLimitChange?.(nextRegion);
         onNotify?.(`Auto Mode region limit set (${w}×${h})`);
       }
-      return;
+    } else if (draft) {
+      const mark = extend(e, draft);
+      if (meaningfulMark(mark.tool, mark.start, mark.end)) commitItems([...items, mark]);
     }
-
-    if (!draft) return;
-    commitItems([...items, draft]);
-    setDraft(null);
-  };
+    cancelGesture();
+  }
 
   const handleUploadBackdrop = (file: File | undefined) => {
     if (!file) return;
@@ -864,8 +845,7 @@ export function SnapCanvas({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        bgImageRef.current = img;
-        setBgVersion((v) => v + 1);
+        setBackground({ image: img });
         onNotify?.(`Loaded screenshot ${file.name}`);
       };
       img.src = String(reader.result);
@@ -874,9 +854,8 @@ export function SnapCanvas({
   };
 
   // Keep guide lines and the in-progress pointer gesture out of the file.
-  // Repaint at source resolution rather than enlarging the small editor bitmap.
-  const exportPng = (canvas: HTMLCanvasElement) => {
-    const image = bgImageRef.current;
+  const exportPng = (canvas: HTMLCanvasElement, marks: SnapAnnotationItem[]) => {
+    if (initialImageUrl && !image) throw Error("The screenshot has not loaded yet.");
     if (!image) return canvas.toDataURL("image/png");
     const output = document.createElement("canvas");
     output.width = image.naturalWidth;
@@ -884,15 +863,15 @@ export function SnapCanvas({
     const ctx = output.getContext("2d");
     if (!ctx) throw new Error("Unable to prepare image.");
     ctx.drawImage(image, 0, 0);
-    ctx.scale(output.width / SNAP_CANVAS_W, output.height / SNAP_CANVAS_H);
-    for (const item of items) drawAnnotation(ctx, item, window.devicePixelRatio);
+    ctx.scale(dpr, dpr);
+    for (const item of marks) drawAnnotation(ctx, item, dpr);
     return output.toDataURL("image/png");
   };
 
   const handleDownloadPng = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dataUrl = exportPng(canvas);
+    const dataUrl = exportPng(canvas, withPendingLabel());
     const a = document.createElement("a");
     a.href = dataUrl;
     a.download = `openwhisper-snap-${Date.now()}.png`;
@@ -905,15 +884,17 @@ export function SnapCanvas({
   const handleSave = async () => {
     const canvas = canvasRef.current;
     if (!canvas || saving) return;
-    const dataUrl = exportPng(canvas);
-    const summary = summarizeAnnotations(items);
+    const marks = withPendingLabel();
+    const summary = summarizeAnnotations(marks);
     if (!onSave) {
       onNotify?.(`Saved snap markup (${summary})`);
       return;
     }
     setSaving(true);
     try {
-      await onSave({ dataUrl, summary, count: items.length });
+      await onSave({ dataUrl: exportPng(canvas, marks), summary, count: marks.length });
+    } catch (error) {
+      setSaveError(String(error));
     } finally {
       setSaving(false);
     }
@@ -931,6 +912,7 @@ export function SnapCanvas({
             return (
               <button
                 key={t.id}
+                aria-pressed={active}
                 type="button"
                 className={`ow-snap__tool-btn ${active ? "ow-snap__tool-btn--active" : ""}`}
                 onClick={() => {
@@ -968,6 +950,7 @@ export function SnapCanvas({
             type="button"
             className={`ow-snap__tool-btn ${infill ? "ow-snap__tool-btn--active" : ""}`}
             disabled={!supportsInfill}
+            aria-pressed={infill}
             onClick={handleToggleInfill}
             title="Toggle translucent shape fill for Box and Ellipse (I)"
           >
@@ -978,7 +961,8 @@ export function SnapCanvas({
           <button
             type="button"
             className={`ow-snap__tool-btn ${snapping ? "ow-snap__tool-btn--active" : ""}`}
-            onClick={() => setSnapping((s) => !s)}
+            aria-pressed={snapping}
+            onClick={handleToggleSnapping}
             title="Snap arrows, boxes, ellipses, and regions to screen/window edges (S)"
           >
             <Magnet size={13} />
@@ -994,24 +978,16 @@ export function SnapCanvas({
             aria-label="Stroke width"
           >
             <option value={2}>Thin (2px)</option>
-            <option value={4}>Medium (4px)</option>
+            <option value={4}>Medium ({supportsInfill ? 3 : 4}px)</option>
             <option value={7}>Bold (7px)</option>
           </select>
 
-          {tool === "text" && (
-            <input
-              className="ow-input"
-              style={{ width: "140px", padding: "0.24rem 0.5rem", fontSize: "0.8rem" }}
-              placeholder="Label text…"
-              value={textDraft}
-              onChange={(e) => setTextDraft(e.target.value)}
-            />
-          )}
+          {tool === "text" && <span className="ow-muted">Click the image to add a label</span>}
         </div>
       </div>
 
       {/* Live-desktop Auto Mode mark pinning & region limit strip (WT-43, WT-44) */}
-      {!standalone && <div className="ow-snap__auto-bar">
+      {!standalone && !initialImageUrl && <div className="ow-snap__auto-bar">
         <div className="ow-row ow-row--wrap" style={{ gap: "0.4rem" }}>
           <Badge size="sm" tone={autoMode ? "accent" : "neutral"} dot={autoMode}>
             {autoMode ? "Auto Mode Live Desktop" : "Snap Markup"}
@@ -1069,20 +1045,47 @@ export function SnapCanvas({
         </span>
       </div>}
 
-      <div className="ow-snap__canvas-wrap">
+      <div className="ow-snap__canvas-wrap" style={{position:"relative",alignItems:"center"}}>
         <canvas
           ref={canvasRef}
-          width={SNAP_CANVAS_W}
-          height={SNAP_CANVAS_H}
+          width={image?.naturalWidth ?? SNAP_CANVAS_W}
+          height={image?.naturalHeight ?? SNAP_CANVAS_H}
           className="ow-snap__canvas"
-          style={bgImageRef.current ? {
-            aspectRatio: `${bgImageRef.current.naturalWidth} / ${bgImageRef.current.naturalHeight}`,
-            maxWidth: `min(100%, ${100 * bgImageRef.current.naturalWidth / bgImageRef.current.naturalHeight}cqh)`,
+          style={image ? {
+            maxWidth: `min(100%, ${(standalone ? 100 : 48) * width / height}${standalone ? "cqh" : "vh"})`,
           } : undefined}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={cancelGesture}
         />
+        {label && canvasRef.current && <input
+          ref={labelRef} key={label.id} className="ow-input" autoFocus aria-label="Text label"
+          maxLength={200} placeholder="Label text…"
+          style={{
+            position: "absolute", borderColor: label.color, backgroundColor: label.color,
+            color: tagInk(label.color), width: "min(100%, 220px)", fontWeight: 600,
+            left: Math.max(0, Math.min(canvasRef.current.parentElement!.clientWidth - 220,
+              canvasRef.current.offsetLeft + canvasRef.current.clientWidth * label.start.x / width)),
+            top: Math.max(0, Math.min(canvasRef.current.parentElement!.clientHeight - 36,
+              canvasRef.current.offsetTop + canvasRef.current.clientHeight * label.start.y / height)),
+          }}
+          onBlur={finishLabel} onKeyDown={e => {
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing) return;
+            const command = e.ctrlKey || e.metaKey;
+            const key = e.key.toLowerCase();
+            if (e.key === "Escape" || (command && key === "z" && !e.shiftKey)) {
+              e.preventDefault();
+              setLabel(null);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              finishLabel();
+            } else if (e.key === "Tab" || (command && ["y", "z"].includes(key))) {
+              e.preventDefault();
+            }
+          }}
+        />}
       </div>
 
       <div className="ow-snap__footer">
@@ -1116,7 +1119,7 @@ export function SnapCanvas({
             <Trash2 size={13} />
             Clear
           </button>
-          {!standalone && <label className="ow-btn ow-btn--ghost ow-btn--sm" style={{ cursor: "pointer" }}>
+          {!standalone && !initialImageUrl && <label className="ow-btn ow-btn--ghost ow-btn--sm" style={{ cursor: "pointer" }}>
             <ImagePlus size={13} />
             Load Image
             <input
@@ -1136,6 +1139,7 @@ export function SnapCanvas({
             type="button"
             className="ow-btn ow-btn--neutral ow-btn--sm"
             onClick={handleDownloadPng}
+            disabled={!!initialImageUrl && !image}
           >
             <Download size={13} />
             Download PNG
@@ -1145,7 +1149,7 @@ export function SnapCanvas({
               type="button"
               className="ow-btn ow-btn--primary ow-btn--sm"
               ref={saveRef}
-              disabled={saving || (!!initialImageUrl && !bgImageRef.current)}
+              disabled={saving || (!!initialImageUrl && !image)}
               onClick={() => void handleSave()}
             >
               <Save size={13} />

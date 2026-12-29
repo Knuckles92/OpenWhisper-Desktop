@@ -56,6 +56,7 @@ impl Gate {
 pub(crate) struct CaptionFeed {
     gate: Mutex<Gate>,
     tx: watch::Sender<Captions>,
+    voice: broadcast::Sender<crate::intel::voice::VoiceFeedback>,
 }
 
 impl Default for CaptionFeed {
@@ -63,11 +64,24 @@ impl Default for CaptionFeed {
         Self {
             gate: Mutex::default(),
             tx: watch::channel([None, None]).0,
+            voice: broadcast::channel(16).0,
         }
     }
 }
 
 impl CaptionFeed {
+    pub fn subscribe_voice(&self) -> broadcast::Receiver<crate::intel::voice::VoiceFeedback> {
+        self.voice.subscribe()
+    }
+
+    pub fn voice_hint(&self, phase: &str, message: &str, command: &str) {
+        let _ = self.voice.send(crate::intel::voice::VoiceFeedback {
+            phase: phase.into(),
+            message: message.into(),
+            command: command.into(),
+        });
+    }
+
     pub fn backlog(&self) -> usize {
         self.gate.lock().map(|g| g.outstanding).unwrap_or_default()
     }
@@ -418,6 +432,75 @@ impl ActivityLog {
 mod tests {
     use super::*;
     use AudioChannel::{Me, Others};
+
+    #[tokio::test]
+    async fn preview_acknowledges_once_but_only_committed_voice_writes_a_note() {
+        use crate::intel::voice::{LiveVoice, VoiceCommandListener};
+        use crate::state::{MeetingState, MeetingStateStore, StoredSegment};
+        let store = Arc::new(MeetingStateStore::new(
+            MeetingState::new("m", "Agenda"),
+            None,
+        ));
+        let judge = Arc::new(ow_ai::judge::FakeJudge::new("test", true));
+        for _ in 0..2 {
+            judge.push_answer(Some(
+                serde_json::json!({"q":{"choice":"note_this","confidence":0.9}}),
+            ));
+        }
+        let listener = VoiceCommandListener::new(store.clone(), Some(judge.clone()), None);
+        let feed = Arc::new(CaptionFeed::default());
+        let mut received = feed.subscribe_voice();
+        let voice = LiveVoice::start(listener, feed.clone());
+        let text = "Assistant, note that we launch Tuesday.";
+        let before = store.snapshot();
+        for end_s in [1., 2.] {
+            feed.publish(
+                Me,
+                Caption {
+                    channel: "mic",
+                    text: text.into(),
+                    start_s: 0.,
+                    end_s,
+                    committed: false,
+                },
+                &CancellationToken::none(),
+            );
+        }
+        for phase in ["heard", "recognized"] {
+            let response = tokio::time::timeout(Duration::from_secs(2), received.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.phase, phase);
+        }
+        assert_eq!(store.snapshot(), before);
+        let row = StoredSegment {
+            id: "sg_1".into(),
+            seq: 1,
+            channel: "mic".into(),
+            text: text.into(),
+            start_s: 0.,
+            end_s: 2.,
+            speaker_label: None,
+            speaker_participant_id: None,
+            speaker_pinned: false,
+            speaker_source: String::new(),
+        };
+        store.append_segments(vec![row.clone()]).unwrap();
+        assert!(voice.observe(&row, true).await);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while store.snapshot().cards["live_notes"].is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            store.snapshot().cards["live_notes"][0].text,
+            "we launch Tuesday."
+        );
+        assert_eq!(judge.recorded_calls().len(), 2);
+    }
 
     #[test]
     fn windows_limit_context_skip_silence_and_prioritize_the_oldest_input() {

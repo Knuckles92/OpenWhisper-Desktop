@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import type { settingsSummary } from "../../lib/settingsSummary";
+import { isUsableComponent } from "../../lib/modelDownloads";
+import { QuickMicrophone } from "../../components/RecordingInputs";
 import {
   ArrowRight,
   BarChart3,
@@ -11,95 +13,60 @@ import {
 } from "lucide-react";
 import { Switch } from "../../components";
 import {
-  listCleanupRules,
-  listDictionary,
-  listSnippets,
   type CleanupLevel,
   type SpeechBackendId,
   type ThemeMode,
 } from "../../lib/ipc";
-import { LOCAL_ENGINES } from "../../lib/speechEngines";
+import { isLocalBackend, LOCAL_ENGINES } from "../../lib/speechEngines";
+import { WHATS_NEW } from "../../lib/whatsNew";
 import { formatBytes } from "../../lib/format";
+import { modelStorage } from "../../lib/modelDownloads";
 import { FONT_SCALE_OPTIONS, useTheme } from "../../theme";
 import type { SettingsSharedContext } from "./destinations";
 
-const WHATS_NEW_DISMISSED_KEY = "openwhisper.settings.whatsnew.dismissed.v1";
-
-export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
+export function SettingsHome({ ctx, summary, counts }: {
+  ctx: SettingsSharedContext;
+  summary: ReturnType<typeof settingsSummary>;
+  counts: {dictionary:number; snippets:number; rules:number};
+}) {
   const { settings, onUpdateSettings, onNavigate, onOpenGuidedSetup, onOpenStats } = ctx;
   const { themeMode, fontScale, setThemeMode, setFontScale } = useTheme();
 
-  const [whatsNewVisible, setWhatsNewVisible] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    try {
-      return window.localStorage.getItem(WHATS_NEW_DISMISSED_KEY) !== "1";
-    } catch {
-      return true;
-    }
-  });
+  const whatsNewVisible = settings.whatsNewSeen !== WHATS_NEW.updated;
 
-  const [counts, setCounts] = useState({ dictionary: 0, snippets: 0, rules: 0 });
-
-  useEffect(() => {
-    let active = true;
-    void Promise.all([listDictionary(), listSnippets(), listCleanupRules()])
-      .then(([d, s, r]) => {
-        if (active) {
-          setCounts({ dictionary: d.length, snippets: s.length, rules: r.length });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const dismissWhatsNew = () => {
-    setWhatsNewVisible(false);
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(WHATS_NEW_DISMISSED_KEY, "1");
-      } catch {
-        // Ignore storage errors
-      }
-    }
-  };
+  const dismissWhatsNew = () => void onUpdateSettings({ whatsNewSeen: WHATS_NEW.updated });
 
   // Compute local vs cloud privacy summary for Where Strip
   const localItems: string[] = [];
   const cloudItems: string[] = [];
 
-  if (settings.selectedBackend.startsWith("parakeet")) {
-    localItems.push("Dictation voice (Parakeet)");
+  if (isLocalBackend(settings.selectedBackend)) {
+    const name = LOCAL_ENGINES.find(item => item.id === settings.selectedBackend)?.label;
+    localItems.push(name ? `Dictation voice (${name})` : "Dictation voice");
   } else if (settings.selectedBackend === "remote") {
-    localItems.push(
+    cloudItems.push(
       `Dictation voice (${settings.remotePairedHost || "Remote host"} on LAN/Tailscale)`
     );
   } else {
-    cloudItems.push("Dictation voice (OpenAI API)");
+    const destinations = settings.speechServiceLocal ? localItems : cloudItems;
+    destinations.push(`Dictation voice (${settings.speechServiceName})`);
   }
   localItems.push("History & recordings");
   localItems.push(`Learned rules (${counts.rules})`);
 
   if (settings.cleanupEnabled) {
-    if (settings.cleanupProvider === "local-llm") {
-      localItems.push("AI cleanup (Local LLM)");
-    } else {
-      cloudItems.push(`AI cleanup (${settings.cleanupProvider})`);
-    }
-  } else {
-    cloudItems.push("AI cleanup (off)");
+    (summary.cleanup.local ? localItems : cloudItems).push("AI cleanup (" + summary.cleanup.name + ")");
   }
-
-  if (settings.meetingInsightsEnabled) {
-    cloudItems.push(`Meeting AI (${settings.meetingLlmProvider})`);
+  if (summary.remote) cloudItems.push("Meeting audio (paired computer)");
+  if (ctx.core.meeting_speaker_id_backend === "remote_host") cloudItems.push("Speaker identification (paired computer)");
+  if (settings.meetingInsightsEnabled && !["none", "external_mcp"].includes(ctx.core.meeting_agent_core)) {
+    (summary.meeting.local ? localItems : cloudItems).push("Meeting AI (" + summary.meeting.name + ")");
   }
 
   // Storage metrics
-  const installedModels = ctx.models.filter((m) => m.installed);
-  const totalModelBytes = installedModels.reduce((sum, m) => sum + m.sizeMb * 1024 * 1024, 0);
+  const storage = modelStorage(ctx.models);
   const runtimeComponents = ctx.components.filter((c) => c.kind !== "model");
-  const installedComponents = runtimeComponents.filter((c) => c.status === "installed");
+  const installedComponents = runtimeComponents.filter(isUsableComponent);
   const configuredKeys = ctx.apiKeyStatuses.filter((k) => k.configured).length;
 
   return (
@@ -114,8 +81,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                 New in OpenWhisper
               </strong>
               <span style={{ fontSize: "12.5px", color: "var(--ow-text-body)", lineHeight: 1.45 }}>
-                Native Rust + Tauri desktop edition with in-process NeMo-Speech.cpp Parakeet models,
-                speaker-aware Meeting Mode, local loopback MCP, and instant FTS5 search.
+                {WHATS_NEW.text}
               </span>
             </div>
           </div>
@@ -141,7 +107,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
         <div className="ow-sd-where__col">
           <div className="ow-sd-where__head">
             <span className="ow-sd-dot ow-sd-dot--cloud" />
-            <span>Leaves this computer, only when used</span>
+            <span>May leave this computer when used</span>
           </div>
           <div className="ow-sd-where__items">
             {cloudItems.length > 0 ? cloudItems.join(" · ") : "Nothing configured to leave this PC"}
@@ -197,7 +163,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
           <span>
             Remote:{" "}
             <strong style={{ color: "var(--ow-text)" }}>
-              {settings.remotePairedHost || "Local only"}
+              {settings.remotePairedHost || (ctx.clientOnly ? "Not paired" : "Local only")}
             </strong>
           </span>
           <span>·</span>
@@ -229,21 +195,8 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                 <span className="ow-sd-home-row__desc">Used for dictation and meetings.</span>
               </div>
               <div className="ow-sd-home-row__ctrl">
-                <select
-                  className="ow-select"
-                  style={{ width: "175px", minHeight: "34px", fontSize: "12.5px" }}
-                  value={settings.audioInputDeviceId ?? ""}
-                  onChange={(e) =>
-                    void onUpdateSettings({ audioInputDeviceId: e.target.value || null })
-                  }
-                >
-                  <option value="">System default</option>
-                  {ctx.devices.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
+                <QuickMicrophone home settings={settings} disabled={false} update={onUpdateSettings}
+                  failed={message => ctx.onNotify("error", message)} />
               </div>
             </div>
 
@@ -268,11 +221,11 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
               <div className="ow-sd-home-row__text">
                 <span className="ow-sd-home-row__label">Voice model</span>
                 <span className="ow-sd-home-row__desc">
-                  {settings.selectedBackend.startsWith("parakeet")
-                    ? "Audio is transcribed on this computer."
+                  {isLocalBackend(settings.selectedBackend)
+                    ? summary.voice + " · On this computer · " + settings.computeDevice
                     : settings.selectedBackend === "remote"
                       ? `Uses paired host (${settings.remotePairedHost || "not paired"}).`
-                      : "Uses OpenAI Speech API."}
+                      : settings.speechDestination}
                 </span>
               </div>
               <div className="ow-sd-home-row__ctrl">
@@ -284,13 +237,13 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                     void onUpdateSettings({ selectedBackend: e.target.value as SpeechBackendId })
                   }
                 >
-                  {LOCAL_ENGINES.map((e) => (
+                  {!ctx.clientOnly && LOCAL_ENGINES.map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.label}
                     </option>
                   ))}
                   <option value="remote">Remote host</option>
-                  <option value="openai_api">OpenAI API</option>
+                  <option value="openai_api">Speech API</option>
                 </select>
               </div>
             </div>
@@ -300,7 +253,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                 <span className="ow-sd-home-row__label">Clean up my dictation</span>
                 <span className="ow-sd-home-row__desc">
                   {settings.cleanupEnabled
-                    ? `Active: ${settings.cleanupProvider} (${settings.cleanupModel})`
+                    ? summary.cleanup.detail
                     : "Off — pastes raw speech transcript."}
                 </span>
               </div>
@@ -495,20 +448,24 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
             <div className="ow-sd-home-card__head">
               <div className="ow-sd-home-card__title">
                 <Download size={16} className="ow-ic-blue" />
-                <span>Storage</span>
+                <span>{ctx.clientOnly ? "Host models" : "Storage"}</span>
               </div>
             </div>
 
-            <div style={{ padding: "4px 0 6px" }}>
+            {ctx.clientOnly ? (
+              <span className="ow-muted">{settings.remotePairedHost
+                ? `Manage speech models on ${settings.remotePairedHost}.`
+                : "Pair a host to manage its speech models."}</span>
+            ) : <div style={{ padding: "4px 0 6px" }}>
               <div style={{ fontSize: "15px", fontWeight: 700, color: "var(--ow-text-heading)" }}>
-                {formatBytes(totalModelBytes)} of speech models
+                {formatBytes(storage.bytes)} of speech models
               </div>
               <div style={{ fontSize: "12px", color: "var(--ow-text-secondary)", marginTop: "2px" }}>
-                {installedModels.length} of {ctx.models.length} downloaded
+                {storage.installed} of {storage.total} downloaded
               </div>
               <div className="ow-sd-storage-bar" aria-label="Speech model storage distribution">
-                {installedModels.length > 0 ? (
-                  installedModels.map((m, idx) => {
+                {storage.installed > 0 ? (
+                  storage.engines.map((m, idx) => {
                     const colors = [
                       "var(--ow-accent)",
                       "var(--ow-success)",
@@ -516,13 +473,13 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                       "var(--ow-warning)",
                       "var(--ow-accent-cyan)",
                     ];
-                    const flex = Math.max(1, m.sizeMb);
+                    const flex = Math.max(1, m.size / (1024 * 1024));
                     return (
                       <div
-                        key={m.id}
+                        key={m.name}
                         className="ow-sd-storage-bar__seg"
                         style={{ flex, background: colors[idx % colors.length] }}
-                        title={`${m.name}: ${m.sizeMb} MB`}
+                        title={`${m.name} · ${formatBytes(m.size)}`}
                       />
                     );
                   })
@@ -537,7 +494,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                 className="ow-row ow-row--wrap"
                 style={{ gap: "10px", fontSize: "11.5px", color: "var(--ow-text-secondary)" }}
               >
-                {installedModels.map((m, idx) => {
+                {storage.engines.map((m, idx) => {
                   const colors = [
                     "var(--ow-accent)",
                     "var(--ow-success)",
@@ -545,7 +502,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                     "var(--ow-warning)",
                   ];
                   return (
-                    <span key={m.id} className="ow-row" style={{ gap: "5px" }}>
+                    <span key={m.name} className="ow-row" style={{ gap: "5px" }}>
                       <span
                         style={{
                           width: 8,
@@ -556,7 +513,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                         }}
                       />
                       <span>
-                        {m.family || m.name} {m.sizeMb} MB
+                        {m.name} {formatBytes(m.size)}
                       </span>
                     </span>
                   );
@@ -574,7 +531,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                   <span key={c.id} className="ow-row" style={{ gap: "5px" }}>
                     <span
                       className={`ow-sd-dot ${
-                        c.status === "installed"
+                        isUsableComponent(c)
                           ? "ow-sd-dot--local"
                           : c.status === "staged"
                             ? "ow-sd-dot--cloud"
@@ -585,14 +542,14 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
                   </span>
                 ))}
               </div>
-            </div>
+            </div>}
 
             <button
               type="button"
               className="ow-sd-link"
               onClick={() => onNavigate("downloads")}
             >
-              <span>Models &amp; engines</span>
+              <span>{ctx.clientOnly ? "Host models & engines" : "Models & engines"}</span>
               <ArrowRight size={13} />
             </button>
           </section>
@@ -690,9 +647,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
               <div className="ow-sd-home-row__text">
                 <span className="ow-sd-home-row__label">Voice &amp; speakers</span>
                 <span className="ow-sd-home-row__desc">
-                  {settings.meetingSeparateEngine
-                    ? "Separate speech engine configured."
-                    : "Follows dictation speech engine."}
+                  {summary.meetingVoice}{summary.remote ? " · Audio sent to paired host" : ""}
                 </span>
               </div>
               <button
@@ -722,7 +677,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
               <div className="ow-sd-home-row__text">
                 <span className="ow-sd-home-row__label">AI insights</span>
                 <span className="ow-sd-home-row__desc">
-                  {settings.meetingLlmProvider} · {settings.meetingLlmModel}
+                  {summary.meeting.detail}
                 </span>
               </div>
               <button
@@ -748,7 +703,8 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
 
       {/* Bottom status line matching upstream #homeFooter */}
       <div style={{ fontSize: "11.5px", color: "var(--ow-text-secondary)", paddingTop: "2px" }}>
-        API keys: {configuredKeys} of {Math.max(ctx.apiKeyStatuses.length, 6)} set · Runtime:{" "}
+        API keys: {configuredKeys} of {Math.max(ctx.apiKeyStatuses.length, 6)} set
+        {ctx.clientOnly ? " · Client edition" : <> · Runtime:{" "}
         {ctx.runtime
           ? `${ctx.runtime.runtimeName} (${ctx.runtime.deviceActive})`
           : settings.computeDevice.toUpperCase()}{" "}
@@ -757,7 +713,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
           ? "ask first"
           : settings.hfAccessPolicy === "always"
             ? "always download"
-            : "offline only"}
+            : "offline only"}</>}
       </div>
     </>
   );

@@ -5,15 +5,20 @@
 //! `repair.py`, `stored.py`).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
+use ow_core::term_corrections::{TranscriptCorrections, correction_pair, guidance_author};
 use ow_db::meetings::{SegmentAssignment, SegmentEdit, TranscriptChange};
 
 mod apply;
 mod op;
+mod python;
 pub mod reader;
 pub(crate) mod redecode;
+mod review;
+mod spotlight;
 mod undo;
 use ow_db::{
     Meeting, MeetingsRepository, NewMeeting, NewMeetingSegment, UpsertMeetingCard, UpsertSpeaker,
@@ -43,13 +48,14 @@ pub const CARD_KEYS: &[&str] = &[
 ];
 
 /// Confidence threshold at or above which an agent answer resolves an inbox question.
-pub const RESOLVE_CONFIDENCE: f64 = 0.75;
+pub const RESOLVE_CONFIDENCE: f64 = 0.8;
 /// Confidence threshold at or above which an agent answer is stored as a greyed suggestion.
-pub const SUGGEST_CONFIDENCE: f64 = 0.45;
+pub const SUGGEST_CONFIDENCE: f64 = 0.4;
 /// Maximum items allowed per card.
-pub const MAX_ITEMS_PER_CARD: usize = 200;
-/// Maximum open/stored inbox questions per meeting.
-pub const MAX_QUESTIONS: usize = 100;
+pub const MAX_ITEMS_PER_CARD: usize = 500;
+/// The agent leaves enough space for questions from people in the meeting.
+pub const MAX_OPEN_QUESTIONS: usize = 7;
+pub const MAX_OPEN_QUESTIONS_HUMAN: usize = 50;
 /// Maximum title length (matches `ow_db` / OpenWhisper validation).
 pub const MAX_TITLE_LEN: usize = 200;
 /// Maximum meeting-wide term correction rules.
@@ -176,6 +182,11 @@ pub struct InboxQuestion {
     pub status: QuestionStatus,
     #[serde(default)]
     pub answer_text: Option<String>,
+    /// "audio" for a spoken answer, "user" for an explicit human reply.
+    #[serde(default)]
+    pub answer_source: Option<String>,
+    #[serde(default)]
+    pub thread: Vec<Value>,
     #[serde(default)]
     pub suggested_answer: Option<String>,
     #[serde(default)]
@@ -201,13 +212,17 @@ pub struct FinalizationStepState {
 }
 
 /// Finalization status embedded inside `MeetingState`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct FinalizationDocument {
     /// `"idle"`, `"running"`, `"complete"`, `"incomplete"`, `"failed"`.
     pub status: String,
     pub headline: String,
     pub detail: String,
+    #[serde(default)]
+    pub can_skip: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_stats: Option<crate::finalization::MeetingSummaryStats>,
     #[serde(default)]
     pub steps: Vec<FinalizationStepState>,
     #[serde(default)]
@@ -220,6 +235,8 @@ impl Default for FinalizationDocument {
             status: "idle".to_owned(),
             headline: String::new(),
             detail: String::new(),
+            can_skip: false,
+            summary_stats: None,
             steps: Vec::new(),
             updated_at: Utc::now().to_rfc3339(),
         }
@@ -282,6 +299,14 @@ pub struct HighlightPulse {
 /// Citation check annotation for a card item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CitationCheckRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_fingerprint: String,
     pub item_id: String,
     pub supported: bool,
     pub score: f64,
@@ -295,6 +320,14 @@ pub struct CitationCheckRecord {
 pub struct InsightReviewItem {
     pub id: String,
     pub item_id: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub note_id: Option<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
     pub prompt: String,
     /// `"open"`, `"accepted"`, `"skipped"`, `"resolved"`.
     pub status: String,
@@ -391,6 +424,12 @@ pub struct MeetingState {
     pub runtime: Map<String, Value>,
 }
 
+/// Read a persisted local snapshot. Native records stay on the typed serde
+/// path. Legacy imports retain Python's original JSON until an edit is saved.
+pub fn parse_saved_state(raw: &str) -> serde_json::Result<MeetingState> {
+    serde_json::from_str(raw).or_else(|original| python::parse(raw).ok_or(original))
+}
+
 fn default_title() -> String {
     "Untitled meeting".to_owned()
 }
@@ -408,6 +447,61 @@ fn default_cards() -> BTreeMap<String, Vec<CardItem>> {
 }
 
 impl MeetingState {
+    pub(crate) fn guidance(&self) -> impl Iterator<Item = &CardItem> {
+        self.cards
+            .get("user_notes")
+            .into_iter()
+            .flatten()
+            .filter(|note| {
+                note.status != ItemStatus::Removed
+                    && guidance_author(
+                        note.author_type.as_str(),
+                        note.author_id.as_deref(),
+                        &note.data,
+                    )
+                    && matches!(
+                        note.data["kind"].as_str(),
+                        Some("occurrence_correction" | "term_correction" | "agent_insight")
+                    )
+            })
+    }
+
+    fn correction_notes(&self) -> impl Iterator<Item = &CardItem> {
+        self.guidance()
+            .filter(|note| note.data["kind"] != "agent_insight")
+    }
+
+    fn vocabulary(&self) -> Vec<String> {
+        let legacy = self
+            .term_corrections
+            .iter()
+            .map(|r| (r.heard.as_str(), r.replacement.as_str()));
+        let current = self
+            .correction_notes()
+            .filter(|note| note.data["kind"] == "term_correction")
+            .filter_map(|note| correction_pair(&note.data));
+        bounded_vocabulary(legacy.chain(current), 12, 160)
+    }
+
+    fn corrections(&self) -> TranscriptCorrections {
+        let notes: Vec<_> = self.correction_notes().collect();
+        if notes.is_empty() && self.term_corrections.is_empty() {
+            return TranscriptCorrections::default();
+        }
+        TranscriptCorrections::from_state(&json!({
+            "term_corrections": self.term_corrections,
+            "cards": { "user_notes": notes }
+        }))
+    }
+
+    pub(crate) fn project(&self, mut rows: Vec<StoredSegment>) -> Vec<StoredSegment> {
+        let corrections = self.corrections();
+        for row in &mut rows {
+            corrections.project(&row.id, &mut row.text);
+        }
+        rows
+    }
+
     /// Construct a fresh meeting state document with all canonical cards initialized.
     #[must_use]
     pub fn new(meeting_id: impl Into<String>, title: impl Into<String>) -> Self {
@@ -481,6 +575,18 @@ impl MeetingState {
             .is_some_and(|items| !items.is_empty())
     }
 
+    /// A clarification continues to apply when its question is reopened, until replaced.
+    /// Superseded questions are excluded when a Python snapshot is imported.
+    pub fn clarifications(&self) -> impl Iterator<Item = &str> {
+        self.review
+            .items
+            .iter()
+            .filter(|q| q.status != "skipped")
+            .filter_map(|q| q.note.as_deref())
+            .map(str::trim)
+            .filter(|note| !note.is_empty())
+    }
+
     /// Returns true if the meeting needs user attention (incomplete/failed finalization or open review items).
     #[must_use]
     pub fn needs_attention(&self) -> bool {
@@ -498,16 +604,40 @@ pub struct OpResult {
     pub reason: Option<String>,
     #[serde(default)]
     pub effect: Option<Value>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub current_revision: Option<u64>,
 }
 
 impl OpResult {
     #[must_use]
     pub fn ok(op: impl Into<String>, effect: Option<Value>) -> Self {
+        let target_id = effect.as_ref().and_then(|effect| {
+            [
+                "item",
+                "removed",
+                "question",
+                "participant",
+                "segment",
+                "report",
+                "rule",
+            ]
+            .iter()
+            .find_map(|&key| effect[key]["id"].as_str())
+            .or_else(|| effect["removed_id"].as_str())
+            .map(str::to_owned)
+        });
         Self {
             ok: true,
             op: op.into(),
             reason: None,
             effect,
+            target_id,
+            seq: None,
+            current_revision: None,
         }
     }
 
@@ -518,6 +648,9 @@ impl OpResult {
             op: op.into(),
             reason: Some(reason.into()),
             effect: None,
+            target_id: None,
+            seq: None,
+            current_revision: None,
         }
     }
 }
@@ -596,13 +729,14 @@ pub fn item_text_too_similar(
     let inter = set_a.intersection(&set_b).count() as f64;
     let union = set_a.union(&set_b).count() as f64;
     let min_len = set_a.len().min(set_b.len()) as f64;
-    (inter / union) >= jaccard_threshold || (inter / min_len) >= containment_threshold
+    (inter / union) >= jaccard_threshold
+        || (min_len >= 4.0 && (inter / min_len) >= containment_threshold)
 }
 
 /// Compute the serialized JSON length of `value` using Python `json.dumps` ASCII-escaping
 /// rules (`\uXXXX` for non-ASCII BMP, `\uXXXX\uXXXX` surrogate pair for astral chars,
 /// `", "` and `": "` separators) so `check_data_size` matches `meeting.state.patches.py`.
-fn python_json_ascii_len(value: &Value) -> usize {
+pub(crate) fn python_json_ascii_len(value: &Value) -> usize {
     match value {
         Value::Null => 4,
         Value::Bool(true) => 4,
@@ -714,25 +848,6 @@ pub fn live_note_ids(state: &MeetingState) -> Vec<String> {
     ids
 }
 
-/// Compute OpenWhisper's canonical FNV-1a 64-bit segment text fingerprint (`fnv1a64:<16 hex>`).
-#[must_use]
-pub fn segment_fingerprint(text: &str) -> String {
-    let mut value: u64 = 0xCBF2_9CE4_8422_2325;
-    for &byte in text.as_bytes() {
-        value = (value ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
-    }
-    format!("fnv1a64:{value:016x}")
-}
-
-/// Returns `true` when `fp` matches `fnv1a64:` followed by exactly 16 lowercase hex digits.
-#[must_use]
-pub fn valid_segment_fingerprint(fp: &str) -> bool {
-    let Some(hex) = fp.strip_prefix("fnv1a64:") else {
-        return false;
-    };
-    hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 fn normalize_text_for_dedupe(text: &str) -> String {
     normalize_item_text(text)
 }
@@ -786,120 +901,9 @@ pub fn repair_meeting_state(
     repairs
 }
 
-/// One-occurrence segment correction rule verified by `base_fingerprint` (`meeting.corrections.py`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OccurrenceRule {
-    pub selected_text: String,
-    pub replacement: String,
-    pub occurrence_index: usize,
-    pub base_fingerprint: String,
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
-}
-
-fn has_valid_term_boundaries(text: &str, start: usize, end: usize, term: &str) -> bool {
-    let starts_word = term.chars().next().is_some_and(is_word_char);
-    let ends_word = term.chars().last().is_some_and(is_word_char);
-    if starts_word
-        && let Some(prev) = text[..start].chars().next_back()
-        && is_word_char(prev)
-    {
-        return false;
-    }
-    if ends_word
-        && let Some(next) = text[end..].chars().next()
-        && is_word_char(next)
-    {
-        return false;
-    }
-    true
-}
-
-/// Single-pass, longest-match-first, case-insensitive term replacement with smart word boundaries
-/// (`meeting.corrections.py` `correct_text`):
-/// - Does NOT chain replacements (`a -> b`, `b -> c` on `"a b"` yields `"b c"`, not `"c c"`).
-/// - Prefers longer terms (`"open whisper"` over `"whisper"`).
-/// - Applies word boundaries ONLY on ends of a term that are word characters, so non-word terms
-///   like `"c++"` and `"(fast)"` match cleanly while `"entropic"` skips `"entropically"` / `"un_entropic"`.
-#[must_use]
-pub fn correct_text_simultaneous(text: &str, rules: &[(String, String)]) -> String {
-    if text.is_empty() || rules.is_empty() {
-        return text.to_owned();
-    }
-    // Deduplicate case-insensitively (last rule wins per Python dict semantics), drop blanks.
-    let mut ordered: Vec<(String, String)> = Vec::new();
-    for (heard, repl) in rules {
-        let h = heard.trim();
-        let r = repl.trim();
-        if h.is_empty() || r.is_empty() {
-            continue;
-        }
-        let key = h.to_lowercase();
-        if let Some(pos) = ordered.iter().position(|(k, _)| *k == key) {
-            ordered[pos].1 = r.to_owned();
-        } else {
-            ordered.push((key, r.to_owned()));
-        }
-    }
-    if ordered.is_empty() {
-        return text.to_owned();
-    }
-    // Sort by descending character length so multi-word phrases win over substrings.
-    ordered.sort_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
-
-    let mut compiled: Vec<(regex::Regex, String, String)> = Vec::with_capacity(ordered.len());
-    for (term, repl) in ordered {
-        let pat = format!("(?i){}", regex::escape(&term));
-        if let Ok(re) = regex::Regex::new(&pat) {
-            compiled.push((re, term, repl));
-        }
-    }
-    if compiled.is_empty() {
-        return text.to_owned();
-    }
-
-    // Build combined alternation to scan left-to-right in one pass.
-    let combined_pat = format!(
-        "(?i){}",
-        compiled
-            .iter()
-            .map(|(_, term, _)| regex::escape(term))
-            .collect::<Vec<_>>()
-            .join("|")
-    );
-    let Ok(combined) = regex::Regex::new(&combined_pat) else {
-        return text.to_owned();
-    };
-
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    let mut search_from = 0usize;
-    while search_from < text.len() {
-        let Some(m) = combined.find_at(text, search_from) else {
-            break;
-        };
-        let matched = &text[m.start()..m.end()];
-        // Find the first (longest) rule that matches this exact slice and passes boundary checks.
-        let found = compiled.iter().find(|(_, term, _)| {
-            matched.to_lowercase() == *term
-                && has_valid_term_boundaries(text, m.start(), m.end(), term)
-        });
-        if let Some((_, _, repl)) = found {
-            out.push_str(&text[cursor..m.start()]);
-            out.push_str(repl);
-            cursor = m.end();
-            search_from = m.end();
-        } else {
-            // Advance by one Unicode char from match start so an overlapping valid match isn't missed.
-            let step = text[m.start()..].chars().next().map_or(1, char::len_utf8);
-            search_from = m.start() + step;
-        }
-    }
-    out.push_str(&text[cursor..]);
-    out
-}
+pub use ow_core::term_corrections::{
+    OccurrenceRule, correct_text_simultaneous, segment_fingerprint, valid_segment_fingerprint,
+};
 
 /// Apply active meeting-wide term correction rules to text (single-pass, longest-first,
 /// smart word boundaries, case-insensitive).
@@ -923,68 +927,7 @@ pub fn correct_segment_text(
     rules: &[TermCorrectionRule],
     scoped_rules: &[OccurrenceRule],
 ) -> String {
-    let base = apply_term_corrections(text, rules);
-    if base.is_empty() || scoped_rules.is_empty() {
-        return base;
-    }
-    let fp = segment_fingerprint(&base);
-
-    // Collect non-overlapping spans verified against `fp` (last rule for an identical span wins).
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for rule in scoped_rules {
-        if rule.base_fingerprint != fp {
-            continue;
-        }
-        let term = rule.selected_text.trim();
-        let repl = rule.replacement.trim();
-        if term.is_empty() || repl.is_empty() {
-            continue;
-        }
-        let Ok(re) = regex::Regex::new(&format!("(?i){}", regex::escape(term))) else {
-            continue;
-        };
-        let mut occ = 0usize;
-        let mut search = 0usize;
-        let mut target_span: Option<(usize, usize)> = None;
-        while search < base.len() {
-            let Some(m) = re.find_at(&base, search) else {
-                break;
-            };
-            if has_valid_term_boundaries(&base, m.start(), m.end(), term) {
-                if occ == rule.occurrence_index {
-                    target_span = Some((m.start(), m.end()));
-                    break;
-                }
-                occ += 1;
-                search = m.end();
-            } else {
-                let step = base[m.start()..].chars().next().map_or(1, char::len_utf8);
-                search = m.start() + step;
-            }
-        }
-        let Some((s, e)) = target_span else {
-            continue;
-        };
-        if let Some(pos) = edits.iter().position(|(es, ee, _)| *es == s && *ee == e) {
-            edits[pos].2 = repl.to_owned();
-        } else if !edits.iter().any(|(es, ee, _)| s < *ee && e > *es) {
-            edits.push((s, e, repl.to_owned()));
-        }
-    }
-
-    if edits.is_empty() {
-        return base;
-    }
-    edits.sort_by_key(|(s, _, _)| *s);
-    let mut out = String::with_capacity(base.len());
-    let mut cursor = 0usize;
-    for (s, e, repl) in edits {
-        out.push_str(&base[cursor..s]);
-        out.push_str(&repl);
-        cursor = e;
-    }
-    out.push_str(&base[cursor..]);
-    out
+    ow_core::term_corrections::apply_occurrences(apply_term_corrections(text, rules), scoped_rules)
 }
 
 /// Extract unique corrected vocabulary terms bounded by `max_terms` and `max_chars`
@@ -995,16 +938,43 @@ pub fn vocabulary_terms(
     max_terms: usize,
     max_chars: usize,
 ) -> Vec<String> {
+    bounded_vocabulary(
+        rules
+            .iter()
+            .map(|rule| (rule.heard.as_str(), rule.replacement.as_str())),
+        max_terms,
+        max_chars,
+    )
+}
+
+fn bounded_vocabulary<'a>(
+    rules: impl Iterator<Item = (&'a str, &'a str)>,
+    max_terms: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    // Python dict ordering keeps the first position when changing a spelling.
+    let mut positions = std::collections::HashMap::new();
+    let mut active = Vec::new();
+    for (heard, replacement) in rules {
+        let spelling = replacement.trim();
+        if heard.trim().is_empty() || spelling.is_empty() {
+            continue;
+        }
+        let position = *positions
+            .entry(heard.trim().to_lowercase())
+            .or_insert(active.len());
+        if position == active.len() {
+            active.push(spelling);
+        } else {
+            active[position] = spelling;
+        }
+    }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut used_chars = 0usize;
-    for rule in rules {
+    for repl in active {
         if out.len() >= max_terms {
             break;
-        }
-        let repl = rule.replacement.trim();
-        if repl.is_empty() {
-            continue;
         }
         let key = repl.to_lowercase();
         if !seen.insert(key) {
@@ -1028,7 +998,7 @@ pub fn vocabulary_hint(rules: &[TermCorrectionRule]) -> String {
     if terms.is_empty() {
         String::new()
     } else {
-        terms.join(", ")
+        format!("{}.", terms.join(", "))
     }
 }
 
@@ -1180,6 +1150,8 @@ impl StoreInner {
 /// and optional write-through persistence to `ow_db::MeetingsRepository`.
 pub struct MeetingStateStore {
     committed: Option<SegmentListener>,
+    events: Option<MeetingEventListener>,
+    guidance_pending: AtomicBool,
     inner: Mutex<StoreInner>,
     repo: Option<Arc<MeetingsRepository>>,
     patch_tx: broadcast::Sender<StatePatchEvent>,
@@ -1199,6 +1171,69 @@ pub(crate) struct TranscriptBatch {
 
 /// Meeting ID, current state and the newly committed batch, in commit order.
 pub type SegmentListener = Arc<dyn Fn(&str, &str, &[StoredSegment]) + Send + Sync>;
+pub type MeetingEventListener = Arc<dyn Fn(ow_core::AppEvent) + Send + Sync>;
+
+// One notification per committed batch. The last explicit correction or brief
+// takes priority over an ordinary card edit in the same batch.
+fn human_guidance(meeting_id: &str, results: &[OpResult]) -> Option<ow_core::AppEvent> {
+    let mut selected = None;
+    for result in results.iter().filter(|r| r.ok) {
+        let Some(effect) = &result.effect else {
+            continue;
+        };
+        let (kind, entity, item_id, text) = if let Some(text) = effect["meeting_brief"].as_str() {
+            ("intent", "intent", None, text)
+        } else if let Some(item) = effect.get("item").or_else(|| effect.get("removed")) {
+            let Some(card) = item["card"].as_str() else {
+                continue;
+            };
+            if card != "user_notes" && selected.is_some() {
+                continue;
+            }
+            (
+                result.op.as_str(),
+                card,
+                item["id"].as_str(),
+                item["text"].as_str().unwrap_or_default(),
+            )
+        } else {
+            continue;
+        };
+        selected = Some(ow_core::AppEvent::MeetingHumanGuidance {
+            meeting_id: meeting_id.to_owned(),
+            kind: kind.to_owned(),
+            entity: entity.to_owned(),
+            item_id: item_id.map(str::to_owned),
+            text: text.to_owned(),
+        });
+    }
+    selected
+}
+
+fn undo_guidance(current: &MeetingState, restored: &MeetingState) -> Option<ow_core::AppEvent> {
+    let effect = if current.meeting_brief != restored.meeting_brief {
+        json!({"meeting_brief":restored.meeting_brief})
+    } else {
+        // Undo can either restore a note or take back an addition.
+        let before = current
+            .cards
+            .get("user_notes")
+            .map_or(&[][..], Vec::as_slice);
+        let after = restored
+            .cards
+            .get("user_notes")
+            .map_or(&[][..], Vec::as_slice);
+        if before == after {
+            return None;
+        }
+        let note = after
+            .iter()
+            .find(|item| !before.contains(item))
+            .or_else(|| before.iter().find(|item| !after.contains(item)))?;
+        json!({"item":note})
+    };
+    human_guidance(&restored.meeting_id, &[OpResult::ok("undo", Some(effect))])
+}
 
 /// The engine's own key for each saved speaker.
 pub fn speaker_keys(
@@ -1289,6 +1324,36 @@ impl MeetingStateStore {
             patch_tx,
             transcript_tx: broadcast::channel(64).0,
             committed: None,
+            events: None,
+            guidance_pending: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn with_event_listener(mut self, listener: Option<MeetingEventListener>) -> Self {
+        self.events = listener;
+        self
+    }
+
+    pub(crate) fn has_guidance(&self) -> bool {
+        self.guidance_pending.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_guidance(&self) {
+        self.guidance_pending.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_guidance(&self) -> bool {
+        self.guidance_pending.swap(false, Ordering::AcqRel)
+    }
+
+    fn notify_guidance(&self, event: ow_core::AppEvent) {
+        if let ow_core::AppEvent::MeetingHumanGuidance { entity, .. } = &event
+            && matches!(entity.as_str(), "intent" | "user_notes")
+        {
+            self.guidance_pending.store(true, Ordering::Release);
+        }
+        if let Some(listener) = &self.events {
+            listener(event);
         }
     }
 
@@ -1323,6 +1388,8 @@ impl MeetingStateStore {
             patch_tx,
             transcript_tx: broadcast::channel(64).0,
             committed: None,
+            events: None,
+            guidance_pending: AtomicBool::new(false),
         })
     }
 
@@ -1346,7 +1413,7 @@ impl MeetingStateStore {
         let mut state = row
             .state_json
             .as_deref()
-            .and_then(|raw| serde_json::from_str::<MeetingState>(raw).ok())
+            .and_then(|raw| parse_saved_state(raw).ok())
             .unwrap_or_else(|| MeetingState::new(&row.id, &row.title));
         Self::sync_row_fields(&mut state, &row);
 
@@ -1433,7 +1500,7 @@ impl MeetingStateStore {
         let start = guard.segments.len().saturating_sub(limit);
         (
             guard.state.clone(),
-            guard.segments[start..].to_vec(),
+            guard.state.project(guard.segments[start..].to_vec()),
             self.transcript_tx.subscribe(),
         )
     }
@@ -1448,6 +1515,48 @@ impl MeetingStateStore {
             .clone()
     }
 
+    pub(crate) fn vocabulary(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state
+            .vocabulary()
+    }
+
+    pub(crate) fn preview_text(&self, raw: &str) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state
+            .corrections()
+            .base(raw)
+    }
+
+    /// Count the actual final transcript and visible dashboard items. The
+    /// persisted recording clock excludes pauses and post-meeting processing.
+    #[must_use]
+    pub fn summary_stats(&self) -> crate::finalization::MeetingSummaryStats {
+        let (id, mut stats) = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                inner.state.meeting_id.clone(),
+                crate::finalization::summary_stats(&inner.state, &inner.segments),
+            )
+        };
+        if let Some(repo) = &self.repo
+            && let Ok(Some(row)) = repo.get(&id)
+            && let Some(end) = row.ended_at
+        {
+            stats.duration_s = ((end - row.started_at).num_milliseconds() - row.paused_total_ms)
+                .max(0) as f64
+                / 1000.0;
+        }
+        stats
+    }
+
     pub(crate) fn participant_names(&self) -> std::collections::HashMap<String, String> {
         self.inner
             .lock()
@@ -1459,9 +1568,29 @@ impl MeetingStateStore {
             .collect()
     }
 
+    pub(crate) fn citation_candidate(&self, id: &str) -> Option<(CardItem, Value)> {
+        use crate::intel::citations::{evidence, needs_check};
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let item = guard.state.find_item(id)?;
+        needs_check(&guard.state, item)
+            .then(|| (item.clone(), evidence(&guard.state, &guard.segments, item)))
+    }
+
     /// Snapshot all stored transcript segments in chronological order.
     #[must_use]
     pub fn segments(&self) -> Vec<StoredSegment> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.state.project(guard.segments.clone())
+    }
+
+    /// JSON export is the only consumer of both pre-correction and displayed text.
+    pub(crate) fn raw_segments(&self) -> Vec<StoredSegment> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1499,7 +1628,7 @@ impl MeetingStateStore {
             rows.truncate(count);
         }
         rows.sort_unstable_by(compare);
-        rows.into_iter().cloned().collect()
+        guard.state.project(rows.into_iter().cloned().collect())
     }
 
     /// Fetch the last `n` transcript segments.
@@ -1510,19 +1639,21 @@ impl MeetingStateStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let len = guard.segments.len();
-        guard.segments[len.saturating_sub(n)..].to_vec()
+        guard
+            .state
+            .project(guard.segments[len.saturating_sub(n)..].to_vec())
     }
 
     /// Lookup one transcript segment by ID.
     #[must_use]
     pub fn get_segment(&self, segment_id: &str) -> Option<StoredSegment> {
-        self.inner
+        let guard = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .segments
-            .iter()
-            .find(|s| s.id == segment_id)
-            .cloned()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut row = guard.segments.iter().find(|s| s.id == segment_id)?.clone();
+        guard.state.corrections().project(&row.id, &mut row.text);
+        Some(row)
     }
 
     /// Append a batch of committed transcript segments and mirror to `ow-db`.
@@ -1538,7 +1669,6 @@ impl MeetingStateStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut next_seq = guard.segments.iter().map(|s| s.seq).max().unwrap_or(0);
-        let rules = guard.state.term_corrections.clone();
         let mut added = Vec::with_capacity(new_segments.len());
         for mut seg in new_segments {
             next_seq += 1;
@@ -1546,9 +1676,6 @@ impl MeetingStateStore {
                 seg.id = new_prefixed_id("sg");
             }
             seg.seq = next_seq;
-            if !rules.is_empty() {
-                seg.text = apply_term_corrections(&seg.text, &rules);
-            }
             added.push(seg);
         }
 
@@ -1557,6 +1684,7 @@ impl MeetingStateStore {
             repo.add_segments_batch(segment_inputs(&guard.state.meeting_id, &added))?;
         }
         guard.segments.extend_from_slice(&added);
+        let added = guard.state.project(added);
         if !added.is_empty() && self.transcript_tx.receiver_count() > 0 {
             let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
                 kind: "segments",
@@ -1573,6 +1701,44 @@ impl MeetingStateStore {
         Ok(added)
     }
 
+    /// A human correction can affect old rows on every open dashboard.
+    /// Send only changed rows, with their original IDs and positions.
+    fn publish_corrections(
+        &self,
+        before: &MeetingState,
+        after: &MeetingState,
+        rows: &[StoredSegment],
+    ) {
+        if self.transcript_tx.receiver_count() == 0
+            || (before.term_corrections == after.term_corrections
+                && before.correction_notes().eq(after.correction_notes()))
+        {
+            return;
+        }
+        let old = before.corrections();
+        let new = after.corrections();
+        let mut items = Vec::new();
+        for row in rows {
+            let mut prior = row.text.clone();
+            old.project(&row.id, &mut prior);
+            let mut text = row.text.clone();
+            new.project(&row.id, &mut text);
+            if prior != text {
+                items.push(StoredSegment {
+                    text,
+                    ..row.clone()
+                });
+            }
+        }
+        if !items.is_empty() {
+            let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
+                kind: "segments",
+                items,
+                removed_ids: None,
+            }));
+        }
+    }
+
     // Report generation may wait minutes for consent or a writer. Another store
     // can edit the archived meeting in the meantime. Run the normal validation
     // on the current saved document and commit only the report list.
@@ -1585,7 +1751,7 @@ impl MeetingStateStore {
     ) -> ow_db::DbResult<(MeetingState, OpResult)> {
         let (before, after, result) = repo.edit_custom_reports(&guard.state.meeting_id, |row| {
             let mut state = match row.state_json.as_deref() {
-                Some(raw) => serde_json::from_str::<MeetingState>(raw)?,
+                Some(raw) => parse_saved_state(raw)?,
                 None => MeetingState::new(&row.id, &row.title),
             };
             if state.seq == guard.state.seq {
@@ -1619,7 +1785,7 @@ impl MeetingStateStore {
         actor_id: Option<&str>,
         ops: &[Value],
     ) -> Vec<OpResult> {
-        let (results, patch_event) = {
+        let (results, patch_event, guidance) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -1670,6 +1836,9 @@ impl MeetingStateStore {
             if results.iter().any(|r| r.ok) {
                 guard.state.seq += 1;
                 let seq = guard.state.seq;
+                for result in results.iter_mut().filter(|r| r.ok) {
+                    result.seq = Some(seq);
+                }
                 let dirty_speakers =
                     diff_participants(&before_state.participants, &guard.state.participants);
                 let dirty_cards = diff_cards(&before_state.cards, &guard.state.cards);
@@ -1716,6 +1885,22 @@ impl MeetingStateStore {
                         return results;
                     }
                 }
+                self.publish_corrections(&before_state, &guard.state, &guard.segments);
+                if !before_segments.is_empty() {
+                    let rules = guard.state.corrections();
+                    for result in &mut results {
+                        if let Some(effect) = result.effect.as_mut()
+                            && let Some(row) = effect.get_mut("segment")
+                            && let Some(id) = row["id"].as_str()
+                            && let Some(mut text) = row["text"].as_str().map(str::to_owned)
+                        {
+                            rules.project(id, &mut text);
+                            row["text"] = Value::String(text);
+                        }
+                    }
+                }
+                // Keep only the lines touched by this batch. Undo must not
+                // remove speech that arrived after the edit.
                 guard
                     .undo_stack
                     .push(seq, before_state, before_segments.into_values().collect());
@@ -1738,21 +1923,36 @@ impl MeetingStateStore {
                     state: guard.state.clone(),
                     timestamp: now,
                 });
-                (results, event)
+                let guidance = if matches!(actor_type, ActorType::Host | ActorType::Guest)
+                    || (actor_type == ActorType::System
+                        && actor_id == Some("voice_command")
+                        && results.iter().any(|r| {
+                            r.effect
+                                .as_ref()
+                                .is_some_and(|e| e["item"]["card"] == "user_notes")
+                        })) {
+                    human_guidance(&guard.state.meeting_id, &results)
+                } else {
+                    None
+                };
+                (results, event, guidance)
             } else {
-                (results, None)
+                (results, None, None)
             }
         };
 
         if let Some(event) = patch_event {
             let _ = self.patch_tx.send(event);
         }
+        if let Some(event) = guidance {
+            self.notify_guidance(event);
+        }
         results
     }
 
     /// Host-only undo to before `seq`.
     pub fn undo(&self, seq: u64, actor_id: Option<&str>) -> OpResult {
-        let (res, patch_event) = {
+        let (res, patch_event, guidance) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -1783,11 +1983,23 @@ impl MeetingStateStore {
                     updates.push((index, original));
                 }
             }
-            if !self.write_through(&restored, &edits) {
+            if !self.write_through(&guard.state, &restored, &edits) {
                 return OpResult::rejected("undo", "persistence_failed");
             }
             guard.undo_stack.remove(seq);
+            let guidance = undo_guidance(&guard.state, &restored);
+            self.publish_corrections(&guard.state, &restored, &guard.segments);
             guard.state = restored;
+            if !updates.is_empty() && self.transcript_tx.receiver_count() > 0 {
+                let items = guard
+                    .state
+                    .project(updates.iter().map(|(_, row)| row.clone()).collect());
+                let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
+                    kind: "segments",
+                    items,
+                    removed_ids: None,
+                }));
+            }
             for (index, original) in updates {
                 guard.segments[index] = original;
             }
@@ -1813,10 +2025,13 @@ impl MeetingStateStore {
                 state: snapshot.clone(),
                 timestamp: now,
             });
-            (res, event)
+            (res, event, guidance)
         };
         if let Some(event) = patch_event {
             let _ = self.patch_tx.send(event);
+        }
+        if let Some(event) = guidance {
+            self.notify_guidance(event);
         }
         res
     }
@@ -1940,12 +2155,16 @@ impl MeetingStateStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let known: HashSet<String> = guard.segments.iter().map(|s| s.id.clone()).collect();
-        let count = repair_meeting_state(&mut guard.state, &known);
+        let mut repaired = guard.state.clone();
+        let count = repair_meeting_state(&mut repaired, &known);
         if count > 0 {
-            guard.state.seq += 1;
+            repaired.seq += 1;
+            if !self.write_through(&guard.state, &repaired, &[]) {
+                return 0;
+            }
+            guard.state = repaired;
             guard.cards_json_cache = None;
             guard.card_item_json_cache.clear();
-            self.write_through(&guard.state, &[]);
         }
         count
     }
@@ -2047,12 +2266,13 @@ impl MeetingStateStore {
     }
 
     /// Flush the current state snapshot, participants, and cards to `ow-db`.
-    fn write_through(&self, state: &MeetingState, edits: &[SegmentEdit]) -> bool {
-        let all_cards: Vec<(String, CardItem)> = state
-            .cards
-            .iter()
-            .flat_map(|(k, items)| items.iter().map(|i| (k.clone(), i.clone())))
-            .collect();
+    fn write_through(
+        &self,
+        previous: &MeetingState,
+        state: &MeetingState,
+        edits: &[SegmentEdit],
+    ) -> bool {
+        let dirty_cards = diff_cards(&previous.cards, &state.cards);
         let meta = (
             state.meeting_id.clone(),
             Some(state.title.clone()),
@@ -2065,7 +2285,7 @@ impl MeetingStateStore {
         self.write_through_prepared(
             meta,
             &state.participants,
-            &all_cards,
+            &dirty_cards,
             TranscriptChange::Edit(edits),
         )
     }
@@ -2102,18 +2322,25 @@ fn diff_cards(
         if prev_items == Some(items) {
             continue;
         }
-        let prev_by_id: std::collections::HashMap<&str, &CardItem> = prev_items
+        let mut prev_by_id: std::collections::BTreeMap<&str, &CardItem> = prev_items
             .into_iter()
             .flatten()
             .map(|p| (p.id.as_str(), p))
             .collect();
         for item in items {
             let unchanged = prev_by_id
-                .get(item.id.as_str())
-                .is_some_and(|p| p.revision == item.revision && *p == item);
+                .remove(item.id.as_str())
+                .is_some_and(|p| p == item);
             if !unchanged {
                 dirty.push((card_key.clone(), item.clone()));
             }
+        }
+        // The JSON document omits deleted cards. Keep the indexed card
+        // table in sync for both ordinary removals and undone additions.
+        for old in prev_by_id.into_values() {
+            let mut removed = old.clone();
+            removed.status = ItemStatus::Removed;
+            dirty.push((card_key.clone(), removed));
         }
     }
     dirty
@@ -2167,8 +2394,9 @@ pub fn saved_notes(meeting: &Meeting) -> (String, String) {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Saved {
-        topic: String,
+        topic: Value,
         meeting_brief: String,
+        intent: Value,
         cards: Cards,
     }
     #[derive(Default, Deserialize)]
@@ -2190,8 +2418,11 @@ pub fn saved_notes(meeting: &Meeting) -> (String, String) {
         .and_then(|raw| serde_json::from_str::<Saved>(raw).ok())
         .unwrap_or_default();
     let mut lines = Vec::new();
-    if !state.meeting_brief.trim().is_empty() {
-        lines.push(format!("### Meeting Brief\n{}", state.meeting_brief));
+    let brief = state.intent["text"]
+        .as_str()
+        .unwrap_or(&state.meeting_brief);
+    if !brief.trim().is_empty() {
+        lines.push(format!("### Meeting Brief\n{brief}"));
     }
     for note in state.cards.user_notes {
         if note.status == "removed" || note.text.trim().is_empty() {
@@ -2204,27 +2435,19 @@ pub fn saved_notes(meeting: &Meeting) -> (String, String) {
             .unwrap_or_default();
         lines.push(format!("- {stamp}{}", note.text));
     }
-    (editable_notes(meeting, &state.topic), lines.join("\n"))
+    let topic = state
+        .topic
+        .as_str()
+        .or_else(|| state.topic["current"].as_str())
+        .unwrap_or_default();
+    (editable_notes(meeting, topic), lines.join("\n"))
 }
 
 /// Check the saved processing result without allocating every card, participant
 /// and note in a meeting each time the desktop displays a list of meetings.
 #[must_use]
 pub fn saved_finalization_status(meeting: &Meeting) -> Option<String> {
-    #[derive(Deserialize)]
-    struct SavedState {
-        finalization: SavedResult,
-    }
-    #[derive(Deserialize)]
-    struct SavedResult {
-        status: String,
-    }
-
-    meeting
-        .state_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<SavedState>(s).ok())
-        .map(|s| s.finalization.status)
+    python::saved_status(meeting.state_json.as_deref()?, &meeting.status)
 }
 
 /// Read the saved checklist when opening a single meeting. Older rows
@@ -2235,11 +2458,11 @@ pub fn saved_finalization(meeting: &Meeting) -> Option<FinalizationDocument> {
     struct SavedState {
         finalization: FinalizationDocument,
     }
-    meeting
-        .state_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<SavedState>(s).ok())
+    let raw = meeting.state_json.as_deref()?;
+    serde_json::from_str::<SavedState>(raw)
+        .ok()
         .map(|s| s.finalization)
+        .or_else(|| python::saved_finalization(raw, &meeting.status))
         .filter(|doc| doc.status != "idle")
 }
 
@@ -2249,7 +2472,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
     let parsed_state = meeting
         .state_json
         .as_deref()
-        .and_then(|s| serde_json::from_str::<MeetingState>(s).ok());
+        .and_then(|s| parse_saved_state(s).ok());
     let live = matches!(meeting.status.as_str(), "active" | "paused" | "ending");
     let duration = meeting.ended_at.or_else(|| live.then(Utc::now)).map(|end| {
         ((end - meeting.started_at).num_milliseconds() - meeting.paused_total_ms).max(0) as f64
@@ -2275,8 +2498,16 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
             .iter()
             .any(|step| step.status == "failed")
     });
+    let deferred =
+        state.is_some_and(|s| s.runtime.get("finalization_deferred") == Some(&Value::Bool(true)));
     let pill = match finalization_status {
         _ if live => None,
+        _ if deferred
+            && (failed_step
+                || matches!(finalization_status, "incomplete" | "failed" | "unavailable")) =>
+        {
+            Some(("Saved for later", "warning"))
+        }
         "incomplete" | "failed" => Some(("Incomplete", "warning")),
         "unavailable" => Some(("Unavailable", "warning")),
         "complete" | "completed" if failed_step => Some(("Incomplete", "warning")),
@@ -2297,7 +2528,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
         "duration_s":duration,
         "paused_total_s":meeting.paused_total_ms as f64/1000.,
         "cloud_enabled":state.is_some_and(|s|s.cloud_enabled),
-        "finalization_deferred":false,
+        "finalization_deferred":deferred,
         "id": meeting.id,
         "title": meeting.title,
         "status": meeting.status,
@@ -2307,7 +2538,7 @@ pub fn public_meeting_summary(meeting: &Meeting) -> Value {
         "topic": topic,
         "has_decisions": count("decisions") > 0,
         "has_actions": count("action_items") > 0,
-        "needs_attention": pill.is_some_and(|(_,tone)|tone=="warning"),
+        "needs_attention": pill.is_some_and(|(_,tone)|tone=="warning") || state.is_some_and(|s|s.review.items.iter().any(|q|q.status=="open")),
         "finalization_status": finalization_status,
         "asr_model": meeting.asr_model,
     });

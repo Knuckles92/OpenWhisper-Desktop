@@ -11,6 +11,7 @@ interface Props {
   connected?: boolean;
   computeType?: string;
   onManage: () => void;
+  hideManageButton?: boolean;
 }
 
 const labels: Record<EngineField,string> = {
@@ -25,7 +26,7 @@ function choiceLabel(key: EngineField, value: string) {
   return value;
 }
 
-export function PairedEngineControls({disabled,onManage,runtime,connected,computeType}: Props) {
+export function PairedEngineControls({disabled,onManage,runtime,connected,computeType,hideManageButton}: Props) {
   const [state,setState] = useState<PairedEngine>();
   const [pending,setPending] = useState("");
   const [error,setError] = useState("");
@@ -122,7 +123,7 @@ export function PairedEngineControls({disabled,onManage,runtime,connected,comput
     {controls()}
     {error && <div role="alert">{error} Refresh to see the host’s current settings.</div>}
     <div className="ow-paired-actions">
-      {state?.can_manage && <button type="button" className="ow-btn ow-btn--link ow-btn--sm" onClick={onManage} disabled={!!pending}>Manage host models</button>}
+      {!hideManageButton && state?.can_manage && <button type="button" className="ow-btn ow-btn--link ow-btn--sm" onClick={onManage} disabled={!!pending}>Manage host models</button>}
       <span role="status">{pending}</span>
       <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm" aria-label="Refresh host controls"
         disabled={!!pending} onClick={() => void refresh()}><RefreshCw size={13}/> Refresh</button>

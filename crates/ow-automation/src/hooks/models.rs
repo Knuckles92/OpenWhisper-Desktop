@@ -208,6 +208,13 @@ pub fn is_loopback_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Warn for a finished plain HTTP address outside the user's private network.
+#[must_use]
+pub fn hook_needs_https(raw: &str) -> bool {
+    let raw = raw.trim();
+    validate_url(raw).is_ok_and(|url| url.scheme() == "http" && !url_is_private(raw))
+}
+
 /// Returns `true` for loopback, link-local, RFC1918 private, CGNAT, reserved, or local domain URLs
 /// (private addresses bypass system proxies and do not require TLS warnings).
 #[must_use]

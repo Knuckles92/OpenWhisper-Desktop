@@ -1239,6 +1239,7 @@ fn app_update_free_space_speaker_errors_and_os_transaction_hooks_parity() {
             parent_pid: 0,
             preserved_uninstallers: Vec::new(),
             cleanup_rollback: false,
+            identity: None,
         };
         save_journal(&ctx, &journal).expect("save journal");
 

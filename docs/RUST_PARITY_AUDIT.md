@@ -4,6 +4,24 @@ Use these instructions to compare the Rust desktop app with the [current Python 
 
 Measurements below are observations from individual Windows runs. Record new measurements with both revisions, hardware, settings and display scale. Browser checks use simulated data. Run checks that access physical devices, global input or the clipboard only when requested.
 
+## Windows source review against Python 2.9.25
+
+The current review uses the clean Python working tree at `59407954` and the Rust working tree based on `1c11213`. Entries further down describe earlier revisions. The area notes distinguish code comparisons, tests with fakes, checks using real speech engines and outstanding platform checks.
+
+| Inventories | Evidence |
+| --- | --- |
+| A01–A03, A10–A11, A16, A32–A34 | [Desktop, settings, first launch, updater and verification](audit/desktop.md), [edition detection](audit/edition.md), [full and client packaging](audit/packaging.md), [installer recovery](audit/setup.md), [calendar controls](audit/backup-calendar.md), [updates](audit/updates.md) and [settings persistence](audit/settings-restart.md) |
+| A04–A09, A12–A15 | [Dictation, History, speech, cleanup and catalogs](audit/dictation.md), [multi-file uploads](audit/uploads.md), [recording inputs](audit/recording-inputs.md), [component details](audit/component-inspector.md), [runtime selection](audit/runtime-choice.md), [text endpoints](audit/text-endpoints.md), [reasoning levels](audit/thinking-levels.md), [native model switching](audit/desktop.md#native-speech), [history export](audit/history-export.md) and [host statistics](audit/host-stats.md), [cleanup rules, styles and learned words](audit/personalization.md) |
+| A17–A21 | [Remote Engine, actions, API, MCP and setup roles](audit/remote-actions.md), [delivery and saved actions](audit/action-workflows.md) and [paired checkout](audit/paired-records.md) |
+| A22–A23 | [Walkthrough capture, review and library](audit/walkthrough.md) and [annotation](audit/annotation.md) |
+| A24–A31 | [Meeting lifecycle, agents, dashboard and desktop](audit/meetings.md), [dashboard replay and selection](audit/meeting-dashboard.md), [live notes, citations, review and reports](audit/dashboard-workflows.md) and [meeting exports](audit/meeting-export.md), [audio checks](audit/system-audio.md), [macOS capture](audit/macos-loopback.md), [disconnected storage](audit/recovery-media.md), [large imported documents](audit/large-reader.md) and [reader PDF extraction](audit/reader-pdf.md) |
+
+### Integrated Windows results
+
+The [verification record](audit/verification.md) combines the fresh Python inventory with the functional checks on the Rust worktree. All 34 areas have a source review. The inventory covers 231 settings and 343 desktop commands. The final run had no unresolved entries in the checked settings, command aliases or automation declarations. A follow-up trace through the live UI also recovered dictation for cleanup rules, paired editing, live note scheduling, citation checks, speaker corrections and the five browser report views. The comparison found and corrected missing behavior in meeting language selection, the developer meeting demo, Stats, Fast Judgments, Hooks, the two bulk export dialogs and imported Python meeting reports after an earlier declaration check had passed.
+
+The [intentional differences](port/differences.md#rust-decisions) explain changes to storage, model formats, permissions, delivery and deployment. [Outstanding native checks](PARITY.md#what-still-needs-evidence) require specific operating systems, hardware, provider accounts or installation environments. A successful declaration check is insufficient evidence for those workflows.
+
 ## Run the app
 
 Build the frontend before compiling the desktop host so Tauri embeds the current assets.

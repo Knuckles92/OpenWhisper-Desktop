@@ -1,10 +1,13 @@
 // Generated from the Rust commands by `npm run bindings`. Do not edit.
 
+import type { Channel } from "@tauri-apps/api/core";
+
 export interface Commands {
   main_interface_ready: { args: { phase: Phase; }; result: void };
   get_desktop_state: { args: { }; result: DesktopState_Serialize };
-  get_app_info: { args: { }; result: AppInfo };
+  get_app_info: { args: { }; result: AppInfo_Serialize };
   get_settings: { args: { }; result: UiAppSettings_Serialize };
+  get_desktop_palette: { args: { preference: UiTheme; }; result: DesktopPalette_Serialize };
   get_overlay_state: { args: { }; result: Value | null };
   overlay_painted: { args: { generation: number; }; result: void };
   resize_overlay: { args: { height: number; }; result: void };
@@ -29,6 +32,8 @@ export interface Commands {
   pick_folder: { args: { }; result: string | null };
   get_host_storage: { args: { }; result: HostStorage[] };
   get_host_folders: { args: { }; result: HostFolderState_Serialize };
+  open_host_folder: { args: { path: string; }; result: void };
+  clean_host_temporary_files: { args: { confirmed: boolean; }; result: RecordKindSummary };
   recover_host_records: { args: { ownerId: string; deviceId: string; }; result: HostFolderState_Serialize };
   set_host_folder: { args: { change: HostFolderChange_Deserialize; }; result: HostFolderState_Serialize };
   get_plugins: { args: { }; result: PluginsState };
@@ -37,9 +42,11 @@ export interface Commands {
   change_plugin: { args: { id: string; digest: string; change: PluginChange; }; result: PluginsState };
   disable_plugins: { args: { }; result: PluginsState };
   get_remote_jobs: { args: { }; result: RemoteJobsInfo_Serialize };
+  test_meeting_connection: { args: { }; result: string };
   remote_engine_request: { args: { request: ControlRequest_Deserialize; }; result: EngineControls_Serialize | null };
   remote_model_request: { args: { request: ModelRequest_Deserialize; }; result: ModelCatalog_Serialize | null };
   get_host_stats: { args: { }; result: HostStatsInfo_Serialize };
+  get_host_telemetry: { args: { includeStorage: boolean; }; result: HostTelemetry_Serialize };
   get_usage: { args: { }; result: UsageSummary_Serialize };
   reset_usage: { args: { }; result: UsageSummary_Serialize };
   reset_host_stats: { args: { }; result: HostStatsInfo_Serialize };
@@ -59,7 +66,7 @@ export interface Commands {
   update_log_review: { args: { id: number; options: ReviewOptions; }; result: Preview };
   finish_log_review: { args: { id: number; action: ReviewAction; }; result: string | null };
   reveal_log_export: { args: { }; result: void };
-  open_meeting_folder: { args: { id: string; }; result: void };
+  open_meeting_folder: { args: { id?: string | null; }; result: void };
   play_meeting_audio: { args: { id: string; }; result: boolean };
   open_logs_folder: { args: { }; result: void };
   get_dictation_state: { args: { }; result: DictationState };
@@ -73,26 +80,55 @@ export interface Commands {
   copy_last_raw_dictation: { args: { }; result: string | null };
   list_audio_devices: { args: { }; result: UiAudioDevice[] };
   list_speech_models: { args: { }; result: UiSpeechModelInfo_Serialize[] };
+  open_models_folder: { args: { id?: string | null; }; result: void };
+  speech_endpoint_choices: { args: { }; result: SpeechChoice_Serialize[] };
+  list_speech_server_models: { args: { id: string; }; result: string[] };
+  pick_speech_model_file: { args: { }; result: string | null };
+  discover_speech_models: { args: { folder?: string | null; unseenOnly: boolean; }; result: ModelInspection_Serialize[] };
+  list_hub_speech_models: { args: { repository: string; subfolder: string; consent: boolean; }; result: HubFile[] };
+  download_hub_speech_model: { args: { file: HubFile; consent: boolean; }; result: ModelInspection_Serialize };
+  cancel_hub_speech_download: { args: { }; result: void };
+  dismiss_speech_models: { args: { paths: string[]; }; result: void };
+  inspect_custom_speech_model: { args: { path: string; }; result: ModelInspection_Serialize };
+  list_custom_speech_models: { args: { }; result: CustomSpeechModel_Serialize[] };
+  register_custom_speech_model: { args: { model: CustomSpeechModel_Deserialize; }; result: string };
+  forget_custom_speech_model: { args: { key: string; }; result: void };
   get_runtime_status: { args: { }; result: UiRuntimeStatus_Serialize };
   reload_runtime: { args: { }; result: UiRuntimeStatus_Serialize };
-  retry_recording: { args: { id: string; }; result: UiHistoryEntry_Serialize };
-  query_history: { args: { query?: UiHistoryQuery_Deserialize | null; }; result: UiHistoryEntry_Serialize[] };
-  search_history: { args: { query?: UiHistoryQuery_Deserialize | null; }; result: UiHistoryEntry_Serialize[] };
+  retry_recording: { args: { id: string; destination: RecordingDestination_Deserialize; queued: boolean; }; result: UiHistoryEntry_Serialize };
+  retranscribe_recording: { args: { id: string; scope?: string | null; destination: RecordingDestination_Deserialize; }; result: UiHistoryEntry_Serialize };
+  query_history: { args: { query?: UiHistoryQuery_Deserialize | null; }; result: AnnotatedCard_Serialize<UiHistoryEntry_Serialize>[] };
+  search_history: { args: { query?: UiHistoryQuery_Deserialize | null; }; result: AnnotatedCard_Serialize<UiHistoryEntry_Serialize>[] };
   get_history_entry: { args: { id: string; }; result: UiHistoryEntry_Serialize | null };
   update_history_entry: { args: { id: string; patch: UiHistoryEntryPatch_Deserialize; }; result: UiHistoryEntry_Serialize | null };
   retitle_history_entry: { args: { id: string; title: string; }; result: UiHistoryEntry_Serialize | null };
   annotate_history_entry: { args: { id: string; summary?: string | null; notes?: string | null; tags?: string[] | null; }; result: RecordAnnotation_Serialize | null };
-  delete_history_entry: { args: { id: string; }; result: boolean };
+  record_annotation: { args: { kind: RecordKind; id: string; edit?: RecordAnnotationEdit | null; }; result: RecordAnnotation_Serialize | null };
+  open_record_reference: { args: { kind: RecordKind; id: string; url: string; }; result: void };
+  delete_history_entry: { args: { id: string; deleteAudio?: boolean | null; failedOnly?: boolean | null; }; result: boolean };
+  clear_local_history: { args: { deleteAudio: boolean; }; result: HistoryClearResult };
+  recording_retry_queue: { args: { }; result: UiHistoryEntry_Serialize[] };
+  keep_failed_recording: { args: { id: string; }; result: boolean };
+  open_recordings_folder: { args: { id?: string | null; }; result: void };
   export_history: { args: { format: string; ids?: string[] | null; entryIds?: string[] | null; }; result: string };
+  save_history_export: { args: { format: HistoryFormat; separate: boolean; documents: HistoryDocument[]; }; result: string | null };
   save_scratchpad_entry: { args: { title: string; text: string; }; result: UiHistoryEntry_Serialize };
+  read_scratchpad: { args: { }; result: string | null };
+  edit_scratchpad: { args: { text: string; }; result: void };
+  take_scratchpad_input: { args: { before: string; selected: string; after: string; }; result: Input[] };
+  transform_scratchpad: { args: { id: string; text: string; }; result: string };
   get_stats_summary: { args: { }; result: UiStatsSummary };
   list_dictionary: { args: { }; result: UiDictionaryEntry_Serialize[] };
+  keep_dictionary_corrections: { args: { }; result: number };
+  undo_dictionary_correction: { args: { id: string; }; result: boolean };
+  dictionary_spelling_rules: { args: { apply: boolean; }; result: number };
   upsert_dictionary_entry: { args: { entry: UiDictionaryEntryInput_Deserialize; }; result: UiDictionaryEntry_Serialize };
   upsert_dictionary: { args: { entry: UiDictionaryEntryInput_Deserialize; }; result: UiDictionaryEntry_Serialize };
   set_dictionary_starred: { args: { id: string; starred: boolean; }; result: UiDictionaryEntry_Serialize };
   delete_dictionary_entry: { args: { id: string; }; result: boolean };
   delete_dictionary: { args: { id: string; }; result: boolean };
   list_snippets: { args: { }; result: UiSnippetEntry[] };
+  snippet_hints: { args: { draft: SnippetEntry_Deserialize; }; result: SnippetHints };
   upsert_snippet_entry: { args: { entry: UiSnippetEntryInput_Deserialize; }; result: UiSnippetEntry };
   upsert_snippet: { args: { entry: UiSnippetEntryInput_Deserialize; }; result: UiSnippetEntry };
   delete_snippet_entry: { args: { id: string; }; result: boolean };
@@ -101,21 +137,28 @@ export interface Commands {
   upsert_app_style: { args: { rule: UiAppStyleRuleInput_Deserialize; }; result: UiAppStyleRule };
   delete_app_style: { args: { id: string; }; result: boolean };
   list_cleanup_rules: { args: { }; result: UiCleanupRule[] };
+  dictate_cleanup_rule: { args: { requestId: string; onProgress: Channel<RuleProgress>; }; result: string | null };
+  stop_cleanup_rule: { args: { requestId: string; discard: boolean; }; result: boolean };
+  polish_cleanup_rule: { args: { instruction: string; provider: string; model: string; }; result: string | null };
   upsert_cleanup_rule: { args: { rule: UiCleanupRuleInput_Deserialize; }; result: UiCleanupRule };
   delete_cleanup_rule: { args: { id: string; }; result: boolean };
   recording_meeting_id: { args: { }; result: string | null };
-  list_meetings: { args: { localOnly?: boolean | null; limit?: number | null; }; result: UiMeetingSummary_Serialize[] };
+  get_mode_recordings: { args: { }; result: ModeRecordings_Serialize };
+  list_meetings: { args: { localOnly?: boolean | null; limit?: number | null; offset?: number | null; search?: string | null; }; result: AnnotatedCard_Serialize<UiMeetingSummary_Serialize>[] };
   get_meeting_detail: { args: { id: string; }; result: UiMeetingDetail_Serialize | null };
-  annotate_meeting: { args: { id: string; edit: MeetingAnnotationEdit; }; result: RecordAnnotation_Serialize | null };
+  annotate_meeting: { args: { id: string; edit: RecordAnnotationEdit; }; result: RecordAnnotation_Serialize | null };
   get_meeting: { args: { id: string; }; result: UiMeetingDetail_Serialize | null };
   open_meeting_setup: { args: { }; result: string };
   inspect_meeting_setup: { args: { id: string; }; result: SetupModels_Serialize };
   check_meeting_audio: { args: { id: string; system: boolean; }; result: CheckResult };
   close_meeting_setup: { args: { id: string; complete: boolean; }; result: void };
-  start_meeting: { args: { title: string; withInsights: boolean; captureSystemAudio?: boolean | null; externalNotes?: boolean | null; captureOnly?: boolean | null; }; result: UiMeetingDetail_Serialize };
+  start_meeting: { args: { title: string; withInsights: boolean; captureSystemAudio?: boolean | null; externalNotes?: boolean | null; captureOnly?: boolean | null; demo?: boolean | null; }; result: UiMeetingDetail_Serialize };
   stop_meeting: { args: { id: string; }; result: UiMeetingDetail_Serialize | null };
+  skip_meeting_finalization: { args: { id: string; }; result: boolean };
   end_meeting: { args: { id: string; }; result: UiMeetingDetail_Serialize | null };
-  list_walkthroughs: { args: { }; result: UiWalkthroughSummary_Serialize[] };
+  list_walkthroughs: { args: { query?: string | null; }; result: AnnotatedCard_Serialize<UiWalkthroughSummary_Serialize>[] };
+  walkthrough_annotation: { args: { id: string; edit?: RecordAnnotationEdit | null; }; result: RecordAnnotation_Serialize | null };
+  open_walkthrough_reference: { args: { id: string; url: string; }; result: void };
   get_walkthrough_detail: { args: { id: string; }; result: UiWalkthroughDetail_Serialize | null };
   get_walkthrough_preview: { args: { id: string; shotId?: string | null; thumbnail?: boolean | null; }; result: UiWalkthroughShot_Serialize | null };
   get_walkthrough_writeup_screenshots: { args: { id: string; version: number; }; result: WriteupScreenshot_Serialize[] };
@@ -126,6 +169,7 @@ export interface Commands {
   stop_walkthrough: { args: { id: string; }; result: UiWalkthroughDetail_Serialize | null };
   finish_walkthrough: { args: { id: string; }; result: UiWalkthroughDetail_Serialize | null };
   update_walkthrough: { args: { id: string; patch: Value; }; result: UiWalkthroughDetail_Serialize | null };
+  set_walkthrough_review_dirty: { args: { dirty: boolean; }; result: void };
   export_walkthrough: { args: { id: string; format: string; outputPath?: string | null; version?: number | null; }; result: WalkthroughExportOutcome_Serialize };
   get_walkthrough_ready: { args: { }; result: WalkthroughReady_Serialize | null };
   resize_walkthrough_ready: { args: { height?: number | null; }; result: void };
@@ -155,6 +199,7 @@ export interface Commands {
   get_remote_status: { args: { }; result: RemoteStatusSummary_Serialize };
   get_remote_tailnet_status: { args: { }; result: RemoteTailnetStatus_Serialize };
   open_tailscale_download: { args: { }; result: void };
+  open_full_edition_download: { args: { }; result: void };
   scan_remote_hosts: { args: { sweep?: boolean | null; }; result: NearbyHost[] };
   get_diagnostics: { args: { }; result: DiagnosticsSummary_Serialize };
   show_window: { args: { kind: string; }; result: boolean };
@@ -163,6 +208,11 @@ export interface Commands {
   window_toggle_maximize: { args: { }; result: boolean };
   window_is_maximized: { args: { }; result: boolean };
   window_close: { args: { force?: boolean | null; }; result: void };
+  updated_app_needs_restart: { args: { }; result: boolean };
+  sync_tray: { args: { host: boolean; version?: string | null; }; result: void };
+  mac_access: { args: { action: AccessAction; }; result: AccessStatus };
+  mac_access_trusted: { args: { }; result: boolean };
+  restart_updated_app: { args: { }; result: void };
   window_hide_to_tray: { args: { }; result: void };
   window_start_dragging: { args: { }; result: void };
   window_set_layout_mode: { args: { mode: string; sidebarOpen?: boolean | null; fontScale?: number | null; }; result: void };
@@ -170,11 +220,22 @@ export interface Commands {
   set_api_key: { args: { provider: string; apiKey: string; }; result: ApiKeyMutationResult };
   delete_api_key: { args: { provider: string; }; result: ApiKeyMutationResult };
   verify_api_key: { args: { provider: string; baseUrl?: string | null; }; result: ApiKeyVerifyResult_Serialize };
-  list_components: { args: { }; result: UiComponentInfo[] };
+  fast_judge_options: { args: { }; result: JudgeOptions };
+  verify_fast_judge: { args: { expected: JudgeDestination; }; result: JudgeVerifyResult };
+  list_text_endpoints: { args: { }; result: TextEndpoint[] };
+  save_text_endpoint: { args: { edit: TextEndpointEdit_Deserialize; }; result: TextEndpoint };
+  delete_text_endpoint: { args: { id: string; }; result: boolean };
+  detect_local_text_servers: { args: { }; result: { [key in string]: string } };
+  list_cleanup_providers: { args: { }; result: { [key in string]: string } };
+  list_cleanup_models: { args: { provider: string; sort: string; }; result: string[] };
+  list_components: { args: { }; result: UiComponentInfo_Serialize[] };
+  download_profiles: { args: { }; result: DownloadProfile[] };
+  open_download_link: { args: { id: string; kind: LinkKind; }; result: void };
   get_speaker_setup: { args: { }; result: SpeakerSetup_Serialize };
   install_speaker_model: { args: { hfConsentAccepted: boolean; }; result: SpeakerSetup_Serialize };
-  download_component: { args: { componentId: string; hfConsentAccepted: boolean; }; result: DownloadComponentResult };
+  download_component: { args: { componentId: string; hfConsentAccepted: boolean; onceOfflineModel?: string | null; }; result: DownloadComponentResult };
   remove_component: { args: { componentId: string; }; result: RemoveComponentResult };
+  cancel_component_download: { args: { componentId: string; }; result: boolean };
   adopt_existing_models: { args: { sourceDir?: string | null; }; result: AdoptModelsResult };
   dismiss_gpu_crash_offer: { args: { switchToCpu: boolean; }; result: DismissGpuCrashOfferResult };
   audio_playback_play: { args: { path: string; startMs?: number | null; }; result: AudioPlaybackPlayResult };
@@ -182,8 +243,10 @@ export interface Commands {
   audio_playback_seek: { args: { positionMs: number; }; result: AudioPlaybackSeekResult };
   audio_playback_stop: { args: { }; result: AudioPlaybackStopResult };
   audio_playback_state: { args: { }; result: AudioPlaybackState_Serialize };
-  respond_consent: { args: { requestId: string; approved: boolean; }; result: RespondConsentResult };
+  respond_consent: { args: { requestId: string; approved: boolean; retryAudio?: boolean | null; }; result: RespondConsentResult };
   get_server_statuses: { args: { }; result: ServerStatuses_Serialize };
+  mcp_connections: { args: { }; result: McpConnections };
+  clear_mcp_subscriptions: { args: { }; result: number };
   preview_mcp_setup: { args: { kind: McpSetupKind; }; result: string };
   copy_mcp_setup: { args: { kind: McpSetupKind; expectedUrl: string; }; result: void };
   get_meeting_agent_access: { args: { }; result: MeetingAgentAccess };
@@ -214,6 +277,7 @@ export interface Commands {
   delete_automation_action: { args: { id: string; }; result: boolean };
   test_automation_action: { args: { id: string; sampleText: string; }; result: TestAutomationActionResult_Serialize };
   get_hooks: { args: { }; result: HooksState_Serialize };
+  hook_needs_https: { args: { url: string; }; result: boolean };
   save_hook: { args: { item: HookItem_Deserialize; }; result: HooksState_Serialize };
   delete_hook: { args: { kind: HookKind; id: string; }; result: HooksState_Serialize };
   test_hook: { args: { kind: HookKind; id: string; }; result: HooksState_Serialize };
@@ -231,10 +295,11 @@ export interface Commands {
   list_peer_history: { args: { limit?: number | null; }; result: UiHistoryEntry_Serialize[] };
   list_paired_records: { args: { kind: HostedKind; query: string; limit: number; }; result: PairedRecordList_Serialize | null };
   get_paired_meeting: { args: { scope: string; id: string; }; result: PairedMeeting_Serialize };
+  checkout_paired_meeting: { args: { scope: string; id: string; includeAudio: boolean; includeScreenshots: boolean; }; result: UiMeetingDetail_Serialize };
   play_paired_record: { args: { scope: string; kind: HostedKind; id: string; }; result: boolean };
   delete_paired_record: { args: { scope: string; kind: HostedKind; id: string; }; result: boolean };
-  transfer_remote_records: { args: { recordIds: string[]; kind: string; includeAudio: boolean; }; result: TransferRemoteRecordsResult };
-  bring_back_remote_dictations: { args: { }; result: BringBackRemoteDictationsResult };
+  transfer_remote_records: { args: { scope: string; recordIds: string[]; kind: string; includeAudio: boolean; }; result: TransferRemoteRecordsResult };
+  bring_back_remote_dictations: { args: { scope: string; }; result: BringBackRemoteDictationsResult };
   request_meeting_snap: { args: { meetingId: string; }; result: void };
   list_meeting_screenshots: { args: { meetingId: string; }; result: MeetingScreenshot[] };
   read_meeting_screenshot: { args: { meetingId: string; id: string; }; result: unknown };
@@ -260,27 +325,47 @@ export interface Commands {
   set_walkthrough_retention: { args: { expected: RetentionPolicy; days: number; }; result: PruneReport };
   edit_walkthrough_prompt: { args: { edit: PromptEdit_Deserialize; }; result: PromptState };
   walkthrough_styles: { args: { }; result: WriteUpStyle[] };
-  get_walkthrough_writing: { args: { }; result: WalkthroughWriting | null };
+  get_walkthrough_writing: { args: { }; result: WalkthroughWriting_Serialize | null };
   cancel_walkthrough_writeup: { args: { id: string; operation: string; }; result: boolean };
   generate_walkthrough_writeup: { args: { id: string; style: string; customPrompt?: string | null; operation?: string | null; }; result: UiWalkthroughDetail_Serialize | null };
   pause_meeting: { args: { id: string; }; result: UiMeetingDetail_Serialize | null };
   resume_meeting: { args: { id: string; }; result: UiMeetingDetail_Serialize | null };
   set_meeting_insights_enabled: { args: { id: string; enabled: boolean; }; result: SetMeetingInsightsResult };
   update_meeting: { args: { id: string; patch: MeetingUpdatePatch_Deserialize; }; result: UiMeetingDetail_Serialize | null };
-  delete_meeting: { args: { id: string; }; result: boolean };
+  delete_meeting: { args: { id: string; recordings?: boolean | null; }; result: boolean };
+  clear_past_meetings: { args: { recordings: boolean; }; result: ClearedMeetings };
   export_past_meetings: { args: { ids: string[]; format: string; }; result: string };
+  export_meeting_collection: { args: { ids: string[]; format: string; mode: CollectionMode; includeTranscript: boolean; includeIntelligence: boolean; requestId: string; onProgress: Channel<ExportProgress>; }; result: CollectionResult | null };
+  cancel_meeting_export: { args: { requestId: string; }; result: void };
   export_meeting: { args: { id: string; format: string; outputPath?: string | null; }; result: MeetingExportOutcome_Serialize };
+  open_reader_window: { args: { document: ReaderDocument_Deserialize; }; result: void };
+  read_reader_window: { args: { }; result: ReaderDocument_Serialize };
+  open_stats_window: { args: { host: boolean; }; result: void };
+  navigate_from_stats: { args: { destination: StatsDestination; }; result: void };
   save_reader_document: { args: { title: string; format: ReaderFormat; content: string; }; result: string | null };
   generate_meeting_report: { args: { id: string; prompt: string; }; result: MeetingCustomReport };
   rerun_meeting_step: { args: { id: string; step: string; }; result: RerunMeetingStepResult_Serialize };
   ask_meeting_question: { args: { id: string; question: string; }; result: MeetingQuestionAnswer };
-  list_recoverable_meetings: { args: { }; result: RecoverableMeeting[] };
+  list_recoverable_meetings: { args: { }; result: RecoverableMeeting_Serialize[] };
   resolve_recoverable_meeting: { args: { id: string; action: string; }; result: ResolveRecoverableMeetingResult_Serialize };
   list_installed_agents: { args: { }; result: InstalledAgentInfo_Serialize[] };
   meeting_agent_levels: { args: { agentId: string; model: string; }; result: ReasoningEffort[] };
+  cleanup_thinking_levels: { args: { provider: string; model: string; }; result: ReasoningEffort[] };
   apply_cleanup_runner: { args: { provider: string; model: string; agentId?: string | null; consentApproved: boolean; }; result: ApplyCleanupRunnerResult_Serialize };
   download_and_apply_update: { args: { downloadUrl: string; expectedSha256: string; targetVersion: string; }; result: DownloadAndApplyUpdateResult_Serialize };
+  cancel_app_update: { args: { transactionId: string; }; result: boolean };
+  update_release_page: { args: { open: boolean; }; result: boolean };
+  app_update_progress: { args: { }; result: UpdateProgress | null };
 }
+
+export type AccessAction = "inspect" | "open_settings" | "open_microphone" | "open_screen_recording" | "open_keychain" | "reveal" | "repair";
+
+export type AccessStatus = {
+	trusted: boolean,
+	path: string,
+	bundle: boolean,
+	developerId: boolean,
+};
 
 /**  A saved OpenWhisper Action. */
 export type Action = Action_Serialize | Action_Deserialize;
@@ -408,6 +493,38 @@ export type Animation = {
 	durationMs: number,
 };
 
+/**  Desktop card metadata stays out of the remote and export summaries. */
+export type AnnotatedCard<T> = AnnotatedCard_Serialize<T> | AnnotatedCard_Deserialize<T>;
+
+/**  Desktop card metadata stays out of the remote and export summaries. */
+export type AnnotatedCard_Deserialize<T> = {
+	agentBadge?: AnnotationBadge_Deserialize | null,
+} & T;
+
+/**  Desktop card metadata stays out of the remote and export summaries. */
+export type AnnotatedCard_Serialize<T> = {
+	agentBadge?: AnnotationBadge_Serialize,
+} & T;
+
+/**  Sidebar metadata. Note bodies and external targets stay inside the editor. */
+export type AnnotationBadge = AnnotationBadge_Serialize | AnnotationBadge_Deserialize;
+
+/**  Sidebar metadata. Note bodies and external targets stay inside the editor. */
+export type AnnotationBadge_Deserialize = {
+	summary?: string | null,
+	tags: string[],
+	author?: string | null,
+	linkCount: number,
+};
+
+/**  Sidebar metadata. Note bodies and external targets stay inside the editor. */
+export type AnnotationBadge_Serialize = {
+	summary: string | null,
+	tags: string[],
+	author: string | null,
+	linkCount: number,
+};
+
 /**  Mirrors `ApiKeyMutationResult` in `ui/src/lib/ipc.ts`. */
 export type ApiKeyMutationResult = {
 	ok: boolean,
@@ -438,10 +555,24 @@ export type ApiKeyVerifyResult_Serialize = {
 };
 
 /**  Static metadata describing the running OpenWhisper build. */
-export type AppInfo = {
+export type AppInfo = AppInfo_Serialize | AppInfo_Deserialize;
+
+/**  Static metadata describing the running OpenWhisper build. */
+export type AppInfo_Deserialize = {
 	name: string,
 	version: string,
 	platform: string,
+	clientOnly?: boolean,
+	wayland?: boolean,
+};
+
+/**  Static metadata describing the running OpenWhisper build. */
+export type AppInfo_Serialize = {
+	name: string,
+	version: string,
+	platform: string,
+	clientOnly: boolean,
+	wayland: boolean,
 };
 
 /**  Mirrors `ApplyCleanupRunnerResult` in `ui/src/lib/ipc.ts`. */
@@ -845,8 +976,22 @@ export type CleanupProfile_Serialize = {
 	icon?: string,
 };
 
-export type ClientUsage = {
+/**
+ *  Clear only finished, local meetings. Snapshot the IDs before the first
+ *  deletion so pagination cannot skip rows or catch a newly ended capture.
+ */
+export type ClearedMeetings = {
+	deleted: string[],
+	skipped: number,
+};
+
+export type ClientUsage = ClientUsage_Serialize | ClientUsage_Deserialize;
+
+export type ClientUsage_Deserialize = {
 	name: string,
+	/**  Local-only identity for matching storage, excluded from paired summaries. */
+	device_id?: string,
+	last_active?: string | null,
 	words: number,
 	requests: number,
 	failed_requests: number,
@@ -855,6 +1000,35 @@ export type ClientUsage = {
 	decode_audio_seconds: number | null,
 	decode_host_seconds: number | null,
 	decode_count: number,
+};
+
+export type ClientUsage_Serialize = {
+	name: string,
+	/**  Local-only identity for matching storage, excluded from paired summaries. */
+	device_id: string,
+	last_active: string | null,
+	words: number,
+	requests: number,
+	failed_requests: number,
+	audio_seconds: number | null,
+	host_seconds: number | null,
+	decode_audio_seconds: number | null,
+	decode_host_seconds: number | null,
+	decode_count: number,
+};
+
+export type CollectionMode = "combined" | "separate" | "zip";
+
+export type CollectionResult = {
+	path: string,
+	exported: number,
+	skipped: number,
+};
+
+export type ComputerDay = {
+	transcriptions: number,
+	audio_seconds: number | null,
+	last_at: string,
 };
 
 export type ComputerFolder = ComputerFolder_Serialize | ComputerFolder_Deserialize;
@@ -893,6 +1067,32 @@ export type ControlRequest = ControlRequest_Serialize | ControlRequest_Deseriali
 export type ControlRequest_Deserialize = { op: "inspect" } | { op: "select"; scope: string; family: string; model: string; target: HostModelInfo } | { op: "configure"; scope: string; family: string; model: string; settings: Changes_Deserialize };
 
 export type ControlRequest_Serialize = { op: "inspect" } | { op: "select"; scope: string; family: string; model: string; target: HostModelInfo } | { op: "configure"; scope: string; family: string; model: string; settings: Changes_Serialize };
+
+export type CustomSpeechModel = CustomSpeechModel_Serialize | CustomSpeechModel_Deserialize;
+
+export type CustomSpeechModel_Deserialize = {
+	key?: string,
+	backend: string,
+	label?: string,
+	path: string,
+	arch?: string,
+	streaming?: boolean | null,
+	meeting?: boolean | null,
+	multilingual?: boolean | null,
+	vad_gate?: boolean | null,
+};
+
+export type CustomSpeechModel_Serialize = {
+	key: string,
+	backend: string,
+	label: string,
+	path: string,
+	arch?: string,
+	streaming?: boolean,
+	meeting?: boolean,
+	multilingual?: boolean,
+	vad_gate?: boolean,
+};
 
 export type Dependency = Dependency_Serialize | Dependency_Deserialize;
 
@@ -947,6 +1147,22 @@ export type DesktopAction_Serialize = {
 	enabled: boolean,
 };
 
+export type DesktopMode = "normal" | "compact" | "host";
+
+export type DesktopPalette = DesktopPalette_Serialize | DesktopPalette_Deserialize;
+
+export type DesktopPalette_Deserialize = {
+	desktop: boolean,
+	mode?: UiTheme | null,
+	colors: { [key in string]: string },
+};
+
+export type DesktopPalette_Serialize = {
+	desktop: boolean,
+	mode: UiTheme | null,
+	colors: { [key in string]: string },
+};
+
 /**
  *  The first frame needs only in-memory state. In particular, don't scan installed
  *  components or probe the credential store to retrieve the update warning.
@@ -958,7 +1174,7 @@ export type DesktopState = DesktopState_Serialize | DesktopState_Deserialize;
  *  components or probe the credential store to retrieve the update warning.
  */
 export type DesktopState_Deserialize = {
-	info: AppInfo,
+	info: AppInfo_Deserialize,
 	state: DictationState,
 	settings: UiAppSettings_Deserialize,
 	runtime: UiRuntimeStatus_Deserialize,
@@ -970,7 +1186,7 @@ export type DesktopState_Deserialize = {
  *  components or probe the credential store to retrieve the update warning.
  */
 export type DesktopState_Serialize = {
-	info: AppInfo,
+	info: AppInfo_Serialize,
 	state: DictationState,
 	settings: UiAppSettings_Serialize,
 	runtime: UiRuntimeStatus_Serialize,
@@ -1067,6 +1283,19 @@ export type DownloadComponentResult = {
 	message: string,
 };
 
+export type DownloadProfile = {
+	id: string,
+	tags: string,
+	description: string,
+	usage: string,
+	notice: string,
+	facts: ([string, string])[],
+	bestFor: string,
+	tradeoffs: string[],
+	sourceNote: string,
+	links: Link[],
+};
+
 export type Engine = {
 	family: string,
 	model: string,
@@ -1106,6 +1335,12 @@ export type EngineControls_Serialize = {
 	can_manage: boolean,
 };
 
+export type ExportProgress = {
+	done: number,
+	total: number,
+	title: string,
+};
+
 /**  External reference link attached to a [`RecordAnnotation`]. */
 export type ExternalRef = ExternalRef_Serialize | ExternalRef_Deserialize;
 
@@ -1126,7 +1361,7 @@ export type ExternalRef_Serialize = {
 };
 
 export type FeatureStats = {
-	/**  `meetings`, `files`, `walkthroughs` or `commands`. */
+	/**  Feature identifier shared with the desktop Stats view. */
 	key: string,
 	count: number,
 	seconds: number | null,
@@ -1134,10 +1369,22 @@ export type FeatureStats = {
 	shots: number,
 	/**  `count` per bar of the period's chart, oldest first. */
 	trend: number[],
+	top: ([string, number])[],
 };
 
 /**  Kind of saved text filter. */
 export type FilterKind = "http" | "program";
+
+/**  A live text filter leased over the Live API (`POST /v1/filters`). */
+export type FilterLease = {
+	id: string,
+	url: string,
+	stage: FilterStage,
+	timeout_ms: number,
+	modes: string[],
+	expires_at: number | null,
+	ttl_s: number | null,
+};
 
 /**  Pipeline stage where a text filter executes. */
 export type FilterStage = "before_cleanup" | "after_cleanup";
@@ -1151,6 +1398,8 @@ export type FinalizationDocument_Deserialize = {
 	status: string,
 	headline: string,
 	detail: string,
+	can_skip?: boolean,
+	summary_stats?: MeetingSummaryStats_Deserialize | null,
 	steps?: FinalizationStepState[],
 	updated_at?: string,
 };
@@ -1161,6 +1410,8 @@ export type FinalizationDocument_Serialize = {
 	status: string,
 	headline: string,
 	detail: string,
+	can_skip: boolean,
+	summary_stats?: MeetingSummaryStats_Serialize,
 	steps: FinalizationStepState[],
 	updated_at: string,
 };
@@ -1174,6 +1425,43 @@ export type FinalizationStepState = {
 	status: string,
 };
 
+export type GuidedSetup = "pending" | "started" | "completed" | "skipped" | "existing";
+
+export type HistoryClearResult = {
+	entries: number,
+	recordings: number,
+	failures: number,
+};
+
+/**  The subset of persisted metadata shown in History. Keep private metadata out of list responses. */
+export type HistoryDetails = HistoryDetails_Serialize | HistoryDetails_Deserialize;
+
+/**  The subset of persisted metadata shown in History. Keep private metadata out of list responses. */
+export type HistoryDetails_Deserialize = {
+	transcriptionMs?: number | null,
+	fileSizeBytes?: number | null,
+	cleanupProvider?: string | null,
+	cleanupModel?: string | null,
+	cleanupLevel?: string | null,
+};
+
+/**  The subset of persisted metadata shown in History. Keep private metadata out of list responses. */
+export type HistoryDetails_Serialize = {
+	transcriptionMs?: number,
+	fileSizeBytes?: number,
+	cleanupProvider?: string,
+	cleanupModel?: string,
+	cleanupLevel?: string,
+};
+
+/**  The renderer can suggest a timestamp and preview, never a path or arbitrary suffix. */
+export type HistoryDocument = {
+	stem: string,
+	content: string,
+};
+
+export type HistoryFormat = "txt" | "md" | "json" | "csv" | "srt" | "vtt";
+
 /**  A hook to save. New ones have an empty `id`. */
 export type HookItem = HookItem_Serialize | HookItem_Deserialize;
 
@@ -1186,8 +1474,20 @@ export type HookItem_Serialize = { kind: "webhook"; item: WebhookConfig_Serializ
 export type HookKind = "webhook" | "program" | "filter";
 
 /**  One delivery or run, newest first in [`HooksState::recent`]. */
-export type HookResult = {
+export type HookResult = HookResult_Serialize | HookResult_Deserialize;
+
+/**  One delivery or run, newest first in [`HooksState::recent`]. */
+export type HookResult_Deserialize = {
 	at: string,
+	event_type?: string | null,
+	ok: boolean,
+	message: string,
+};
+
+/**  One delivery or run, newest first in [`HooksState::recent`]. */
+export type HookResult_Serialize = {
+	at: string,
+	event_type?: string,
 	ok: boolean,
 	message: string,
 };
@@ -1200,9 +1500,10 @@ export type HooksState_Deserialize = {
 	webhooks: WebhookConfig_Deserialize[],
 	programs: ProgramHookConfig_Deserialize[],
 	filters: TextFilterConfig_Deserialize[],
+	leases: FilterLease[],
 	/**  `(type, what happened)`. */
 	event_types: ([string, string])[],
-	recent: { [key in string]: HookResult[] },
+	recent: { [key in string]: HookResult_Deserialize[] },
 };
 
 /**  Mirrors `HooksState` in `ui/src/lib/ipc.ts`. */
@@ -1210,9 +1511,23 @@ export type HooksState_Serialize = {
 	webhooks: WebhookConfig_Serialize[],
 	programs: ProgramHookConfig_Serialize[],
 	filters: TextFilterConfig_Serialize[],
+	leases: FilterLease[],
 	/**  `(type, what happened)`. */
 	event_types: ([string, string])[],
-	recent: { [key in string]: HookResult[] },
+	recent: { [key in string]: HookResult_Serialize[] },
+};
+
+export type HostDay = {
+	day: string,
+	transcriptions: number,
+	failed: number,
+	audio_seconds: number | null,
+	host_seconds: number | null,
+	/**  Oldest first, ending with the current quarter hour. */
+	bars: number[],
+	/**  Most recent measured audio seconds per second of decoding. */
+	speeds: (number | null)[],
+	computers: { [key in string]: ComputerDay },
 };
 
 export type HostFolderChange = HostFolderChange_Serialize | HostFolderChange_Deserialize;
@@ -1242,6 +1557,7 @@ export type HostFolderState = HostFolderState_Serialize | HostFolderState_Deseri
 export type HostFolderState_Deserialize = {
 	main: string,
 	computers: ComputerFolder_Deserialize[],
+	locations: HostLocation[],
 	moved: number,
 };
 
@@ -1252,10 +1568,18 @@ export type HostFolderState_Deserialize = {
 export type HostFolderState_Serialize = {
 	main: string,
 	computers: ComputerFolder_Serialize[],
+	locations: HostLocation[],
 	moved: number,
 };
 
 export type HostJob = "text_cleanup" | "fast_judgments" | "walkthrough_writeup" | "meeting_ai";
+
+export type HostLocation = {
+	kind: string,
+	path: string,
+	count: number,
+	bytes: number,
+};
 
 /**  Summary of an engine model advertised by the host in `ready`. */
 export type HostModelInfo = {
@@ -1286,7 +1610,7 @@ export type HostPeriodStats_Deserialize = {
 	bars: ([string, number])[],
 	/**  By weekday (Monday first), then hour. */
 	grid: number[][],
-	top_clients: ClientUsage[],
+	top_clients: ClientUsage_Deserialize[],
 	service_shares: ([string, number])[],
 	engine_shares: ([string, number])[],
 	language_shares: ([string, number])[],
@@ -1313,7 +1637,7 @@ export type HostPeriodStats_Serialize = {
 	bars: ([string, number])[],
 	/**  By weekday (Monday first), then hour. */
 	grid: number[][],
-	top_clients: ClientUsage[],
+	top_clients: ClientUsage_Serialize[],
 	service_shares: ([string, number])[],
 	engine_shares: ([string, number])[],
 	language_shares: ([string, number])[],
@@ -1331,12 +1655,25 @@ export type HostServiceStats = {
 	trend: number[],
 };
 
+/**  Live activity for the local host dashboard. Never sent to peers. */
+export type HostSession = {
+	sharingRunning: boolean,
+	engineLabel: string,
+	engineDevice: string,
+	uptimeSeconds: number,
+	sessionTranscriptions: number,
+	sessionErrors: number,
+	busyCount: number,
+	connected: ([string, string])[],
+};
+
 /**  Host statistics as the Stats window and Host mode show them. Mirrors `HostStats`. */
 export type HostStatsInfo = HostStatsInfo_Serialize | HostStatsInfo_Deserialize;
 
 /**  Host statistics as the Stats window and Host mode show them. Mirrors `HostStats`. */
 export type HostStatsInfo_Deserialize = {
 	summary: HostStatsSummary_Deserialize,
+	today: HostDay,
 	/**  The latest work, newest first. */
 	recent: HostWorkRow[],
 };
@@ -1344,6 +1681,7 @@ export type HostStatsInfo_Deserialize = {
 /**  Host statistics as the Stats window and Host mode show them. Mirrors `HostStats`. */
 export type HostStatsInfo_Serialize = {
 	summary: HostStatsSummary_Serialize,
+	today: HostDay,
 	/**  The latest work, newest first. */
 	recent: HostWorkRow[],
 };
@@ -1389,6 +1727,29 @@ export type HostStorage = {
 	records: number,
 	bytes: number,
 };
+
+/**  Live data for the Hosting tab only. The paired protocol returns the summary alone. */
+export type HostTelemetry = HostTelemetry_Serialize | HostTelemetry_Deserialize;
+
+/**  Live data for the Hosting tab only. The paired protocol returns the summary alone. */
+export type HostTelemetry_Deserialize = {
+	sharingError: boolean,
+	pairedCount: number,
+	hostQuotaBytes: number,
+	usableFreeBytes?: number | null,
+	storage?: HostStorage[] | null,
+} & HostSession;
+
+/**  Live data for the Hosting tab only. The paired protocol returns the summary alone. */
+export type HostTelemetry_Serialize = {
+	sharingError: boolean,
+	pairedCount: number,
+	hostQuotaBytes: number,
+	usableFreeBytes: number | null,
+	storage?: HostStorage[],
+} & HostSession;
+
+export type HostView = "flow" | "deck" | "map";
 
 /**  One piece of work, for a list of the latest. */
 export type HostWorkRow = {
@@ -1436,6 +1797,14 @@ export type HotkeyConflictResult_Serialize = {
 	conflicts: HotkeyConflictItem_Serialize[],
 };
 
+export type HubFile = {
+	repository: string,
+	revision: string,
+	filename: string,
+	sizeBytes: number,
+	sha256: string,
+};
+
 export type ImportFolders = ImportFolders_Serialize | ImportFolders_Deserialize;
 
 export type ImportFolders_Deserialize = {
@@ -1470,6 +1839,11 @@ export type ImportPreview_Serialize = {
 	suggestedFolders: ImportFolders_Serialize,
 };
 
+export type Input = {
+	text: string,
+	insert: boolean,
+};
+
 /**  Mirrors `InstalledAgentInfo` in `ui/src/lib/ipc.ts`. */
 export type InstalledAgentInfo = InstalledAgentInfo_Serialize | InstalledAgentInfo_Deserialize;
 
@@ -1478,6 +1852,7 @@ export type InstalledAgentInfo_Deserialize = {
 	id: string,
 	name: string,
 	available: boolean,
+	signedIn?: boolean | null,
 	version?: string | null,
 	models: string[],
 };
@@ -1487,6 +1862,7 @@ export type InstalledAgentInfo_Serialize = {
 	id: string,
 	name: string,
 	available: boolean,
+	signedIn: boolean | null,
 	version?: string,
 	models: string[],
 };
@@ -1521,13 +1897,48 @@ export type Job_Serialize = {
 	error: string,
 };
 
+/**
+ *  Public description for the settings page. Never send request headers, keys,
+ *  endpoint paths or private profile metadata across the desktop bridge.
+ */
+export type JudgeDestination = {
+	id: string,
+	name: string,
+	host: string,
+	model: string,
+	local: boolean,
+};
+
+export type JudgeOptions = {
+	selected: JudgeDestination,
+	meeting: JudgeDestination,
+	cleanup: JudgeDestination,
+};
+
+/**  Key/route verification outcome for Fast Judgments. */
+export type JudgeVerifyResult = {
+	ok: boolean,
+	message: string,
+};
+
 export type Kind = "secret" | "user" | "file" | "computer" | "device" | "address" | "custom";
+
+export type Link = {
+	kind: LinkKind,
+	label: string,
+	url: string,
+};
+
+export type LinkKind = "repository" | "origin" | "license";
 
 /**
  *  Live UI actions target stable shot IDs. Undo always targets the last
  *  capture still on the board, wherever it was moved.
  */
 export type LiveBoardEdit = { action: "undo" } | { action: "remove"; shotId: string } | { action: "up"; shotId: string } | { action: "down"; shotId: string };
+
+/**  Wire protocol family spoken by a text model endpoint. */
+export type LlmProtocol = "chat" | "responses" | "anthropic" | "google";
 
 export type LogDay = {
 	day: string,
@@ -1604,10 +2015,22 @@ export type Mark = {
 };
 
 /**
+ *  Status is safe to send to the local settings page. The generated channel
+ *  configuration points at the running build and never includes a credential.
+ */
+export type McpConnections = {
+	programs: number,
+	channels: number,
+	subscriptions: number,
+	channelConfig: string,
+	channelCommand: string,
+};
+
+/**
  *  The webview receives a masked preview. The clipboard copy is formatted
  *  from the active listener's credential at the time the user presses Copy.
  */
-export type McpSetupKind = "prompt" | "claude" | "cursor" | "chatgpt" | "token";
+export type McpSetupKind = "prompt" | "claude" | "cursor" | "chatgpt" | "curl" | "token";
 
 export type MediaInfo = {
 	durationSec: number | null,
@@ -1629,8 +2052,6 @@ export type MeetingAgentAccess = {
 
 export type MeetingAgentAction = { kind: "copy_prompt" } | { kind: "allow_writes" } | { kind: "disable_writes" } | { kind: "enable_and_copy"; confirmedUrl: string; includeConnection: boolean };
 
-export type MeetingAnnotationEdit = { action: "save"; summary: string; notes: string; tags: string[] } | { action: "clear" };
-
 /**  Mirrors `MeetingCustomReport` in `ui/src/lib/ipc.ts`. */
 export type MeetingCustomReport = {
 	reportId: string,
@@ -1643,12 +2064,14 @@ export type MeetingDashboardEndpointStatus = MeetingDashboardEndpointStatus_Seri
 
 export type MeetingDashboardEndpointStatus_Deserialize = {
 	running: boolean,
+	autoStart: boolean,
 	hostUrl?: string | null,
 	guestUrl?: string | null,
 };
 
 export type MeetingDashboardEndpointStatus_Serialize = {
 	running: boolean,
+	autoStart: boolean,
 	hostUrl?: string,
 	guestUrl?: string,
 };
@@ -1725,6 +2148,35 @@ export type MeetingSpeakerRename = {
 	to: string,
 };
 
+/**  Compact post-meeting summary counters (`A24-33`). */
+export type MeetingSummaryStats = MeetingSummaryStats_Serialize | MeetingSummaryStats_Deserialize;
+
+/**  Compact post-meeting summary counters (`A24-33`). */
+export type MeetingSummaryStats_Deserialize = {
+	segments?: number,
+	words?: number,
+	key_points?: number,
+	decisions?: number,
+	action_items?: number,
+	risks?: number,
+	open_questions?: number,
+	questions?: number,
+	duration_s?: number | null,
+};
+
+/**  Compact post-meeting summary counters (`A24-33`). */
+export type MeetingSummaryStats_Serialize = {
+	segments: number,
+	words: number,
+	key_points: number,
+	decisions: number,
+	action_items: number,
+	risks: number,
+	open_questions: number,
+	questions: number,
+	duration_s: number | null,
+};
+
 /**  Mirrors `MeetingUpdatePatch` in `ui/src/lib/ipc.ts`. */
 export type MeetingUpdatePatch = MeetingUpdatePatch_Serialize | MeetingUpdatePatch_Deserialize;
 
@@ -1768,6 +2220,24 @@ export type MicTestStopResult = {
 	stopped: boolean,
 };
 
+export type ModeRecording = {
+	id: string,
+	paused: boolean,
+	elapsedSec: number,
+};
+
+export type ModeRecordings = ModeRecordings_Serialize | ModeRecordings_Deserialize;
+
+export type ModeRecordings_Deserialize = {
+	meeting?: ModeRecording | null,
+	walkthrough?: ModeRecording | null,
+};
+
+export type ModeRecordings_Serialize = {
+	meeting: ModeRecording | null,
+	walkthrough: ModeRecording | null,
+};
+
 export type Model = Model_Serialize | Model_Deserialize;
 
 /**
@@ -1808,6 +2278,26 @@ export type ModelCatalog_Serialize = {
 	engine_loading: boolean,
 	can_select: boolean,
 	can_install_runtime: boolean,
+};
+
+export type ModelInspection = ModelInspection_Serialize | ModelInspection_Deserialize;
+
+export type ModelInspection_Deserialize = {
+	path: string,
+	label: string,
+	architecture: string,
+	backend?: string | null,
+	sizeBytes: number,
+	builtin?: string | null,
+};
+
+export type ModelInspection_Serialize = {
+	path: string,
+	label: string,
+	architecture: string,
+	backend: string | null,
+	sizeBytes: number,
+	builtin: string | null,
 };
 
 export type ModelRequest = ModelRequest_Serialize | ModelRequest_Deserialize;
@@ -1858,16 +2348,22 @@ export type NearbyHost = {
 	canPairWithoutCode: boolean,
 };
 
+export type PackageKind = "archive" | "setup" | "disk_image";
+
 export type PairedMeeting = PairedMeeting_Serialize | PairedMeeting_Deserialize;
 
 export type PairedMeeting_Deserialize = {
 	detail: UiMeetingDetail_Deserialize,
 	hasAudio: boolean,
+	hasScreenshots: boolean,
+	editableId?: string | null,
 };
 
 export type PairedMeeting_Serialize = {
 	detail: UiMeetingDetail_Serialize,
 	hasAudio: boolean,
+	hasScreenshots: boolean,
+	editableId: string | null,
 };
 
 export type PairedRecordList = PairedRecordList_Serialize | PairedRecordList_Deserialize;
@@ -1897,6 +2393,9 @@ export type PeriodStats_Deserialize = {
 	/**  Words in as many days just before, or `None` for all time. */
 	previous_words?: number | null,
 	dictations: number,
+	rewrites: number,
+	categories: ([string, number])[],
+	cleanup_levels: ([string, number])[],
 	average_wpm: number | null,
 	/**  Minutes typing these words would have taken, less saying them. */
 	minutes_saved: number | null,
@@ -1916,6 +2415,9 @@ export type PeriodStats_Serialize = {
 	/**  Words in as many days just before, or `None` for all time. */
 	previous_words: number | null,
 	dictations: number,
+	rewrites: number,
+	categories: ([string, number])[],
+	cleanup_levels: ([string, number])[],
 	average_wpm: number | null,
 	/**  Minutes typing these words would have taken, less saying them. */
 	minutes_saved: number | null,
@@ -2048,6 +2550,32 @@ export type PruneReport = {
 	skipped: number,
 };
 
+export type ReaderDocument = ReaderDocument_Serialize | ReaderDocument_Deserialize;
+
+export type ReaderDocument_Deserialize = {
+	title: string,
+	text: string,
+	rawText?: string | null,
+	refCode?: string | null,
+	transcriptionId?: string | null,
+	pages?: ReaderPage_Deserialize[] | null,
+	meetingId?: string | null,
+	pageId?: string | null,
+	raw?: boolean | null,
+};
+
+export type ReaderDocument_Serialize = {
+	title: string,
+	text: string,
+	rawText?: string,
+	refCode?: string,
+	transcriptionId?: string,
+	pages?: ReaderPage_Serialize[],
+	meetingId?: string,
+	pageId?: string,
+	raw?: boolean,
+};
+
 export type ReaderEdit = ReaderEdit_Serialize | ReaderEdit_Deserialize;
 
 export type ReaderEdit_Deserialize = {
@@ -2085,6 +2613,24 @@ export type ReaderLine_Serialize = {
 	useChannel: boolean,
 };
 
+export type ReaderPage = ReaderPage_Serialize | ReaderPage_Deserialize;
+
+export type ReaderPage_Deserialize = {
+	id: string,
+	label: string,
+	text: string,
+	tooltip?: string | null,
+	rawText?: string | null,
+};
+
+export type ReaderPage_Serialize = {
+	id: string,
+	label: string,
+	text: string,
+	tooltip?: string,
+	rawText?: string,
+};
+
 /**
  *  Notes and saved reports for the desktop reader. The transcript already
  *  travels in the detail payload and the brief also belongs on its own page.
@@ -2114,6 +2660,9 @@ export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "x
 /**  Structured user or agent metadata attached to a transcription, meeting, or walkthrough. */
 export type RecordAnnotation = RecordAnnotation_Serialize | RecordAnnotation_Deserialize;
 
+/**  A desktop edit preserves the author and links attached by an agent. */
+export type RecordAnnotationEdit = { action: "save"; summary: string; notes: string; tags: string[] } | { action: "clear" };
+
 /**  Structured user or agent metadata attached to a transcription, meeting, or walkthrough. */
 export type RecordAnnotation_Deserialize = {
 	recordKind: string,
@@ -2138,16 +2687,59 @@ export type RecordAnnotation_Serialize = {
 	updatedAt: string,
 };
 
+/**  What a reference points to, as `record_annotations` names it. */
+export type RecordKind = "transcription" | "meeting" | "walkthrough";
+
+/**  Summary counts for one record kind stored on the host. */
+export type RecordKindSummary = {
+	count: number,
+	bytes: number,
+};
+
+export type RecordingDestination = RecordingDestination_Serialize | RecordingDestination_Deserialize;
+
+export type RecordingDestination_Deserialize = {
+	backend: string,
+	speechDestination?: string | null,
+	model: string,
+	host?: string | null,
+	cleanupProvider?: string | null,
+	cleanupModel?: string | null,
+};
+
+export type RecordingDestination_Serialize = {
+	backend: string,
+	speechDestination: string | null,
+	model: string,
+	host: string | null,
+	cleanupProvider: string | null,
+	cleanupModel: string | null,
+};
+
 /**  The two actions the Hotkeys page can test without recording. */
 export type RecordingShortcut = "record_toggle" | "cancel";
 
 /**  Mirrors `RecoverableMeeting` in `ui/src/lib/ipc.ts`. */
-export type RecoverableMeeting = {
+export type RecoverableMeeting = RecoverableMeeting_Serialize | RecoverableMeeting_Deserialize;
+
+/**  Mirrors `RecoverableMeeting` in `ui/src/lib/ipc.ts`. */
+export type RecoverableMeeting_Deserialize = {
 	id: string,
 	title: string,
 	startedAt: string,
 	spoolPath: string,
 	audioBytes: number,
+	unavailable?: boolean,
+};
+
+/**  Mirrors `RecoverableMeeting` in `ui/src/lib/ipc.ts`. */
+export type RecoverableMeeting_Serialize = {
+	id: string,
+	title: string,
+	startedAt: string,
+	spoolPath: string,
+	audioBytes: number,
+	unavailable: boolean,
 };
 
 /**  Half-open integer rectangle `[x, x + width) × [y, y + height)`. */
@@ -2380,6 +2972,7 @@ export type RemoteStatusSummary_Deserialize = {
 	pairedHostName?: string | null,
 	pairedHostAddress?: string | null,
 	pairedFingerprint?: string | null,
+	pairedScope?: string | null,
 	tailscaleFallback?: string | null,
 	linkEngine?: string,
 	linkDevice?: string,
@@ -2411,6 +3004,7 @@ export type RemoteStatusSummary_Serialize = {
 	pairedHostName: string | null,
 	pairedHostAddress: string | null,
 	pairedFingerprint: string | null,
+	pairedScope: string | null,
 	tailscaleFallback: string | null,
 	linkEngine: string,
 	linkDevice: string,
@@ -2590,6 +3184,8 @@ export type RoutingStatus_Serialize = {
 	fix: string | null,
 };
 
+export type RuleProgress = { phase: "listening"; mic: string; level: number | null; seconds: number } | { phase: "transcribing" };
+
 export type Runtime = Runtime_Serialize | Runtime_Deserialize;
 
 export type Runtime_Deserialize = {
@@ -2633,6 +3229,12 @@ export type SaveFoldersState = {
 	folders: SaveFolderInfo[],
 	/**  What the change that returned this state moved. */
 	moved: MoveReport,
+};
+
+export type SectionProgress = {
+	index: number,
+	total: number,
+	cleaning: boolean,
 };
 
 export type Selected = Selected_Serialize | Selected_Deserialize;
@@ -2705,7 +3307,7 @@ export type SetupModels_Deserialize = {
 	speech: string,
 	remote: boolean,
 	speechError?: string | null,
-	missing: UiComponentInfo[],
+	missing: UiComponentInfo_Deserialize[],
 	speakers?: SpeakerSetup_Deserialize | null,
 	remoteSpeakers?: boolean | null,
 	ready: boolean,
@@ -2715,7 +3317,7 @@ export type SetupModels_Serialize = {
 	speech: string,
 	remote: boolean,
 	speechError: string | null,
-	missing: UiComponentInfo[],
+	missing: UiComponentInfo_Serialize[],
 	speakers: SpeakerSetup_Serialize | null,
 	remoteSpeakers: boolean | null,
 	ready: boolean,
@@ -2762,6 +3364,31 @@ export type Snapshot_Serialize = {
 	shortcuts: [boolean, boolean],
 } & View_Serialize;
 
+/**  A spoken-trigger text expansion snippet matching OpenWhisper's `Snippet`. */
+export type SnippetEntry = SnippetEntry_Serialize | SnippetEntry_Deserialize;
+
+/**  A spoken-trigger text expansion snippet matching OpenWhisper's `Snippet`. */
+export type SnippetEntry_Deserialize = {
+	id: string,
+	trigger: string,
+	text: string,
+	formatted?: boolean,
+};
+
+/**  A spoken-trigger text expansion snippet matching OpenWhisper's `Snippet`. */
+export type SnippetEntry_Serialize = {
+	id: string,
+	trigger: string,
+	text: string,
+	formatted: boolean,
+};
+
+export type SnippetHints = {
+	note: string,
+	duplicate: boolean,
+	characters: number,
+};
+
 export type SpeakerSetup = SpeakerSetup_Serialize | SpeakerSetup_Deserialize;
 
 export type SpeakerSetup_Deserialize = {
@@ -2780,6 +3407,53 @@ export type SpeakerSetup_Serialize = {
 	blocked: string | null,
 };
 
+/**
+ *  Non-secret destination information for the speech picker. Keys stay in
+ *  the operating system store or the configured environment variable.
+ */
+export type SpeechChoice = SpeechChoice_Serialize | SpeechChoice_Deserialize;
+
+/**
+ *  Non-secret destination information for the speech picker. Keys stay in
+ *  the operating system store or the configured environment variable.
+ */
+export type SpeechChoice_Deserialize = {
+	id: string,
+	name: string,
+	baseUrl: string,
+	apiKeyEnv: string,
+	credentialProvider?: string | null,
+	model: string,
+	models: string[],
+	configurable: boolean,
+	destination: string,
+	discovery: boolean,
+};
+
+/**
+ *  Non-secret destination information for the speech picker. Keys stay in
+ *  the operating system store or the configured environment variable.
+ */
+export type SpeechChoice_Serialize = {
+	id: string,
+	name: string,
+	baseUrl: string,
+	apiKeyEnv: string,
+	credentialProvider: string | null,
+	model: string,
+	models: string[],
+	configurable: boolean,
+	destination: string,
+	discovery: boolean,
+};
+
+export type SpeechServerEdit = {
+	id: string,
+	model: string,
+	baseUrl: string,
+	apiKeyEnv: string,
+};
+
 /**  Mirrors `stage_backup_restore` return shape `{ staged, message }` in `ui/src/lib/ipc.ts`. */
 export type StageBackupRestoreResponse = {
 	staged: boolean,
@@ -2793,6 +3467,8 @@ export type StagedComponentInfo = {
 	version: string,
 	requiresRestart: boolean,
 };
+
+export type StatsDestination = "meeting" | "quick_record" | "walkthrough" | "actions" | "commands" | "snippets" | "dictionary" | "host_dashboard" | "host_mode" | "remote_engine" | "toggle_host_mode";
 
 /**  Mirrors `stop_dictation` return shape `{ state, entry? }` in `ui/src/lib/ipc.ts`. */
 export type StopDictationResponse = StopDictationResponse_Serialize | StopDictationResponse_Deserialize;
@@ -2826,6 +3502,34 @@ export type TestAutomationActionResult_Serialize = {
 	message: string,
 	output?: string,
 	canceled: boolean,
+};
+
+export type TextEndpoint = {
+	id: string,
+	name: string,
+	baseUrl: string,
+	apiKeyEnv: string,
+	protocol: LlmProtocol,
+	builtin: boolean,
+	inUse: boolean,
+};
+
+export type TextEndpointEdit = TextEndpointEdit_Serialize | TextEndpointEdit_Deserialize;
+
+export type TextEndpointEdit_Deserialize = {
+	id?: string | null,
+	name: string,
+	baseUrl: string,
+	apiKeyEnv: string,
+	protocol: LlmProtocol,
+};
+
+export type TextEndpointEdit_Serialize = {
+	id: string | null,
+	name: string,
+	baseUrl: string,
+	apiKeyEnv: string,
+	protocol: LlmProtocol,
 };
 
 /**  A saved text filter (Settings > Hooks). */
@@ -2920,6 +3624,8 @@ export type UiAppSettingsPatch_Deserialize = {
 	vadEnabled?: boolean | null,
 	selectedBackend?: string | null,
 	selectedModelId?: string | null,
+	speechEndpointId?: string | null,
+	speechServer?: SpeechServerEdit | null,
 	computeDevice?: string | null,
 	language?: string | null,
 	dictationLanguages?: string[] | null,
@@ -2947,6 +3653,17 @@ export type UiAppSettingsPatch_Deserialize = {
 	accentColor?: string | null,
 	fontScale?: number | null,
 	lastTabIndex?: number | null,
+	desktopMode?: DesktopMode | null,
+	hostView?: HostView | null,
+	scratchpadAlwaysOnTop?: boolean | null,
+	guidedSetupState?: GuidedSetup | null,
+	whatsNewSeen?: string | null,
+	macosAccessibilityIntroSeen?: boolean | null,
+	macosAccessibilityGranted?: boolean | null,
+	macosSigningNoticeSeen?: boolean | null,
+	updateRestartPromptEnabled?: boolean | null,
+	walkthroughIntroSeen?: boolean | null,
+	walkthroughClosed?: string | null,
 	acknowledgeMeetingMode?: MeetingModeNotice | null,
 	overlayLook?: string | null,
 	overlayShowLabels?: boolean | null,
@@ -2957,6 +3674,8 @@ export type UiAppSettingsPatch_Deserialize = {
 	cleanupLevel?: string | null,
 	cleanupProvider?: string | null,
 	cleanupModel?: string | null,
+	cleanupModelSort?: string | null,
+	cleanupAgentOfferAnswered?: boolean | null,
 	cleanupCustomPrompt?: string | null,
 	meetingModeIntroSeen?: boolean | null,
 	meetingSeparateEngine?: boolean | null,
@@ -2998,6 +3717,8 @@ export type UiAppSettingsPatch_Serialize = {
 	vadEnabled: boolean | null,
 	selectedBackend: string | null,
 	selectedModelId: string | null,
+	speechEndpointId: string | null,
+	speechServer: SpeechServerEdit | null,
 	computeDevice: string | null,
 	language: string | null,
 	dictationLanguages: string[] | null,
@@ -3025,6 +3746,17 @@ export type UiAppSettingsPatch_Serialize = {
 	accentColor: string | null,
 	fontScale: number | null,
 	lastTabIndex: number | null,
+	desktopMode: DesktopMode | null,
+	hostView: HostView | null,
+	scratchpadAlwaysOnTop: boolean | null,
+	guidedSetupState: GuidedSetup | null,
+	whatsNewSeen: string | null,
+	macosAccessibilityIntroSeen: boolean | null,
+	macosAccessibilityGranted: boolean | null,
+	macosSigningNoticeSeen: boolean | null,
+	updateRestartPromptEnabled: boolean | null,
+	walkthroughIntroSeen: boolean | null,
+	walkthroughClosed: string | null,
 	acknowledgeMeetingMode: MeetingModeNotice | null,
 	overlayLook: string | null,
 	overlayShowLabels: boolean | null,
@@ -3035,6 +3767,8 @@ export type UiAppSettingsPatch_Serialize = {
 	cleanupLevel: string | null,
 	cleanupProvider: string | null,
 	cleanupModel: string | null,
+	cleanupModelSort: string | null,
+	cleanupAgentOfferAnswered: boolean | null,
 	cleanupCustomPrompt: string | null,
 	meetingModeIntroSeen: boolean | null,
 	meetingSeparateEngine: boolean | null,
@@ -3076,6 +3810,10 @@ export type UiAppSettings_Deserialize = {
 	vadEnabled: boolean,
 	selectedBackend: string,
 	selectedModelId: string,
+	speechEndpointId: string,
+	speechDestination: string,
+	speechServiceName: string,
+	speechServiceLocal: boolean,
 	computeDevice: string,
 	language: string,
 	engineLanguage: string,
@@ -3102,8 +3840,20 @@ export type UiAppSettings_Deserialize = {
 	commandModeHotkey: string,
 	themeMode: string,
 	accentColor: string,
+	accentPinned: boolean,
 	fontScale: number,
 	lastTabIndex: number,
+	desktopMode: DesktopMode,
+	hostView?: HostView | null,
+	scratchpadAlwaysOnTop: boolean,
+	guidedSetupState: GuidedSetup,
+	whatsNewSeen: string,
+	macosAccessibilityIntroSeen: boolean,
+	macosAccessibilityGranted?: boolean | null,
+	macosSigningNoticeSeen: boolean,
+	updateRestartPromptEnabled: boolean,
+	walkthroughIntroSeen: boolean,
+	walkthroughClosed: string,
 	meetingModeNotice?: MeetingModeNotice | null,
 	overlayLook: string,
 	overlayVisibleLook: string,
@@ -3116,17 +3866,25 @@ export type UiAppSettings_Deserialize = {
 	cleanupPreset: string,
 	cleanupProvider: string,
 	cleanupModel: string,
+	cleanupEndpointProvider: string,
+	cleanupInstalledAgentId?: string | null,
+	cleanupModelMemory: { [key in string]: string },
+	cleanupModelSort: string,
+	cleanupAgentOfferPending: boolean,
 	cleanupCustomPrompt: string,
 	meetingSetupComplete?: boolean,
 	meetingModeIntroSeen?: boolean,
 	meetingSeparateEngine: boolean,
+	meetingResolvedModel: string,
 	meetingAutoNotes: boolean,
 	meetingInsightsEnabled: boolean,
 	meetingPastRecallEnabled: boolean,
 	meetingDashboardBind: string,
 	meetingDashboardPort: number,
+	meetingBuiltinAvailable: boolean,
 	meetingLlmProvider: string,
 	meetingLlmModel: string,
+	meetingModelMemory: { [key in string]: string },
 	walkthroughDefaultExport: string,
 	walkthroughAiWriteup: boolean,
 	mcpSessionActive: boolean,
@@ -3158,6 +3916,10 @@ export type UiAppSettings_Serialize = {
 	vadEnabled: boolean,
 	selectedBackend: string,
 	selectedModelId: string,
+	speechEndpointId: string,
+	speechDestination: string,
+	speechServiceName: string,
+	speechServiceLocal: boolean,
 	computeDevice: string,
 	language: string,
 	engineLanguage: string,
@@ -3184,8 +3946,20 @@ export type UiAppSettings_Serialize = {
 	commandModeHotkey: string,
 	themeMode: string,
 	accentColor: string,
+	accentPinned: boolean,
 	fontScale: number,
 	lastTabIndex: number,
+	desktopMode: DesktopMode,
+	hostView: HostView | null,
+	scratchpadAlwaysOnTop: boolean,
+	guidedSetupState: GuidedSetup,
+	whatsNewSeen: string,
+	macosAccessibilityIntroSeen: boolean,
+	macosAccessibilityGranted: boolean | null,
+	macosSigningNoticeSeen: boolean,
+	updateRestartPromptEnabled: boolean,
+	walkthroughIntroSeen: boolean,
+	walkthroughClosed: string,
 	meetingModeNotice: MeetingModeNotice | null,
 	overlayLook: string,
 	overlayVisibleLook: string,
@@ -3198,17 +3972,25 @@ export type UiAppSettings_Serialize = {
 	cleanupPreset: string,
 	cleanupProvider: string,
 	cleanupModel: string,
+	cleanupEndpointProvider: string,
+	cleanupInstalledAgentId: string | null,
+	cleanupModelMemory: { [key in string]: string },
+	cleanupModelSort: string,
+	cleanupAgentOfferPending: boolean,
 	cleanupCustomPrompt: string,
 	meetingSetupComplete: boolean,
 	meetingModeIntroSeen: boolean,
 	meetingSeparateEngine: boolean,
+	meetingResolvedModel: string,
 	meetingAutoNotes: boolean,
 	meetingInsightsEnabled: boolean,
 	meetingPastRecallEnabled: boolean,
 	meetingDashboardBind: string,
 	meetingDashboardPort: number,
+	meetingBuiltinAvailable: boolean,
 	meetingLlmProvider: string,
 	meetingLlmModel: string,
+	meetingModelMemory: { [key in string]: string },
 	walkthroughDefaultExport: string,
 	walkthroughAiWriteup: boolean,
 	mcpSessionActive: boolean,
@@ -3320,7 +4102,10 @@ export type UiCleanupRuleInput_Serialize = {
 };
 
 /**  Mirrors `ComponentInfo` in `ui/src/lib/ipc.ts`. */
-export type UiComponentInfo = {
+export type UiComponentInfo = UiComponentInfo_Serialize | UiComponentInfo_Deserialize;
+
+/**  Mirrors `ComponentInfo` in `ui/src/lib/ipc.ts`. */
+export type UiComponentInfo_Deserialize = {
 	id: string,
 	name: string,
 	kind: string,
@@ -3329,6 +4114,30 @@ export type UiComponentInfo = {
 	sizeBytes: number,
 	restartRequired: boolean,
 	detail: string,
+	downloading?: boolean,
+	modelsDir?: string | null,
+	hfOffline?: boolean,
+	runtimeId?: string | null,
+	gpuRuntime?: string | null,
+	gpuName?: string | null,
+};
+
+/**  Mirrors `ComponentInfo` in `ui/src/lib/ipc.ts`. */
+export type UiComponentInfo_Serialize = {
+	id: string,
+	name: string,
+	kind: string,
+	status: string,
+	version: string,
+	sizeBytes: number,
+	restartRequired: boolean,
+	detail: string,
+	downloading: boolean,
+	modelsDir?: string,
+	hfOffline: boolean,
+	runtimeId?: string,
+	gpuRuntime?: string,
+	gpuName?: string,
 };
 
 export type UiDictationStats = UiDictationStats_Serialize | UiDictationStats_Deserialize;
@@ -3380,6 +4189,7 @@ export type UiDictionaryEntryInput_Serialize = {
 export type UiDictionaryEntry_Deserialize = {
 	starred: boolean,
 	learned: boolean,
+	new?: boolean,
 	protected: boolean,
 	id: string,
 	phrase: string,
@@ -3392,6 +4202,7 @@ export type UiDictionaryEntry_Deserialize = {
 export type UiDictionaryEntry_Serialize = {
 	starred: boolean,
 	learned: boolean,
+	new: boolean,
 	protected: boolean,
 	id: string,
 	phrase: string,
@@ -3430,6 +4241,7 @@ export type UiHistoryEntry_Deserialize = {
 	sourceName?: string | null,
 	/**  Present only on the live result. Historical records don't retain host timings. */
 	dictationStats?: UiDictationStats_Deserialize | null,
+	details?: HistoryDetails_Deserialize | null,
 	originDeviceId?: string | null,
 	originDeviceName?: string | null,
 	/**  `R-001`, `M-001` or `W-001`. */
@@ -3459,6 +4271,7 @@ export type UiHistoryEntry_Serialize = {
 	sourceName?: string,
 	/**  Present only on the live result. Historical records don't retain host timings. */
 	dictationStats?: UiDictationStats_Serialize,
+	details?: HistoryDetails_Serialize,
 	originDeviceId?: string,
 	originDeviceName?: string,
 	/**  `R-001`, `M-001` or `W-001`. */
@@ -3633,6 +4446,11 @@ export type UiMeetingSummary = UiMeetingSummary_Serialize | UiMeetingSummary_Des
 
 /**  Mirrors `MeetingSummary` in `ui/src/lib/ipc.ts`. */
 export type UiMeetingSummary_Deserialize = {
+	previewText?: string | null,
+	contentMatch?: boolean,
+	hasRecordingFolder?: boolean | null,
+	hasAudio?: boolean | null,
+	failedStart?: boolean,
 	id: string,
 	originDeviceId?: string | null,
 	originDeviceName?: string | null,
@@ -3654,6 +4472,11 @@ export type UiMeetingSummary_Deserialize = {
 
 /**  Mirrors `MeetingSummary` in `ui/src/lib/ipc.ts`. */
 export type UiMeetingSummary_Serialize = {
+	previewText?: string,
+	contentMatch: boolean,
+	hasRecordingFolder?: boolean,
+	hasAudio?: boolean,
+	failedStart: boolean,
 	id: string,
 	originDeviceId?: string,
 	originDeviceName?: string,
@@ -3764,11 +4587,13 @@ export type UiSpeechModelInfo_Deserialize = {
 	backend: string,
 	family: string,
 	sizeMb: number,
+	storageBytes?: number | null,
 	languages: string,
 	installed: boolean,
 	active: boolean,
 	description: string,
 	streamingSupported: boolean,
+	meetingSupported?: boolean,
 	englishOnly?: boolean,
 };
 
@@ -3779,11 +4604,13 @@ export type UiSpeechModelInfo_Serialize = {
 	backend: string,
 	family: string,
 	sizeMb: number,
+	storageBytes: number | null,
 	languages: string,
 	installed: boolean,
 	active: boolean,
 	description: string,
 	streamingSupported: boolean,
+	meetingSupported: boolean,
 	englishOnly: boolean,
 };
 
@@ -3797,6 +4624,9 @@ export type UiStatsSummary = {
 	streakDays: number,
 	storageUsedMb: number,
 };
+
+/**  Application color theme preference. */
+export type UiTheme = "dark" | "light" | "system" | "omarchy";
 
 export type UiUploadFileInput = UiUploadFileInput_Serialize | UiUploadFileInput_Deserialize;
 
@@ -3827,6 +4657,9 @@ export type UiUploadJob_Deserialize = {
 	durationSec?: number | null,
 	combined?: boolean,
 	rawTranscript?: string | null,
+	/**  The original words for one file in a successful combined transcript. */
+	sourcePart?: string | null,
+	cleanupApplied?: boolean,
 	status: string,
 	progress: number,
 	modelId: string,
@@ -3843,6 +4676,9 @@ export type UiUploadJob_Serialize = {
 	durationSec?: number | null,
 	combined: boolean,
 	rawTranscript?: string,
+	/**  The original words for one file in a successful combined transcript. */
+	sourcePart?: string,
+	cleanupApplied: boolean,
 	status: string,
 	progress: number,
 	modelId: string,
@@ -3987,6 +4823,8 @@ export type UpdateCheckOutcome_Deserialize = {
 	checkedAt: string,
 	downloadUrl?: string | null,
 	sha256?: string | null,
+	packageKind?: PackageKind | null,
+	setupFallback?: UpdateSetupFallback | null,
 	stagedComponents: StagedComponentInfo[],
 };
 
@@ -4001,7 +4839,24 @@ export type UpdateCheckOutcome_Serialize = {
 	checkedAt: string,
 	downloadUrl: string | null,
 	sha256: string | null,
+	packageKind: PackageKind | null,
+	setupFallback: UpdateSetupFallback | null,
 	stagedComponents: StagedComponentInfo[],
+};
+
+export type UpdateProgress = {
+	id: string,
+	transactionId: string,
+	status: string,
+	message: string,
+	bytesDownloaded: number,
+	totalBytes: number,
+	percent: number,
+};
+
+export type UpdateSetupFallback = {
+	downloadUrl: string,
+	sha256: string,
 };
 
 /**
@@ -4107,7 +4962,7 @@ export type WalkthroughAction = { kind: "tool"; tool: Tool } | { kind: "color"; 
 /**  Default clipboard/copy output format for finished walkthroughs. */
 export type WalkthroughCopyFormat = "pdf" | "agent_task" | "both" | "agent" | "word";
 
-/**  Review always reveals the PDF for the selected version. */
+/**  Reveal selects the version's PDF or an interrupted capture's draft file. */
 export type WalkthroughDocumentAction = "open_pdf" | "open_word" | "open_markdown" | "reveal";
 
 export type WalkthroughDraftAction = "attach" | "resume" | "recover";
@@ -4193,11 +5048,22 @@ export type WalkthroughReady_Serialize = {
 /**  Screenshot capture mode for walkthroughs. */
 export type WalkthroughSnapMode = "region" | "window" | "screen" | "delayed";
 
-export type WalkthroughWriting = {
+export type WalkthroughWriting = WalkthroughWriting_Serialize | WalkthroughWriting_Deserialize;
+
+export type WalkthroughWriting_Deserialize = {
 	id: string,
 	operation: string,
 	automatic: boolean,
 	stopping: boolean,
+	section?: SectionProgress | null,
+};
+
+export type WalkthroughWriting_Serialize = {
+	id: string,
+	operation: string,
+	automatic: boolean,
+	stopping: boolean,
+	section?: SectionProgress,
 };
 
 /**  A saved webhook subscription (Settings > Hooks). */

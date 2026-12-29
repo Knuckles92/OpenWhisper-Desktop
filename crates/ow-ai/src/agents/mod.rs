@@ -2206,6 +2206,11 @@ pub async fn quick_answer(
 /// Async trait for probing and running passes through installed coding agents.
 #[async_trait]
 pub trait InstalledAgentRunner: Send + Sync {
+    /// Supported efforts for a selected model, shared by Settings and execution.
+    fn thinking_levels(&self, agent_id: &str, model: &str) -> Vec<ow_core::ReasoningEffort> {
+        crate::llm::catalog::agent_levels(agent_id, model)
+    }
+
     /// Probe whether `agent_id` is installed and usable.
     async fn probe(&self, agent_id: &str) -> Option<InstalledAgent>;
 
@@ -2758,6 +2763,15 @@ impl CliAgentRunner {
 
 #[async_trait]
 impl InstalledAgentRunner for CliAgentRunner {
+    fn thinking_levels(&self, agent_id: &str, model: &str) -> Vec<ow_core::ReasoningEffort> {
+        if agent_id == "codex"
+            && let Some(dir) = self.resolved_codex_dir()
+        {
+            return crate::llm::catalog::codex_levels(model, &dir);
+        }
+        crate::llm::catalog::agent_levels(agent_id, model)
+    }
+
     async fn probe(&self, agent_id: &str) -> Option<InstalledAgent> {
         self.discovery.probe_agent(agent_id).await
     }

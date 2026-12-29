@@ -207,6 +207,7 @@ async fn native_agent_loop_executes_tools_sums_usage_and_maps_legacy_cores() {
     let payload = CheckpointPayload {
         request_id: "req_1".to_owned(),
         state_snapshot: store.snapshot(),
+        recent_segments: Vec::new(),
         new_segments: store.segments(),
         is_polish: false,
         is_consolidation: false,
@@ -345,6 +346,7 @@ async fn revoked_agent_cannot_read_past_meetings_or_knowledge_folder_and_install
             CheckpointPayload {
                 request_id: "r_inst".to_owned(),
                 state_snapshot: store.snapshot(),
+                recent_segments: Vec::new(),
                 new_segments: vec![],
                 is_polish: false,
                 is_consolidation: false,
@@ -517,7 +519,7 @@ async fn local_only_fast_judgments_for_voice_highlights_citations_review_and_sem
     let local_hl_judge: Arc<dyn FastJudge> = Arc::new(ScriptedJudge {
         local: true,
         response: json!({
-            "decision": 0.88, "decision_anchor": { "choice": "sg_1" }, "q": 0.91
+            "decision": 0.88, "decision_anchor": { "choice": "sg_1" }, "q": 0.91, "p0": 0.91, "p1": 0.6
         }),
     });
     let hl_local =
@@ -565,7 +567,7 @@ async fn local_only_fast_judgments_for_voice_highlights_citations_review_and_sem
         .await
         .expect("local semantic");
     assert!(sem_local.used_semantic);
-    assert!(sem_local.message.is_none());
+    assert!(sem_local.message.unwrap().contains("on this computer"));
 }
 
 #[tokio::test]
@@ -607,6 +609,7 @@ async fn provider_error_is_sanitized_in_native_agent_loop() {
             CheckpointPayload {
                 request_id: "r_err".to_owned(),
                 state_snapshot: store.snapshot(),
+                recent_segments: Vec::new(),
                 new_segments: vec![],
                 is_polish: false,
                 is_consolidation: false,

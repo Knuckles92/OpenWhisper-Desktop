@@ -23,6 +23,7 @@ export function meetingMicHint(mode: CoreSettings["meeting_quick_record"] | null
 export function quickRecordState(state: {
   live: boolean;
   uploading: boolean;
+  walkthrough?: boolean;
   meeting: boolean;
   engineOpen: boolean;
   unsaved: boolean;
@@ -30,7 +31,7 @@ export function quickRecordState(state: {
   result?: HistorySourceKind;
 }) {
   // A dictated result temporarily covers staged files. Upload results belong to the queue.
-  const canStart = !state.live && !state.uploading;
+  const canStart = !state.live && !state.uploading && !state.walkthrough;
   const locked = !canStart || state.meeting;
   const view = state.live ? "recording"
     : state.engineOpen ? "engine"

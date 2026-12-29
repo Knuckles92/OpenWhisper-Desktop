@@ -12,24 +12,34 @@ fn offline() -> bool {
 }
 
 impl AppController {
-    pub(crate) fn saved_meeting_worker(&self) -> MeetingAsrWorker {
+    pub(crate) fn saved_meeting_worker(&self) -> Option<MeetingAsrWorker> {
+        if self.client_only() {
+            return None;
+        }
         let m = self.core_settings_snapshot().meetings;
         let worker = MeetingAsrWorker::new(
             self.speech_router.local_backend(),
-            MeetingAsrConfig {
-                coverage_guard_enabled: m.meeting_redecode_coverage_guard,
-                preview_enabled: false,
-                ..Default::default()
-            },
+            MeetingAsrConfig::for_rerun(&m),
         );
-        if m.meeting_speaker_id_backend == MeetingSpeakerIdBackend::Off {
-            worker
-        } else {
-            worker.with_local_speakers(self.speaker_embedder.clone())
-        }
+        Some(
+            if m.meeting_speaker_id_backend == MeetingSpeakerIdBackend::Off {
+                worker
+            } else {
+                worker.with_local_speakers(self.speaker_embedder.clone())
+            },
+        )
     }
 
     pub fn speaker_setup(&self) -> SpeakerSetup {
+        if let Err(err) = self.require_local_models() {
+            return SpeakerSetup {
+                model_ready: false,
+                runtime_ready: false,
+                download_bytes: 0,
+                requires_consent: false,
+                blocked: Some(err.to_string()),
+            };
+        }
         let mut status = self.speaker_files.status(
             self.core_settings_snapshot().speech.hf_access_policy,
             offline(),
@@ -44,6 +54,7 @@ impl AppController {
     }
 
     pub fn install_speaker_model(&self, consent: bool) -> Result<SpeakerSetup, String> {
+        self.require_local_models().map_err(|e| e.to_string())?;
         let _claim = self
             .model_jobs
             .local(ONNXRUNTIME_CPU)

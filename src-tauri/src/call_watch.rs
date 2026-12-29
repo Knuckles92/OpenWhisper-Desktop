@@ -294,7 +294,7 @@ impl AppController {
             let title = call.meeting_title();
             let app = call.app_label().to_owned();
             ctrl.calls.lock().starting = Some((call, automatic));
-            let started = ctrl.start_meeting(title, false).await;
+            let started = ctrl.start_desktop_meeting(title, false).await;
             ctrl.calls.lock().starting = None;
             match started {
                 Ok(_) if automatic => ctrl.show_call_card(Some(CallCard::Started { app })),

@@ -80,6 +80,36 @@ fn meeting_png() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn required_system_audio_open_failure_releases_lease_and_leaves_no_recovery_entry() {
+    use openwhisper_app_lib::controller::ControllerError;
+    use ow_meeting::MeetingError;
+    let (c, h) = app();
+    let recordings = tempfile::tempdir().unwrap();
+    c.set_save_folder("meetings", recordings.path().to_str().unwrap(), false)
+        .unwrap();
+    h.meeting_audio.fail_next_system_audio_open();
+    assert!(matches!(
+        c.start_meeting("Preflight succeeded".into(), false).await,
+        Err(ControllerError::Meeting(
+            MeetingError::SystemAudioUnavailable
+        ))
+    ));
+    assert!(c.speech_scheduler().active_lease_info().is_none());
+    assert!(!h.meeting_audio.health().mic_active);
+    assert!(!c.meeting_engine().is_active());
+    assert!(c.list_meetings().unwrap().is_empty());
+    assert!(recordings.path().read_dir().unwrap().next().is_none());
+
+    let id = c.start_meeting("Retry".into(), false).await.unwrap().id;
+    assert!(h.meeting_audio.health().loopback_active);
+    assert_eq!(c.list_meetings().unwrap().len(), 1);
+    assert!(recordings.path().join(&id).join("manifest.json").is_file());
+    c.stop_meeting(&id).await.unwrap();
+    assert!(c.speech_scheduler().active_lease_info().is_none());
+    assert!(!h.meeting_audio.health().mic_active);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn meeting_storage_tracks_a_live_capture_and_its_screenshots_across_a_move() {
     let (c, h) = app();
     let main = tempfile::tempdir().unwrap();
@@ -293,7 +323,7 @@ async fn the_users_assistant_can_take_the_notes() {
 
 #[test]
 fn meeting_reader_keeps_agent_metadata_separate_and_resolves_the_saved_folder_without_audio() {
-    use openwhisper_app_lib::controller::MeetingAnnotationEdit;
+    use ow_db::history::RecordAnnotationEdit as MeetingAnnotationEdit;
     use ow_db::history::{AnnotationInput, ExternalRef, HistoryRepository};
     use ow_db::meetings::NewMeeting;
 
@@ -332,6 +362,17 @@ fn meeting_reader_keeps_agent_metadata_separate_and_resolves_the_saved_folder_wi
     let detail = || c.get_meeting_detail(id).unwrap().unwrap();
     let original = detail();
     assert!(original.has_recording_folder && !original.has_audio);
+    let summary = |q| {
+        c.meeting_sidebar_search(false, 100, 0, q)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .item
+    };
+    let card = summary("Saved notes");
+    assert!(card.content_match);
+    assert_eq!(card.has_recording_folder, Some(true));
+    assert_eq!(card.has_audio, Some(false));
     assert_eq!(c.meeting_audio_folder(id).unwrap(), folder.path());
     let saved = c
         .annotate_meeting(
@@ -346,6 +387,10 @@ fn meeting_reader_keeps_agent_metadata_separate_and_resolves_the_saved_folder_wi
         .unwrap();
     assert_eq!(saved.author.as_deref(), Some("Assistant"));
     assert_eq!(saved.external_refs[0].id, "123");
+    assert!(
+        !summary("Follow up").content_match,
+        "Agent Notes remain private"
+    );
     assert_eq!(detail().agent_annotation, Some(saved));
     assert_eq!(detail().notes_markdown, original.notes_markdown);
     assert_eq!(detail().summary_markdown, original.summary_markdown);
@@ -358,6 +403,7 @@ fn meeting_reader_keeps_agent_metadata_separate_and_resolves_the_saved_folder_wi
     );
     folder.close().unwrap();
     assert!(!detail().has_recording_folder);
+    assert_eq!(summary("").has_recording_folder, Some(false));
     assert!(c.meeting_audio_folder(id).is_err());
 }
 
@@ -602,6 +648,128 @@ async fn a_finished_meeting_can_be_corrected() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn developer_demo_seeds_a_real_meeting_and_ends_without_speech_or_capture() {
+    let (c, h) = app();
+    let start =
+        || c.start_desktop_meeting_capture(String::new(), false, true, Some(false), false, true);
+    assert!(
+        start()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Developer mode")
+    );
+    c.update_settings(openwhisper_app_lib::controller::UiAppSettingsPatch {
+        developer_mode: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    // The configured meeting model would fail to load on a normal start.
+    set(
+        &c,
+        json!({ "meeting_speech_separate": true, "meeting_asr_model": "small" }),
+    );
+    let detail = start().await.unwrap();
+    assert_eq!(detail.title, "Demo Planning Sync");
+    assert_eq!(detail.engine_label, "Demo meeting");
+    assert_eq!(detail.segments.len(), 25);
+    assert_eq!(detail.speaker_count, 3);
+    assert!(detail.duration_sec >= 376);
+    assert!(!detail.has_audio);
+    assert!(!detail.has_insights);
+    assert!(detail.capture.unwrap().message.contains("no audio"));
+    assert!(!h.meeting_audio.health().mic_active);
+    let engine = c.meeting_engine();
+    let state = engine.active_store().unwrap().snapshot();
+    assert_eq!(state.participants.len(), 3);
+    assert_eq!(state.topic, "Q3 roadmap and June beta");
+    assert!(state.rolling_summary.contains("FastAPI"));
+    assert_eq!(state.questions.len(), 1);
+    let decision = &state.cards["decisions"][0];
+    assert!(decision.confirmed && decision.pinned);
+    assert_eq!(
+        decision.evidence,
+        [detail.segments[5].id.clone(), detail.segments[6].id.clone()]
+    );
+    for key in ["action_items", "risks", "key_points", "timeline"] {
+        assert_eq!(state.cards[key].len(), 1, "{key}");
+    }
+    assert!(start().await.is_err());
+    h.meeting_audio.fail_next_pause_change();
+    engine.pause().unwrap();
+    engine.resume().unwrap();
+    let saved = c.stop_meeting(&detail.id).await.unwrap().unwrap();
+    assert_eq!(saved.status, "completed");
+    assert_eq!(saved.segments.len(), 25);
+    assert!(!saved.has_audio);
+    assert!(saved.duration_sec >= 376);
+    assert!(!engine.is_active());
+    // All three desktop export actions read the completed meeting.
+    let content = |format| {
+        c.export_meeting(&saved.id, format, None)
+            .unwrap()
+            .content
+            .unwrap()
+    };
+    let data: Value = serde_json::from_str(&content("json")).unwrap();
+    assert_eq!(data["format_version"], 1);
+    assert_eq!(data["meeting"]["id"], saved.id);
+    assert_eq!(data["meeting"]["asr_model"], "Demo meeting");
+    assert_eq!(data["segments"].as_array().unwrap().len(), 25);
+    assert!(content("md").contains("**[high]** Vendor delay"));
+    assert!(content("txt").contains("[00:00:04] Me: Welcome everyone."));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn developer_demo_uses_consent_and_runs_polish_and_report_on_end() {
+    let (mut h, runner) = with_backup(ConsentDecision::Approved);
+    let spare = build_harness(vec![]).controller;
+    let c = Arc::new(std::mem::replace(&mut h.controller, spare));
+    c.update_settings(openwhisper_app_lib::controller::UiAppSettingsPatch {
+        developer_mode: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    set(
+        &c,
+        json!({
+            "meeting_agent_core":"codex", "meeting_backup_agent":"",
+            "meeting_end_redecode":true, "meeting_end_polish":true, "meeting_end_report":true,
+            "meeting_redecode_coverage_guard":true
+        }),
+    );
+    assert_eq!(
+        c.get_core_settings()["meeting_redecode_coverage_guard"],
+        true
+    );
+    let transcriptions = h.speech.transcribe_calls();
+    reply(&runner, "Polish");
+    reply(&runner, "# Final report");
+    let demo = c
+        .start_desktop_meeting_capture(String::new(), true, false, Some(false), false, true)
+        .await
+        .unwrap();
+    assert!(demo.has_insights);
+    let approvals = h.consent_gate.insights_requests();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].meeting_id, demo.id);
+    assert_eq!(approvals[0].meeting_title, demo.title);
+    assert_eq!(approvals[0].purpose, ConsentPurpose::StartLiveInsights);
+    let saved = c.stop_meeting(&demo.id).await.unwrap().unwrap();
+    assert_eq!(h.speech.transcribe_calls(), transcriptions);
+    assert_eq!(saved.finalization_status.as_deref(), Some("complete"));
+    let calls = runner.recorded_requests();
+    assert_eq!(calls.len(), 2);
+    for req in calls {
+        assert!(
+            req.user_prompt
+                .contains("Thanks for making time for this planning sync.")
+        );
+        assert!(req.user_prompt.contains("Talk Friday."));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_meeting_model_that_is_not_downloaded_is_reported() {
     let (c, _h) = app();
     set(
@@ -807,6 +975,36 @@ async fn setup_details_use_the_current_listener_and_never_expose_a_token_in_prev
     c.copy_mcp_setup(Token, &url).unwrap();
     let token = h.clipboard.read_text().unwrap().unwrap();
     assert!(token.len() >= 32);
+    assert!(Curl.for_clipboard(&url, "here", "unquoted$input").is_err());
+    c.copy_mcp_setup(Curl, &url).unwrap();
+    let example = h.clipboard.read_text().unwrap().unwrap();
+    assert!(example.contains(&token) && example.ends_with("/v1/events"));
+    assert!(!example.contains("/mcp/v1/"));
+    let events = c
+        .event_bus()
+        .subscribe(None, ow_automation::hooks::event_bus::LABEL_SSE);
+    let channel = c
+        .event_bus()
+        .subscribe(None, ow_automation::hooks::event_bus::LABEL_CLAUDE_CHANNEL);
+    let connections = c.mcp_connections().unwrap();
+    assert_eq!((connections.programs, connections.channels), (1, 1));
+    assert_eq!(connections.subscriptions, 0);
+    assert_eq!(c.clear_mcp_subscriptions().unwrap(), 0);
+    let config: Value = serde_json::from_str(&connections.channel_config).unwrap();
+    assert_eq!(
+        config["mcpServers"]["openwhisper"]["args"],
+        json!(["--channel"])
+    );
+    assert!(!connections.channel_config.contains(&token));
+    drop((events, channel));
+    assert_eq!(c.mcp_connections().unwrap().channels, 0);
+    if std::env::var_os("OPENWHISPER_API_TOKEN").is_none() {
+        let saved = c
+            .credential_store()
+            .get("OpenWhisper", "OPENWHISPER_RUST_MCP_TOKEN")
+            .unwrap();
+        assert!(saved.as_deref() == Some(token.as_str()));
+    }
     for kind in [Prompt, Claude, Cursor, Chatgpt] {
         let preview = kind.preview(&url, "here");
         assert!(preview.contains("••••••••••••") && !preview.contains(&token));
@@ -914,7 +1112,11 @@ async fn protect_live_spool_and_recover_a_failed_save_without_restarting() {
     // A directory occupying the WAV destination simulates a failed final write.
     let target = dir.join("session_mic.wav");
     std::fs::create_dir(&target).unwrap();
-    assert!(c.stop_meeting(&first.id).await.is_err());
+    let result = c.stop_meeting(&first.id).await;
+    assert!(
+        result.is_err(),
+        "Expected a failed WAV save, got {result:?}"
+    );
     assert!(dir.join("session_mic.pcm").metadata().unwrap().len() > 0);
     assert_eq!(c.list_recoverable_meetings().unwrap()[0].id, first.id);
     assert_eq!(

@@ -7,17 +7,20 @@ use std::sync::Arc;
 use chrono::Utc;
 use ow_core::{AppInfo, JobSource};
 use ow_db::OriginFilter;
+use ow_db::agent_search::TranscriptEdits;
 use ow_db::refs::{RecordKind, RefRepository};
 use ow_db::{
     AnnotationInput, Database, ExternalRef, HistoryFilter, HistoryRepository, HistoryUpdate,
-    MeetingFilter, MeetingSearchOptions, MeetingsRepository, NewDictionaryTerm, NewSnippet,
-    PersonalizeRepository, StatsFilter, StatsRepository, UpsertAppStyle,
+    MeetingFilter, MeetingsRepository, NewDictionaryTerm, NewSnippet, PersonalizeRepository,
+    StatsFilter, StatsRepository, UpsertAppStyle,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::api::control::AppControlPort;
-use crate::api::history::{MAX_PAGE_LIMIT, MAX_SEARCH_QUERY_CHARS, parse_rfc3339_tz};
+use crate::api::history::{
+    MAX_PAGE_LIMIT, decode_cursor, encode_cursor, matching_meetings, parse_rfc3339_tz, search_page,
+};
 use crate::api::live::{MAX_ACTION_TEXT_CHARS, MAX_NOTICE_TEXT_CHARS, MAX_NOTICE_TITLE_CHARS};
 use crate::hooks::event_bus::{
     EVENTS_GAP_TYPE, EventBus, LABEL_CLAUDE_CHANNEL, LABEL_SSE, is_public_event_type,
@@ -148,25 +151,8 @@ impl ToolDefinition {
     }
 }
 
-/// Allowlisted non-secret settings keys readable/writable through MCP `get_settings` / `update_settings`.
-const SAFE_SETTINGS_KEYS: &[&str] = &[
-    "auto_paste",
-    "copy_clipboard",
-    "restore_clipboard",
-    "minimize_tray",
-    "ui_theme",
-    "ui_font_scale",
-    "streaming_enabled",
-    "recording_overlay_look",
-    "recording_overlay_dot",
-    "recording_overlay_text",
-    "recording_overlay_clock",
-    "transcript_cleanup_enabled",
-    "transcript_cleanup_level",
-    "dictionary_learn_enabled",
-    "snippets_enabled",
-    "app_styles_enabled",
-];
+use ow_core::mcp_preferences;
+pub use ow_core::mcp_preferences::validate_setting_control;
 
 const HISTORY_READS: &[&str] = &[
     "search_history",
@@ -187,6 +173,54 @@ pub struct McpToolRegistry {
     bus: EventBus,
     policy: McpSessionPolicy,
     definitions: Vec<ToolDefinition>,
+}
+
+/// Cursors bind to the operation and every selection filter. The caller
+/// may change page size without changing the selected records.
+struct HistoryPageRequest {
+    scope: String,
+    limit: usize,
+    offset: usize,
+}
+
+impl HistoryPageRequest {
+    fn parse(name: &str, args: &Map<String, Value>) -> Result<Self, String> {
+        let filters: BTreeMap<_, _> = args
+            .iter()
+            .filter(|(k, v)| !matches!(k.as_str(), "limit" | "offset" | "cursor") && !v.is_null())
+            .collect();
+        let scope = format!("{name}|{}", json!(filters));
+        let limit = parse_opt_limit(args.get("limit"), 20)?;
+        let offset = match args.get("cursor") {
+            None | Some(Value::Null) => match args.get("offset") {
+                None => 0,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| *n <= isize::MAX as u64)
+                    .ok_or("Invalid offset.")? as usize,
+            },
+            Some(Value::String(cursor)) if !args.contains_key("offset") => {
+                decode_cursor(cursor, &scope).map_err(|err| err.message)?
+            }
+            _ => return Err("Use a cursor or an offset, not both.".to_owned()),
+        };
+        Ok(Self {
+            scope,
+            limit,
+            offset,
+        })
+    }
+
+    fn reply(&self, mut items: Vec<Value>, total: Option<usize>) -> McpToolResult {
+        let has_more = items.len() > self.limit;
+        items.truncate(self.limit);
+        let next = has_more.then(|| encode_cursor(&self.scope, self.offset + items.len()));
+        let mut reply = json!({"items":items,"next_cursor":next,"has_more":has_more});
+        if let Some(total) = total {
+            reply["total"] = json!(total);
+        }
+        McpToolResult::ok(reply)
+    }
 }
 
 impl McpToolRegistry {
@@ -430,6 +464,8 @@ impl McpToolRegistry {
                 && settings.automation.api_live_events,
             "retitle_transcriptions": settings.automation.mcp_retitle_transcriptions,
             "retitle_meetings": settings.automation.mcp_retitle_meetings,
+            "manage_annotations": settings.automation.mcp_manage_annotations,
+            "writable_settings": ow_core::mcp_preferences::writable(&settings),
             "settings_access": settings.automation.mcp_settings_access,
             "permissions": describe_permissions(&settings),
             "tool_count": self.list_tools().len(),
@@ -444,78 +480,22 @@ impl McpToolRegistry {
                 "Allow settings access in OpenWhisper Settings > API & MCP.",
             );
         }
-        let Ok(full) = serde_json::to_value(&settings) else {
-            return McpToolResult::err("get_settings", "Could not read settings.");
-        };
-        let mut safe = serde_json::Map::new();
-        if let Some(obj) = full.as_object() {
-            for &key in SAFE_SETTINGS_KEYS {
-                if let Some(v) = obj.get(key) {
-                    safe.insert(key.to_owned(), v.clone());
-                }
-            }
-        }
-        let writable: Vec<String> = settings
-            .automation
-            .mcp_writable_settings
-            .iter()
-            .filter(|(k, v)| SAFE_SETTINGS_KEYS.contains(&k.as_str()) && v.as_bool() == Some(true))
-            .map(|(k, _)| k.clone())
-            .collect();
-        McpToolResult::ok(json!({
-            "settings": Value::Object(safe),
-            "writable": writable,
-        }))
+        McpToolResult::ok(mcp_preferences::describe(&settings))
     }
 
     fn tool_update_settings(&self, args: &serde_json::Map<String, Value>) -> McpToolResult {
-        let settings = self.control.get_settings();
-        if !settings.automation.mcp_settings_access {
-            return McpToolResult::err(
-                "update_settings",
-                "Allow settings access in OpenWhisper Settings > API & MCP.",
-            );
-        }
-        let Some(changes_obj) = args.get("changes").and_then(Value::as_object) else {
+        let Some(obj) = args.get("changes").and_then(Value::as_object) else {
             return McpToolResult::err("update_settings", "changes must be a JSON object.");
         };
-        if changes_obj.is_empty() || changes_obj.len() > SAFE_SETTINGS_KEYS.len() {
-            return McpToolResult::err(
-                "update_settings",
-                "Provide at least one allowed setting key to update.",
-            );
+        let changes = obj.clone().into_iter().collect::<BTreeMap<_, _>>();
+        // Verify at the public boundary, then recheck inside the write lock
+        // so a concurrent revocation takes effect before the settings save.
+        if let Err(message) = mcp_preferences::change(&self.control.get_settings(), &changes) {
+            return McpToolResult::err("update_settings", message);
         }
-        let mut allowed_changes = BTreeMap::new();
-        for (k, v) in changes_obj {
-            if !SAFE_SETTINGS_KEYS.contains(&k.as_str()) {
-                return McpToolResult::err(
-                    "update_settings",
-                    format!("Setting '{k}' cannot be modified over MCP."),
-                );
-            }
-            let writable = settings
-                .automation
-                .mcp_writable_settings
-                .get(k)
-                .and_then(Value::as_bool)
-                == Some(true);
-            if !writable {
-                return McpToolResult::err(
-                    "update_settings",
-                    format!(
-                        "Setting '{k}' is not marked writable in OpenWhisper Settings > API & MCP."
-                    ),
-                );
-            }
-            let validated = match validate_setting_control(k, v) {
-                Ok(val) => val,
-                Err(msg) => return McpToolResult::err("update_settings", msg),
-            };
-            allowed_changes.insert(k.clone(), validated);
-        }
-        match self.control.update_settings(allowed_changes) {
-            Ok(_) => {
-                McpToolResult::ok(json!({ "updated": changes_obj.keys().collect::<Vec<_>>() }))
+        match self.control.update_settings(&changes) {
+            Ok((before, after)) => {
+                McpToolResult::ok(mcp_preferences::receipt(&before, &after, &changes))
             }
             Err(err) => McpToolResult::err("update_settings", err.to_string()),
         }
@@ -580,99 +560,23 @@ impl McpToolRegistry {
 
     fn tool_search_history(
         &self,
-        args: &serde_json::Map<String, Value>,
+        args: &Map<String, Value>,
         origin: OriginFilter<'_>,
     ) -> McpToolResult {
-        let Some(q) = args.get("q").and_then(Value::as_str).map(str::trim) else {
-            return McpToolResult::err("search_history", "q must be a non-empty string.");
-        };
-        if q.is_empty() || q.chars().count() > MAX_SEARCH_QUERY_CHARS {
-            return McpToolResult::err(
-                "search_history",
-                format!("q must be 1 to {MAX_SEARCH_QUERY_CHARS} characters."),
-            );
+        let mut params = BTreeMap::new();
+        for name in ["q", "kind", "limit", "cursor", "since", "before"] {
+            let raw = match args.get(name) {
+                None | Some(Value::Null) => continue,
+                Some(Value::String(s)) if name != "limit" => s.clone(),
+                Some(Value::Number(n)) if name == "limit" => n.to_string(),
+                _ => return McpToolResult::err("search_history", format!("Invalid {name}.")),
+            };
+            params.insert(name.to_owned(), raw);
         }
-        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("all");
-        if !matches!(kind, "all" | "transcription" | "meeting") {
-            return McpToolResult::err(
-                "search_history",
-                "kind must be one of: all, transcription, meeting.",
-            );
+        match search_page(&self.db, &params, origin) {
+            Ok(value) => McpToolResult::ok(value),
+            Err(err) => McpToolResult::err("search_history", err.message),
         }
-        let limit = match parse_opt_limit(args.get("limit"), 20) {
-            Ok(l) => l,
-            Err(msg) => return McpToolResult::err("search_history", msg),
-        };
-        let from = match parse_opt_date(args.get("since")) {
-            Ok(d) => d,
-            Err(msg) => return McpToolResult::err("search_history", msg),
-        };
-        let to = match parse_opt_date(args.get("before")) {
-            Ok(d) => d,
-            Err(msg) => return McpToolResult::err("search_history", msg),
-        };
-
-        let mut items = Vec::new();
-        if kind == "all" || kind == "transcription" {
-            let repo = HistoryRepository::new(self.db.clone());
-            match repo.search_by_origin(
-                q,
-                &HistoryFilter {
-                    from,
-                    to,
-                    limit,
-                    offset: 0,
-                    ..Default::default()
-                },
-                true,
-                origin,
-            ) {
-                Ok(hits) => {
-                    for h in hits {
-                        items.push(json!({
-                            "kind": "transcription",
-                            "record_id": h.entry.id,
-                            "ref": self.refs().get(RecordKind::Transcription, &h.entry.id).ok().flatten(),
-                            "title": h.entry.title,
-                            "created_at": h.entry.created_at.to_rfc3339(),
-                            "excerpt": h.snippet,
-                            "tags": h.entry.tags,
-                        }));
-                    }
-                }
-                Err(e) => return McpToolResult::err("search_history", e.to_string()),
-            }
-        }
-        if kind == "all" || kind == "meeting" {
-            let repo = MeetingsRepository::new(self.db.clone());
-            match repo.search_all_by_origin(
-                q,
-                &MeetingSearchOptions {
-                    limit,
-                    prefix_last: true,
-                    ..Default::default()
-                },
-                origin,
-            ) {
-                Ok(hits) => {
-                    for h in hits {
-                        items.push(json!({
-                            "kind": "meeting",
-                            "meeting_id": h.meeting_id,
-                            "ref": self.refs().get(RecordKind::Meeting, &h.meeting_id).ok().flatten(),
-                            "meeting_title": h.meeting_title,
-                            "item_id": h.item_id,
-                            "speaker": h.speaker_label,
-                            "start_s": h.start_ms.map(|ms| ms as f64 / 1000.0),
-                            "excerpt": h.snippet,
-                        }));
-                    }
-                }
-                Err(e) => return McpToolResult::err("search_history", e.to_string()),
-            }
-        }
-        items.truncate(limit);
-        McpToolResult::ok(json!({ "items": items }))
     }
 
     fn tool_list_transcriptions(
@@ -680,15 +584,10 @@ impl McpToolRegistry {
         args: &serde_json::Map<String, Value>,
         origin: OriginFilter<'_>,
     ) -> McpToolResult {
-        let limit = match parse_opt_limit(args.get("limit"), 20) {
-            Ok(l) => l,
+        let request = match HistoryPageRequest::parse("list_transcriptions", args) {
+            Ok(request) => request,
             Err(msg) => return McpToolResult::err("list_transcriptions", msg),
         };
-        let offset = args
-            .get("offset")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
         let from = match parse_opt_date(args.get("since")) {
             Ok(d) => d,
             Err(msg) => return McpToolResult::err("list_transcriptions", msg),
@@ -707,8 +606,8 @@ impl McpToolRegistry {
             to,
             starred: args.get("starred").and_then(Value::as_bool),
             archived: args.get("archived").and_then(Value::as_bool),
-            limit,
-            offset,
+            limit: request.limit + 1,
+            offset: request.offset,
             ..Default::default()
         };
         let repo = HistoryRepository::new(self.db.clone());
@@ -724,21 +623,19 @@ impl McpToolRegistry {
                         .iter()
                         .map(|h| self.with_ref(RecordKind::Transcription, &h.entry.id, &h.entry))
                         .collect();
-                    McpToolResult::ok(json!({ "items": entries, "total": entries.len() }))
+                    request.reply(entries, None)
                 }
                 Err(e) => McpToolResult::err("list_transcriptions", e.to_string()),
             }
         } else {
             match repo.list_by_origin(&filter, origin) {
-                Ok(page) => McpToolResult::ok(json!({
-                    "items": page
-                        .entries
+                Ok(page) => request.reply(
+                    page.entries
                         .iter()
                         .map(|e| self.with_ref(RecordKind::Transcription, &e.id, e))
                         .collect::<Vec<_>>(),
-                    "total": page.total,
-                    "has_more": page.has_more,
-                })),
+                    Some(page.total),
+                ),
                 Err(e) => McpToolResult::err("list_transcriptions", e.to_string()),
             }
         }
@@ -1028,15 +925,10 @@ impl McpToolRegistry {
         args: &serde_json::Map<String, Value>,
         origin: OriginFilter<'_>,
     ) -> McpToolResult {
-        let limit = match parse_opt_limit(args.get("limit"), 20) {
-            Ok(l) => l,
+        let request = match HistoryPageRequest::parse("list_meetings", args) {
+            Ok(request) => request,
             Err(msg) => return McpToolResult::err("list_meetings", msg),
         };
-        let offset = args
-            .get("offset")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
         let from = match parse_opt_date(args.get("since")) {
             Ok(d) => d,
             Err(msg) => return McpToolResult::err("list_meetings", msg),
@@ -1045,26 +937,27 @@ impl McpToolRegistry {
             Ok(d) => d,
             Err(msg) => return McpToolResult::err("list_meetings", msg),
         };
-        let repo = MeetingsRepository::new(self.db.clone());
-        match repo.list_by_origin(
-            &MeetingFilter {
+        match matching_meetings(
+            &self.db,
+            MeetingFilter {
                 status: args
                     .get("status")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 from,
                 to,
-                limit,
-                offset,
+                limit: request.limit + 1,
+                offset: request.offset,
             },
             origin,
+            args.get("q").and_then(Value::as_str),
         ) {
             Ok(items) => {
                 let items: Vec<Value> = items
                     .iter()
                     .map(|m| self.with_ref(RecordKind::Meeting, &m.id, m))
                     .collect();
-                McpToolResult::ok(json!({ "items": items }))
+                request.reply(items, None)
             }
             Err(e) => McpToolResult::err("list_meetings", e.to_string()),
         }
@@ -1092,6 +985,10 @@ impl McpToolRegistry {
         args: &serde_json::Map<String, Value>,
         origin: OriginFilter<'_>,
     ) -> McpToolResult {
+        let request = match HistoryPageRequest::parse("list_meeting_segments", args) {
+            Ok(request) => request,
+            Err(msg) => return McpToolResult::err("list_meeting_segments", msg),
+        };
         let id = match require_valid_record_id(args.get("meeting_id")) {
             Ok(id) => id,
             Err(msg) => return McpToolResult::err("list_meeting_segments", msg),
@@ -1114,9 +1011,10 @@ impl McpToolRegistry {
             return McpToolResult::err("list_meeting_segments", "start_s must be less than end_s.");
         }
         let repo = MeetingsRepository::new(self.db.clone());
-        if repo.get_by_origin(&id, origin).ok().flatten().is_none() {
+        let Some(meeting) = repo.get_by_origin(&id, origin).ok().flatten() else {
             return McpToolResult::err("list_meeting_segments", "Record not found.");
-        }
+        };
+        let edits = TranscriptEdits::load(meeting.state_json.as_deref());
         match repo.list_segments(&id) {
             Ok(mut segs) => {
                 if let Some(s) = start_s {
@@ -1127,7 +1025,13 @@ impl McpToolRegistry {
                     let max_ms = (e * 1000.0).round() as i64;
                     segs.retain(|seg| seg.start_ms < max_ms);
                 }
-                McpToolResult::ok(json!({ "items": segs }))
+                let items = segs
+                    .into_iter()
+                    .skip(request.offset)
+                    .take(request.limit + 1)
+                    .map(|seg| crate::api::history::segment_json(&seg, &edits))
+                    .collect();
+                request.reply(items, None)
             }
             Err(e) => McpToolResult::err("list_meeting_segments", e.to_string()),
         }
@@ -1147,19 +1051,13 @@ impl McpToolRegistry {
             Err(msg) => return McpToolResult::err("get_meeting_segment", msg),
         };
         let repo = MeetingsRepository::new(self.db.clone());
-        if repo
-            .get_by_origin(&meeting_id, origin)
-            .ok()
-            .flatten()
-            .is_none()
-        {
+        let Some(meeting) = repo.get_by_origin(&meeting_id, origin).ok().flatten() else {
             return McpToolResult::err("get_meeting_segment", "Record not found.");
-        }
+        };
+        let edits = TranscriptEdits::load(meeting.state_json.as_deref());
         match repo.list_segments(&meeting_id) {
             Ok(segs) => match segs.into_iter().find(|s| s.id == segment_id) {
-                Some(seg) => {
-                    McpToolResult::ok(serde_json::to_value(seg).unwrap_or_else(|_| json!({})))
-                }
+                Some(seg) => McpToolResult::ok(crate::api::history::segment_json(&seg, &edits)),
                 None => McpToolResult::err("get_meeting_segment", "Record not found."),
             },
             Err(e) => McpToolResult::err("get_meeting_segment", e.to_string()),
@@ -1175,22 +1073,10 @@ impl McpToolRegistry {
             Ok(id) => id,
             Err(msg) => return McpToolResult::err("get_meeting_insights", msg),
         };
-        let repo = MeetingsRepository::new(self.db.clone());
-        let Some(meeting) = repo.get_by_origin(&id, origin).ok().flatten() else {
-            return McpToolResult::err("get_meeting_insights", "Record not found.");
-        };
-        let insights = repo.list_insights(&id, None).unwrap_or_default();
-        let cards = repo.list_cards(&id).unwrap_or_default();
-        let questions = repo.list_questions(&id, None).unwrap_or_default();
-        McpToolResult::ok(json!({
-            "meeting_id": meeting.id,
-            "title": meeting.title,
-            "summary": meeting.summary,
-            "notes": meeting.notes,
-            "insights": insights,
-            "cards": cards,
-            "questions": questions,
-        }))
+        match crate::api::insights::saved_insights(&self.db, &id, origin) {
+            Ok(value) => McpToolResult::ok(value),
+            Err(err) => McpToolResult::err("get_meeting_insights", err.message),
+        }
     }
 
     fn tool_retitle_meeting(&self, args: &serde_json::Map<String, Value>) -> McpToolResult {
@@ -1235,6 +1121,36 @@ impl McpToolRegistry {
     }
 
     fn tool_add_dictionary(&self, args: &serde_json::Map<String, Value>) -> McpToolResult {
+        if args.contains_key("term") || args.contains_key("heard") {
+            // Keep the desktop's spelling, duplicate and merge rules identical
+            // for one term and a batch. Preserve the older phrase/replacement form.
+            let Some(tool) =
+                find_app_tool("bulk_add_dictionary_terms").filter(|_| self.policy.allow_live_tools)
+            else {
+                return McpToolResult::err(
+                    "add_dictionary_term",
+                    "This operation needs the desktop app.",
+                );
+            };
+            let mut item = args.clone();
+            if item.get("heard").is_some_and(Value::is_null) {
+                item.remove("heard");
+            }
+            let result = self.call_app_tool(tool, &json!({"terms":[item]}));
+            let Some(batch) = result.structured else {
+                return result;
+            };
+            for key in ["added", "updated"] {
+                if let Some(entry) = batch[key].get(0) {
+                    return McpToolResult::ok(entry.clone());
+                }
+            }
+            let reason = ["rejected", "skipped"]
+                .iter()
+                .find_map(|key| batch[*key][0]["reason"].as_str())
+                .unwrap_or("Could not add this dictionary term.");
+            return McpToolResult::err("add_dictionary_term", reason);
+        }
         let Some(phrase) = args.get("phrase").and_then(Value::as_str) else {
             return McpToolResult::err("add_dictionary_term", "phrase is required.");
         };
@@ -1448,18 +1364,14 @@ impl McpToolRegistry {
         if let Err(err) = require_permission(&settings, Permission::ControlRecording) {
             return McpToolResult::err("start_dictation", err.to_string());
         }
-        let action_id = match args.get("action_id") {
-            None => None,
-            Some(Value::String(s)) if s.is_empty() => None,
-            Some(Value::String(s)) if s.chars().count() <= 64 => Some(s.as_str()),
-            _ => {
-                return McpToolResult::err(
-                    "start_dictation",
-                    "action_id must be a string up to 64 characters.",
-                );
-            }
+        let target = match crate::api::control::DictationTarget::parse(args) {
+            Ok(target) => target,
+            Err(err) => return McpToolResult::err("start_dictation", err.to_string()),
         };
-        match self.control.start_dictation(action_id, JobSource::Mcp) {
+        match self
+            .control
+            .start_targeted_dictation(target, JobSource::Mcp)
+        {
             Ok(job_id) => McpToolResult::ok(json!({ "job_id": job_id })),
             Err(e) => McpToolResult::err("start_dictation", e.to_string()),
         }
@@ -1711,6 +1623,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "q": { "type": "string", "minLength": 1, "maxLength": 500 },
                     "kind": { "type": "string", "enum": ["all", "transcription", "meeting"] },
+                    "cursor": { "type": "string", "maxLength": 2048 },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "since": { "type": "string" },
                     "before": { "type": "string" }
@@ -1732,6 +1645,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "source": { "type": "string" },
                     "starred": { "type": "boolean" },
                     "archived": { "type": "boolean" },
+                    "cursor": { "type": "string", "maxLength": 2048 },
                     "since": { "type": "string" },
                     "before": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
@@ -1859,6 +1773,8 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "q": { "type": "string", "maxLength": 500 },
+                    "cursor": { "type": "string", "maxLength": 2048 },
                     "status": { "type": "string" },
                     "since": { "type": "string" },
                     "before": { "type": "string" },
@@ -1889,6 +1805,8 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "meeting_id": { "type": "string", "minLength": 1 },
+                    "cursor": { "type": "string", "maxLength": 2048 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "start_s": { "type": "number", "minimum": 0 },
                     "end_s": { "type": "number", "minimum": 0 }
                 },
@@ -1951,12 +1869,14 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "add_dictionary_term",
-            description: "Add a personal dictionary term mapping a heard phrase to its canonical spelling.",
+            description: "Add or update a spelling with term and up to five heard variants. The legacy phrase/replacement form is also accepted.",
             is_live: false,
             is_write: true,
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "term": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "heard": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 5 },
                     "phrase": { "type": "string", "minLength": 1 },
                     "replacement": { "type": "string" },
                     "case_sensitive": { "type": "boolean" },
@@ -1964,7 +1884,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "protected": { "type": "boolean" },
                     "notes": { "type": "string" }
                 },
-                "required": ["phrase"]
+                "oneOf": [{"required": ["term"]}, {"required": ["phrase"]}]
             }),
             annotations: ann_write(),
         },
@@ -2096,12 +2016,16 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "start_dictation",
-            description: "Start a live dictation recording, optionally targeting an action.",
+            description: "Record once. Optionally specify one action_id, profile_id, or route=true to choose an action by voice.",
             is_live: true,
             is_write: true,
             input_schema: json!({
                 "type": "object",
-                "properties": { "action_id": { "type": "string", "maxLength": 64 } }
+                "properties": {
+                    "action_id": { "type": "string", "maxLength": 64 },
+                    "profile_id": { "type": "string", "maxLength": 64 },
+                    "route": { "type": "boolean", "default": false }
+                }
             }),
             annotations: ann_action(),
         },
@@ -2152,151 +2076,4 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
             annotations: ann_action(),
         },
     ]
-}
-
-/// Allowed UI font scale percentage steps (`services/agent_mcp/controls.py`).
-const ALLOWED_FONT_SCALES: &[i64] = &[85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 140, 150];
-
-/// Validate a single MCP `update_settings` key/value pair against OpenWhisper's strict control rules
-/// (`services/agent_mcp/controls.py`).
-pub fn validate_setting_control(key: &str, value: &Value) -> Result<Value, String> {
-    match key {
-        "auto_paste"
-        | "copy_clipboard"
-        | "restore_clipboard"
-        | "minimize_tray"
-        | "streaming_enabled"
-        | "recording_overlay_dot"
-        | "recording_overlay_text"
-        | "recording_overlay_clock"
-        | "transcript_cleanup_enabled"
-        | "meeting_report_ribbon"
-        | "meeting_report_brief"
-        | "meeting_report_signal"
-        | "confirm_history_entry_delete"
-        | "confirm_meeting_delete"
-        | "update_check_enabled"
-        | "update_notify_enabled"
-        | "dictionary_learn_enabled"
-        | "snippets_enabled"
-        | "app_styles_enabled" => value
-            .as_bool()
-            .map(Value::Bool)
-            .ok_or_else(|| format!("{key} must be true or false.")),
-
-        "ui_font_scale" => {
-            if value.is_boolean() {
-                return Err("ui_font_scale must be an integer percentage.".to_owned());
-            }
-            let Some(n) = value.as_i64() else {
-                return Err("ui_font_scale must be an integer percentage.".to_owned());
-            };
-            if !ALLOWED_FONT_SCALES.contains(&n) {
-                return Err(format!("ui_font_scale value {n} is not supported."));
-            }
-            Ok(json!(n))
-        }
-
-        "streaming_overlay_font_size" => {
-            if value.is_boolean() {
-                return Err(
-                    "streaming_overlay_font_size must be an integer from 10 to 48.".to_owned(),
-                );
-            }
-            let Some(n) = value.as_i64() else {
-                return Err(
-                    "streaming_overlay_font_size must be an integer from 10 to 48.".to_owned(),
-                );
-            };
-            if !(10..=48).contains(&n) {
-                return Err("streaming_overlay_font_size must be between 10 and 48.".to_owned());
-            }
-            Ok(json!(n))
-        }
-
-        "ui_theme" => {
-            let Some(s) = value.as_str() else {
-                return Err("ui_theme must be one of: dark, light, system, omarchy.".to_owned());
-            };
-            if !matches!(s, "dark" | "light" | "system" | "omarchy") {
-                return Err(format!("Unsupported ui_theme '{s}'."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        "recording_overlay_look" => {
-            let Some(s) = value.as_str() else {
-                return Err(
-                    "recording_overlay_look must be one of: bars, orb, pill, minimal.".to_owned(),
-                );
-            };
-            if !matches!(s, "bars" | "orb" | "pill" | "minimal") {
-                return Err(format!("Unsupported recording_overlay_look '{s}'."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        "recording_trigger_mode" => {
-            let Some(s) = value.as_str() else {
-                return Err(
-                    "recording_trigger_mode must be one of: toggle, push_hold, both.".to_owned(),
-                );
-            };
-            if !matches!(s, "toggle" | "push_hold" | "both") {
-                return Err(format!("Unsupported recording_trigger_mode '{s}'."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        "streaming_overlay_layout" => {
-            let Some(s) = value.as_str() else {
-                return Err("streaming_overlay_layout must be a valid layout name.".to_owned());
-            };
-            if !matches!(s, "floating" | "footer" | "top" | "bottom") {
-                return Err(format!("Unsupported streaming_overlay_layout '{s}'."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        "transcript_cleanup_level" => {
-            let Some(s) = value.as_str() else {
-                return Err(
-                    "transcript_cleanup_level must be one of: light, medium, high.".to_owned(),
-                );
-            };
-            if !matches!(s, "light" | "medium" | "high") {
-                return Err(format!("Unsupported transcript_cleanup_level '{s}'."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        "transcript_cleanup_reasoning" => {
-            let Some(s) = value.as_str() else {
-                return Err(
-                    "transcript_cleanup_reasoning must be one of: off, low, medium, high."
-                        .to_owned(),
-                );
-            };
-            if !matches!(s, "off" | "low" | "medium" | "high") {
-                return Err(format!("Unsupported transcript_cleanup_reasoning '{s}'."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        "local_asr_language" | "meeting_language" => {
-            let Some(s) = value.as_str() else {
-                return Err(format!("{key} must be a supported language code."));
-            };
-            let allowed = [
-                "auto", "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "uk", "ja", "ko",
-                "zh", "ar", "hi", "tr", "sv", "da", "no", "fi", "cs", "el", "he", "id", "vi", "th",
-            ];
-            if !allowed.contains(&s) {
-                return Err(format!("Unsupported language '{s}' for {key}."));
-            }
-            Ok(Value::String(s.to_owned()))
-        }
-
-        _ => Err(format!("Setting '{key}' cannot be modified over MCP.")),
-    }
 }

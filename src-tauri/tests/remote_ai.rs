@@ -145,6 +145,119 @@ async fn pair() -> Pair {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn paired_meeting_checkout_and_explicit_resend_preserve_source_and_local_edits() {
+    let p = pair().await;
+    p.host.servers().set_remote_host_keep_records(true);
+    let source = p
+        .here
+        .start_meeting("Planning".into(), false)
+        .await
+        .unwrap()
+        .id;
+    p.here.stop_meeting(&source).await.unwrap();
+    let dir = p.here.save_folders().meetings.join(&source);
+    std::fs::create_dir_all(&dir).unwrap();
+    ow_audio::wav::write_wav_16k_mono_i16(&dir.join("meeting-mix.wav"), &[22; 1600]).unwrap();
+    p.here
+        .meetings_repo()
+        .add_segment(ow_db::NewMeetingSegment {
+            meeting_id: source.clone(),
+            seq: 1,
+            text: "A saved local decision".into(),
+            end_ms: 100,
+            channel: Some("mic".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let scope = p.here.get_remote_status().paired_scope.unwrap();
+    let send = |id: &str, audio| {
+        p.here
+            .transfer_remote_records_for(Some(&scope), vec![id.to_owned()], "meeting", audio)
+            .unwrap()
+    };
+    assert!(
+        p.here
+            .transfer_remote_records_for(Some("old"), vec![source.clone()], "meeting", true)
+            .is_err()
+    );
+    assert!(
+        p.here
+            .bring_back_remote_dictations_for(Some("old"))
+            .is_err()
+    );
+    let sent = send(&source, true);
+    assert_eq!(sent.transferred, 1, "{}", sent.message);
+    assert!(p.here.delete_meeting(&source).unwrap());
+    let preview = p.here.get_paired_meeting(&scope, &source).await.unwrap();
+    assert!(preview.has_audio && preview.editable_id.is_none());
+    assert!(
+        p.here
+            .checkout_paired_meeting("old", &source, true, false)
+            .await
+            .is_err()
+    );
+    let backup = p
+        .here
+        .backup_gate()
+        .try_acquire_backup(ow_db::BackupOperation::Backup)
+        .unwrap();
+    assert!(
+        p.here
+            .checkout_paired_meeting(&scope, &source, true, false)
+            .await
+            .is_err()
+    );
+    drop(backup);
+    let copy = p
+        .here
+        .checkout_paired_meeting(&scope, &source, true, false)
+        .await
+        .unwrap();
+    assert_ne!(copy.id, source);
+    assert_eq!(copy.segments[0].text, "A saved local decision");
+    assert!(copy.origin_device_name.is_none());
+    let wav = std::path::PathBuf::from(copy.audio_path.unwrap());
+    assert!(wav.starts_with(p.here.save_folders().meetings.join(&copy.id)));
+    assert_eq!(
+        ow_audio::wav::read_wav_as_16k_mono_i16(&wav).unwrap(),
+        vec![22; 1600]
+    );
+    let edit = serde_json::from_value(json!({"title":"Client edit"})).unwrap();
+    p.here.update_meeting(&copy.id, edit).unwrap().unwrap();
+    let repeated = p
+        .here
+        .checkout_paired_meeting(&scope, &source, false, false)
+        .await
+        .unwrap();
+    assert_eq!(repeated.id, copy.id);
+    assert_eq!(repeated.title, "Client edit");
+    let preview = p.here.get_paired_meeting(&scope, &source).await.unwrap();
+    assert_eq!(preview.editable_id.as_deref(), Some(copy.id.as_str()));
+    assert_eq!(preview.detail.title, "Planning");
+    assert_eq!(p.host.list_meetings().unwrap().len(), 1);
+    assert_eq!(send(&copy.id, false).transferred, 1);
+    let sent = p.here.get_paired_meeting(&scope, &copy.id).await.unwrap();
+    assert_eq!(sent.detail.title, "Client edit");
+    assert!(!sent.has_audio);
+    assert!(
+        p.here
+            .get_paired_meeting(&scope, &source)
+            .await
+            .unwrap()
+            .has_audio
+    );
+    assert!(p.here.delete_meeting(&copy.id).unwrap());
+    let text = p
+        .here
+        .checkout_paired_meeting(&scope, &source, false, false)
+        .await
+        .unwrap();
+    assert!(!text.has_audio && text.audio_path.is_none() && !text.has_recording_folder);
+    assert_ne!(text.id, copy.id);
+    p.host.set_remote_host_mode(false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn only_explicit_recording_transfers_include_meeting_screenshots() {
     let p = pair().await;
     p.host.servers().set_remote_host_keep_records(true);
@@ -188,7 +301,26 @@ async fn only_explicit_recording_transfers_include_meeting_screenshots() {
         let stored = p.host.list_meetings().unwrap().pop().unwrap();
         assert!(p.host.begin_meeting_screenshot(&stored.id).is_err());
         let shots = p.host.list_meeting_screenshots(&stored.id).unwrap();
+        let scope = p.here.get_remote_status().paired_scope.unwrap();
+        let remote = p.here.get_paired_meeting(&scope, &id).await.unwrap();
+        assert_eq!(remote.has_screenshots, media);
         if media {
+            let saved_copy = p
+                .here
+                .checkout_paired_meeting(&scope, &id, false, true)
+                .await
+                .unwrap();
+            assert!(saved_copy.has_recording_folder && !saved_copy.has_audio);
+            assert_eq!(
+                p.here.list_meeting_screenshots(&saved_copy.id).unwrap(),
+                vec![shot.clone()]
+            );
+            assert_eq!(
+                p.here
+                    .read_meeting_screenshot(&saved_copy.id, &shot.id)
+                    .unwrap(),
+                png
+            );
             assert_eq!(shots, vec![shot.clone()]);
             assert_eq!(
                 p.host
@@ -308,6 +440,40 @@ async fn send_all_checks_the_paired_host_and_current_offers_and_leaves_storage_a
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn meeting_connection_test_only_checks_a_selected_compatible_host_without_recording() {
+    use ow_engine::backend::{ModelLoadConfig, SpeechBackend};
+    let p = pair().await;
+    assert!(p.here.test_meeting_connection().await.is_err());
+    patch(
+        &p.here,
+        json!({"meeting_speech_separate":true, "meeting_asr_source":"remote"}),
+    );
+    let before = p.here.core_settings_snapshot();
+    let status = p.here.test_meeting_connection().await.unwrap();
+    assert!(status.contains("Parakeet"), "{status}");
+    assert_eq!(p.here.core_settings_snapshot(), before);
+    let unsupported = ow_core::catalog::SPEECH_MODELS
+        .iter()
+        .find(|m| !m.meeting_supported)
+        .unwrap();
+    p.host_speech
+        .load_model(ModelLoadConfig {
+            model_key: unsupported.key.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let problem = p.here.test_meeting_connection().await.unwrap_err();
+    assert!(problem.contains("does not support meetings"), "{problem}");
+    p.here.forget_remote_host().unwrap();
+    assert!(p.here.test_meeting_connection().await.is_err());
+    assert_eq!(p.host_speech.transcribe_calls(), 0);
+    assert_eq!(p.here_speech.transcribe_calls(), 0);
+    assert_eq!(p.here.desktop_consent_gate().pending_count(), 0);
+    assert!(!p.here.meeting_engine().is_active());
+    p.host.set_remote_host_mode(false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn meetings_use_a_separate_host_only_after_per_meeting_approval() {
     use ow_meeting::capture::{AudioChannel, AudioFrame};
     use std::time::Duration;
@@ -377,6 +543,10 @@ async fn meetings_use_a_separate_host_only_after_per_meeting_approval() {
             continue;
         }
         let meeting = result.unwrap();
+        assert_eq!(
+            p.host.prepare_desktop_update(),
+            json!({"reason":"A connected client cannot report its recording state"})
+        );
         assert!(p.audio.push_frame(AudioFrame {
             channel: AudioChannel::Me,
             samples_16k: vec![0.3; 48000],
@@ -590,6 +760,7 @@ async fn a_host_that_uses_another_host_passes_nothing_on() {
     assert_eq!(ready["capabilities"]["text_cleanup"], true);
     assert_eq!(ready["ai"]["text_cleanup"]["available"], false);
     assert_eq!(ready["ai"]["fast_judgments"]["available"], false);
+    assert_eq!(ready["ai"]["fast_judgments"]["label"], "Not configured");
     let jobs = p.here.get_remote_jobs().await;
     assert!(jobs.jobs[0].offered && jobs.jobs[1].offered);
     assert_eq!(jobs.jobs[0].available, Some(false));
@@ -598,6 +769,17 @@ async fn a_host_that_uses_another_host_passes_nothing_on() {
     let why = ai.text("hello", "", None, soon).await.unwrap_err();
     assert!(why.to_string().contains("cannot be passed on"), "{why}");
     let questions = json!({ "q": { "type": "noul", "instructions": "Is it?" } });
+    let why = ai.judge(&json!("x"), &questions, soon).await.unwrap_err();
+    assert!(why.to_string().contains("cannot be passed on"), "{why}");
+    // Borrowing a cleanup profile must not create an indirect relay.
+    patch(
+        &p.host,
+        json!({"typesafe_provider":"text_model","typesafe_text_model":"cleanup"}),
+    );
+    assert_eq!(
+        ai.ready().await.unwrap()["ai"]["fast_judgments"]["available"],
+        false
+    );
     let why = ai.judge(&json!("x"), &questions, soon).await.unwrap_err();
     assert!(why.to_string().contains("cannot be passed on"), "{why}");
     p.host.set_remote_host_mode(false).await.unwrap();
@@ -615,10 +797,27 @@ async fn a_host_remembers_its_computers_and_what_it_did_for_them() {
 
     let stats = p.host.get_host_stats().unwrap();
     assert_eq!(stats.summary.requests_all_time, 1);
+    let live = p.host.get_host_telemetry(true);
+    assert!(live.session.sharing_running);
+    assert!(live.storage.is_some());
+    assert_eq!(live.paired_count, 1);
+    assert_eq!(
+        live.session.session_transcriptions, 0,
+        "AI work isn't a transcription"
+    );
+    assert!(p.host.get_host_telemetry(false).storage.is_none());
+    assert!(!stats.summary.periods[0].top_clients[0].device_id.is_empty());
+    assert!(
+        stats.summary.periods[0].top_clients[0]
+            .last_active
+            .is_some()
+    );
     assert_eq!(stats.recent[0].kind, "text_cleanup");
     let client = stats.recent[0].client.clone();
     let shared = p.here.get_paired_host_stats().await.unwrap();
     assert_eq!(shared.periods[0].top_clients[0].name, client);
+    assert!(shared.periods[0].top_clients[0].device_id.is_empty());
+    assert!(shared.periods[0].top_clients[0].last_active.is_none());
     patch(&p.host, json!({ "remote_host_hide_stats_names": true }));
     let shared = p.here.get_paired_host_stats().await.unwrap();
     assert_eq!(shared.periods[0].top_clients[0].name, "This computer");
@@ -628,6 +827,9 @@ async fn a_host_remembers_its_computers_and_what_it_did_for_them() {
     assert!(p.host.core_settings_snapshot().remote.remote_host_enabled);
     let off = p.host.set_remote_host_mode(false).await.unwrap();
     assert_eq!(off.connected_clients.len(), 1);
+    let stopped = p.host.get_host_telemetry(false);
+    assert!(!stopped.session.sharing_running);
+    assert!(stopped.session.connected.is_empty());
     assert!(!off.connected_clients[0].online);
     let on = p.host.set_remote_host_mode(true).await.unwrap();
     let source = openwhisper_app_lib::remote_ai::pairing_of(&p.here);
@@ -687,6 +889,25 @@ async fn renewing_a_pairing_keeps_jobs_but_forgetting_or_replacing_it_restores_t
     assert!(!forgotten.meeting_on_host());
     p.host.set_remote_host_mode(false).await.unwrap();
     other.host.set_remote_host_mode(false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_invite_port_does_not_leave_pairing_open() {
+    let p = pair().await;
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    p.host.servers().set_port_overrides(ServerPortOverrides {
+        invite_port: Some(occupied.local_addr().unwrap().port()),
+        ..Default::default()
+    });
+    assert!(p.host.open_remote_invite().await.is_err());
+    assert!(p.host.get_remote_invite().is_none());
+    assert!(p.host.servers().active_pair_code().is_none());
+    drop(occupied);
+    let opened = p.host.open_remote_invite().await.unwrap();
+    assert!(opened.page.starts_with("http://127.0.0.1:"));
+    p.host.close_remote_invite();
+    assert!(p.host.servers().active_pair_code().is_none());
+    p.host.set_remote_host_mode(false).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -365,6 +365,7 @@ impl DictionaryEntry {
 
 /// A spoken-trigger text expansion snippet matching OpenWhisper's `Snippet`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct SnippetEntry {
     pub id: String,
     pub trigger: String,
@@ -600,6 +601,7 @@ pub struct RemoteHostInfo {
 
 /// Agent or user annotation attached to a transcription, meeting, or walkthrough.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct RecordAnnotation {
     pub record_kind: String,
     pub record_id: String,

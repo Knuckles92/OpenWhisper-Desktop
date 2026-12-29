@@ -138,6 +138,7 @@ impl Probe<'_> {
         // The setup check must also pick up a quiet microphone (-54 dBFS).
         state.mic.signal_threshold = Some(64.);
         let output = Arc::new(Output {
+            include_app_audio: true,
             session: Mutex::new(state),
             mix: self.mix,
             send: Box::new(|_, _, _| {}),
@@ -289,6 +290,66 @@ mod tests {
             assert!(stages.is_sorted() && stages.contains(&false) && stages.contains(&true));
             assert_eq!(playback.stopped_stream_count(), 1);
         }
+    }
+
+    #[test]
+    fn only_setup_includes_the_apps_own_audio_in_the_system_mix() {
+        use crate::backend::{FrameCallback, StreamErrorCallback, TimedFrameCallback};
+        use crate::{
+            AudioDevice, AudioResult, CaptureStream, StreamConfig, meeting::MeetingCapture,
+        };
+
+        struct Monitor {
+            inner: FakeAudioBackend,
+            include: Mutex<Vec<bool>>,
+        }
+        impl AudioBackend for Monitor {
+            fn list_input_devices(&self) -> AudioResult<Vec<AudioDevice>> {
+                self.inner.list_input_devices()
+            }
+            fn list_loopback_devices(&self) -> AudioResult<Vec<AudioDevice>> {
+                self.inner.list_loopback_devices()
+            }
+            fn open_capture(
+                &self,
+                _: &StreamConfig,
+                _: FrameCallback,
+                _: StreamErrorCallback,
+            ) -> AudioResult<Box<dyn CaptureStream>> {
+                panic!("meeting source must use timed capture");
+            }
+            fn open_meeting_capture(
+                &self,
+                cfg: &StreamConfig,
+                include: bool,
+                frames: TimedFrameCallback,
+                errors: StreamErrorCallback,
+            ) -> AudioResult<Box<dyn CaptureStream>> {
+                if cfg.kind == DeviceKind::Loopback {
+                    lock(&self.include).push(include);
+                }
+                self.inner
+                    .open_meeting_capture(cfg, include, frames, errors)
+            }
+        }
+        let backend = Arc::new(Monitor {
+            inner: backend(0.1),
+            include: Mutex::default(),
+        });
+        let playback = FakePlaybackBackend::new();
+        let check = AudioCheck::default();
+        let probe = Probe {
+            backend: &*backend,
+            playback: &playback,
+            check: &check,
+            timeout: Duration::ZERO,
+            mix: mono,
+        };
+        probe.run(vec![], true, |_| {}).unwrap();
+        let meeting =
+            MeetingCapture::start(backend.clone(), vec![], true, mono, |_, _, _| {}).unwrap();
+        drop(meeting);
+        assert_eq!(*lock(&backend.include), [true, false]);
     }
 
     #[test]

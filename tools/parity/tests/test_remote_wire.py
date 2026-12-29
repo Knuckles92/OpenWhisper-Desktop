@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sys
 import unittest
@@ -15,7 +16,8 @@ sys.path.insert(0, str(TOOLS))
 
 import remote_wire  # noqa: E402
 
-TRANSCRIPTS = TOOLS.parents[1] / "tests" / "fixtures" / "transcripts"
+CPP = Path(os.environ.get("OW_CPP_SOURCE", "D:/coding/fiorivoce_cpp"))
+TRANSCRIPTS = CPP / "tests" / "fixtures" / "transcripts"
 PLACEHOLDER = re.compile(r'"<([a-z_]+)#([0-9]+)>"')
 
 

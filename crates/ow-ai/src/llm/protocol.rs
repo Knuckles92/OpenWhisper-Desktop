@@ -348,41 +348,32 @@ pub fn build_wire_request(
                 body.insert("tools".to_owned(), Value::Array(tools.clone()));
             }
             copy_chat_options(&request.options, &mut body);
-            if let Some(raw_level) = request.reasoning_level.as_deref().filter(|l| !l.is_empty()) {
-                // Apply spec.thinking_levels wire remapping if present (e.g. off -> "none" or null).
-                let mapped: Option<String> =
-                    if let Some(map) = spec.thinking_levels.as_ref().and_then(Value::as_object) {
-                        match map.get(raw_level) {
-                            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                            Some(Value::Null) => None,
-                            _ if raw_level == "off" => None,
-                            _ => Some(raw_level.to_owned()),
-                        }
-                    } else if raw_level == "off" {
-                        None
-                    } else {
-                        Some(raw_level.to_owned())
-                    };
-
-                if let Some(level) = mapped {
-                    if spec.reasoning_format == crate::llm::catalog::ReasoningFormat::DeepSeek {
-                        body.insert("thinking".to_owned(), json!({ "type": "enabled" }));
-                        if level == "high" || level == "max" {
-                            body.insert("reasoning_effort".to_owned(), Value::String(level));
-                        }
-                        body.remove("temperature");
-                    } else if profile.kind == "openrouter" {
-                        body.insert("reasoning".to_owned(), json!({ "effort": level }));
-                        if level != "none" {
-                            body.remove("temperature");
-                        }
-                    } else {
-                        if level != "none" {
-                            body.remove("temperature");
-                        }
-                        body.entry("reasoning_effort".to_owned())
-                            .or_insert_with(|| Value::String(level));
+            if matches!(
+                profile.kind.as_str(),
+                "opencode_go" | "opencode_zen" | "groq"
+            ) {
+                body.remove("temperature");
+                body.remove("reasoning_effort");
+                body.entry("max_tokens")
+                    .or_insert_with(|| json!(spec.max_output_tokens));
+            }
+            if let Some(level) = wire_effort(request, spec) {
+                if spec.reasoning_format == crate::llm::catalog::ReasoningFormat::DeepSeek {
+                    body.insert("thinking".to_owned(), json!({ "type": "enabled" }));
+                    if level == "high" || level == "max" {
+                        body.insert("reasoning_effort".to_owned(), json!(level));
                     }
+                    body.remove("temperature");
+                } else if profile.kind == "openrouter" {
+                    body.insert("reasoning".to_owned(), json!({ "effort": level }));
+                    if level != "none" {
+                        body.remove("temperature");
+                    }
+                } else if spec.reasoning_format == crate::llm::catalog::ReasoningFormat::OpenAi {
+                    if level != "none" {
+                        body.remove("temperature");
+                    }
+                    body.insert("reasoning_effort".to_owned(), json!(level));
                 }
             }
             if stream {
@@ -421,7 +412,11 @@ pub fn build_wire_request(
             })
         }
         LlmProtocol::Anthropic => {
-            if !api_key.is_empty() {
+            if !api_key.is_empty()
+                && matches!(profile.kind.as_str(), "opencode_go" | "opencode_zen")
+            {
+                headers.push(("Authorization".to_owned(), format!("Bearer {api_key}")));
+            } else if !api_key.is_empty() {
                 headers.push(("x-api-key".to_owned(), api_key.to_owned()));
             }
             headers.push(("anthropic-version".to_owned(), "2023-06-01".to_owned()));
@@ -436,7 +431,9 @@ pub fn build_wire_request(
             })
         }
         LlmProtocol::Google => {
-            if !api_key.is_empty() {
+            if !api_key.is_empty() && profile.kind == "opencode_zen" {
+                headers.push(("Authorization".to_owned(), format!("Bearer {api_key}")));
+            } else if !api_key.is_empty() {
                 headers.push(("x-goog-api-key".to_owned(), api_key.to_owned()));
             }
             let encoded_model = percent_encode_model_id(&request.model);
@@ -477,6 +474,25 @@ fn copy_chat_options(options: &Value, body: &mut Map<String, Value>) {
             }
         }
     }
+}
+
+/// Explicit overrides take precedence over the shared level, including a
+/// provider's wire value for Off (omitting effort can enable thinking).
+fn wire_effort<'a>(request: &'a GenerateRequest, spec: &'a TextModelSpec) -> Option<&'a str> {
+    let raw = request
+        .reasoning_level
+        .as_deref()
+        .or_else(|| request.options.get("reasoning_effort")?.as_str())?;
+    let level = match spec
+        .thinking_levels
+        .as_ref()
+        .and_then(|levels| levels.get(raw))
+    {
+        Some(Value::Null) => return None,
+        Some(Value::String(wire)) => wire,
+        _ => raw,
+    };
+    (!level.is_empty() && level != "off").then_some(level)
 }
 
 fn build_responses_body(
@@ -563,9 +579,12 @@ fn build_responses_body(
         body.insert("tools".to_owned(), Value::Array(converted));
     }
 
-    if let Some(max_tokens) = request.options.get("max_tokens").and_then(Value::as_i64) {
-        body.insert("max_output_tokens".to_owned(), json!(max_tokens));
-    }
+    let max_tokens = request
+        .options
+        .get("max_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(spec.max_output_tokens);
+    body.insert("max_output_tokens".to_owned(), json!(max_tokens));
     if let Some(rf) = request
         .options
         .get("response_format")
@@ -578,16 +597,7 @@ fn build_responses_body(
         );
     }
 
-    let effort = request
-        .reasoning_level
-        .as_deref()
-        .or_else(|| {
-            request
-                .options
-                .get("reasoning_effort")
-                .and_then(Value::as_str)
-        })
-        .filter(|e| !e.is_empty() && *e != "off");
+    let effort = wire_effort(request, spec);
 
     if spec.reasoning || effort.is_some() {
         body.insert("include".to_owned(), json!(["reasoning.encrypted_content"]));

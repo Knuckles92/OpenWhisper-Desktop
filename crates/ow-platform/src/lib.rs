@@ -20,7 +20,9 @@ pub mod command;
 pub mod components;
 pub mod context_capture;
 pub mod credentials;
+pub mod desktop_theme;
 pub mod diagnostics;
+pub mod edition;
 pub mod error;
 pub mod export;
 #[cfg(any(
@@ -36,10 +38,12 @@ pub mod launch;
 #[cfg(windows)]
 pub mod loading_screen;
 pub mod logs;
+pub mod mac_access;
 pub mod network;
 pub mod process;
 pub mod single_instance;
 pub mod speaker;
+pub mod speech_hub;
 #[cfg(windows)]
 pub mod startup_waveform;
 pub mod updater;

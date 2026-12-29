@@ -85,6 +85,9 @@ impl SpeechEndpoint {
 pub const SPEECH_ENDPOINT_IDS: &[&str] = &[
     "openai",
     "groq",
+    "assemblyai",
+    "cohere",
+    "gemini",
     "speaches",
     "localai",
     "vllm",
@@ -94,6 +97,23 @@ pub const SPEECH_ENDPOINT_IDS: &[&str] = &[
 
 fn preset_endpoint(id: &str) -> Option<SpeechEndpoint> {
     let ep = match id {
+        "assemblyai" | "cohere" | "gemini" => {
+            let preset = crate::catalog::find_cloud_endpoint(id)?;
+            SpeechEndpoint {
+                id: id.into(),
+                name: preset.name.into(),
+                kind: id.into(),
+                base_url: preset.base_url.map(str::to_owned),
+                api_key_env: preset.api_key_env.into(),
+                builtin: true,
+                default_model: preset.default_model.into(),
+                configurable: false,
+                description: preset.description.into(),
+                models_path: None,
+                known_models: preset.known_models.iter().map(|s| (*s).to_owned()).collect(),
+                auto_language: None,
+            }
+        }
         "openai" => SpeechEndpoint {
             id: "openai".to_owned(),
             name: "OpenAI".to_owned(),
@@ -110,6 +130,7 @@ fn preset_endpoint(id: &str) -> Option<SpeechEndpoint> {
                 "gpt-4o-transcribe".to_owned(),
                 "gpt-4o-mini-transcribe".to_owned(),
                 "whisper-1".to_owned(),
+                "gpt-6.3-astra".to_owned(),
             ],
             auto_language: None,
         },
@@ -362,6 +383,63 @@ pub fn validate_api_key_env(name: &str) -> Result<String, String> {
     Ok(cleaned.to_owned())
 }
 
+/// Configurable servers do not share accounts with hosted providers, text
+/// servers or other deployments using the same environment variable name.
+pub const SERVER_KEY_PREFIX: &str = "speech_server_";
+
+#[must_use]
+pub fn credential_account(ep: &SpeechEndpoint) -> Option<String> {
+    if !ep.configurable || ep.api_key_env.is_empty() {
+        return None;
+    }
+    let url = valid_server_url(ep.base_url.as_deref()?).ok()?;
+    let scope = serde_json::json!([ep.id, url, ep.api_key_env]);
+    Some(format!(
+        "{SERVER_KEY_PREFIX}{}",
+        crate::identity::sha256_hex(scope.to_string().as_bytes())
+    ))
+}
+
+/// A user-named process variable is a fallback for self-hosted servers.
+/// Never forward a built-in credential just because an imported setting
+/// happens to reference its name. An explicit server-specific save is safe.
+#[must_use]
+pub fn server_environment_name(name: &str) -> Option<&str> {
+    if name.is_empty()
+        || name.starts_with("OPENWHISPER_")
+        || matches!(
+            name,
+            "OPENAI_API_KEY"
+                | "OPENROUTER_API_KEY"
+                | "ANTHROPIC_API_KEY"
+                | "GEMINI_API_KEY"
+                | "GOOGLE_API_KEY"
+                | "GROQ_API_KEY"
+                | "OPENCODE_GO_API_KEY"
+                | "OPENCODE_ZEN_API_KEY"
+                | "ASSEMBLYAI_API_KEY"
+                | "COHERE_API_KEY"
+                | "TYPESAFE_API_KEY"
+                | "HF_TOKEN"
+        )
+    {
+        return None;
+    }
+    Some(name)
+}
+
+#[must_use]
+pub fn keyed_servers(s: &crate::settings::SpeechSettings) -> Vec<(String, SpeechEndpoint)> {
+    let doc = speech_values(s);
+    SPEECH_ENDPOINT_IDS
+        .iter()
+        .filter_map(|id| {
+            let ep = configured_endpoint(id, &doc);
+            Some((credential_account(&ep)?, ep))
+        })
+        .collect()
+}
+
 /// Returns `true` if `url` points to a loopback host (`127.0.0.1`, `localhost`, or `::1`).
 #[must_use]
 pub fn is_loopback_url(url: Option<&str>) -> bool {
@@ -482,12 +560,13 @@ pub fn endpoint_model(endpoint: &SpeechEndpoint, settings: &Value, today: &str) 
         return endpoint.default_model.clone();
     }
 
-    if endpoint.configurable
-        && let Some(saved) = saved_server_entry(settings, &endpoint.id)
+    if let Some(saved) = saved_server_entry(settings, &endpoint.id)
         && let Some(raw) = saved.get("model").and_then(Value::as_str)
     {
         let trimmed = raw.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty()
+            && (endpoint.configurable || endpoint.known_models.iter().any(|m| m == trimmed))
+        {
             return trimmed.to_owned();
         }
     }
@@ -627,7 +706,7 @@ pub fn save_model(settings: &mut Value, endpoint_id: &str, model: &str) -> Resul
         }
         return Ok(());
     }
-    if !preset.configurable {
+    if !preset.configurable && !preset.known_models.iter().any(|m| m == trimmed) {
         return Err(format!("{} can't be edited.", preset.name));
     }
 
@@ -656,6 +735,115 @@ pub fn save_model(settings: &mut Value, endpoint_id: &str, model: &str) -> Resul
         .and_then(Value::as_object_mut)
         .expect("server entry is object");
     entry.insert("model".to_owned(), Value::String(trimmed.to_owned()));
+    Ok(())
+}
+
+/// Non-secret destination information for the speech picker. Keys stay in
+/// the operating system store or the configured environment variable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct SpeechChoice {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub credential_provider: Option<String>,
+    pub model: String,
+    pub models: Vec<String>,
+    pub configurable: bool,
+    pub destination: String,
+    pub discovery: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct SpeechServerEdit {
+    pub id: String,
+    pub model: String,
+    pub base_url: String,
+    pub api_key_env: String,
+}
+
+fn speech_values(s: &crate::settings::SpeechSettings) -> Value {
+    // Older Rust versions kept the selected API model in local_asr_models.
+    let legacy = s
+        .local_asr_models
+        .get("api")
+        .filter(|_| s.api_transcription_endpoint == "openai");
+    serde_json::json!({
+        "api_transcription_endpoint":s.api_transcription_endpoint,
+        "api_transcription_model":legacy.unwrap_or(&s.api_transcription_model),
+        "api_transcription_servers":s.api_transcription_servers,
+    })
+}
+
+#[must_use]
+pub fn choices(s: &crate::settings::SpeechSettings, today: &str) -> Vec<SpeechChoice> {
+    let doc = speech_values(s);
+    SPEECH_ENDPOINT_IDS
+        .iter()
+        .map(|id| {
+            let ep = configured_endpoint(id, &doc);
+            SpeechChoice {
+                credential_provider: credential_account(&ep),
+                model: endpoint_model(&ep, &doc, today),
+                models: list_models(&ep, today),
+                destination: audio_destination_sentence(&ep),
+                discovery: ep.models_path.is_some(),
+                id: ep.id,
+                name: ep.name,
+                configurable: ep.configurable,
+                base_url: ep.base_url.unwrap_or_default(),
+                api_key_env: ep.api_key_env,
+            }
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn current(s: &crate::settings::SpeechSettings, today: &str) -> (SpeechEndpoint, String) {
+    let doc = speech_values(s);
+    let ep = selected_endpoint(&doc);
+    let model = endpoint_model(&ep, &doc, today);
+    (ep, model)
+}
+
+pub fn apply_choice(
+    s: &mut crate::settings::SpeechSettings,
+    id: &str,
+    model: Option<&str>,
+    server: Option<&SpeechServerEdit>,
+    today: &str,
+) -> Result<(), String> {
+    let mut doc = speech_values(s);
+    save_selection(&mut doc, id)?;
+    if let Some(edit) = server {
+        if id != edit.id {
+            return Err("The selected speech server changed.".into());
+        }
+        save_server(&mut doc, id, &edit.base_url, &edit.api_key_env, &edit.model)?;
+    } else if let Some(model) = model {
+        save_model(&mut doc, id, model)?;
+    }
+    let endpoint = configured_endpoint(id, &doc);
+    if !endpoint.is_configured() {
+        return Err("Enter a transcription server URL.".into());
+    }
+    let active = endpoint_model(&endpoint, &doc, today);
+    if active.is_empty() {
+        return Err("Enter a model ID.".into());
+    }
+    s.api_transcription_endpoint = id.into();
+    if id == "openai" {
+        s.api_transcription_model = active;
+    } else if let Some(saved) = doc["api_transcription_model"].as_str() {
+        s.api_transcription_model = saved.to_owned();
+    }
+    s.api_transcription_servers = serde_json::from_value(doc["api_transcription_servers"].take())
+        .map_err(|e| e.to_string())?;
+    s.local_asr_models.remove("api");
     Ok(())
 }
 

@@ -6,10 +6,27 @@ import {
   formatDurationMs,
   formatDurationSec,
   formatRelativeTime,
+  meetingTranscriptText,
 } from "../lib/format";
 import { detectHotkeyConflict, hotkeyFromKeyEvent } from "../components/HotkeyCaptureInput";
 
 describe("lib/format.ts", () => {
+  it("copies meeting speech with local metadata and current names, never substituting private notes", () => {
+    const turn = { id: "1", speakerKey: "p_me", speaker: "Old name", speakerColor: "", startSec: 4.9, endSec: 6, text: " Welcome. " };
+    const detail = {
+      title: "Review", startedAt: "2026-09-19T09:00:00",
+      speakers: [{ key: "p_sam", name: "Sam" }, { key: "p_me", name: "Alex" }],
+      notesMarkdown: "Private draft", summaryMarkdown: "Private summary",
+      segments: [turn, { ...turn, id: "2", speakerKey: "p_sam", startSec: 3665, text: "Thanks." }],
+    };
+    expect(meetingTranscriptText(detail)).toBe(
+      "Review\n2026-09-19 09:00\nParticipants: Alex, Sam\n\n[00:00:04] Alex: Welcome.\n[01:01:05] Sam: Thanks.\n",
+    );
+    expect(meetingTranscriptText({ ...detail, segments: [] })).toBe("");
+    expect(meetingTranscriptText({ ...detail, segments: [{ ...turn, text: "  " }] })).toBe("");
+    expect(meetingTranscriptText({ ...detail, segments: [] }, "(no transcript)")).toContain("\n(no transcript)\n");
+  });
+
   it("formats durations in seconds and milliseconds", () => {
     expect(formatDurationSec(0)).toBe("0:00");
     expect(formatDurationSec(-12)).toBe("0:00");
