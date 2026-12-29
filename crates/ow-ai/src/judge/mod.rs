@@ -76,6 +76,16 @@ pub struct JudgeRoute {
 }
 
 impl JudgeRoute {
+    /// A paired text provider would also leave this computer, through the cleanup service.
+    #[must_use]
+    pub fn uses_paired_host(&self) -> bool {
+        self.id == REMOTE_HOST
+            || self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.kind == REMOTE_HOST)
+    }
+
     /// Returns `true` when judgments stay strictly on this computer (`127.0.0.1`, `localhost`, `::1`).
     #[must_use]
     pub fn is_local(&self) -> bool {
@@ -189,10 +199,23 @@ pub fn text_model_route(settings: &Value) -> JudgeRoute {
         .unwrap_or("meeting");
     let (profile, model) = if which == "cleanup" {
         let provider = resolve_transcript_cleanup_provider(settings);
-        let profile = crate::llm::profiles::get_profile(Some(&provider), settings)
+        let mut profile = crate::llm::profiles::get_profile(Some(&provider), settings)
             .or_else(|| builtin_profile("openrouter"))
             .expect("openrouter builtin exists");
         let model = resolve_transcript_cleanup_model(settings);
+        // Moving cleanup alone does not authorize sending judgments to the host.
+        // Keep using the previous loopback model, including its URL overrides.
+        // Without one, leave the paired profile visible so construction refuses it.
+        if provider == REMOTE_HOST && !model.is_empty() {
+            let saved =
+                settings["remote_route_previous"]["text_cleanup"]["transcript_cleanup_provider"]
+                    .as_str();
+            if let Some(local) =
+                crate::llm::profiles::get_profile(saved, settings).filter(TextLlmProfile::is_local)
+            {
+                profile = local;
+            }
+        }
         (profile, model)
     } else {
         (
@@ -230,7 +253,14 @@ pub fn route_from_settings(settings: &Value) -> JudgeRoute {
         "text_model" => text_model_route(settings),
         REMOTE_HOST => JudgeRoute {
             id: REMOTE_HOST.to_owned(),
-            name: "Paired computer".to_owned(),
+            name: settings["remote_engine_client"]["host_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Paired computer")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
             endpoint: String::new(),
             model: String::new(),
             credential_env: String::new(),
@@ -1157,6 +1187,11 @@ impl TextModelJudge {
                 "the text-model route needs a text model profile".to_owned(),
             ));
         }
+        if route.uses_paired_host() {
+            return Err(AiError::Validation(
+                "Choose the paired computer separately for Fast judgments.".to_owned(),
+            ));
+        }
         let mut key = api_key.into();
         if key.trim().is_empty() && route.credential_env.is_empty() {
             key = AUTH_FREE_API_KEY.to_owned();
@@ -1271,8 +1306,8 @@ pub fn judge_from_settings(
         return None;
     }
     let route = route_from_settings(settings);
-    if route.id == REMOTE_HOST {
-        // The app asks the paired computer itself.
+    if route.uses_paired_host() {
+        // Only an explicit Fast judgments route may use the app's paired client.
         return None;
     }
     let needs_key = route

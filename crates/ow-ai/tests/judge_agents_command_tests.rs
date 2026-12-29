@@ -149,6 +149,90 @@ async fn quick_answers_validate_questions_and_discard_stopped_text() {
 }
 
 #[tokio::test]
+async fn moving_cleanup_alone_keeps_fast_judgments_on_the_saved_local_model() {
+    use ow_core::host_jobs::HostJob;
+
+    let original: ow_core::AppSettings = serde_json::from_value(json!({
+        "transcript_cleanup_provider": "ollama",
+        "transcript_cleanup_model": "qwen3:8b",
+        "transcript_cleanup_enabled": true,
+        "typesafe_enabled": true,
+        "typesafe_provider": "text_model",
+        "typesafe_text_model": "cleanup"
+    }))
+    .unwrap();
+    let moved = HostJob::TextCleanup
+        .sent_to_host(&original, &json!({"text_cleanup":true}))
+        .unwrap();
+    assert!(HostJob::TextCleanup.on_host(&moved));
+    assert!(HostJob::FastJudgments.runs_here(&moved));
+    let settings = serde_json::to_value(&moved).unwrap();
+    let route = route_from_settings(&settings);
+    assert_eq!(
+        route,
+        route_from_settings(&serde_json::to_value(&original).unwrap())
+    );
+    assert_eq!(route.id, "text_model:ollama");
+    assert!(!route.uses_paired_host());
+    let llm = Arc::new(MockLlmClient::new());
+    llm.push_text_reply(r#"{"q":0.91}"#);
+    let judge = ow_ai::judge::judge_from_settings(
+        &settings,
+        Arc::new(MockHttpTransport::new()),
+        Some(llm.clone()),
+        &|_| panic!("no cloud credential required"),
+    )
+    .unwrap();
+    assert!(judge.is_local());
+    assert_eq!(judge.model(), "qwen3:8b");
+    let answer = judge
+        .noul(
+            &json!("local words"),
+            "Is it?",
+            None,
+            None,
+            &CancelToken::new(),
+        )
+        .await;
+    assert_eq!(answer, Some(0.91));
+    assert_eq!(llm.recorded_requests().len(), 1);
+}
+
+#[test]
+fn text_model_judgments_cannot_be_forwarded_via_a_paired_provider() {
+    let llm = Arc::new(MockLlmClient::new());
+    for (source, previous, model) in [
+        ("cleanup", None, "model"),
+        ("cleanup", Some("unknown"), "model"),
+        ("cleanup", Some("openrouter"), "model"),
+        ("cleanup", Some("ollama"), ""),
+        ("meeting", None, "model"),
+    ] {
+        let settings = json!({
+            "typesafe_enabled": true, "typesafe_provider": "text_model",
+            "typesafe_text_model": source, "transcript_cleanup_provider": "remote_host",
+            "transcript_cleanup_model": model, "meeting_llm_provider": "remote_host",
+            "meeting_llm_model": model,
+            "remote_route_previous": {"text_cleanup": {"transcript_cleanup_provider": previous}}
+        });
+        let route = route_from_settings(&settings);
+        assert!(route.uses_paired_host());
+        assert!(!route.is_local());
+        assert!(TextModelJudge::new(llm.clone(), route, "").is_err());
+        assert!(
+            ow_ai::judge::judge_from_settings(
+                &settings,
+                Arc::new(MockHttpTransport::new()),
+                Some(llm.clone()),
+                &|_| panic!("must not fall back to another provider"),
+            )
+            .is_none()
+        );
+    }
+    assert!(llm.recorded_requests().is_empty());
+}
+
+#[tokio::test]
 async fn fast_judge_typesafe_text_model_and_local_meeting_privacy_enforcement() {
     // 1. TypeSafeJudge (cloud) answers noul + choice and reports is_local() == false
     let transport = Arc::new(MockHttpTransport::new());

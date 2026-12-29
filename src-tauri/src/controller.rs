@@ -1616,12 +1616,7 @@ impl AppController {
             ),
             remote_options.clone(),
         ));
-        let llm_client = deps.llm_client.map(|own| {
-            Arc::new(crate::remote_ai::RoutedLlm {
-                own,
-                remote: Arc::clone(&remote_ai),
-            }) as Arc<dyn TextLlmClient>
-        });
+        let llm_client = deps.llm_client;
 
         let speech_router = Arc::new(SwitchableSpeechBackend::new(Arc::clone(
             &deps.speech_backend,
@@ -5067,6 +5062,7 @@ impl AppController {
         let settings_val = serde_json::to_value(settings).unwrap_or(Value::Null);
         let profile = llm_profiles::get_profile(Some(&provider_id), &settings_val)
             .or_else(|| llm_profiles::builtin_profile(&provider_id))?;
+        let llm = crate::remote_ai::cleanup_llm(llm, &profile, settings, &self.remote_ai)?;
 
         let api_key = if profile.requires_api_key() {
             self.resolve_provider_api_key(&profile.id, Some(&profile.api_key_env))?
