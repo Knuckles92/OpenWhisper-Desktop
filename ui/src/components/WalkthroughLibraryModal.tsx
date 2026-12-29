@@ -20,6 +20,7 @@ export interface WalkthroughLibraryModalProps {
   initialWalkthroughId?: string | null;
   onClose: () => void;
   onResume: () => void;
+  onDirtyChange: (dirty: boolean) => void;
   onNotify: (kind: "info" | "success" | "warning" | "error", message: string) => void;
 }
 
@@ -38,7 +39,7 @@ export function WalkthroughLibraryModal(props: WalkthroughLibraryModalProps) {
   return props.open ? <Library {...props}/> : null;
 }
 
-function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }: WalkthroughLibraryModalProps) {
+function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyChange, onNotify }: WalkthroughLibraryModalProps) {
   const [items, setItems] = useState<WalkthroughSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<WalkthroughDetail | null>(null);
@@ -47,6 +48,8 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
   const [retention, setRetention] = useState<WalkthroughRetention>();
   const [pending, setPending] = useState<Request>();
   const [review, setReview] = useState(idleReview);
+  useLayoutEffect(() => { onDirtyChange(review.dirty); }, [review.dirty, onDirtyChange]);
+  useLayoutEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   const writing = useWalkthroughWriting();
   const [running, setRunning] = useState(false);
   const busy = running || review.busy || review.modal;
@@ -98,10 +101,10 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
     const stop = subscribeEvent("walkthrough:removed", ({ ids }) => {
       if (!active) return;
       setItems((prev) => prev.filter((w) => !ids.includes(w.id)));
-      setSelectedId((prev) => prev && ids.includes(prev) ? null : prev);
+      if (!review.dirty && !review.busy) setSelectedId((prev) => prev && ids.includes(prev) ? null : prev);
     });
     return () => { active = false; void stop.then((unlisten) => unlisten()); };
-  }, []);
+  }, [review.dirty, review.busy]);
 
   const apply = async (request: Request) => {
     setPending(undefined);

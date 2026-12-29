@@ -2,6 +2,7 @@ import { desktopZoom, IS_MAC } from "./platform";
 import { formatDurationSec, meetingNotesText, shortcutLabel } from "./format";
 import { usesTranscribeCpp } from "./speechEngines";
 import { splitWriteup } from "./writeupRows";
+import { spokenSnapshot } from "./walkthroughReview";
 import { previewReaderEdit } from "./readerDraft";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -3702,6 +3703,15 @@ export async function saveScratchpadToHistory(text: string, title?: string): Pro
   return entry;
 }
 
+// Serialize transitions so a delayed "saved" cannot clear a newer draft.
+let reviewStatusWrite = Promise.resolve();
+export function setWalkthroughReviewDirty(dirty: boolean): Promise<void> {
+  if (!isTauriRuntime()) return Promise.resolve();
+  reviewStatusWrite = reviewStatusWrite.catch(() => {}).then(() =>
+    invoke<void>("set_walkthrough_review_dirty", { dirty }));
+  return reviewStatusWrite;
+}
+
 export async function updateWalkthrough(
   id: string,
   patch: Partial<
@@ -3709,7 +3719,7 @@ export async function updateWalkthrough(
       WalkthroughDetail,
       "title" | "shots" | "trailingNarration" | "writeupMarkdown" | "exportFormat" | "activeWriteupVersion" | "writeupVersions"
     >
-  > & { expectedMarkdown?: string }
+  > & { expectedMarkdown?: string; expectedSpoken?: ReturnType<typeof spokenSnapshot> }
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
     return invoke<WalkthroughDetail | null>("update_walkthrough", { id, patch });
@@ -3717,6 +3727,9 @@ export async function updateWalkthrough(
   let result: WalkthroughDetail | null = null;
   mockWalkthroughs = mockWalkthroughs.map((w) => {
     if (w.id !== id) return w;
+    if (patch.expectedSpoken && JSON.stringify(patch.expectedSpoken) !== JSON.stringify(spokenSnapshot(w))) {
+      throw new Error("The spoken version changed. Reopen Review.");
+    }
     const nextShots = patch.shots ?? w.shots;
     let versions = patch.writeupVersions ?? w.writeupVersions;
     const selected = versions?.find((v) => v.version === patch.activeWriteupVersion);
@@ -3734,9 +3747,10 @@ export async function updateWalkthrough(
       if ((w.activeWriteupVersion ?? 1) === 1) markdown = spoken;
     }
     const includedCount = nextShots.filter((s) => s.included !== false).length;
+    const { expectedSpoken: _spoken, expectedMarkdown: _markdown, ...changes } = patch;
     result = {
       ...w,
-      ...patch,
+      ...changes,
       shots: nextShots,
       trailingNarration,
       writeupVersions: versions,
@@ -6702,6 +6716,7 @@ export async function windowIsMaximized(): Promise<boolean> {
 /** Explicit Quit skips close-to-tray. Rust still prompts before interrupting active work. */
 export async function windowClose(quit = false): Promise<void> {
   if (isTauriRuntime()) {
+    await reviewStatusWrite;
     await invoke<void>("window_close", { force: quit });
   }
 }

@@ -1256,6 +1256,19 @@ pub async fn finish_walkthrough(
 }
 
 #[tauri::command]
+pub fn set_walkthrough_review_dirty(
+    window: tauri::WebviewWindow,
+    ctrl: State<'_, Arc<AppController>>,
+    dirty: bool,
+) -> Result<(), String> {
+    if window.label() != crate::windows::MAIN_WINDOW_LABEL {
+        return Err("Only the main editor can change Walkthrough review status.".into());
+    }
+    ctrl.set_walkthrough_review_dirty(dirty);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn update_walkthrough(
     ctrl: State<'_, Arc<AppController>>,
     id: String,

@@ -456,6 +456,7 @@ pub fn run() {
             ipc::stop_walkthrough,
             ipc::finish_walkthrough,
             ipc::update_walkthrough,
+            ipc::set_walkthrough_review_dirty,
             ipc::export_walkthrough,
             ipc::get_walkthrough_ready,
             ipc::resize_walkthrough_ready,

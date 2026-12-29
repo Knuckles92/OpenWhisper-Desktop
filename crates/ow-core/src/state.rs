@@ -405,6 +405,7 @@ impl ActivitySnapshot {
 pub struct ActivityState {
     snapshot: ActivitySnapshot,
     revision: u64,
+    walkthrough_review_dirty: bool,
 }
 
 /// The work covered by one Quit decision. Only generic labels go to the UI.
@@ -415,6 +416,7 @@ pub struct QuitReview {
     uploads: Vec<String>,
     walkthrough: Option<String>,
     pub component_revision: Option<u64>,
+    pub walkthrough_review_dirty: bool,
     pub reasons: Vec<&'static str>,
 }
 
@@ -425,6 +427,7 @@ impl ActivityState {
         Self {
             snapshot: initial,
             revision: 0,
+            walkthrough_review_dirty: false,
         }
     }
 
@@ -448,6 +451,15 @@ impl ActivityState {
         Some(self.snapshot)
     }
 
+    /// A pending storyboard edit needs protection on Quit, but must never
+    /// prevent unrelated work such as starting dictation or loading a model.
+    pub fn set_walkthrough_review_dirty(&mut self, dirty: bool) {
+        if dirty != self.walkthrough_review_dirty {
+            self.walkthrough_review_dirty = dirty;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     #[must_use]
     pub fn quit_review(
         &self,
@@ -466,8 +478,12 @@ impl ActivityState {
         if work.write_up_running {
             reasons.push("a Walkthrough write-up");
         }
+        if self.walkthrough_review_dirty {
+            reasons.push("unsaved Walkthrough edits");
+        }
         QuitReview {
             revision: self.revision,
+            walkthrough_review_dirty: self.walkthrough_review_dirty,
             uploads,
             walkthrough,
             component_revision,
@@ -758,6 +774,22 @@ mod tests {
             activity.snapshot().busy_reasons(),
             vec!["a recording", "a meeting"]
         );
+    }
+
+    #[test]
+    fn unsaved_walkthrough_reviews_only_gate_quit_and_invalidate_earlier_approvals() {
+        let mut state = ActivityState::default();
+        state.set_walkthrough_review_dirty(true);
+        let before = state.quit_review(vec![], None, None);
+        assert_eq!(before.reasons, ["unsaved Walkthrough edits"]);
+        assert!(state.check_dictation_allowed().is_ok());
+        assert!(state.check_engine_load_allowed().is_ok());
+        state.set_walkthrough_review_dirty(true);
+        assert_eq!(before, state.quit_review(vec![], None, None));
+        state.set_walkthrough_review_dirty(false);
+        assert!(state.quit_review(vec![], None, None).reasons.is_empty());
+        state.set_walkthrough_review_dirty(true);
+        assert_ne!(before, state.quit_review(vec![], None, None));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { mergeRemoteJobs } from "../lib/remoteJobs";
+import type { ReviewSession } from "../lib/walkthroughReview";
 import { useWalkthroughPreviews } from "../components/useWalkthroughPreviews";
 import { StyleOptions, WalkthroughPrompt, styleFor } from "../components/WalkthroughPrompt";
 import { WalkthroughReview, idleReview, copyConfirmation, COPY_LABELS, type ReviewStatus } from "../components/WalkthroughReview";
@@ -62,6 +63,7 @@ import { useStudioScroll } from "./useStudioScroll";
 import "./tabs.css";
 
 export interface WalkthroughTabProps {
+  reviewSession: ReviewSession;
   requestedReview?: string;
   onReviewOpened?: (id: undefined) => void;
   settings: AppSettings;
@@ -83,6 +85,7 @@ const DELAY_PRESETS = [
 
 const WRITERS = { claude_code: "Claude Code", codex: "Codex", opencode_cli: "OpenCode" } as const;
 export function WalkthroughTab({
+  reviewSession,
   requestedReview,
   onReviewOpened,
   settings,
@@ -94,7 +97,10 @@ export function WalkthroughTab({
 }: WalkthroughTabProps) {
   const [sessions, setSessions] = useState<WalkthroughSummary[]>([]);
   const [recentThumbs, setRecentThumbs] = useState<Record<string, WalkthroughShot | null>>({});
-  const [openDetail, setOpenDetail] = useState<WalkthroughDetail | null>(null);
+  const [openDetail, setOpenDetail] = useState(() => reviewSession.resolve(null));
+  const showIfClean = useCallback((next: WalkthroughDetail | null) => {
+    setOpenDetail(reviewSession.resolve(next));
+  }, [reviewSession]);
   const [core, setCore] = useState<CoreSettings | null>(null);
   const [host, setHost] = useState<RemoteJobs>();
   const hostJob = host?.jobs.find(j => j.id === "walkthrough_writeup");
@@ -252,18 +258,23 @@ export function WalkthroughTab({
 
   // Finishing from the tray can mount this tab after the final update.
   useEffect(() => {
-    if (!requestedReview || dirty) return;
+    if (!requestedReview) return;
+    if (dirty || reviewSession.dirty) {
+      onReviewOpened?.(undefined);
+      onNotify("info", "Your unsaved storyboard is still open. Other walkthroughs are in the Library.");
+      return;
+    }
     let active = true;
     void getWalkthroughDetail(requestedReview).then((detail) => {
       if (!active) return;
       // Cancel also returns here, but its recording has already been discarded.
-      if (detail) setOpenDetail(detail);
+      if (detail) showIfClean(detail);
       onReviewOpened?.(undefined);
     }).catch((err) => {
       if (active) onNotify("error", String(err));
     });
     return () => { active = false; };
-  }, [requestedReview, dirty, onReviewOpened, onNotify]);
+  }, [requestedReview, dirty, reviewSession, showIfClean, onReviewOpened, onNotify]);
 
   const handleOpenWalkthrough = async (id: string) => {
     try {
@@ -272,7 +283,7 @@ export function WalkthroughTab({
         onNotify("warning", "Walkthrough could not be loaded");
         return;
       }
-      setOpenDetail(detail);
+      showIfClean(detail);
     } catch (err) {
       onNotify("error", `Failed to open walkthrough: ${String(err)}`);
     }
@@ -306,7 +317,7 @@ export function WalkthroughTab({
       setCapturingId(null);
       setPaused(false);
       setLiveDetail(null);
-      if (finished) setOpenDetail(finished);
+      if (finished) showIfClean(finished);
       // The native paste sequence reports each step and any interruption.
       if (finished && !(finished.exportFormat === "agent_task" && settings.autoPaste)) {
         if (finished.copied) onNotify("success", copyConfirmation(finished.exportFormat));
@@ -322,7 +333,7 @@ export function WalkthroughTab({
       finishingRef.current = false;
       setFinishing(false);
     }
-  }, [capturingId, loadSessions, onNotify, onWalkthroughsChanged, settings.autoPaste]);
+  }, [capturingId, loadSessions, onNotify, onWalkthroughsChanged, settings.autoPaste, showIfClean]);
 
   const handleTogglePause = useCallback(async () => {
     if (!capturingId) return;
@@ -381,7 +392,7 @@ export function WalkthroughTab({
       }),
       subscribeEvent("walkthrough:removed", ({ ids }) => {
         if (!active) return;
-        if (openDetail && ids.includes(openDetail.id)) setOpenDetail(null);
+        if (openDetail && ids.includes(openDetail.id)) showIfClean(null);
         void loadSessions();
       }),
       subscribeEvent("walkthrough:updated", (ev) => {
@@ -390,7 +401,7 @@ export function WalkthroughTab({
         const completed = (ev.status === "ready" || ev.status === "interrupted") && capturingId === ev.walkthroughId;
         if (ev.walkthroughId && (completed || (openDetail?.id === ev.walkthroughId && !dirty))) {
           void getWalkthroughDetail(ev.walkthroughId).then((d) => {
-            if (active && d) setOpenDetail(d);
+            if (active && d) showIfClean(d);
           });
         }
       }),
@@ -431,6 +442,7 @@ export function WalkthroughTab({
     handleTriggerSnap,
     loadSessions,
     openDetail?.id,
+    showIfClean,
   ]);
 
   const editBoard = async (edit: LiveBoardEdit) => {
@@ -870,7 +882,7 @@ export function WalkthroughTab({
               }}
             />
           ) : openDetail ? (
-            <WalkthroughReview key={openDetail.id} writing={writing} openDetail={openDetail} setOpenDetail={setOpenDetail}
+            <WalkthroughReview key={openDetail.id} session={reviewSession} writing={writing} openDetail={openDetail} setOpenDetail={setOpenDetail}
               exportFormat={exportFormat} aiWriteupOn={aiWriteupOn} instructions={instructions}
               styles={styles} onSaved={applyPrompt} onStatus={setReview}
               onNotify={onNotify} onOpenLibrary={onOpenLibrary}

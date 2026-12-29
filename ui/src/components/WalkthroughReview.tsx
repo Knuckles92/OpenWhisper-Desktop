@@ -22,6 +22,9 @@ import { useWalkthroughPreviews } from "./useWalkthroughPreviews";
 import { ScreenshotCopy, ScreenshotViewer, type ScreenshotSelection } from "./WalkthroughShots";
 import { WriteupStoryboard } from "./WriteupStoryboard";
 import type { WriteupDraft } from "../lib/writeupRows";
+import { spokenSnapshot, type ReviewMode, type ReviewSession } from "../lib/walkthroughReview";
+
+type ReviewChange = { kind: "close" } | { kind: "mode"; mode: ReviewMode } | { kind: "version"; index: number };
 
 export const COPY_LABELS: Record<WalkthroughCopyFormat, string> = {
   pdf: "PDF", agent_task: "Agent", both: "PDF + Markdown", markdown: "Markdown", docx: "Word",
@@ -44,6 +47,7 @@ export interface ReviewStatus {
 export const idleReview: ReviewStatus = { dirty: false, busy: false, modal: false, mode: "spoken" };
 
 interface Props {
+  session?: ReviewSession;
   writing: WritingState;
   openDetail: WalkthroughDetail;
   setOpenDetail: (detail: WalkthroughDetail | null) => void;
@@ -59,12 +63,14 @@ interface Props {
 }
 
 export function WalkthroughReview({
-  writing, openDetail, setOpenDetail, exportFormat, aiWriteupOn, instructions, styles, onSaved,
+  session, writing, openDetail, setOpenDetail, exportFormat, aiWriteupOn, instructions, styles, onSaved,
   onOpenLibrary, onNotify, onWalkthroughsChanged, onStatus,
 }: Props) {
-  const [draftTail, setDraftTail] = useState<string>();
-  const [draftWriteup, setDraftWriteup] = useState<WriteupDraft>();
-  const [raw, setRaw] = useState(false);
+  const restored = session?.restore(openDetail.id);
+  const [draftTail, setDraftTail] = useState<string | undefined>(restored?.tail);
+  const [draftWriteup, setDraftWriteup] = useState<WriteupDraft | undefined>(restored?.writeup);
+  const [raw, setRaw] = useState(restored?.raw ?? false);
+  const [change, setChange] = useState<ReviewChange>();
   const [zoom, setZoom] = useState<ScreenshotSelection>();
   const [redo, setRedo] = useState(false);
   const writeupStyle = styleFor(instructions, styles)?.name ?? (instructions ? "Your own" : "Walkthrough");
@@ -72,9 +78,10 @@ export function WalkthroughReview({
   const board = useRef<HTMLDivElement>(null);
   const { previews, setPreviews, previewCache } = useWalkthroughPreviews(openDetail);
   // Review storyboard state
-  const [reviewMode, setReviewMode] = useState<"writeup" | "spoken">((openDetail.writeupVersions?.length ?? 0) > 1 ? "writeup" : "spoken");
-  const [draftShots, setDraftShots] = useState<WalkthroughShot[] | null>(openDetail.shots);
-  const [dirty, setDirty] = useState(false);
+  const [reviewMode, setReviewMode] = useState<ReviewMode>(restored?.mode ??
+    ((openDetail.writeupVersions?.length ?? 0) > 1 ? "writeup" : "spoken"));
+  const [draftShots, setDraftShots] = useState<WalkthroughShot[] | null>(restored?.shots ?? openDetail.shots);
+  const [dirty, setDirty] = useState(!!restored);
   const [savingDraft, setSavingDraft] = useState(false);
   const [operation, setOperation] = useState<string>();
   const writingHere = writing.job?.id === openDetail.id;
@@ -89,9 +96,15 @@ export function WalkthroughReview({
   const activeShots = draftShots ?? openDetail.shots;
   const annotatingShot = activeShots.find((s) => s.id === annotatingShotId) ?? null;
   const [choosingAgent, setChoosingAgent] = useState(false);
-  const modal = !!zoom || !!annotatingShot || !!deleteConfirmId || redo || choosingAgent;
+  const modal = !!change || !!zoom || !!annotatingShot || !!deleteConfirmId || redo || choosingAgent;
   const [publishing, setPublishing] = useState(false);
   const busy = savingDraft || generatingWriteup || publishing;
+  useLayoutEffect(() => {
+    if (!dirty) session?.clear(openDetail.id);
+    else session?.remember({
+      detail: openDetail, mode: reviewMode, raw, shots: activeShots, tail: draftTail, writeup: draftWriteup,
+    });
+  }, [session, openDetail, reviewMode, dirty, raw, activeShots, draftTail, draftWriteup]);
   // Library must handle Escape as soon as the Cancel button becomes visible.
   useLayoutEffect(() => {
     onStatus({ dirty, busy, modal, mode: reviewMode, cancelWriteup });
@@ -157,11 +170,15 @@ export function WalkthroughReview({
     setOverflowMenuOpen(false);
     setSavingDraft(true);
     try {
+      const saving = session?.restore(openDetail.id);
       const shots = draftShots.map(({ imageDataUrl: _preview, ...shot }) => shot);
       const updated = await updateWalkthrough(openDetail.id, draftWriteup === undefined
-        ? { shots, trailingNarration: draftTail }
+        ? { shots, trailingNarration: draftTail, expectedSpoken: spokenSnapshot(openDetail) }
         : { activeWriteupVersion: activeVersionNum, writeupMarkdown: draftWriteup.markdown, expectedMarkdown: currentVersion.markdown });
       if (!updated) throw new Error("Walkthrough not found.");
+      // A capture can hide this editor before the save finishes. Clear only
+      // the submitted draft, never an edit made after reopening the review.
+      if (session && saving && saving === session.restore(openDetail.id)) session.clear(openDetail.id);
       setOpenDetail(updated);
       setDraftShots(updated.shots);
       setDraftTail(undefined);
@@ -221,27 +238,44 @@ export function WalkthroughReview({
     ];
   }, [openDetail]);
 
-  const activeVersionNum = openDetail?.activeWriteupVersion ?? versions.length;
-  const activeVersionIdx = Math.max(
-    0,
-    Math.min(
-      versions.length - 1,
-      versions.findIndex((v) => v.version === activeVersionNum)
-    )
-  );
+  const pickedIndex = versions.findIndex((v) => v.version === openDetail.activeWriteupVersion);
+  const activeVersionIdx = pickedIndex > 0 ? pickedIndex : versions.length - 1;
   const currentVersion = versions[activeVersionIdx] ?? versions[0];
+  const activeVersionNum = currentVersion.version;
 
-  const handleSelectVersion = async (nextIdx: number) => {
-    if (nextIdx < 0 || nextIdx >= versions.length) return;
-    const picked = versions[nextIdx];
+  const applyChange = async (next: ReviewChange) => {
+    setChange(undefined);
+    if (busy) return;
+    if (next.kind === "close") {
+      session?.clear(openDetail.id);
+      setOpenDetail(null);
+      return;
+    }
+    if (next.kind === "mode") {
+      handleDiscardEdits();
+      setReviewMode(next.mode);
+      setLastExport(null);
+      return;
+    }
+    const picked = versions[next.index];
+    if (!picked) return;
+    setPublishing(true);
     try {
       const updated = await updateWalkthrough(openDetail.id, {
         activeWriteupVersion: picked.version,
       });
-      if (updated) { setOpenDetail(updated); setLastExport(null); }
+      if (!updated) throw new Error("Walkthrough not found.");
+      handleDiscardEdits();
+      setOpenDetail(updated);
+      setLastExport(null);
     } catch (err) {
       onNotify("error", `Could not switch write-up version: ${String(err)}`);
-    }
+    } finally { setPublishing(false); }
+  };
+  const requestChange = (next: ReviewChange) => {
+    if (busy || modal || (next.kind === "mode" && next.mode === reviewMode)) return;
+    if (dirty) setChange(next);
+    else void applyChange(next);
   };
 
   const selectedVersion = reviewMode === "spoken" ? 1 : activeVersionNum;
@@ -335,7 +369,7 @@ export function WalkthroughReview({
   };
 
   return <>
-    <div className="ow-wt-review" ref={board} data-editing={dirty}
+    <div className="ow-wt-review" ref={board} data-editing={dirty} inert={!!change}
       onKeyDown={(event) => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && !event.shiftKey && !event.altKey) {
           event.preventDefault();
@@ -364,7 +398,7 @@ export function WalkthroughReview({
               compact
               ariaLabel="Walkthrough review mode"
               value={reviewMode}
-              onChange={(value) => { if (!blocked) { setReviewMode(value); setDraftWriteup(undefined); setLastExport(null); } }}
+              onChange={(mode) => requestChange({ kind: "mode", mode })}
               options={[
                 { value: "writeup", label: "AI write-up" },
                 { value: "spoken", label: "As spoken" },
@@ -373,16 +407,11 @@ export function WalkthroughReview({
             <WalkthroughSend {...sendProps} />
             {onOpenLibrary && <button
               type="button"
-              disabled={blocked}
+              disabled={busy}
               className="ow-btn ow-btn--ghost ow-btn--icon"
               aria-label="Close walkthrough storyboard"
               title="Close storyboard"
-              onClick={() => {
-                setOpenDetail(null);
-                setDraftShots(null);
-                setDraftTail(undefined);
-                setDirty(false);
-              }}
+              onClick={() => requestChange({ kind: "close" })}
             >
               <X size={16} />
             </button>}
@@ -709,9 +738,9 @@ export function WalkthroughReview({
               <button
                 type="button"
                 className="ow-btn ow-btn--ghost ow-btn--icon"
-                disabled={blocked || activeVersionIdx <= 1}
+                disabled={busy || activeVersionIdx <= 1}
                 aria-label="Previous write-up version"
-                onClick={() => void handleSelectVersion(activeVersionIdx - 1)}
+                onClick={() => requestChange({ kind: "version", index: activeVersionIdx - 1 })}
               >
                 <ChevronLeft size={14} />
               </button>
@@ -724,9 +753,9 @@ export function WalkthroughReview({
               <button
                 type="button"
                 className="ow-btn ow-btn--ghost ow-btn--icon"
-                disabled={blocked || activeVersionIdx >= versions.length - 1}
+                disabled={busy || activeVersionIdx >= versions.length - 1}
                 aria-label="Next write-up version"
-                onClick={() => void handleSelectVersion(activeVersionIdx + 1)}
+                onClick={() => requestChange({ kind: "version", index: activeVersionIdx + 1 })}
               >
                 <ChevronRight size={14} />
               </button>
@@ -782,7 +811,7 @@ export function WalkthroughReview({
             <button
               type="button"
               className="ow-btn ow-btn--ghost ow-btn--sm"
-              disabled={savingDraft}
+              disabled={busy}
               onClick={handleDiscardEdits}
             >
               Discard
@@ -790,7 +819,7 @@ export function WalkthroughReview({
             <button
               type="button"
               className="ow-btn ow-btn--neutral ow-btn--sm"
-              disabled={savingDraft}
+              disabled={busy}
               onClick={() => void handleSaveChanges()}
             >
               Save changes
@@ -798,7 +827,7 @@ export function WalkthroughReview({
             {reviewMode === "spoken" && (aiWriteupOn || versions.length > 1) && <button
               type="button"
               className="ow-btn ow-btn--primary ow-btn--sm"
-              disabled={savingDraft}
+              disabled={busy}
               onClick={() => void handleRegenerateWriteup()}
             >
               Save and redo write-up
@@ -807,6 +836,13 @@ export function WalkthroughReview({
         </div>
       )}
     </div>
+      {change && <Modal open title="Discard unsaved changes?" onClose={() => setChange(undefined)}
+        footer={<>
+          <button type="button" autoFocus className="ow-btn ow-btn--neutral" onClick={() => setChange(undefined)}>Keep editing</button>
+          <button type="button" className="ow-btn ow-btn--danger" onClick={() => void applyChange(change)}>Discard changes</button>
+        </>}>
+        <p>Unsaved changes to “{openDetail.title}” will be discarded.</p>
+      </Modal>}
       {zoom && <ScreenshotViewer guide={openDetail.id} version={selectedVersion} shot={zoom}
         onClose={() => setZoom(undefined)} />}
       {/* Inline SnapCanvas Markup Modal */}

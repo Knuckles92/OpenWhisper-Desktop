@@ -5,7 +5,6 @@
 //! Take Screenshot, Start/End Meeting, Open Meeting Dashboard, Scratchpad, Stats, Settings, Quit.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use ow_automation::actions::runtime::LinkOpener;
 use ow_core::DictationState;
@@ -16,7 +15,7 @@ use tauri::menu::{
 };
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::adapters::OsLinkOpener;
 use crate::controller::AppController;
@@ -41,8 +40,6 @@ const MENU_LANGUAGE: &str = "tray_language:";
 pub const MENU_SETTINGS: &str = "tray_settings";
 pub const MENU_QUIT: &str = "tray_quit";
 
-const BUSY_QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(10);
-
 struct TrayMenuHandles {
     languages: Submenu<Wry>,
     /// What `languages` lists now, by code.
@@ -53,7 +50,6 @@ struct TrayMenuHandles {
     copy_raw: MenuItem<Wry>,
     walkthrough: MenuItem<Wry>,
     toggle_meeting: MenuItem<Wry>,
-    last_busy_quit_click: Mutex<Option<Instant>>,
 }
 
 /// Install the OpenWhisper system tray icon and menu on `app`.
@@ -141,7 +137,6 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         copy_raw,
         walkthrough: start_wt,
         toggle_meeting,
-        last_busy_quit_click: Mutex::new(None),
     });
     refresh_tray_labels(app);
     refresh_original_availability(app);
@@ -389,53 +384,7 @@ pub(crate) fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
         MENU_SETTINGS => {
             navigate_main_window(app, "settings");
         }
-        MENU_QUIT => {
-            if let Some(ctrl) = controller {
-                let busy = ctrl.busy_reasons();
-                if !busy.is_empty() {
-                    let confirmed = app.try_state::<TrayMenuHandles>().is_some_and(|handles| {
-                        let mut guard = handles
-                            .last_busy_quit_click
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let within_window =
-                            guard.is_some_and(|t| t.elapsed() <= BUSY_QUIT_CONFIRM_WINDOW);
-                        if within_window {
-                            *guard = None;
-                            true
-                        } else {
-                            *guard = Some(Instant::now());
-                            false
-                        }
-                    });
-                    if !confirmed {
-                        let summary = busy.join(", ");
-                        warn!(reasons = %summary, "Quit requested while busy; prompting confirmation");
-                        let _ = show_main_window(app);
-                        let _ = app.emit(
-                            "openwhisper://tray-action",
-                            serde_json::json!({
-                                "action": "confirm_quit",
-                                "reasons": busy,
-                            }),
-                        );
-                        ctrl.emit_ui_event(
-                            "toast",
-                            serde_json::json!({
-                                "message": format!("Work in progress ({summary}). Click Quit again within 10s to force exit."),
-                                "tone": "warning",
-                            }),
-                        );
-                        return;
-                    }
-                }
-                info!("Quit requested from system tray");
-                let _ = ctrl.shutdown();
-            } else {
-                info!("Quit requested from system tray");
-            }
-            app.exit(0);
-        }
+        MENU_QUIT => crate::windows::request_native_quit(app),
         other => {
             warn!(menu_id = other, "Unhandled tray menu action");
         }

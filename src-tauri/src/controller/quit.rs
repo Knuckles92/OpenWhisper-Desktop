@@ -8,6 +8,13 @@ use std::sync::atomic::Ordering;
 const WORK_CHANGED: &str = "Work changed while you were deciding. Choose Quit again to review it.";
 
 impl AppController {
+    pub fn set_walkthrough_review_dirty(&self, dirty: bool) {
+        self.activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_walkthrough_review_dirty(dirty);
+    }
+
     pub(super) fn quit_review(&self) -> QuitReview {
         let uploads = self
             .upload_jobs
@@ -49,7 +56,11 @@ impl AppController {
                     kind: "quit_busy".into(),
                     title: "Quit OpenWhisper?".into(),
                     destination: before.reasons.join(", "),
-                    detail: "Quitting now will stop this work before it finishes.".into(),
+                    detail: match (before.walkthrough_review_dirty, before.reasons.len()) {
+                        (true, 1) => "Quitting now will discard your unsaved Walkthrough edits.",
+                        (true, _) => "Quitting now will discard your unsaved Walkthrough edits and stop the other work before it finishes.",
+                        _ => "Quitting now will stop this work before it finishes.",
+                    }.into(),
                     allow_label: "Quit anyway".into(),
                     deny_label: "Keep working".into(),
                 })

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 // Keep optional dialogs and editors out of the main entry, including in Vite dev mode.
 import "./components/components.css";
 import { AppUpdateModal } from "./components/AppUpdateModal";
@@ -29,6 +29,7 @@ import {
   openMeetingDashboard,
   queryHistory,
   resetSettings,
+  setWalkthroughReviewDirty,
   subscribeEvent,
   waitForInvite,
   updateSettings,
@@ -46,6 +47,7 @@ import {
 } from "./lib/ipc";
 import { QuickRecordTab } from "./pages/QuickRecordTab";
 import type { ReviewStatus } from "./components/WalkthroughReview";
+import { ReviewSession } from "./lib/walkthroughReview";
 import { HOST_VIEW_STORAGE_KEY, SCRATCHPAD_STORAGE_KEY, SETUP_COMPLETED_STORAGE_KEY } from "./lib/storageKeys";
 import { ThemeProvider } from "./theme";
 import "./App.css";
@@ -135,6 +137,9 @@ export function App() {
   const currentUpdate = updateResult?.channel === (settings.betaChannel ? "beta" : "stable")
     ? updateResult : null;
   const [reviewState, setReviewState] = useState<ReviewStatus>();
+  const [storyboardDirty, setStoryboardDirty] = useState(false);
+  const [reviewSession] = useState(() => new ReviewSession(setStoryboardDirty));
+  const [libraryDirty, setLibraryDirty] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState<boolean>(false);
   const [libraryInitialId, setLibraryInitialId] = useState<string | null>(null);
   const [unsavedPreview, setUnsavedPreview] = useState("");
@@ -179,6 +184,11 @@ export function App() {
       }
     };
   }, []);
+
+  useLayoutEffect(() => {
+    void setWalkthroughReviewDirty(storyboardDirty || libraryDirty)
+      .catch(() => notify("warning", "Could not protect unsaved Walkthrough edits. Save before quitting."));
+  }, [storyboardDirty, libraryDirty, notify]);
 
   // Apply the saved layout, shortcuts and engine state together on first render.
   useEffect(() => {
@@ -314,14 +324,14 @@ export function App() {
   );
 
   const handleOpenLibrary = useCallback((walkthroughId?: string) => {
-    if (reviewState?.dirty || reviewState?.busy || reviewState?.modal) {
-      notify("info", reviewState?.dirty ? "Save or discard your storyboard changes before opening the library." :
+    if (storyboardDirty || libraryDirty || reviewState?.busy || reviewState?.modal) {
+      notify("info", storyboardDirty || libraryDirty ? "Save or discard your storyboard changes before opening the library." :
         "Finish the current walkthrough edit before opening the library.");
       return;
     }
     setLibraryInitialId(walkthroughId ?? null);
     setLibraryOpen(true);
-  }, [reviewState, notify]);
+  }, [storyboardDirty, libraryDirty, reviewState, notify]);
 
   const handleUpdateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -752,10 +762,12 @@ export function App() {
               <TabbedContent
                 activeTab={activeTab}
                 onSelectTab={(next) => {
-                  if (activeTab === "walkthrough" && next !== activeTab && (reviewState?.dirty || reviewState?.busy)) {
-                    notify("info", reviewState?.dirty ? "Save or discard your storyboard changes before leaving Walkthrough." :
-                      "Finish the current walkthrough edit before switching tabs.");
-                    return;
+                  if (activeTab === "walkthrough" && next !== activeTab) {
+                    if (reviewState?.busy || reviewState?.modal) {
+                      notify("info", "Finish the current walkthrough edit before switching tabs.");
+                      return;
+                    }
+                    if (storyboardDirty) notify("info", "Your edits are still open in Walkthrough.");
                   }
                   if (next === "meeting" && settings.meetingModeNotice) {
                     setShowMeetingNotice(true);
@@ -787,6 +799,7 @@ export function App() {
                 <Suspense fallback={<span role="status">Loading…</span>}>
                   {activeTab === "walkthrough" && (
                     <WalkthroughTab
+                      reviewSession={reviewSession}
                       requestedReview={reviewWalkthroughId}
                       onReviewOpened={setReviewWalkthroughId}
                       settings={settings}
@@ -992,6 +1005,7 @@ export function App() {
           <Suspense fallback={null}>
             <WalkthroughLibraryModal
               settings={settings}
+              onDirtyChange={setLibraryDirty}
               open
               initialWalkthroughId={libraryInitialId}
               onResume={() => { setLibraryOpen(false); setActiveTab("walkthrough"); }}
