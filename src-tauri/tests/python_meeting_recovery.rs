@@ -291,6 +291,117 @@ fn python_meeting_recovery_refuses_a_linked_spool_file() {
 }
 
 #[test]
+fn disconnected_recording_drive_preserves_the_import_and_retries_after_restart() {
+    let old = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let source = fixture(old.path(), "2024-01-01T00:00:00Z");
+    let paths = make_test_paths(target.path());
+    ow_db::import_and_apply(old.path(), &paths.data_dir, &ImportOptions::default()).unwrap();
+    let fake = build_harness(vec![]);
+    let h = with_test_profile(target, vec![], false, fake.audio, None);
+    let c = &h.controller;
+    let media = tempfile::tempdir().unwrap();
+    let online = media.path().join("volume");
+    let offline = media.path().join("detached");
+    let selected = online.join("Meetings");
+    c.set_save_folder("meetings", selected.to_str().unwrap(), true)
+        .unwrap();
+    let assigned = selected.join(FOLDER);
+    let before = fs::read(assigned.join("mic_session.pcm")).unwrap();
+    let original = c.meetings_repo().get(ID).unwrap().unwrap();
+    assert_eq!(c.list_recoverable_meetings().unwrap()[0].id, ID);
+    fs::rename(&online, &offline).unwrap();
+    let check_offline = |c: &openwhisper_app_lib::controller::AppController| {
+        let found = c.list_recoverable_meetings().unwrap();
+        assert_eq!(
+            found.len(),
+            1,
+            "an offline drive must not hide an interrupted meeting"
+        );
+        assert_eq!(found[0].id, ID);
+        assert_eq!(json!(found[0])["unavailable"], true);
+        for action in ["recover", "discard"] {
+            let result = c.resolve_recoverable_meeting(ID, action).unwrap();
+            assert!(!result.ok && result.message.contains("Reconnect"));
+        }
+        let row = c.meetings_repo().get(ID).unwrap().unwrap();
+        assert_eq!(row.status, original.status);
+        assert_eq!(row.state_json, original.state_json);
+        assert_eq!(row.spool_dir, original.spool_dir);
+        assert_eq!(c.meetings_repo().list_segments(ID).unwrap().len(), 1);
+        assert!(!online.exists());
+    };
+    check_offline(c);
+    // A request to move inaccessible files must not silently succeed.
+    assert!(c.set_save_folder("meetings", "", true).is_err());
+    assert_eq!(c.save_folders().meetings, selected);
+    // Choosing to leave files in place can still switch future recordings
+    // to an accessible drive, with access retained only to this assignment.
+    c.set_save_folder("meetings", "", false).unwrap();
+    check_offline(c);
+    c.database().close().unwrap();
+    drop(h.controller);
+    let h = with_test_profile(h._temp, vec![], false, h.audio, None);
+    let c = &h.controller;
+    check_offline(c);
+    fs::rename(&offline, &online).unwrap();
+    let found = c.list_recoverable_meetings().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_ne!(json!(found[0])["unavailable"], true);
+    assert!(found[0].audio_bytes > 0);
+    h.speech.set_responder(|_, _| {
+        Ok(Transcript {
+            text: "Restored audio".into(),
+            ..Default::default()
+        })
+    });
+    assert!(c.resolve_recoverable_meeting(ID, "recover").unwrap().ok);
+    assert!(!c.resolve_recoverable_meeting(ID, "recover").unwrap().ok);
+    assert_eq!(c.meetings_repo().get(ID).unwrap().unwrap().status, "ended");
+    let transcript = c.meetings_repo().list_segments(ID).unwrap();
+    assert_eq!(transcript.len(), 4);
+    assert_eq!(transcript[0].text, "A corrected turn");
+    assert_eq!(fs::read(assigned.join("mic_session.pcm")).unwrap(), before);
+    assert_eq!(fs::read(source.join("mic_session.pcm")).unwrap(), before);
+    assert!(assigned.join("session_mic.wav").is_file());
+    assert!(c.list_recoverable_meetings().unwrap().is_empty());
+    fs::rename(&online, &offline).unwrap();
+    assert!(c.list_recoverable_meetings().unwrap().is_empty());
+}
+
+#[test]
+fn disconnected_recording_drive_does_not_reoffer_a_deliberately_removed_folder() {
+    let h = build_harness(vec![]);
+    let c = &h.controller;
+    let media = tempfile::tempdir().unwrap();
+    let selected = media.path().join("Meetings");
+    c.set_save_folder("meetings", selected.to_str().unwrap(), false)
+        .unwrap();
+    let id = "native";
+    let assigned = selected.join(id);
+    drop(ow_meeting::capture::MeetingSpool::open(&selected, id, "Draft", false).unwrap());
+    c.meetings_repo()
+        .create(ow_db::NewMeeting {
+            id: Some(id.into()),
+            title: "Draft".into(),
+            spool_dir: Some(assigned.display().to_string()),
+            status: Some("needs_recovery".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let detached = media.path().join("detached");
+    fs::rename(&selected, &detached).unwrap();
+    assert_eq!(c.list_recoverable_meetings().unwrap().len(), 1);
+    fs::rename(&detached, &selected).unwrap();
+    assert!(c.resolve_recoverable_meeting(id, "discard").unwrap().ok);
+    assert!(!assigned.exists());
+    fs::rename(&selected, &detached).unwrap();
+    assert!(c.list_recoverable_meetings().unwrap().is_empty());
+    fs::rename(&detached, &selected).unwrap();
+    assert!(c.list_recoverable_meetings().unwrap().is_empty());
+}
+
+#[test]
 fn meeting_storage_move_and_leave_in_place_survive_restart_and_discard_failure() {
     let old = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
@@ -402,6 +513,61 @@ fn meeting_storage_move_and_leave_in_place_survive_restart_and_discard_failure()
     assert!(!moved.exists());
     assert_eq!(fs::read(reserved.join("notes")).unwrap(), b"private");
     assert!(source.join("mic_session.pcm").is_file());
+}
+
+#[test]
+fn clearing_meetings_preserves_recordings_and_skips_other_computers_and_busy_rows() {
+    let h = build_harness(vec![]);
+    let c = &h.controller;
+    let root = c.save_folders().meetings;
+    for (id, status) in [
+        ("keep", "ended"),
+        ("remove", "ended"),
+        ("client", "completed"),
+        ("processing", "completed"),
+        ("live", "active"),
+        ("recover", "needs_recovery"),
+    ] {
+        let folder = root.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("session_mic.wav"), b"test recording").unwrap();
+        c.meetings_repo()
+            .create(ow_db::meetings::NewMeeting {
+                id: Some(id.into()),
+                title: id.into(),
+                status: Some(status.into()),
+                metadata_json: (id == "client")
+                    .then(|| json!({"origin_device_id":"paired"}).to_string()),
+                spool_dir: Some(folder.display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let job = c.refinalize_coordinator().claim("processing").unwrap();
+    assert!(c.delete_meeting_with_recordings("keep", false).unwrap());
+    assert!(root.join("keep/session_mic.wav").is_file());
+    let result = c.clear_past_meetings(true).unwrap();
+    assert_eq!(result.deleted, ["remove"]);
+    assert_eq!(result.skipped, 1);
+    assert!(!root.join("remove").exists());
+    assert!(!root.join("keep").exists());
+    drop(job);
+    assert_eq!(
+        c.clear_past_meetings(false).unwrap().deleted,
+        ["processing"]
+    );
+    assert!(root.join("processing/session_mic.wav").is_file());
+    assert!(c.clear_past_meetings(true).unwrap().deleted.is_empty());
+    assert!(!root.join("processing").exists());
+    for id in ["client", "live", "recover"] {
+        assert!(
+            c.meetings_repo()
+                .get_by_origin(id, ow_db::OriginFilter::All)
+                .unwrap()
+                .is_some()
+        );
+        assert!(root.join(id).is_dir());
+    }
 }
 
 #[test]

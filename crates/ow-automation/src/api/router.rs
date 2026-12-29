@@ -31,7 +31,7 @@ pub struct ApiConfig {
     pub bind_ip: IpAddr,
     pub port: u16,
     pub auth: AuthConfig,
-    /// Mount `/v1/live/*`, `/v1/events`, `/v1/actions`, `/v1/recording/*`, `/v1/filters`, `/v1/notify`.
+    /// Mount the live desktop controls, event stream and filter leases.
     pub enable_live_api: bool,
     /// Mount `POST /mcp` JSON-RPC 2.0 Streamable HTTP endpoint.
     pub enable_mcp: bool,
@@ -129,10 +129,17 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             )
             .route("/v1/filters/{lease_id}", delete(live::delete_filter_lease))
             .route("/v1/notify", post(live::post_notify));
+        router = super::app_routes::mount(router);
     }
 
     if state.config.enable_mcp && state.mcp.is_some() {
-        router = router.route("/mcp", post(crate::mcp::protocol::handle_http_mcp));
+        router = router
+            .route("/mcp", post(crate::mcp::protocol::handle_http_mcp))
+            .route(
+                "/v1/skills",
+                get(async || axum::Json(crate::mcp::skills::http_catalog())),
+            )
+            .route("/v1/skills/{archive}", get(download_skill));
     }
 
     router
@@ -143,6 +150,30 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             auth_and_security_middleware,
         ))
         .with_state(state)
+}
+
+async fn download_skill(
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Result<Response, ApiError> {
+    if name != "openwhisper.zip" {
+        return Err(ApiError::not_found("Skill package not found."));
+    }
+    let bytes = tokio::task::spawn_blocking(crate::mcp::skills::archive)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| ApiError::unavailable("Could not create the skill package."))?;
+    Ok((
+        [
+            (http::header::CONTENT_TYPE, "application/zip"),
+            (
+                http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"openwhisper-skill.zip\"",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn auth_and_security_middleware(
@@ -164,6 +195,7 @@ async fn fallback_handler() -> ApiError {
 
 async fn method_not_allowed_handler(request: Request) -> ApiError {
     let allow = match (request.method(), request.uri().path()) {
+        (_, path) if super::app_routes::is_post(path) => "POST",
         (_, "/mcp") => "POST",
         (_, p) if p.starts_with("/v1/recording/") || p == "/v1/notify" || p.ends_with("/run") => {
             "POST"

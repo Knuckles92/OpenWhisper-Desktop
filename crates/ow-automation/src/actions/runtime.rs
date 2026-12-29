@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::actions::catalog::{
     Action, ActionKind, ActionOutput, CLAUDE_APP_TEXT_MAX, HOST_ASK_ONLY, action_secret_name,
     build_webhook_action_payload, expand_link_template, find_action, link_scheme,
-    shape_agent_prompt,
+    prompt_with_context,
 };
 use crate::actions::consent::{ActionConsentGate, ConsentDecision, build_action_disclosure};
 use crate::hooks::event_bus::{
@@ -45,6 +45,9 @@ pub trait LinkOpener: Send + Sync {
 /// Port for writing text to the system clipboard (`CopyOnly` and failure fallbacks).
 pub trait ClipboardSink: Send + Sync {
     fn copy_text(&self, text: &str) -> Result<(), String>;
+    fn copy_rich(&self, text: &str, _html: Option<&str>) -> Result<(), String> {
+        self.copy_text(text)
+    }
 }
 
 /// A named host and a dispatcher restricted to this pairing for the entire approval.
@@ -190,6 +193,11 @@ pub struct ActionExecutionContext {
     pub job_id: JobId,
     pub source: JobSource,
     pub text: String,
+    /// Words before AI cleanup or transformation. Never the discarded routing prefix.
+    pub raw_text: Option<String>,
+    pub language: String,
+    /// Only for local clipboard delivery of the user's own words.
+    pub html: Option<String>,
     pub selection: Option<String>,
     pub app: Option<EventAppInfo>,
     /// `true` when a program supplied or modified the words (`a19-21`).
@@ -203,10 +211,34 @@ impl ActionExecutionContext {
             job_id: job_id.into(),
             source: JobSource::Hotkey,
             text: text.into(),
+            raw_text: None,
+            language: String::new(),
+            html: None,
             selection: None,
             app: None,
             program_words: false,
         }
+    }
+
+    pub(super) fn webhook_payload(&self, action: &Action) -> Value {
+        build_webhook_action_payload(
+            action,
+            &self.text,
+            self.job_id.as_str(),
+            self.raw_text.as_deref(),
+            &self.language,
+            self.app.as_ref(),
+        )
+    }
+
+    pub(super) fn agent_prompt(&self, action: &Action) -> String {
+        prompt_with_context(
+            &self.text,
+            self.app.as_ref().map(|app| app.name.as_str()),
+            self.selection.as_deref(),
+            self.source.is_user_started() && action.param_bool("include_selection"),
+            false,
+        )
     }
 }
 
@@ -552,6 +584,25 @@ impl ActionRuntime {
             return outcome;
         }
 
+        // Testing the Claude Code channel only counts connected sessions. Never
+        // send the editor's sample or start a conversation in any of them.
+        if run.trial && action.kind == ActionKind::ClaudeChannel {
+            if !run.decide(RunPhase::Delivering) {
+                return canceled();
+            }
+            let count = self.bus.subscriber_count(Some(LABEL_CLAUDE_CHANNEL));
+            return ActionOutcome {
+                ok: count > 0,
+                message: match count {
+                    0 => NO_CHANNEL_LISTENER_MESSAGE.into(),
+                    1 => "1 Claude Code session is listening".into(),
+                    _ => format!("{count} Claude Code sessions are listening"),
+                },
+                stopped: false,
+                ..canceled_action()
+            };
+        }
+
         // Scripts broadcast policy (`a19-confirmed-actions`).
         if action.kind == ActionKind::Scripts && !self.consent.allow_scripts_broadcast() {
             return ActionOutcome {
@@ -598,14 +649,7 @@ impl ActionRuntime {
 
         // Explicit consent check (`a19-confirmed-actions`).
         if action.kind != ActionKind::CopyOnly {
-            let mut disclosure = build_action_disclosure(
-                action,
-                &ctx.text,
-                ctx.selection.as_deref(),
-                ctx.job_id.as_str(),
-                source_wire_name(ctx.source),
-                ctx.app.as_ref(),
-            );
+            let mut disclosure = build_action_disclosure(action, ctx);
             if let Some(host) = &paired {
                 disclosure.destination = format!("{} · {}", disclosure.destination, host.computer);
             }
@@ -650,7 +694,7 @@ impl ActionRuntime {
                     copied_fallback: false,
                     stopped: false,
                 },
-                ActionKind::CopyOnly => self.run_copy_only(&ctx.text),
+                ActionKind::CopyOnly => self.run_copy_only(ctx),
                 ActionKind::OpenUrl => self.run_open_url(action, &ctx.text),
                 ActionKind::Webhook => self.run_webhook(action, ctx, run).await,
                 ActionKind::RunProgram => self.run_program(action, ctx).await,
@@ -694,7 +738,10 @@ impl ActionRuntime {
             && !outcome.stopped
             && action.kind != ActionKind::CopyOnly
             && ctx.source.is_user_started()
-            && self.clipboard.copy_text(&ctx.text).is_ok()
+            && self
+                .clipboard
+                .copy_rich(&ctx.text, ctx.html.as_deref())
+                .is_ok()
         {
             outcome.copied_fallback = true;
         }
@@ -712,6 +759,7 @@ impl ActionRuntime {
 
         if let Some(sink) = reply
             && outcome.ok
+            && !(action.kind == ActionKind::CopyOnly && ctx.source.is_user_started())
         {
             self.route_reply(
                 &mut outcome,
@@ -736,10 +784,16 @@ impl ActionRuntime {
         user: bool,
         sink: &dyn ReplySink,
     ) {
-        let Some(text) = result.output.as_deref().filter(|s| !s.trim().is_empty()) else {
+        let Some(text) = result
+            .output
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             if result.output_target != ActionOutput::None && result.message.is_empty() {
                 result.message = format!("Sent to {name} — nothing came back");
             }
+            result.output_target = ActionOutput::None;
             return;
         };
         let copy = || self.clipboard.copy_text(text).is_ok();
@@ -794,8 +848,11 @@ impl ActionRuntime {
     }
 
     fn fallback_failure(&self, ctx: &ActionExecutionContext, message: &str) -> ActionOutcome {
-        let copied_fallback =
-            ctx.source.is_user_started() && self.clipboard.copy_text(&ctx.text).is_ok();
+        let copied_fallback = ctx.source.is_user_started()
+            && self
+                .clipboard
+                .copy_rich(&ctx.text, ctx.html.as_deref())
+                .is_ok();
         ActionOutcome {
             ok: false,
             message: message.to_owned(),
@@ -806,8 +863,8 @@ impl ActionRuntime {
         }
     }
 
-    fn run_copy_only(&self, text: &str) -> ActionOutcome {
-        match self.clipboard.copy_text(text) {
+    fn run_copy_only(&self, ctx: &ActionExecutionContext) -> ActionOutcome {
+        match self.clipboard.copy_rich(&ctx.text, ctx.html.as_deref()) {
             Ok(()) => ActionOutcome {
                 ok: true,
                 message: "Copied".to_owned(),
@@ -916,13 +973,7 @@ impl ActionRuntime {
             }
         };
 
-        let payload = build_webhook_action_payload(
-            action,
-            &ctx.text,
-            ctx.job_id.as_str(),
-            source_wire_name(ctx.source),
-            ctx.app.as_ref(),
-        );
+        let payload = ctx.webhook_payload(action);
         // Secret lookup may wait on the system credential store. A cancellation
         // during that wait still prevents the request from leaving this device.
         if !run.decide(RunPhase::Posted) {
@@ -1034,12 +1085,7 @@ impl ActionRuntime {
         action: &Action,
         ctx: &ActionExecutionContext,
     ) -> ActionOutcome {
-        let selection = if action.param_bool("include_selection") {
-            ctx.selection.as_deref()
-        } else {
-            None
-        };
-        let prompt = shape_agent_prompt(&ctx.text, selection);
+        let prompt = ctx.agent_prompt(action);
         // The disclosed prompt already contains the escaped selection exactly once.
         agents.dispatch(action, &prompt, None).await
     }
@@ -1115,6 +1161,28 @@ impl ActionRuntime {
         outcome: &ActionOutcome,
         scripts_text: Option<String>,
     ) {
+        // An answer belongs to its selected destination. Subscribers only need
+        // the delivery status, never the text of a notice.
+        let (message, output) = if outcome.copied_fallback {
+            (
+                format!("{} — copied instead", outcome.message),
+                ActionOutput::Clipboard,
+            )
+        } else if outcome.output_target == ActionOutput::Notice {
+            let suffix = if outcome.message.ends_with(" — full answer copied") {
+                " — full answer copied"
+            } else {
+                ""
+            };
+            (
+                format!("Showed {}'s answer{suffix}", action.name),
+                ActionOutput::Notice,
+            )
+        } else if outcome.ok && outcome.message.is_empty() {
+            (format!("Sent to {}", action.name), outcome.output_target)
+        } else {
+            (outcome.message.clone(), outcome.output_target)
+        };
         self.bus.publish_app_event(AppEvent::ActionRan {
             job_id: ctx.job_id.clone(),
             source: ctx.source,
@@ -1122,8 +1190,8 @@ impl ActionRuntime {
             name: action.name.clone(),
             kind: action.kind.wire_name().to_owned(),
             ok: outcome.ok,
-            message: outcome.message.chars().take(500).collect(),
-            output: outcome.output_target.as_str().to_owned(),
+            message: message.chars().take(500).collect(),
+            output: output.as_str().to_owned(),
             text: scripts_text,
         });
     }

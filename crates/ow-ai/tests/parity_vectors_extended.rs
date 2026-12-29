@@ -277,6 +277,75 @@ fn app_styles_surface_rules_and_tone_overrides_parity() {
 }
 
 #[test]
+fn styles_match_exact_identities_and_site_before_browser() {
+    use ow_ai::text::app_styles::{builtin_category, focused_site, matched_style, resolve_tones};
+    let settings = settings_from(json!({
+        "app_style_tones":{"work":"casual","personal":"very_casual"},
+        "app_style_overrides":[
+            {"match":"Chrome","category":"work"},
+            {"match":"Teams","category":"personal"},
+            {"match":"Terminal","category":"work"},
+            {"match":"VS Code","category":"work"}
+        ]
+    }));
+    let rules = resolve_overrides(&settings);
+    let matched = |app: &str, title: &str| {
+        let id = FocusIdentity {
+            app_id: app.into(),
+            window_title: Some(title.into()),
+            ..Default::default()
+        };
+        matched_style(&id, None, &rules, &resolve_tones(&settings)).unwrap()
+    };
+    assert_eq!(
+        focused_site(
+            "msedge.exe",
+            "(22) Google Chat and 2 more pages — Edge",
+            None
+        ),
+        Some("Google Chat")
+    );
+    assert_eq!(
+        focused_site("chrome.exe", "Teams - Gmail - Chrome", None),
+        Some("Gmail")
+    );
+    assert_eq!(
+        focused_site("notepad.exe", "Gmail - Slack - Teams", None),
+        None
+    );
+    assert_eq!(matched("chrome.exe", "Private - Chrome").1, Some(0));
+    assert_eq!(
+        matched("chrome.exe", "Gmail - Chrome").0.category,
+        AppCategory::Email
+    );
+    assert_eq!(matched("chrome.exe", "Microsoft Teams - Chrome").1, Some(1));
+    assert_eq!(matched("chrome.exe", "Slack notes - Chrome").1, Some(0));
+    assert_eq!(matched("teams-helper.exe", "Teams").1, None);
+    assert_eq!(
+        matched("com.microsoft.teams2", "").0.tone,
+        WritingTone::VeryCasual
+    );
+    assert_eq!(
+        matched("unknown.exe", "VS Code").0.category,
+        AppCategory::Other
+    );
+    for (id, surface) in [
+        ("org.gnome.console", AppSurface::Terminal),
+        ("com.microsoft.vscode", AppSurface::Code),
+    ] {
+        let (style, index) = matched(id, "Slack");
+        assert!(index.is_some());
+        assert_eq!(style.surface, surface);
+        assert_eq!(style.tone, WritingTone::Casual);
+        let block = style_prompt_block(Some(&style));
+        assert!(block.contains("work chat message"));
+        assert!(!block.contains(id));
+    }
+    assert_eq!(builtin_category("Notion"), Some(AppCategory::Other));
+    assert_eq!(builtin_category("Zoom"), Some(AppCategory::Work));
+}
+
+#[test]
 fn cleanup_profiles_and_text_transforms_golden_vectors() {
     // Starter profiles & hotkey normalization
     assert!(!starter_profiles().is_empty());
@@ -1317,13 +1386,17 @@ async fn local_text_servers_describers_and_discovery_golden_vectors() {
         200,
         json!({"data": [{"id": "chat-a"}, {"id": "all-minilm"}]}),
     );
-    // 2. identify probes: localai 404, ollama 200
+    // 2. The current Python Ollama fingerprint is the server's root banner.
     transport.push_buffered(Ok(HttpResponse {
         status: 404,
         headers: vec![],
         body: "Not Found".to_owned(),
     }));
-    transport.push_json(200, json!({"version": "0.6.0"}));
+    transport.push_buffered(Ok(HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: "Ollama is running".to_owned(),
+    }));
     // 3. POST /api/show for chat-a (completion) and all-minilm (embedding only -> MUST be excluded!)
     transport.push_json(
         200,
@@ -1339,6 +1412,10 @@ async fn local_text_servers_describers_and_discovery_golden_vectors() {
     assert_eq!(
         model_spec(&custom_local, "chat-a").unwrap().context_window,
         8_192
+    );
+    assert_eq!(
+        transport.recorded_requests()[2].url,
+        "http://127.0.0.1:8080/"
     );
     // Every request (including identification probes!) carried Authorization: Bearer sk-local
     for req in transport.recorded_requests() {

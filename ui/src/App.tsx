@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 // Keep optional dialogs and editors out of the main entry, including in Vite dev mode.
 import "./components/components.css";
 import { AppUpdateModal } from "./components/AppUpdateModal";
@@ -6,6 +6,7 @@ import { CompactRecordView } from "./components/CompactRecordView";
 import { ConsentPromptModal } from "./components/ConsentPromptModal";
 import { CustomTitleBar, type ActiveMainTab } from "./components/CustomTitleBar";
 import { FooterBar } from "./components/FooterBar";
+import { ExportModal } from "./components/ExportModal";
 import { HistoryCalendarModal } from "./components/HistoryCalendarModal";
 import { HistorySidebar, type SidebarTab } from "./components/HistorySidebar";
 import { HostDashboard, type HostViewMode } from "./components/HostDashboard";
@@ -15,7 +16,7 @@ import { SidebarEdgeTab } from "./components/SidebarEdgeTab";
 import { StatsModal, type StatsScope } from "./components/StatsModal";
 import { StatusBanner } from "./components/StatusBanner";
 import { TabbedContent } from "./components/TabbedContent";
-import { TranscriptViewerModal } from "./components/TranscriptViewerModal";
+import { TranscriptViewerModal, type TranscriptViewerPage } from "./components/TranscriptViewerModal";
 import { recordKey } from "./lib/pairedRecords";
 import {
   DEFAULT_SETTINGS,
@@ -27,17 +28,22 @@ import {
   isTauriRuntime,
   openLogsFolder,
   openMeetingDashboard,
-  queryHistory,
+  openStatsWindow,
   resetSettings,
+  setWalkthroughReviewDirty,
+  showWindow,
+  syncTray,
   subscribeEvent,
   waitForInvite,
   updateSettings,
+  updateReadyToQuit,
   windowClose,
   windowHideToTray,
   windowMinimize,
   windowSetLayoutMode,
   type MeetingDetail,
   type AppInfo,
+  type AppEventMap,
   type AppSettings,
   type DictationState,
   type GpuCrashOfferEvent,
@@ -46,7 +52,9 @@ import {
 } from "./lib/ipc";
 import { QuickRecordTab } from "./pages/QuickRecordTab";
 import type { ReviewStatus } from "./components/WalkthroughReview";
-import { HOST_VIEW_STORAGE_KEY, SCRATCHPAD_STORAGE_KEY, SETUP_COMPLETED_STORAGE_KEY } from "./lib/storageKeys";
+import { HOST_VIEW_STORAGE_KEY } from "./lib/storageKeys";
+import { WHATS_NEW } from "./lib/whatsNew";
+import { UpdateRestartOffer } from "./components/UpdateRestartOffer";
 import { ThemeProvider } from "./theme";
 import "./App.css";
 
@@ -54,6 +62,8 @@ type ToastKind = "info" | "success" | "warning" | "error";
 
 interface ViewerPayload {
   meeting?: MeetingDetail;
+  pages?: TranscriptViewerPage[];
+  transcriptionId?: string;
   title: string;
   text: string;
   rawText?: string | null;
@@ -66,6 +76,8 @@ const ScratchpadModal = lazy(() => import("./components/ScratchpadModal").then(m
 const SettingsDialog = lazy(() => import("./pages/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
 const InviteConfirm = lazy(() => import("./pages/settings/RemoteSharing").then(m => ({ default: m.InviteConfirm })));
 const SetupWizard = lazy(() => import("./pages/SetupWizard").then(m => ({ default: m.SetupWizard })));
+const MacPermissions = lazy(() => import("./components/MacPermissions").then(m => ({ default: m.MacPermissions })));
+const CleanupAgentOffer = lazy(() => import("./components/CleanupAgentOffer").then(m => ({ default: m.CleanupAgentOffer })));
 const LogsModal = lazy(() => import("./components/LogsModal").then(m => ({ default: m.LogsModal })));
 
 function loadSavedHostView(): HostViewMode {
@@ -108,12 +120,20 @@ export function App() {
   const [selectedTab, setActiveTab] = useState<ActiveMainTab | null>(null);
   const activeTab = selectedTab ?? "quick_record";
   const [showMeetingNotice, setShowMeetingNotice] = useState(false);
+  const [acknowledged, setAcknowledged] = useState([false, false, false]);
+  function cancelMeetingNotice() {
+    setShowMeetingNotice(false);
+    setMeetingSetupRequested(false);
+    setAcknowledged([false, false, false]);
+  }
   const savedTab = useRef<ActiveMainTab>("quick_record");
   const pendingTab = useRef<ActiveMainTab | null>(null);
   const tabWrite = useRef(Promise.resolve());
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   const [compactMode, setCompactMode] = useState<boolean>(false);
   const [hostMode, setHostMode] = useState<boolean>(false);
+  const savedLayout = useRef<AppSettings["desktopMode"]>("normal");
+  const layoutWrite = useRef(Promise.resolve());
   const recovery = useMeetingRecovery(initialized, !compactMode && !hostMode && activeTab === "meeting");
   const showRecovery = !compactMode && !hostMode && Boolean(recovery.meetings.length || recovery.failure);
   const [hostView, setHostView] = useState<HostViewMode>(loadSavedHostView);
@@ -131,15 +151,24 @@ export function App() {
   const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
   const [scratchpadOpen, setScratchpadOpen] = useState<boolean>(false);
   const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+  const handedOffUpdate = useRef<string | undefined>(undefined);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const currentUpdate = updateResult?.channel === (settings.betaChannel ? "beta" : "stable")
     ? updateResult : null;
+  const availableUpdateVersion = settings.checkForUpdates && settings.notifyUpdates && currentUpdate?.updateAvailable
+    ? currentUpdate.latestVersion : null;
+  useEffect(() => {
+    if (initialized) void syncTray(hostMode, availableUpdateVersion).catch(console.warn);
+  }, [initialized, hostMode, availableUpdateVersion]);
   const [reviewState, setReviewState] = useState<ReviewStatus>();
+  const [libraryDirty, setLibraryDirty] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState<boolean>(false);
   const [libraryInitialId, setLibraryInitialId] = useState<string | null>(null);
   const [unsavedPreview, setUnsavedPreview] = useState("");
   const [viewerPayload, setViewerPayload] = useState<ViewerPayload | null>(null);
   const [aboutOpen, setAboutOpen] = useState<boolean>(false);
+  const [newsOpen, setNewsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState<"view" | "export" | null>(null);
 
   // Recovery / alert banners & transient toast
@@ -187,6 +216,10 @@ export function App() {
       if (!active) return;
       const restored = restoredMode(settings);
       savedTab.current = restored;
+      savedLayout.current = settings.desktopMode ?? "normal";
+      setCompactMode(settings.desktopMode === "compact");
+      setHostMode(!info.clientOnly && settings.desktopMode === "host");
+      if (settings.hostView) setHostView(settings.hostView);
       // An invitation, shortcut or menu command can arrive before this snapshot.
       setActiveTab((explicit) => explicit ?? restored);
       runtimeSelection.current = engineSelection(settings);
@@ -206,29 +239,17 @@ export function App() {
   }, [notify]);
 
   useEffect(() => {
-    if (!initialized || !isTauriRuntime()) return;
-    let active = true;
-    let timer: number | undefined;
-    const needsSetup = () => {
-      try {
-        return !window.localStorage.getItem(SETUP_COMPLETED_STORAGE_KEY);
-      } catch {
-        return false;
+    if (!initialized || settings.guidedSetupState !== "pending" || setupWizardOpen) return;
+    const offer = () => {
+      if (document.hidden || document.querySelector('[aria-modal="true"]')) {
+        timer = window.setTimeout(offer, 1000);
+      } else {
+        setSetupWizardOpen(true);
       }
     };
-    if (needsSetup()) {
-      void queryHistory({ localOnly: true, limit: 1 }).then((history) => {
-        if (!active || history.length) return;
-        timer = window.setTimeout(() => {
-          if (active && needsSetup()) setSetupWizardOpen(true);
-        }, 750);
-      }).catch(() => {}); // A failed lookup does not imply an empty profile.
-    }
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [initialized]);
+    let timer = window.setTimeout(offer, 750);
+    return () => window.clearTimeout(timer);
+  }, [initialized, settings.guidedSetupState, setupWizardOpen]);
 
   // Refresh runtime readiness whenever engine selection changes
   useEffect(() => {
@@ -252,6 +273,12 @@ export function App() {
     const mode = compactMode ? "compact" : hostMode ? "host" : "normal";
     void windowSetLayoutMode(mode, !compactMode && !hostMode && sidebarOpen, settings.fontScale)
       .catch((error) => notify("error", String(error)));
+    if (mode !== savedLayout.current) {
+      savedLayout.current = mode;
+      layoutWrite.current = layoutWrite.current.then(async () => {
+        await updateSettings({ desktopMode: mode });
+      }).catch(error => notify("error", "Could not remember the window mode. " + String(error)));
+    }
   }, [initialized, compactMode, hostMode, sidebarOpen, settings.fontScale, notify]);
 
   useEffect(() => {
@@ -288,6 +315,21 @@ export function App() {
     };
   }, [initialized, selectedTab, flushTab]);
 
+  const unsavedReview = libraryDirty || !!reviewState?.dirty;
+  useLayoutEffect(() => {
+    if (!isTauriRuntime()) return;
+    void setWalkthroughReviewDirty(unsavedReview).catch((err) =>
+      notify("error", `Could not update the Walkthrough quit warning. ${String(err)}`));
+  }, [unsavedReview, notify]);
+
+  // Menu commands and native navigation can also unmount the storyboard.
+  const canLeaveReview = useCallback(() => {
+    if (!reviewState?.dirty && !reviewState?.busy && !reviewState?.modal) return true;
+    notify("info", reviewState.dirty ? "Save or discard your storyboard changes before leaving Walkthrough." :
+      "Finish the current walkthrough edit before switching views.");
+    return false;
+  }, [reviewState, notify]);
+
   const handleOpenSettings = useCallback((destination?: string) => {
     setCompactMode(false);
     setSettingsDestination(destination);
@@ -299,16 +341,17 @@ export function App() {
   }, []);
 
   const showMeetingReview = useCallback((detail: MeetingDetail) => {
+    if (!canLeaveReview()) return;
     setViewerPayload(null);
     setCalendarOpen(false);
     setSidebarOpen(false);
     setActiveTab("meeting");
     setPendingMeeting(detail);
-  }, []);
+  }, [canLeaveReview]);
 
   const handleOpenTranscriptViewer = useCallback(
-    (title: string, text: string, rawText?: string | null) => {
-      setViewerPayload({ title, text, rawText });
+    (title: string, text: string, rawText?: string | null, transcriptionId?: string, pages?: TranscriptViewerPage[]) => {
+      setViewerPayload({ title, text, rawText, transcriptionId, pages });
     },
     []
   );
@@ -346,6 +389,7 @@ export function App() {
   }, [notify]);
 
   const handleToggleCompactMode = useCallback(() => {
+    if (hostMode || !canLeaveReview()) return;
     setCompactMode((prev) => {
       const next = !prev;
       if (next) {
@@ -354,9 +398,10 @@ export function App() {
       }
       return next;
     });
-  }, []);
+  }, [canLeaveReview, hostMode]);
 
   const handleToggleHostMode = useCallback(() => {
+    if (appInfo?.clientOnly || !canLeaveReview()) return;
     setHostMode((prev) => {
       const next = !prev;
       if (next) {
@@ -365,16 +410,57 @@ export function App() {
       }
       return next;
     });
-  }, []);
+  }, [appInfo?.clientOnly, canLeaveReview]);
+
+  const handleOpenStats = useCallback((host = hostMode) => {
+    const inline = () => {
+      setStatsScope(host ? "host" : "local");
+      setStatsOpen(true);
+    };
+    if (!isTauriRuntime()) return inline();
+    void openStatsWindow(host).catch(error => {
+      notify("warning", "Showing Stats here because its window could not open. " + String(error));
+      inline();
+    });
+  }, [hostMode, notify]);
+
+  const openStatsFeature = useCallback((destination: AppEventMap["stats:feature"]) => {
+    setStatsOpen(false);
+    if (destination === "toggle_host_mode") {
+      handleToggleHostMode();
+    } else if (destination === "host_dashboard") {
+      if (!hostMode) handleToggleHostMode();
+    } else if (destination === "meeting" || destination === "quick_record" || destination === "walkthrough") {
+      if (destination !== activeTab && !canLeaveReview()) return;
+      setCompactMode(false);
+      setHostMode(false);
+      setActiveTab(destination);
+      setSidebarOpen(true);
+    } else {
+      handleOpenSettings(destination);
+    }
+  }, [activeTab, hostMode, canLeaveReview, handleOpenSettings, handleToggleHostMode]);
+
+  useEffect(() => {
+    let active = true;
+    const listener = subscribeEvent("stats:feature", destination => {
+      if (active) openStatsFeature(destination);
+    });
+    return () => {
+      active = false;
+      void listener.then(stop => stop());
+    };
+  }, [openStatsFeature]);
 
   const handleSelectHostView = useCallback((view: HostViewMode) => {
     setHostView(view);
+    void handleUpdateSettings({ hostView: view });
     try {
       window.localStorage.setItem(HOST_VIEW_STORAGE_KEY, view);
     } catch {
       // Ignore storage errors.
     }
-  }, []);
+  }, [handleUpdateSettings]);
 
   const handleMinimizeToTray = useCallback(() => {
     if (isTauriRuntime()) {
@@ -388,7 +474,7 @@ export function App() {
 
   const handleQuit = useCallback(() => {
     if (isTauriRuntime()) {
-      void flushTab().then(() => windowClose(true)).catch((err) => {
+      void Promise.all([flushTab(), layoutWrite.current]).then(() => windowClose(true)).catch((err) => {
         notify("error", `Could not quit OpenWhisper. ${String(err)}`);
       });
     } else {
@@ -410,6 +496,10 @@ export function App() {
   }, [notify]);
 
   const handleViewLogs = useCallback(() => setLogsOpen("view"), []);
+  const openScratchpad = useCallback(() => {
+    if (!isTauriRuntime()) setScratchpadOpen(true);
+    else void showWindow("scratchpad").catch(err => notify("error", String(err)));
+  }, [notify]);
   const handleExportLogs = useCallback(() => setLogsOpen("export"), []);
 
   const handleOpenLogsFolder = useCallback(() => {
@@ -419,9 +509,16 @@ export function App() {
   const navigateTo = useCallback(
     (target: string, category?: string) => {
       const normalized = target.trim().toLowerCase();
+      if (normalized === "toggle_host_mode") {
+        handleToggleHostMode();
+        return;
+      }
+      if (normalized === "updates") {
+        setUpdateModalOpen(true);
+        return;
+      }
       if (normalized === "stats") {
-        setStatsScope("local");
-        setStatsOpen(true);
+        handleOpenStats();
         return;
       }
       if (normalized === "settings") {
@@ -429,10 +526,11 @@ export function App() {
         return;
       }
       if (normalized === "scratchpad") {
-        setScratchpadOpen(true);
+        openScratchpad();
         return;
       }
       if (normalized === "history") {
+        if (!canLeaveReview()) return;
         setCompactMode(false);
         setHostMode(false);
         setActiveTab("quick_record");
@@ -446,13 +544,19 @@ export function App() {
         return;
       }
       if (normalized === "meetings" || normalized === "meeting" || normalized === "meeting_setup") {
+        if (!canLeaveReview()) return;
         if (normalized === "meeting_setup") setMeetingSetupRequested(true);
+        if (settings.meetingModeNotice) {
+          setShowMeetingNotice(true);
+          return;
+        }
         setCompactMode(false);
         setHostMode(false);
         setActiveTab("meeting");
         return;
       }
       if (normalized === "home" || normalized === "quick_record" || normalized === "upload") {
+        if (!canLeaveReview()) return;
         setCompactMode(false);
         setHostMode(false);
         setActiveTab("quick_record");
@@ -462,7 +566,7 @@ export function App() {
         handleOpenSettings("dictionary");
       }
     },
-    [handleOpenSettings]
+    [handleOpenSettings, canLeaveReview, openScratchpad, handleToggleHostMode, handleOpenStats, settings.meetingModeNotice]
   );
 
   useEffect(() => {
@@ -496,6 +600,14 @@ export function App() {
       subscribeEvent("updates:checked", (result) => {
         if (active) setUpdateResult(result);
       }),
+      subscribeEvent("download:progress", event => {
+        if (!active || !isTauriRuntime() || event.id !== "app-update") return;
+        void updateReadyToQuit(event).then(ready => {
+          if (!active || !ready || handedOffUpdate.current === event.transactionId) return;
+          handedOffUpdate.current = event.transactionId;
+          handleQuit();
+        }).catch(err => notify("error", String(err)));
+      }),
       subscribeEvent("updates:failed", () => {
         if (active && toastTimerRef.current === null) notify("info", "Could not check for updates.");
       }),
@@ -507,14 +619,16 @@ export function App() {
           setGpuCrashOffer(offer);
         }
       }),
-      subscribeEvent("window:control", ({ action, text }) => {
-        if (!active) return;
-        if (action === "set_compact_mode") setCompactMode(true);
-        if (action === "set_normal_mode") setCompactMode(false);
-        // The Scratchpad window may only be opening now, so leave the text where it looks first.
-        if (action.includes("scratchpad") && text) {
-          window.localStorage.setItem(SCRATCHPAD_STORAGE_KEY, text);
-        }
+      subscribeEvent("window:control", ({ action, saved }) => {
+        if (!active || hostMode) return;
+        const compact = action === "set_compact_mode";
+        if (!compact && action !== "set_normal_mode") return;
+        if (compact && !canLeaveReview()) return;
+        // MCP preference changes are already persisted. Direct window
+        // commands still go through the normal layout save effect.
+        if (saved) savedLayout.current = compact ? "compact" : "normal";
+        if (compact) setSidebarOpen(false);
+        setCompactMode(compact);
       }),
       subscribeEvent("openwhisper://navigate", ({ destination, category, walkthroughId }) => {
         if (!active || !destination) return;
@@ -535,7 +649,7 @@ export function App() {
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [notify, navigateTo]);
+  }, [notify, navigateTo, canLeaveReview, handleQuit, hostMode]);
 
   // Exact upstream desktop keyboard shortcuts (Ctrl+H, Ctrl+Shift+D/C/H, Ctrl+Q, Ctrl+,)
   useEffect(() => {
@@ -602,23 +716,24 @@ export function App() {
     <ThemeProvider
       initialThemeMode={settings.themeMode}
       initialAccent={settings.accentColor}
+      initialAccentPinned={settings.accentPinned}
       initialFontScale={settings.fontScale}
       onThemeChange={(patch) => void handleUpdateSettings(patch)}
     >
       <div className={`ow-shell ${compactMode ? "ow-shell--compact" : ""}`}>
         {/* Top 32px CustomTitleBar */}
         <CustomTitleBar
+          clientOnly={appInfo?.clientOnly}
           activeTab={activeTab}
           compactMode={compactMode}
           hostMode={hostMode}
           hostView={hostView}
           sidebarOpen={sidebarOpen}
-          availableUpdateVersion={
-            settings.checkForUpdates && settings.notifyUpdates && currentUpdate?.updateAvailable
-              ? currentUpdate.latestVersion : null
-          }
+          availableUpdateVersion={availableUpdateVersion}
           onOpenSettings={handleOpenSettings}
           onOpenGuidedSetup={() => setSetupWizardOpen(true)}
+          onOpenWalkthroughLibrary={() => handleOpenLibrary()}
+          onExportHistory={() => setExportOpen(true)}
           onMinimizeToTray={handleMinimizeToTray}
           onQuit={handleQuit}
           onToggleSidebar={() => {
@@ -628,16 +743,14 @@ export function App() {
           onToggleCompactMode={handleToggleCompactMode}
           onToggleHostMode={handleToggleHostMode}
           onSelectHostView={handleSelectHostView}
-          onOpenScratchpad={() => setScratchpadOpen(true)}
-          onOpenStats={() => {
-            setStatsScope(hostMode ? "host" : "local");
-            setStatsOpen(true);
-          }}
+          onOpenScratchpad={openScratchpad}
+          onOpenStats={() => handleOpenStats()}
           onOpenMeetingDashboard={handleOpenMeetingDashboard}
           onViewLogs={handleViewLogs}
           onExportLogs={handleExportLogs}
           onOpenLogsFolder={handleOpenLogsFolder}
           onCheckForUpdates={() => setUpdateModalOpen(true)}
+          onOpenWhatsNew={() => setNewsOpen(true)}
           onOpenAbout={() => setAboutOpen(true)}
           onNotify={notify}
         />
@@ -645,8 +758,11 @@ export function App() {
         {/* Body */}
         <div className="ow-shell__body">
           <div className="ow-shell__main">
-            {/* Global recovery banners (only in non-compact mode) */}
-            {!compactMode && (pendingUpdateError || gpuCrashOffer || showRecovery) && (
+            {appInfo?.platform === "macos" && <Suspense fallback={null}>
+              <MacPermissions settings={settings} save={handleUpdateSettings} report={msg => notify("error", msg)}/>
+            </Suspense>}
+            {/* The updater hands off its one-time error to every layout. */}
+            {(pendingUpdateError || (!compactMode && gpuCrashOffer) || showRecovery) && (
               <div className="ow-shell__banners">
                 {showRecovery && <MeetingRecoveryBanner recovery={recovery} />}
                 {pendingUpdateError && (
@@ -665,7 +781,7 @@ export function App() {
                     }
                   />
                 )}
-                {gpuCrashOffer && (
+                {!compactMode && gpuCrashOffer && (
                   <StatusBanner
                     tone="warning"
                     title={`GPU runtime crash detected (${gpuCrashOffer.crashModule})`}
@@ -733,43 +849,39 @@ export function App() {
                 onDictationStateChange={setDictationState}
                 onNotify={notify}
               />
-            ) : hostMode ? (
-              <HostDashboard
-                settings={settings}
-                settingsOpen={settingsOpen}
-                runtimeStatus={runtimeStatus}
-                hostView={hostView}
-                onChangeHostView={handleSelectHostView}
-                onUpdateSettings={handleUpdateSettings}
-                onOpenSettings={handleOpenSettings}
-                onOpenHostStats={() => {
-                  setStatsScope("host");
-                  setStatsOpen(true);
-                }}
-                onNotify={notify}
-              />
             ) : (
               <TabbedContent
                 activeTab={activeTab}
+                hostMode={hostMode}
                 onSelectTab={(next) => {
-                  if (activeTab === "walkthrough" && next !== activeTab && (reviewState?.dirty || reviewState?.busy)) {
-                    notify("info", reviewState?.dirty ? "Save or discard your storyboard changes before leaving Walkthrough." :
-                      "Finish the current walkthrough edit before switching tabs.");
-                    return;
-                  }
+                  if (next !== activeTab && !canLeaveReview()) return;
                   if (next === "meeting" && settings.meetingModeNotice) {
                     setShowMeetingNotice(true);
                     return;
                   }
+                  setHostMode(false);
                   setActiveTab(next);
                 }}
                 isRecording={isRecording}
                 onOpenSettings={() => handleOpenSettings()}
-                onOpenStats={() => { setStatsScope("local"); setStatsOpen(true); }}
+                onOpenStats={() => handleOpenStats()}
                 onMinimizeToTray={handleMinimizeToTray}
               >
-                {activeTab === "quick_record" && (
+                {hostMode ? (
+                  <HostDashboard
+                    settings={settings}
+                    settingsOpen={settingsOpen}
+                    runtimeStatus={runtimeStatus}
+                    hostView={hostView}
+                    onChangeHostView={handleSelectHostView}
+                    onUpdateSettings={handleUpdateSettings}
+                    onOpenSettings={handleOpenSettings}
+                    onOpenHostStats={() => handleOpenStats(true)}
+                    onNotify={notify}
+                  />
+                ) : activeTab === "quick_record" && (
                   <QuickRecordTab
+                    clientOnly={appInfo?.clientOnly}
                     settingsOpen={settingsOpen}
                     handsFree={handsFree}
                     unsavedPreview={unsavedPreview}
@@ -785,7 +897,7 @@ export function App() {
                   />
                 )}
                 <Suspense fallback={<span role="status">Loading…</span>}>
-                  {activeTab === "walkthrough" && (
+                  {!hostMode && activeTab === "walkthrough" && (
                     <WalkthroughTab
                       requestedReview={reviewWalkthroughId}
                       onReviewOpened={setReviewWalkthroughId}
@@ -797,7 +909,7 @@ export function App() {
                       onWalkthroughsChanged={() => setSidebarRefreshToken((n) => n + 1)}
                     />
                   )}
-                  {activeTab === "meeting" && (
+                  {!hostMode && activeTab === "meeting" && (
                     <MeetingModeTab
                       backgroundMeetings={backgroundMeetings.current}
                       recovery={recovery}
@@ -841,13 +953,10 @@ export function App() {
           )}
         </div>
 
-        {(hostMode || compactMode) && <FooterBar
+        {compactMode && <FooterBar
           compactMode={compactMode}
           onMinimizeToTray={handleMinimizeToTray}
-          onOpenStats={() => {
-            setStatsScope(hostMode ? "host" : "local");
-            setStatsOpen(true);
-          }}
+          onOpenStats={() => handleOpenStats()}
           onOpenSettings={() => handleOpenSettings()}
           onQuit={handleQuit}
         />}
@@ -863,6 +972,13 @@ export function App() {
         {settingsOpen && (
           <Suspense fallback={null}>
             <SettingsDialog
+              clientOnly={appInfo?.clientOnly}
+              hostMode={hostMode}
+              onToggleHostMode={handleToggleHostMode}
+              onOpenHostStats={() => {
+                setSettingsOpen(false);
+                handleOpenStats(true);
+              }}
               open
               initialDestination={settingsDestination}
               settings={settings}
@@ -877,35 +993,42 @@ export function App() {
               }}
               onOpenStats={() => {
                 setSettingsOpen(false);
-                setStatsScope(hostMode ? "host" : "local");
-                setStatsOpen(true);
+                handleOpenStats();
               }}
               onNotify={notify}
             />
           </Suspense>
         )}
 
+        {!setupWizardOpen && settings.guidedSetupState !== "pending" && settings.cleanupAgentOfferPending && (
+          <Suspense fallback={null}>
+            <CleanupAgentOffer settings={settings} onChange={setSettings} />
+          </Suspense>
+        )}
         {/* Guided Setup Wizard */}
         {setupWizardOpen && (
           <Suspense fallback={null}>
             <SetupWizard
               open
+              clientOnly={appInfo?.clientOnly}
+              wayland={appInfo?.wayland}
               speechReady={runtimeStatus?.ready ?? false}
               settings={settings}
               onUpdateSettings={handleUpdateSettings}
-              onClose={() => {
+              onProgress={async (guidedSetupState) => {
+                if (settings.guidedSetupState === "completed") return true;
                 try {
-                  if (!window.localStorage.getItem(SETUP_COMPLETED_STORAGE_KEY)) {
-                    window.localStorage.setItem(SETUP_COMPLETED_STORAGE_KEY, "skipped");
-                  }
-                } catch {
-                  // Ignore storage errors.
+                  setSettings(await updateSettings({ guidedSetupState }));
+                  return true;
+                } catch (err) {
+                  notify("error", "Could not save setup progress. " + String(err));
+                  return false;
                 }
-                setSetupWizardOpen(false);
               }}
+              onClose={() => setSetupWizardOpen(false)}
               onComplete={() => {
                 setSetupWizardOpen(false);
-                setActiveTab("quick_record");
+                if (canLeaveReview()) setActiveTab("quick_record");
                 notify("success", "Guided Setup complete — ready to dictate!");
               }}
               onOpenAllSettings={(dest) => {
@@ -921,15 +1044,18 @@ export function App() {
           <Modal
             open
             title={settings.meetingModeNotice === "linux_preview" ? "Meeting Mode on Linux" : "Try Meeting Mode on this computer?"}
-            onClose={() => setShowMeetingNotice(false)}
+            onClose={cancelMeetingNotice}
             footer={<>
-              <button className="ow-btn ow-btn--neutral" onClick={() => setShowMeetingNotice(false)}>Cancel</button>
-              <button className="ow-btn ow-btn--primary" onClick={() => {
+              <button className="ow-btn ow-btn--neutral" onClick={cancelMeetingNotice}>Cancel</button>
+              <button className="ow-btn ow-btn--primary"
+                disabled={settings.meetingModeNotice === "unsupported" && !acknowledged.every(Boolean)} onClick={() => {
                 const notice = settings.meetingModeNotice;
                 if (!notice) return;
                 void updateSettings({ acknowledgeMeetingMode: notice }).then((next) => {
                   setSettings(next);
                   setShowMeetingNotice(false);
+                  setCompactMode(false);
+                  setHostMode(false);
                   setActiveTab("meeting");
                 }).catch((err) => notify("error", "Could not save the acknowledgement. " + String(err)));
               }}>Continue</button>
@@ -939,6 +1065,16 @@ export function App() {
               ? "Meeting Mode is in preview on Linux. System audio requires PulseAudio or PipeWire with PulseAudio support."
               : "Meeting Mode is experimental on this system. Audio from other participants may be missing."}</p>
             <p>Make a short test recording and check both sides of the conversation before relying on it.</p>
+            {settings.meetingModeNotice === "unsupported" && [
+              "I understand that Meeting Mode is unsupported on this computer.",
+              "I understand that system audio will be missing.",
+              "I want to try Meeting Mode anyway.",
+            ].map((label, i) => <label key={label} className="ow-row" style={{ gap: 8, marginTop: 10 }}>
+              <input type="checkbox" checked={acknowledged[i]} onChange={e => {
+                const checked = e.currentTarget.checked;
+                setAcknowledged(previous => previous.map((v, j) => i === j ? checked : v));
+              }} />{label}
+            </label>)}
           </Modal>
         )}
 
@@ -960,12 +1096,16 @@ export function App() {
         )}
 
         {/* Secondary Modals */}
-        <StatsModal
-          open={statsOpen}
+        {statsOpen && <StatsModal
+          clientOnly={appInfo?.clientOnly}
+          hostMode={hostMode}
+          onToggleHostMode={handleToggleHostMode}
+          onOpenFeature={openStatsFeature}
+          open
           initialScope={statsScope}
           onClose={() => setStatsOpen(false)}
           onNotify={notify}
-        />
+        />}
 
         <HistoryCalendarModal
           onOpenMeetingReader={handleOpenMeetingReader}
@@ -980,6 +1120,8 @@ export function App() {
           title={viewerPayload?.title ?? ""}
           text={viewerPayload?.text ?? ""}
           rawText={viewerPayload?.rawText}
+          pages={viewerPayload?.pages}
+          transcriptionId={viewerPayload?.transcriptionId}
           meeting={viewerPayload?.meeting}
           onMeetingUpdated={(previous, updated) => setViewerPayload(current =>
             current?.meeting === previous ? { ...current, meeting: updated, title: updated.title } : current)}
@@ -988,13 +1130,16 @@ export function App() {
           onNotify={notify}
         />
 
+        {exportOpen && <ExportModal open selectedEntry={null}
+          onClose={() => setExportOpen(false)} onNotify={text => notify("info", text)} />}
         {libraryOpen && (
           <Suspense fallback={null}>
             <WalkthroughLibraryModal
               settings={settings}
               open
               initialWalkthroughId={libraryInitialId}
-              onResume={() => { setLibraryOpen(false); setActiveTab("walkthrough"); }}
+              onDirtyChange={setLibraryDirty}
+              onResume={() => { setLibraryOpen(false); setCompactMode(false); setHostMode(false); setActiveTab("walkthrough"); }}
               onClose={() => setLibraryOpen(false)}
               onNotify={notify}
             />
@@ -1025,6 +1170,15 @@ export function App() {
         {logsOpen && <Suspense fallback={null}>
           <LogsModal focusExport={logsOpen === "export"} onClose={() => setLogsOpen(null)} onNotify={notify} />
         </Suspense>}
+
+        <Modal open={newsOpen} title="What's New in OpenWhisper" onClose={() => setNewsOpen(false)}
+          footer={<button type="button" className="ow-btn ow-btn--primary" onClick={() => setNewsOpen(false)}>Close</button>}>
+          <p>{WHATS_NEW.text}</p>
+        </Modal>
+
+        <UpdateRestartOffer enabled={initialized && settings.updateRestartPromptEnabled}
+          disable={() => handleUpdateSettings({ updateRestartPromptEnabled: false })}
+          onError={message => notify("error", message)} />
 
         {/* Help -> About modal */}
         <Modal

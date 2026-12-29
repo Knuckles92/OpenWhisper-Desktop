@@ -721,6 +721,11 @@ fn python_v18_exact_ddl_full_compat_and_crud_roundtrip() {
     let stats = StatsRepository::new(db.clone());
     let stat_rows = stats.list(&StatsFilter::default()).expect("list stats");
     assert_eq!(stat_rows.len(), 4);
+    assert!(
+        stat_rows
+            .iter()
+            .any(|r| r.entry_kind == "marker" && r.target.as_deref() == Some("v18_baseline"))
+    );
     let first_dict_stat = stat_rows
         .iter()
         .find(|r| r.entry_id.as_deref() == Some("py-hist-1"))

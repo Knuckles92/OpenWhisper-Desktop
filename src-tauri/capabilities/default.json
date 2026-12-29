@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for OpenWhisper desktop windows",
-  "windows": ["main", "overlay", "scratchpad", "snap", "snap-*", "ink-*", "walkthrough", "walkthrough-ready", "call-card"],
+  "windows": ["main", "overlay", "scratchpad", "reader-*", "stats", "snap", "snap-*", "ink-*", "walkthrough", "walkthrough-ready", "call-card"],
   "permissions": [
     "core:default",
     "core:webview:allow-set-webview-zoom",

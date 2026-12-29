@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
-import { openTailscaleDownload, getRemoteTailnetStatus, acceptRemoteInvite, changePlugin, moveRemoteJob, moveRemoteRoutes, renameRemoteComputer, cancelRemotePairCode, windowClose } from "../lib/ipc";
+import { openFullEditionDownload, openTailscaleDownload, getRemoteTailnetStatus, acceptRemoteInvite, changePlugin, moveRemoteJob, moveRemoteRoutes, renameRemoteComputer, cancelRemotePairCode, windowClose } from "../lib/ipc";
 import ipcSource from "../lib/ipc.ts?raw";
 import desktopSource from "../../../src-tauri/src/commands.rs?raw";
 
@@ -54,6 +54,8 @@ describe("desktop commands", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("rename_remote_computer", {clientId: null, name: "Office"});
     await openTailscaleDownload();
     expect(invokeMock).toHaveBeenLastCalledWith("open_tailscale_download");
+    await openFullEditionDownload();
+    expect(invokeMock).toHaveBeenLastCalledWith("open_full_edition_download");
     await getRemoteTailnetStatus();
     expect(invokeMock).toHaveBeenLastCalledWith("get_remote_tailnet_status");
     await cancelRemotePairCode();

@@ -9,14 +9,14 @@ const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
   nl: "Dutch",
   pl: "Polish",
   ru: "Russian",
-  ja: "Japanese",
-  ko: "Korean",
-  zh: "Chinese",
-  ar: "Arabic",
-  hi: "Hindi",
   uk: "Ukrainian",
   tr: "Turkish",
+  ar: "Arabic",
   he: "Hebrew",
+  hi: "Hindi",
+  zh: "Chinese",
+  ja: "Japanese",
+  ko: "Korean",
   vi: "Vietnamese",
   th: "Thai",
   id: "Indonesian",
@@ -29,6 +29,12 @@ const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
   ro: "Romanian",
   hu: "Hungarian",
 };
+
+// Meetings have their own language preference, independent of the currently
+// selected dictation engine's supported subset.
+export const MEETING_LANGUAGES = Object.entries(LANGUAGE_DISPLAY_NAMES).map(([code, name]) => ({
+  code, label: code === "auto" ? "Detect automatically" : name,
+}));
 
 export function formatLanguageLabel(code: string): string {
   const key = code.trim().toLowerCase();

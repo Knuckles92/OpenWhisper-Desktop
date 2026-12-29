@@ -241,6 +241,36 @@ fn personalization_can_be_seeded_checked_and_undone() {
     let styles = ok(&c, "get_app_styles", json!({}));
     assert_eq!(styles["tones"]["work"], "casual");
     assert_eq!(styles["overrides"][0]["match"], "Trail Log");
+    let imported = c.list_app_styles().unwrap().pop().unwrap();
+    assert_eq!(imported.tone, "inherit");
+    assert!(c.delete_app_style(&imported.id).unwrap());
+    assert_eq!(ok(&c, "get_app_styles", json!({}))["overrides"], json!([]));
+    c.upsert_app_style(openwhisper_app_lib::controller::UiAppStyleRuleInput {
+        id: None,
+        app_name: "Trail Log".into(),
+        category: "chat".into(),
+        tone: "very_casual".into(),
+        custom_instruction: "KEEP_LOCAL_RULE".into(),
+        enabled: true,
+    })
+    .unwrap();
+    let styles = ok(&c, "get_app_styles", json!({}));
+    assert_eq!(styles["overrides"][0]["category"], "work");
+    assert!(!styles.to_string().contains("KEEP_LOCAL_RULE"));
+    ok(
+        &c,
+        "set_app_style_override",
+        json!({"match":"Trail Log","category":"email"}),
+    );
+    let changed = c.list_app_styles().unwrap().pop().unwrap();
+    assert_eq!(changed.category, "email");
+    assert_eq!(changed.custom_instruction, "KEEP_LOCAL_RULE");
+    ok(
+        &c,
+        "remove_app_style_override",
+        json!({"match":"Trail Log"}),
+    );
+    assert!(c.list_app_styles().unwrap().is_empty());
     ok(
         &c,
         "set_quick_record_profile",
@@ -265,6 +295,205 @@ fn personalization_can_be_seeded_checked_and_undone() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authenticated_live_routes_control_the_app_and_keep_browser_links_local() {
+    use openwhisper_app_lib::servers::ServerPortOverrides;
+    use ow_automation::mcp::setup::McpSetupKind::Token;
+    use ow_platform::clipboard::ClipboardPort;
+
+    let (c, h) = app();
+    c.servers().set_port_overrides(ServerPortOverrides {
+        mcp_port: Some(0),
+        meeting_dashboard_port: Some(0),
+        ..Default::default()
+    });
+    let base = c
+        .set_server_enabled("mcp_server", true)
+        .await
+        .unwrap()
+        .url
+        .unwrap();
+    c.copy_mcp_setup(Token, &format!("{base}/mcp")).unwrap();
+    let token = h.clipboard.read_text().unwrap().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let get = |path: &str| client.get(format!("{base}/v1/{path}")).bearer_auth(&token);
+    let mcp = |name: &str, args: Value| {
+        let request = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth(&token)
+            .header("accept", "application/json")
+            .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":name, "arguments":args}}));
+        async move {
+            let value: Value = request.send().await.unwrap().json().await.unwrap();
+            assert!(value["result"].is_object(), "{value}");
+            value["result"].clone()
+        }
+    };
+    allow(
+        &c,
+        json!({"api_control_recording": true, "api_manage_personalization":true, "api_text_filters":true}),
+    );
+    let register = || {
+        client
+            .post(format!("{base}/v1/filters"))
+            .bearer_auth(&token)
+            .json(&json!({"stage":"before_cleanup","url":"http://127.0.0.1:9/test-filter"}))
+    };
+    let lease: Value = register()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hooks = c.hooks_state();
+    assert_eq!(hooks.leases.len(), 1);
+    assert_eq!(serde_json::to_value(&hooks.leases[0]).unwrap(), lease);
+    client
+        .delete(format!("{base}/v1/filters/{}", hooks.leases[0].id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(c.hooks_state().leases.is_empty());
+    let term = mcp(
+        "add_dictionary_term",
+        json!({"term":"OpenWhisper","heard":["open whisper"], "starred":true}),
+    )
+    .await;
+    assert_eq!(term["structuredContent"]["term"], "OpenWhisper", "{term}");
+    assert_eq!(term["structuredContent"]["heard"], json!(["open whisper"]));
+    let invalid = mcp(
+        "start_dictation",
+        json!({"route":true, "profile_id":"email"}),
+    )
+    .await;
+    assert_eq!(invalid["isError"], true);
+    let denied = mcp("start_dictation", json!({"route":true})).await;
+    assert_eq!(denied["isError"], true);
+    let recording = mcp("start_dictation", json!({"profile_id":"standard-cleanup"})).await;
+    assert_eq!(c.recording_profile().unwrap().id, "standard-cleanup");
+    let live: Value = get("live/state")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(live["job_id"].is_string(), "{live}");
+    assert_eq!(live["job_id"], recording["structuredContent"]["job_id"]);
+    c.cancel_dictation().unwrap();
+    let post = |path: &str, body: Value| {
+        client
+            .post(format!("{base}/v1/meetings/{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+    };
+    let idle: Value = get("meetings/live")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(idle["status"], "idle", "{idle}");
+    assert_eq!(idle["background_jobs"], json!([]));
+    let request = json!({"title":"Review", "intent":"Choose a date", "cloud":false, "web_ui":true});
+    assert_eq!(
+        post("start", request.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert!(!c.get_server_statuses().meeting_dashboard.running);
+    allow(
+        &c,
+        json!({"api_control_meetings":true, "api_meeting_intelligence":true, "api_read_walkthroughs":true}),
+    );
+    let started = post("start", request).send().await.unwrap();
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    assert_eq!(started["web_ui"], true);
+    assert_eq!(started["cloud"], false);
+    assert_eq!(started["intent"], "Choose a date");
+    assert!(c.get_server_statuses().meeting_dashboard.running);
+    assert!(call(&c, "background_meeting", json!({})).is_err());
+    assert!(call(&c, "retry_meeting_finalization", json!({"step":"report"})).is_err());
+    assert!(call(&c, "start_meeting", json!({"web_ui":false})).is_err());
+    assert!(c.get_server_statuses().meeting_dashboard.running);
+    for (action, status) in [("pause", "paused"), ("resume", "active")] {
+        let state: Value = post(action, json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["meeting_state"]["status"], status, "{state}");
+        assert_eq!(state["paused"], action == "pause");
+        assert_eq!(state["intent"]["text"], "Choose a date");
+    }
+    let changed = post("live/update", json!({"title":"Review notes"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), 200);
+    let context: Value = get("meetings/intelligence/context?limit=1&include_recent_context=0")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(context["dashboard"]["title"], "Review notes", "{context}");
+    assert_eq!(context["transcript"]["recent_context"], json!([]));
+    assert_eq!(
+        get("walkthroughs?limit=1").send().await.unwrap().status(),
+        200
+    );
+    c.stop_meeting(started["meeting_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    let opened = ok(
+        &c,
+        "open_meeting_view",
+        json!({"meeting_id":"M-001","view":"report"}),
+    );
+    assert_eq!(
+        opened,
+        json!({"opened":true, "meeting_id":started["meeting_id"], "view":"report"})
+    );
+    let urls = h.links.opened_urls();
+    assert_eq!(urls.len(), 1);
+    let url = tauri::Url::parse(&urls[0]).unwrap();
+    assert!(
+        url.query_pairs().any(
+            |(key, value)| key == "history" && value == started["meeting_id"].as_str().unwrap()
+        )
+    );
+    assert!(
+        url.query_pairs()
+            .any(|(key, value)| key == "view" && value == "report")
+    );
+    h.links.set_failure(Some(urls[0].clone()));
+    let error = call(&c, "open_meeting_view", json!({})).unwrap_err();
+    assert!(!error.contains("/m/"));
+    c.set_server_enabled("meeting_dashboard", false)
+        .await
+        .unwrap();
+    register().send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(c.hooks_state().leases.len(), 1);
+    c.set_server_enabled("mcp_server", false).await.unwrap();
+    assert!(c.hooks_state().leases.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_meeting_can_be_run_and_edited_and_agents_stay_within_their_rules() {
     let (c, _h) = app();
     let started = ok(
@@ -273,6 +502,20 @@ async fn a_meeting_can_be_run_and_edited_and_agents_stay_within_their_rules() {
         json!({"title": "Planning", "intent": "Decide the date"}),
     );
     assert_eq!(started["title"], "Planning");
+    for (name, args) in [
+        (
+            "report_meeting_agent_activity",
+            json!({"label":"Working", "device_id":"peer"}),
+        ),
+        ("get_meeting_live_state", json!({"device_id":"peer"})),
+        (
+            "complete_meeting_note_adjustment",
+            json!({"request_id":"req_1", "device_id":"peer"}),
+        ),
+    ] {
+        let error = call(&c, name, args).unwrap_err();
+        assert!(error.contains("computer recording"), "{name}: {error}");
+    }
     assert_eq!(ok(&c, "get_meeting_live_state", json!({}))["ref"], "M-001");
     let added = ok(
         &c,
@@ -392,6 +635,29 @@ fn walkthroughs_need_permission_to_read_and_can_be_controlled() {
     assert_eq!(hidden["sections"][1]["text"], "Last words");
     ok(&c, "cancel_walkthrough", json!({}));
     assert!(call(&c, "snap_walkthrough", json!({})).is_err());
+}
+
+#[test]
+fn recording_inputs_mcp_promotes_the_device_and_returns_python_keys() {
+    use ow_audio::AudioBackend;
+    let (c, h) = app();
+    let mut first = h.audio.list_input_devices().unwrap().remove(0);
+    first.name = "Studio".into();
+    let mut second = first.clone();
+    second.id = "headset".into();
+    second.name = "Headset".into();
+    h.audio.set_input_devices(vec![first.clone(), second]);
+    let device = |name: &str| json!({"hostapi":first.host_api, "name":name});
+    for name in ["Studio", "Headset", "Studio"] {
+        let selection = ok(&c, "select_audio_device", json!({"name":name}));
+        assert_eq!(selection["selected"], device(name));
+    }
+    let listed = ok(&c, "list_audio_devices", json!({}));
+    assert_eq!(
+        listed["priority"],
+        json!([device("Studio"), device("Headset")])
+    );
+    assert_eq!(listed["devices"][0]["display"], "Studio");
 }
 
 #[test]

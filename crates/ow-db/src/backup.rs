@@ -1066,7 +1066,7 @@ pub fn sanitize_settings_value(settings: &Value) -> Value {
         map.remove(key);
     }
 
-    let forced: [(&str, Value); 26] = [
+    let forced = [
         ("remote_host_enabled", json!(false)),
         ("remote_host_model_management", json!(false)),
         ("remote_host_tailscale_trust", json!(false)),
@@ -1077,6 +1077,7 @@ pub fn sanitize_settings_value(settings: &Value) -> Value {
         ("mcp_enabled", json!(false)),
         ("mcp_tailscale_enabled", json!(false)),
         ("meeting_server_bind", json!("localhost")),
+        ("meeting_web_ui_enabled", json!(false)),
         ("meeting_context_folder_enabled", json!(false)),
         ("meeting_context_folder_path", json!("")),
         ("meeting_remote_fingerprint", json!("")),
@@ -1093,6 +1094,8 @@ pub fn sanitize_settings_value(settings: &Value) -> Value {
         ("api_control_app", json!(false)),
         ("mcp_events_enabled", json!(false)),
         ("meeting_cloud_consent_given", json!(false)),
+        ("meeting_insight_review", json!(false)),
+        ("meeting_insight_review_consent", json!("")),
     ];
     for (k, v) in forced {
         map.insert(k.to_owned(), v);

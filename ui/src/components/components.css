@@ -1435,6 +1435,9 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 .ow-mode-rail [role="tab"] { min-height: 5.14rem; }
 .ow-mode-rail [role="tab"] svg { width: 1.72rem; height: 1.72rem; }
 .ow-mode-rail .ow-status-dot { position: absolute; top: 12%; right: 18%; }
+.ow-mode-rail .ow-status-dot--paused { background: var(--ow-text-secondary); }
+.ow-mode-rail .ow-mode-clock { font-variant-numeric: tabular-nums; line-height: 1; }
+.ow-mode-rail .ow-status-dot--danger + .ow-mode-clock { color: var(--ow-danger-text); }
 
 .ow-mode-rail [aria-selected="true"] {
   font-weight: 500;
@@ -1449,6 +1452,12 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 #mode-meeting { --mode-color: var(--ow-warning); --mode-ink: var(--ow-warning-text); }
 
 /* Drop the names before the 320 + 400 studio panels need to stack. */
+.ow-mode-rail--host button, .ow-mode-rail--host [role="tab"] {
+  width: 3.43rem;
+  min-height: 3.43rem;
+}
+.ow-mode-rail--host button span { display: none; }
+.ow-mode-rail--host + .ow-tabbed-content__body { display: flex; }
 @container modes (width < calc(57.43rem + 81px)) {
   .ow-mode-rail button, .ow-mode-rail [role="tab"] {
     width: 3.43rem;
@@ -1824,6 +1833,12 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
   border: 1px solid transparent;
 }
 
+.ow-history-cleanup { max-width: 100%; }
+.ow-history-cleanup > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .ow-chip--neutral {
   background: var(--ow-surface);
   border-color: var(--ow-border);
@@ -1894,6 +1909,29 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
   font-size: 11.5px;
   color: var(--ow-text-secondary);
 }
+
+.ow-hist-playback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  color: var(--ow-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ow-hist-playback progress {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border: 0;
+  border-radius: 4px;
+  accent-color: var(--ow-accent);
+  overflow: hidden;
+}
+
+.ow-hist-playback progress::-webkit-progress-bar { background: var(--ow-surface-hover); }
+.ow-hist-playback progress::-webkit-progress-value { background: var(--ow-accent); }
 
 .ow-hist-card__play {
   height: 28px;
@@ -2829,6 +2867,20 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
   overflow: hidden;
 }
 
+.ow-stats-window .ow-stats-dialog {
+  width: 100%;
+  height: 100vh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.ow-stats-window .ow-stats-dialog__foot,
+.ow-stats-window .ow-stats-dialog__foot .ow-row {
+  flex-wrap: wrap;
+}
+
 .ow-stats-dialog__head {
   padding: 18px 20px 8px;
   display: flex;
@@ -2999,6 +3051,33 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
   border-bottom: 1px solid var(--ow-border-subtle);
 }
 
+.ow-stats-feature-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ow-stats-feature-row__name,
+.ow-stats-feature-row__sub {
+  display: block;
+}
+
+button.ow-stats-feature-row {
+  width: 100%;
+  background: transparent;
+  border-width: 0 0 1px;
+  color: var(--ow-text-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.ow-stats-feature-row:hover,
+button.ow-stats-feature-row:focus-visible {
+  background: var(--ow-surface-hover);
+  color: var(--ow-accent);
+}
+
 .ow-stats-feature-row:last-child {
   border-bottom: none;
 }
@@ -3032,6 +3111,8 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
   padding: 12px 20px;
   border-top: 1px solid var(--ow-border-subtle);
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
 }
@@ -3080,11 +3161,16 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 
 .ow-year-map {
   display: grid;
-  grid-template-rows: repeat(7, 8px);
+  grid-template-rows: repeat(7, auto);
   grid-auto-flow: column;
-  grid-auto-columns: 8px;
+  grid-auto-columns: minmax(0, 8px);
   gap: 2px;
-  overflow-x: auto;
+  justify-content: start;
+}
+
+.ow-year-map > span {
+  width: 100%;
+  aspect-ratio: 1;
 }
 
 /* Per-app bar chart inside StatsModal */
@@ -4000,6 +4086,9 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 
 .ow-update-dialog {
   width: min(540px, 94vw);
+  max-height: 94vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   background: var(--ow-bg);
   border: 1px solid var(--ow-border-strong);
   border-radius: 14px;
@@ -4058,20 +4147,15 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 .ow-update-progress {
   display: flex;
   flex-direction: column;
+  font-size: 13px;
+  overflow-wrap: anywhere;
   gap: 6px;
 }
 
-.ow-update-progress__track {
-  height: 7px;
-  border-radius: 999px;
-  background: var(--ow-surface);
-  overflow: hidden;
-}
-
-.ow-update-progress__fill {
-  height: 100%;
-  background: var(--ow-accent);
-  transition: width 220ms ease;
+.ow-update-progress progress {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--ow-accent);
 }
 
 .ow-update-checks {
@@ -4096,6 +4180,7 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 }
 
 .ow-update-dialog__foot {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;

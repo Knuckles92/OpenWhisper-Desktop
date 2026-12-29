@@ -1513,6 +1513,7 @@ pub fn paint_annotations(
                     map(*end),
                     *color,
                     (*width * s).max(1.0),
+                    s,
                 );
             }
             Annotation::Box {
@@ -1844,24 +1845,33 @@ fn draw_polyline(
     }
 }
 
-fn draw_arrow(canvas: &mut RgbaImage, start: PointF, end: PointF, color: Color, width: f64) {
+fn draw_arrow(
+    canvas: &mut RgbaImage,
+    start: PointF,
+    end: PointF,
+    color: Color,
+    width: f64,
+    scale: f64,
+) {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     let len = dx.hypot(dy);
     if len <= 1e-3 {
         return;
     }
-    let bend = (len * ARROW_BEND).min(ARROW_MAX_BEND);
-    let nx = -dy / len;
-    let ny = dx / len;
+    let bend = (len * ARROW_BEND).min(ARROW_MAX_BEND * scale);
+    let (mut nx, mut ny) = (dy / len, -dx / len);
+    if ny > 0.2 || (ny.abs() <= 0.2 && nx > 0.0) {
+        (nx, ny) = (-nx, -ny);
+    }
     let ctrl = PointF::new(
         0.5 * (start.x + end.x) + nx * bend,
         0.5 * (start.y + end.y) + ny * bend,
     );
 
     // Arrowhead geometry aligned to tangent at `end`.
-    let head_len = (width * 4.2).max(12.0).min(len * 0.45);
-    let head_half_w = head_len * 0.55;
+    let head_len = (4.0 * scale + width * 3.2).min(len * 0.6);
+    let head_half_w = head_len * 0.62;
     let tx = end.x - ctrl.x;
     let ty = end.y - ctrl.y;
     let tlen = tx.hypot(ty).max(1e-6);
@@ -1875,22 +1885,24 @@ fn draw_arrow(canvas: &mut RgbaImage, start: PointF, end: PointF, color: Color, 
     let right_wing = PointF::new(base.x - px * head_half_w, base.y - py * head_half_w);
 
     // Stop shaft inside arrowhead so round cap doesn't protrude past tip.
-    let stop_t = (1.0 - (head_len * 0.65) / len).clamp(0.1, 0.98);
+    let stop = PointF::new(end.x - ux * head_len * 0.6, end.y - uy * head_len * 0.6);
     let steps = 20usize;
     let mut pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
-        let t = (i as f64 / steps as f64) * stop_t;
+        let t = i as f64 / steps as f64;
         let omt = 1.0 - t;
         pts.push(PointF::new(
-            omt * omt * start.x + 2.0 * omt * t * ctrl.x + t * t * end.x,
-            omt * omt * start.y + 2.0 * omt * t * ctrl.y + t * t * end.y,
+            omt * omt * start.x + 2.0 * omt * t * ctrl.x + t * t * stop.x,
+            omt * omt * start.y + 2.0 * omt * t * ctrl.y + t * t * stop.y,
         ));
     }
     for seg in pts.windows(2) {
         draw_thick_segment(canvas, seg[0], seg[1], width, color);
     }
 
-    fill_triangle(canvas, end, left_wing, right_wing, color);
+    let notch = PointF::new(end.x - ux * head_len * 0.78, end.y - uy * head_len * 0.78);
+    fill_triangle(canvas, end, left_wing, notch, color);
+    fill_triangle(canvas, end, notch, right_wing, color);
 }
 
 fn fill_triangle(canvas: &mut RgbaImage, a: PointF, b: PointF, c: PointF, color: Color) {
@@ -2026,9 +2038,67 @@ fn draw_text_label(
     font_size: f64,
     scale: f64,
 ) {
-    if text.trim().is_empty() {
+    use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, SwashCache, Weight, Wrap};
+
+    if text.trim().is_empty() || !(0.0..=512.0).contains(&font_size) {
         return;
     }
+    let mut fonts = crate::FONTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let family = if cfg!(windows) {
+        Family::Name("Segoe UI")
+    } else {
+        Family::SansSerif
+    };
+    let attrs = Attrs::new().family(family).weight(Weight::SEMIBOLD);
+    if fonts.get_font_matches(&attrs).is_empty() {
+        // Permit headless exports on minimal systems with no installed fonts.
+        return bitmap_label(canvas, pos, text, color, font_size, scale);
+    }
+    let line_height = font_size.max(1.0) + 2.0 * scale;
+    let mut buffer = Buffer::new_empty(Metrics::new(font_size.max(1.0) as f32, line_height as f32));
+    buffer.set_wrap(&mut fonts, Wrap::None);
+    buffer.set_text(&mut fonts, text, &attrs, Shaping::Advanced);
+    let width = buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0, f32::max);
+    let height = buffer.layout_runs().count() as f64 * line_height;
+    let pad_x = LABEL_PAD_X * scale;
+    let pad_y = LABEL_PAD_Y * scale;
+    let rect = RectF::new(
+        pos.x,
+        pos.y,
+        f64::from(width.ceil()) + 2.0 * pad_x,
+        height + 2.0 * pad_y,
+    );
+    label_background(canvas, rect, color, scale);
+    let ink = ink_for(color);
+    let x0 = (pos.x + pad_x).round() as i32;
+    let y0 = (pos.y + pad_y).round() as i32;
+    buffer.draw(
+        &mut fonts,
+        &mut SwashCache::new(),
+        cosmic_text::Color::rgb(ink.r, ink.g, ink.b),
+        |x, y, _, _, pixel| {
+            canvas.blend_pixel(
+                x0.saturating_add(x),
+                y0.saturating_add(y),
+                Color::rgba(pixel.r(), pixel.g(), pixel.b(), pixel.a()),
+            );
+        },
+    );
+}
+
+fn bitmap_label(
+    canvas: &mut RgbaImage,
+    pos: PointF,
+    text: &str,
+    color: Color,
+    font_size: f64,
+    scale: f64,
+) {
     let px_scale = ((font_size / 8.0).round() as i32).max(1);
     let lines: Vec<&str> = text.split('\n').collect();
     let max_cols = lines
@@ -2044,7 +2114,23 @@ fn draw_text_label(
     let tag_h = (lines.len() as i32) * line_h - 2 * px_scale + 2 * pad_y;
     let rect = RectF::new(pos.x, pos.y, f64::from(tag_w), f64::from(tag_h));
 
-    // Fill rounded pill background.
+    label_background(canvas, rect, color, scale);
+    let ink = ink_for(color);
+    let base_x = pos.x.round() as i32 + pad_x;
+    let base_y = pos.y.round() as i32 + pad_y;
+    for (idx, line) in lines.iter().enumerate() {
+        draw_bitmap_text(
+            canvas,
+            base_x,
+            base_y + (idx as i32) * line_h,
+            line,
+            px_scale,
+            ink,
+        );
+    }
+}
+
+fn label_background(canvas: &mut RgbaImage, rect: RectF, color: Color, scale: f64) {
     let x0 = (rect.x.floor() as i32).max(0);
     let y0 = (rect.y.floor() as i32).max(0);
     let x1 = (rect.right().ceil() as i32).min(canvas.width as i32);
@@ -2061,20 +2147,35 @@ fn draw_text_label(
             }
         }
     }
+}
 
-    let ink = ink_for(color);
-    let base_x = pos.x.round() as i32 + pad_x;
-    let base_y = pos.y.round() as i32 + pad_y;
-    for (idx, line) in lines.iter().enumerate() {
-        draw_bitmap_text(
-            canvas,
-            base_x,
-            base_y + (idx as i32) * line_h,
-            line,
-            px_scale,
-            ink,
-        );
+#[cfg(test)]
+#[test]
+fn live_labels_preserve_case_and_accented_glyphs() {
+    let mut fonts = crate::FONTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fonts
+        .get_font_matches(&cosmic_text::Attrs::new())
+        .is_empty()
+    {
+        return;
     }
+    drop(fonts);
+    let render = |text: &str| {
+        let mut canvas = RgbaImage::new_solid(240, 50, Color::rgb(0, 0, 0));
+        draw_text_label(
+            &mut canvas,
+            PointF::new(4.0, 4.0),
+            text,
+            SWATCHES[1].color,
+            20.0,
+            1.25,
+        );
+        canvas.pixels
+    };
+    assert!(render("open") != render("OPEN"));
+    assert!(render("café") != render("cafè"));
 }
 
 /// Minimal crisp 5x7 bitmap font covering digits, ASCII letters, and common punctuation.

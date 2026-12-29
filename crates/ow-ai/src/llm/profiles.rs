@@ -74,6 +74,7 @@ pub const LOCAL_SERVERS: &[LocalServerPreset] = &[
 /// Wire protocol family spoken by a text model endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub enum LlmProtocol {
     #[default]
     Chat,
@@ -169,7 +170,7 @@ impl TextLlmProfile {
 }
 
 /// Non-secret connection snapshot persisted alongside meetings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextLlmSnapshot {
     pub profile_id: String,
     pub name: String,
@@ -339,26 +340,7 @@ impl TextLlmSnapshot {
                     })?;
                 let spec =
                     crate::llm::catalog::spec_from_mapping(&Value::Object(meta_obj.clone()))?;
-                let mut normalized = Map::new();
-                normalized.insert("model".to_owned(), Value::String(model.to_owned()));
-                normalized.insert(
-                    "protocol".to_owned(),
-                    Value::String(spec.protocol.as_str().to_owned()),
-                );
-                normalized.insert("tools".to_owned(), Value::Bool(spec.tools));
-                normalized.insert(
-                    "context_window".to_owned(),
-                    Value::Number(spec.context_window.into()),
-                );
-                normalized.insert(
-                    "max_output_tokens".to_owned(),
-                    Value::Number(spec.max_output_tokens.into()),
-                );
-                normalized.insert("reasoning".to_owned(), Value::Bool(spec.reasoning));
-                if let Some(levels) = spec.thinking_levels {
-                    normalized.insert("thinking_levels".to_owned(), levels);
-                }
-                Some(Value::Object(normalized))
+                Some(model_metadata(model, &spec))
             }
             _ => {
                 return Err(AiError::Validation(
@@ -584,8 +566,8 @@ pub fn normalize_base_url(url: &str) -> AiResult<String> {
     Ok(out)
 }
 
-/// Normalize a local server URL: rejects credentials and query params, appends `/v1` to bare host.
-pub fn normalize_local_server_url(url: &str) -> AiResult<String> {
+/// Editable and imported servers must not embed credentials in settings or meeting snapshots.
+pub(crate) fn normalize_profile_url(url: &str) -> AiResult<String> {
     let normalized = normalize_base_url(url)?;
     let parsed = Url::parse(&normalized)
         .map_err(|_| AiError::Validation("Base URL must use http or https".to_owned()))?;
@@ -594,6 +576,14 @@ pub fn normalize_local_server_url(url: &str) -> AiResult<String> {
             "Use a server URL without credentials or query parameters.".to_owned(),
         ));
     }
+    Ok(normalized)
+}
+
+/// Normalize a local server URL: rejects credentials and query params, appends `/v1` to bare host.
+pub fn normalize_local_server_url(url: &str) -> AiResult<String> {
+    let normalized = normalize_profile_url(url)?;
+    let parsed = Url::parse(&normalized)
+        .map_err(|_| AiError::Validation("Base URL must use http or https".to_owned()))?;
     if parsed.path().is_empty() || parsed.path() == "/" {
         Ok(format!("{normalized}/v1"))
     } else {
@@ -662,7 +652,7 @@ pub fn parse_custom_profile(raw: &Value) -> Option<TextLlmProfile> {
         return None;
     }
     let name = validate_profile_name(obj.get("name").and_then(Value::as_str)?).ok()?;
-    let base_url = normalize_base_url(obj.get("base_url").and_then(Value::as_str)?).ok()?;
+    let base_url = normalize_profile_url(obj.get("base_url").and_then(Value::as_str)?).ok()?;
     let api_key_env =
         validate_api_key_env(obj.get("api_key_env").and_then(Value::as_str).unwrap_or("")).ok()?;
     let protocol = match obj.get("protocol") {
@@ -718,7 +708,7 @@ fn apply_local_overrides(mut profile: TextLlmProfile, settings: &AppSettings) ->
         .extra
         .get(&url_key)
         .and_then(Value::as_str)
-        .and_then(|s| normalize_base_url(s).ok())
+        .and_then(|s| normalize_profile_url(s).ok())
         .unwrap_or_else(|| {
             normalize_base_url(default_url).unwrap_or_else(|_| default_url.to_owned())
         });
@@ -814,7 +804,7 @@ pub fn upsert_custom_profile(
     protocol: Option<LlmProtocol>,
 ) -> AiResult<TextLlmProfile> {
     let valid_name = validate_profile_name(name)?;
-    let valid_url = normalize_base_url(base_url)?;
+    let valid_url = normalize_profile_url(base_url)?;
     let valid_env = validate_api_key_env(api_key_env)?;
 
     if let Some(pid) = profile_id
@@ -1019,7 +1009,9 @@ pub fn default_model_for_profile(profile: &TextLlmProfile) -> &'static str {
 /// Build per-request options for cleanup-style chat calls.
 #[must_use]
 pub fn chat_request_options(profile: &TextLlmProfile, reasoning: ReasoningEffort) -> Value {
-    if reasoning == ReasoningEffort::Off {
+    if reasoning == ReasoningEffort::Off
+        || !matches!(profile.kind.as_str(), "openrouter" | "openai")
+    {
         return serde_json::json!({ "temperature": 0 });
     }
     let level = reasoning_effort_str(reasoning);
@@ -1114,6 +1106,45 @@ pub fn resolve_meeting_llm_provider(settings: &AppSettings) -> String {
     DEFAULT_CLEANUP_PROVIDER.to_owned()
 }
 
+/// Meeting and cleanup model histories are independent, even for the same endpoint.
+pub fn select_meeting_model(
+    settings: &mut ow_core::settings::MeetingSettings,
+    provider: Option<String>,
+    model: Option<String>,
+) {
+    let memory = &mut settings.meeting_model_memory;
+    let current = &settings.meeting_llm_provider;
+    if !current.is_empty() && !settings.meeting_llm_model.trim().is_empty() {
+        memory.insert(
+            current.clone(),
+            Value::String(settings.meeting_llm_model.clone()),
+        );
+    }
+    if let Some(provider) = provider.filter(|id| id != current) {
+        settings.meeting_llm_model = memory
+            .get(&provider)
+            .and_then(Value::as_str)
+            .or_else(|| {
+                builtin_profile(&provider)
+                    .as_ref()
+                    .map(default_model_for_profile)
+            })
+            .unwrap_or_default()
+            .to_string();
+        settings.meeting_llm_provider = provider;
+    }
+    if let Some(model) = model {
+        settings.meeting_llm_model = model;
+    }
+    let provider = &settings.meeting_llm_provider;
+    if !provider.is_empty() {
+        memory.insert(
+            provider.clone(),
+            Value::String(settings.meeting_llm_model.clone()),
+        );
+    }
+}
+
 /// Resolve the active meeting LLM [`TextLlmProfile`] from settings.
 #[must_use]
 pub fn resolve_meeting_llm_profile(settings: &AppSettings) -> TextLlmProfile {
@@ -1169,6 +1200,38 @@ pub fn resolve_api_key(profile: &TextLlmProfile, resolved_key: Option<&str>) -> 
 }
 
 /// Build a non-secret [`TextLlmSnapshot`] from a live [`TextLlmProfile`].
+#[must_use]
+pub fn snapshot_for_model(profile: &TextLlmProfile, model: &str) -> TextLlmSnapshot {
+    let mut snapshot = snapshot_from_profile(profile);
+    if let Ok(spec) = super::catalog::model_spec(profile, model) {
+        snapshot.model_metadata = Some(model_metadata(model, &spec));
+    }
+    snapshot
+}
+
+fn model_metadata(model: &str, spec: &super::catalog::TextModelSpec) -> Value {
+    use super::catalog::ReasoningFormat;
+    let format = match spec.reasoning_format {
+        ReasoningFormat::OpenAi => "openai",
+        ReasoningFormat::DeepSeek => "deepseek",
+        ReasoningFormat::Qwen => "qwen",
+        ReasoningFormat::Anthropic => "anthropic",
+        ReasoningFormat::Google => "google",
+        ReasoningFormat::None => "",
+    };
+    serde_json::json!({
+        "model": model,
+        "protocol": spec.protocol.as_str(),
+        "tools": spec.tools,
+        "context_window": spec.context_window,
+        "max_output_tokens": spec.max_output_tokens,
+        "reasoning": spec.reasoning,
+        "reasoning_format": format,
+        "thinking_levels": spec.thinking_levels,
+    })
+}
+
+/// Freeze just the connection, for records without a known model.
 #[must_use]
 pub fn snapshot_from_profile(profile: &TextLlmProfile) -> TextLlmSnapshot {
     TextLlmSnapshot {

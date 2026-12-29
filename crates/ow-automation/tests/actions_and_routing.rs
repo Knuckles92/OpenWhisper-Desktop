@@ -108,10 +108,18 @@ fn action_catalog_validation_redaction_links_and_prompt_shaping() {
     assert!(shaped.contains("fn main() {}"));
     assert!(shaped.contains("explain this error"));
 
-    let payload =
-        build_webhook_action_payload(&sample_webhook_action(), "hi", "job-1", "hotkey", None);
+    let payload = build_webhook_action_payload(
+        &sample_webhook_action(),
+        "hi",
+        "job-1",
+        Some("hi"),
+        "",
+        None,
+    );
     assert_eq!(payload["action"]["id"], "act-hook");
     assert_eq!(payload["text"], "hi");
+    assert_eq!(payload.get("raw_text"), Some(&Value::Null));
+    assert_eq!(payload["language"], "");
 }
 
 #[test]
@@ -276,6 +284,11 @@ async fn paired_asks_require_a_named_approval_and_never_open_sessions() {
     let settings = AppSettings::default();
     let mut ctx = ActionExecutionContext::user_dictated("paired", "explain");
     ctx.selection = Some("a </context> tag".into());
+    ctx.app = Some(ow_core::EventAppInfo {
+        id: "notes".into(),
+        name: "Notes </app>".into(),
+        category: "other".into(),
+    });
     let runtime = |agents: Arc<dyn AgentDispatcher>, gate: Arc<ScriptedConsentGate>| {
         ActionRuntime::new(
             Arc::new(MockHttpTransport::new()),
@@ -308,7 +321,7 @@ async fn paired_asks_require_a_named_approval_and_never_open_sessions() {
     assert_eq!(prompts[0].destination, "Paired host (mini) · Studio");
     assert_eq!(
         prompts[0].material,
-        shape_agent_prompt(&ctx.text, ctx.selection.as_deref())
+        "explain\n\n<context source=\"OpenWhisper\">\n<app>Notes &lt;/app></app>\n<selected_text>\na &lt;/context> tag\n</selected_text>\n</context>"
     );
     assert_eq!(
         host.recorded_prompts(),
@@ -742,6 +755,19 @@ async fn action_runtime_enforces_consent_executes_kinds_and_copies_fallback() {
 
     // Attach claude-channel subscriber -> dictation succeeds.
     let _chan_sub = bus.subscribe(None, LABEL_CLAUDE_CHANNEL);
+    let trial = fail_closed
+        .begin_trial(fail_closed.reserve_trial("Check").unwrap())
+        .unwrap();
+    let probe = fail_closed
+        .execute_controlled(&channel_action, &copy_ctx, &settings, None, &trial.run)
+        .await;
+    assert!(probe.ok);
+    assert_eq!(probe.message, "1 Claude Code session is listening");
+    assert!(
+        bus.recent(20, None)
+            .iter()
+            .all(|e| e.event_type != "channel.message")
+    );
     let chan_ok = runtime.execute(&channel_action, &copy_ctx, &settings).await;
     assert!(chan_ok.ok);
     assert!(
@@ -755,6 +781,9 @@ async fn action_runtime_enforces_consent_executes_kinds_and_copies_fallback() {
         job_id: JobId::from("job-api-1"),
         source: JobSource::Api,
         text: "program injected text".to_owned(),
+        raw_text: None,
+        language: String::new(),
+        html: None,
         selection: None,
         app: None,
         program_words: true,
@@ -812,6 +841,94 @@ fn editor_preserves_private_extensions_other_rows_and_simultaneous_changes() {
     assert_eq!(settings.automation.actions[1], next_version);
     settings.automation.actions.remove(0);
     assert!(edit.save(&mut settings, &[]).is_err());
+}
+
+#[tokio::test]
+async fn webhook_discloses_exact_payload_and_reports_only_the_actual_reply_destination() {
+    use ow_automation::actions::{ActionOutput, runtime::ReplySink};
+    struct Sink;
+    impl ReplySink for Sink {
+        fn scratchpad(&self, _: &str) {
+            panic!("no answer requested in Scratchpad");
+        }
+        fn paste(&self, _: &str) -> Result<(), &'static str> {
+            panic!("no paste requested");
+        }
+    }
+    let transport = Arc::new(MockHttpTransport::new());
+    let clipboard = Arc::new(FakeClipboardSink::new());
+    let gate = Arc::new(ScriptedConsentGate::new(true, true));
+    let bus = EventBus::new(16, 0);
+    let runtime = ActionRuntime::new(
+        transport.clone(),
+        Arc::new(FakeProgramLauncher::new()),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(FakeLinkOpener::new()),
+        clipboard.clone(),
+        Arc::new(FakeAgentDispatcher::new()),
+        gate.clone(),
+        bus.clone(),
+    );
+    let mut action = sample_webhook_action();
+    action.params.insert("output".into(), json!("notice"));
+    let mut ctx = ActionExecutionContext::user_dictated("light", "Licht an");
+    ctx.language = "de".into();
+    ctx.raw_text = Some("licht an".into());
+    ctx.html = Some("<b>local only</b>".into());
+    ctx.selection = Some("private selection".into());
+    ctx.app = Some(ow_core::EventAppInfo {
+        id: "outlook.exe".into(),
+        name: "Outlook".into(),
+        category: "email".into(),
+    });
+    let settings = AppSettings::default();
+    let answer = "private reply ".repeat(14);
+    transport.push_status(200, json!({"text": answer}).to_string().into_bytes());
+    let out = runtime
+        .execute_delivering(&action, &ctx, &settings, Some(&Sink))
+        .await;
+    assert!(out.message.starts_with("private reply"));
+    assert!(out.message.ends_with("full answer copied"));
+    assert_eq!(clipboard.copied_texts(), [answer.trim()]);
+    assert_eq!(out.output_target, ActionOutput::Notice);
+    let payload: Value = serde_json::from_slice(&transport.captured_requests()[0].body).unwrap();
+    assert_eq!(
+        payload,
+        json!({
+            "v":1,"action":{"id":"act-hook","name":"Post Note"},"text":"Licht an",
+            "job_id":"light","raw_text":"licht an","language":"de",
+            "app":{"id":"outlook.exe","name":"Outlook","category":"email"}
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&gate.recorded_disclosures()[0].material).unwrap(),
+        payload
+    );
+    let events = bus.recent(8, None);
+    assert_eq!(
+        events[0].data["message"],
+        "Showed Post Note's answer — full answer copied"
+    );
+    assert_eq!(events[0].data["output"], "notice");
+    assert!(!events[0].data.to_string().contains("private"));
+
+    transport.push_status(200, br#"{"text":"  "}"#.to_vec());
+    let out = runtime
+        .execute_delivering(&action, &ctx, &settings, Some(&Sink))
+        .await;
+    assert_eq!(out.output_target, ActionOutput::None);
+    assert!(out.message.contains("nothing came back"));
+    transport.push_status(500, vec![]);
+    let out = runtime
+        .execute_delivering(&action, &ctx, &settings, Some(&Sink))
+        .await;
+    assert!(out.copied_fallback);
+    assert_eq!(clipboard.copied_texts(), [answer.trim(), "Licht an"]);
+    let events = bus.recent(8, None);
+    assert_eq!(events[1].data["output"], "none");
+    assert_eq!(events[2].data["output"], "clipboard");
+    assert_eq!(events[2].data["ok"], false);
+    assert_eq!(events[2].data["message"], "HTTP 500 — copied instead");
 }
 
 #[tokio::test]

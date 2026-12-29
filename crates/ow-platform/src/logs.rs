@@ -485,6 +485,16 @@ fn export_records(
     Ok(records)
 }
 
+/// Complete, unredacted records for a local date, in file order. The explicit
+/// CLI export preserves the original bytes, including continuation lines.
+pub fn raw_day_records(path: &Path, day: &str) -> Vec<Vec<u8>> {
+    let filter = LogFilter {
+        day: day.to_owned(),
+        ..Default::default()
+    };
+    matching(path, &filter, None)
+}
+
 /// All matching records as text, oldest first. `home` is written as `~`, so a log shared for help
 /// does not carry the account name.
 pub fn export_text(path: &Path, filter: &LogFilter, home: Option<&Path>) -> PlatformResult<String> {

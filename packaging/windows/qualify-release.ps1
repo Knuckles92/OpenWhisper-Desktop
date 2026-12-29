@@ -60,6 +60,7 @@ param(
     [string]$OutputDir,
     [string]$StageDir,
     [string]$Version,
+    [ValidateSet('full','client')][string]$Edition = 'full',
     [string]$Commit,
     [string]$SigningReport,
     [ValidateSet('passed', 'not-run')]
@@ -75,6 +76,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $MetadataSchemaVersion = 1
+$Edition = $Edition.ToLowerInvariant()
+$OutputPrefix = if ($Edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
 $MetadataFileName = 'BUILD-METADATA.json'
 $ChecksumsFileName = 'SHA256SUMS'
 
@@ -137,6 +140,10 @@ function Test-StageLayout {
     )
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
         throw "Staging directory does not exist: $Path"
+    }
+    $identity = Get-Content -LiteralPath (Join-Path $Path 'edition.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($identity.schema_version -ne 1 -or $identity.edition -cne $Edition) {
+        throw "Stage does not contain the expected '$Edition' edition."
     }
     foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', '.openwhisper-update.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Path $required) -PathType Leaf)) {
@@ -225,10 +232,19 @@ function Test-Win64ArchiveLayout {
             }
             $entries[$entry.FullName] = $entry
         }
-        foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', '.openwhisper-update.json')) {
+        foreach ($required in @('openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', 'edition.json', '.openwhisper-update.json')) {
             if (-not $entries.ContainsKey($required)) {
                 throw "Archive $(Split-Path $ArchivePath -Leaf) is missing required member '$required'"
             }
+        }
+        $reader = New-Object System.IO.StreamReader($entries['edition.json'].Open(), [Text.Encoding]::UTF8)
+        try {
+            $identity = $reader.ReadToEnd() | ConvertFrom-Json
+            if ($identity.schema_version -ne 1 -or $identity.edition -cne $Edition) {
+                throw "Archive does not contain the expected '$Edition' edition."
+            }
+        } finally {
+            $reader.Dispose()
         }
         $reader = New-Object System.IO.StreamReader($entries['.openwhisper-update.json'].Open(), [Text.Encoding]::UTF8)
         try {
@@ -372,7 +388,7 @@ function Test-ReleaseCandidate {
         throw 'Windows build is unsigned, but -RequireWindowsSigned was specified.'
     }
 
-    $winZip = Join-Path $Directory "OpenWhisper-$($meta.version)-win64.zip"
+    $winZip = Join-Path $Directory "$OutputPrefix-$($meta.version)-win64.zip"
     if (Test-Path -LiteralPath $winZip -PathType Leaf) {
         Test-Win64ArchiveLayout -ArchivePath $winZip -ExpectedVersion $meta.version
     }
@@ -428,7 +444,8 @@ if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) {
 }
 
 if (-not $StageDir) {
-    $defaultStage = Join-Path $OutRoot 'stage\win64'
+    $stageName = if ($Edition -eq 'client') { 'stage\win64-client' } else { 'stage\win64' }
+    $defaultStage = Join-Path $OutRoot $stageName
     if (Test-Path -LiteralPath $defaultStage -PathType Container) {
         $StageDir = $defaultStage
     }
@@ -440,7 +457,7 @@ if ($StageDir) {
     Test-StageLayout -Path $resolvedStage -ExpectedVersion $Version
 }
 
-$WinZipPath = Join-Path $OutputDir "OpenWhisper-$Version-win64.zip"
+$WinZipPath = Join-Path $OutputDir "$OutputPrefix-$Version-win64.zip"
 if (Test-Path -LiteralPath $WinZipPath -PathType Leaf) {
     Test-Win64ArchiveLayout -ArchivePath $WinZipPath -ExpectedVersion $Version
 }

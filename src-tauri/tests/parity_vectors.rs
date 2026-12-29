@@ -68,6 +68,10 @@ fn parity_dictation_pipeline_dictionary_snippets_stats_and_clipboard_restore() {
         ..Default::default()
     }));
     assert_eq!(ctrl.start_dictation().unwrap(), DictationState::Recording);
+    assert!(matches!(
+        ctrl.audio_playback_play("take.wav", 0),
+        Err(ControllerError::Busy(_))
+    ));
     std::thread::sleep(Duration::from_millis(60));
     let res = ctrl.stop_dictation().expect("stop_dictation");
     assert_eq!(res.state, DictationState::Idle);
@@ -94,6 +98,14 @@ fn parity_dictation_pipeline_dictionary_snippets_stats_and_clipboard_restore() {
     assert_eq!(apps.len(), 1);
     assert_eq!(apps[0].app_name, "VS Code");
     assert_eq!(apps[0].words, 3);
+    let usage = ctrl.get_usage().unwrap();
+    let week = &usage.periods[0];
+    let feature = |key: &str| week.features.iter().find(|f| f.key == key).unwrap();
+    assert_eq!(
+        (feature("snippets").count, feature("snippets").words),
+        (1, 2)
+    );
+    assert!(feature("dictionary").count > 0);
 }
 
 /// Parity with `tools/parity/cases/services.runtime.transcription.py`:

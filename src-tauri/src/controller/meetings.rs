@@ -18,7 +18,10 @@ pub(crate) struct Meetings {
 }
 
 /// What the After a meeting and Fast judgments pages ask of a new meeting.
-fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> MeetingStartOptions {
+fn meeting_options_from_settings(
+    m: &ow_core::settings::MeetingSettings,
+    client_only: bool,
+) -> MeetingStartOptions {
     use ow_meeting::agent::charter::ReportView;
     let mut report_views: Vec<ReportView> = [
         (m.meeting_report_ribbon, ReportView::Ribbon),
@@ -33,7 +36,9 @@ fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> Meet
     }
     let fast = m.typesafe_enabled;
     MeetingStartOptions {
-        redecode_at_end: m.meeting_end_redecode,
+        asr_language: Some(m.meeting_language.clone()),
+        // A host grant covers live speech only. Saved audio stays here.
+        redecode_at_end: m.meeting_end_redecode && !client_only,
         redecode_coverage_guard: m.meeting_redecode_coverage_guard,
         polish_at_end: m.meeting_end_polish,
         report_at_end: m.meeting_end_report,
@@ -41,11 +46,14 @@ fn meeting_options_from_settings(m: &ow_core::settings::MeetingSettings) -> Meet
         topic_shift_enabled: fast && m.typesafe_topic_shift_enabled,
         highlights_enabled: fast && m.typesafe_highlights_enabled,
         questions_enabled: fast && m.typesafe_question_radar_enabled,
-        speakers_enabled: m.meeting_speaker_id_backend
-            != ow_core::settings::MeetingSpeakerIdBackend::Off,
+        speakers_enabled: match m.meeting_speaker_id_backend {
+            ow_core::settings::MeetingSpeakerIdBackend::Off => false,
+            ow_core::settings::MeetingSpeakerIdBackend::RemoteHost => true,
+            _ => !client_only,
+        },
         voice_commands_enabled: fast && m.typesafe_voice_commands_enabled,
         voice_wake_names: m.typesafe_voice_command_names.clone(),
-        insight_review_enabled: m.meeting_insight_review,
+        insight_review_enabled: m.review_enabled(),
         insight_review_sensitivity: m.meeting_insight_review_sensitivity,
         report_views,
         ..MeetingStartOptions::default()
@@ -62,6 +70,25 @@ impl AppController {
         local_only: bool,
         limit: usize,
     ) -> ControllerResult<Vec<UiMeetingSummary>> {
+        self.meeting_cards_page(local_only, limit, 0)
+    }
+
+    pub fn meeting_cards_page(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> ControllerResult<Vec<UiMeetingSummary>> {
+        self.meeting_search_page(local_only, limit, offset, "")
+    }
+
+    pub(super) fn meeting_search_page(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+        search: &str,
+    ) -> ControllerResult<Vec<UiMeetingSummary>> {
         let origin = if local_only {
             OriginFilter::LocalOnly
         } else {
@@ -70,16 +97,58 @@ impl AppController {
         Ok(self
             .meetings
             .repo
-            .desktop_overviews(limit, origin)?
+            .desktop_overviews_search(limit, offset, origin, search)?
             .into_iter()
             .map(|card| {
-                self.meeting_summary(
+                let mut summary = self.meeting_summary(
                     &card.meeting,
                     card.speakers,
                     card.words,
                     card.has_insights,
                     false,
-                )
+                );
+                let folder = summary.origin_device_id.is_none()
+                    && ow_meeting::playback::local_recording_folder(&card.meeting).is_some();
+                summary.has_recording_folder = Some(folder);
+                summary.has_audio = Some(
+                    summary.audio_path.is_some()
+                        || (folder && self.meeting_recording(&card.meeting).is_some()),
+                );
+                summary.preview_text = (!card.preview_text.is_empty()).then_some(card.preview_text);
+                summary.content_match = card.content_match;
+                summary
+            })
+            .collect())
+    }
+
+    pub fn meeting_sidebar_cards(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> ControllerResult<Vec<AnnotatedCard<UiMeetingSummary>>> {
+        self.meeting_sidebar_search(local_only, limit, offset, "")
+    }
+
+    pub fn meeting_sidebar_search(
+        &self,
+        local_only: bool,
+        limit: usize,
+        offset: usize,
+        search: &str,
+    ) -> ControllerResult<Vec<AnnotatedCard<UiMeetingSummary>>> {
+        let rows = self.meeting_search_page(local_only, limit, offset, search)?;
+        let ids: Vec<_> = rows
+            .iter()
+            .filter(|m| m.origin_device_id.is_none())
+            .map(|m| m.id.as_str())
+            .collect();
+        let mut badges = self.history_repo.annotation_badges("meeting", Some(&ids))?;
+        Ok(rows
+            .into_iter()
+            .map(|item| AnnotatedCard {
+                agent_badge: badges.remove(&item.id),
+                item,
             })
             .collect())
     }
@@ -95,38 +164,12 @@ impl AppController {
     pub fn annotate_meeting(
         &self,
         id: &str,
-        edit: MeetingAnnotationEdit,
+        edit: ow_db::history::RecordAnnotationEdit,
     ) -> ControllerResult<Option<RecordAnnotation>> {
         let meeting = self.meetings.repo.get(id)?.ok_or_else(|| {
             ControllerError::NotFound("Local meeting no longer available.".into())
         })?;
-        let saved = match edit {
-            MeetingAnnotationEdit::Save {
-                summary,
-                notes,
-                tags,
-            } => {
-                let previous = self.history_repo.get_annotation("meeting", id)?;
-                self.history_repo.save_annotation(
-                    "meeting",
-                    id,
-                    AnnotationInput {
-                        summary: Some(summary),
-                        notes: Some(notes),
-                        tags,
-                        author: previous
-                            .as_ref()
-                            .and_then(|a| a.author.clone())
-                            .or_else(|| Some("User".into())),
-                        external_refs: previous.map(|a| a.external_refs).unwrap_or_default(),
-                    },
-                )?
-            }
-            MeetingAnnotationEdit::Clear => {
-                self.history_repo.delete_annotation("meeting", id)?;
-                None
-            }
-        };
+        let saved = self.history_repo.edit_annotation("meeting", id, edit)?;
         let status = self.meeting_summary(&meeting, 0, 0, false, false).status;
         self.event_emitter.emit(
             "meeting:updated",
@@ -181,6 +224,26 @@ impl AppController {
         external_notes: Option<bool>,
         capture_only: bool,
     ) -> ControllerResult<UiMeetingDetail> {
+        self.start_meeting_with_input(
+            title,
+            with_insights,
+            ow_audio::meeting::SystemAudioPolicy::optional(capture_system_audio),
+            external_notes,
+            capture_only,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_meeting_with_input(
+        &self,
+        title: String,
+        with_insights: bool,
+        system_audio: ow_audio::meeting::SystemAudioPolicy,
+        external_notes: Option<bool>,
+        capture_only: bool,
+        demo: bool,
+    ) -> ControllerResult<UiMeetingDetail> {
         let _starting = self
             .meetings
             .speech
@@ -232,6 +295,16 @@ impl AppController {
             }
         }
 
+        // The engine is still idle during a cold load. Restore the tray on
+        // failure or cancellation as well as after a successful start.
+        struct Starting<'a>(&'a dyn EventEmitter);
+        impl Drop for Starting<'_> {
+            fn drop(&mut self) {
+                self.0.tray_meeting_starting(false);
+            }
+        }
+        let _tray = Starting(self.event_emitter.as_ref());
+        self.event_emitter.tray_meeting_starting(true);
         // Loading the meeting's own model can take a while, so nothing else is held yet.
         if capture_only {
             let m = self.core_settings_snapshot().meetings;
@@ -245,13 +318,18 @@ impl AppController {
                         .into(),
                 ));
             }
-        } else {
-            self.prepare_meeting_speech(capture_system_audio).await?;
+        } else if !demo {
+            self.prepare_meeting_speech(
+                system_audio != ow_audio::meeting::SystemAudioPolicy::Disabled,
+            )
+            .await?;
         }
 
         // Stop active mic test and audio playback before opening meeting capture (`A04-07`).
-        let _ = self.stop_mic_test();
-        self.audio_player.stop();
+        if !demo {
+            let _ = self.stop_mic_test();
+            self.audio_player.stop();
+        }
 
         // Acquire speech scheduler lease cleanly (`A03-13`).
         let claim_gates = ClaimGates {
@@ -268,9 +346,9 @@ impl AppController {
                 self.release_meeting_speech();
                 ControllerError::Busy(reason.to_string())
             })?;
-        if let Some(ref cpal_port) = self.meetings.cpal_port {
+        if !demo && let Some(ref cpal_port) = self.meetings.cpal_port {
             cpal_port.set_input_priority(self.input_priority());
-            cpal_port.set_capture_system_audio(capture_system_audio);
+            cpal_port.set_system_audio_policy(system_audio);
         }
 
         let (destination, engine_name) = {
@@ -306,15 +384,21 @@ impl AppController {
             external_notes: external_notes.unwrap_or_else(|| {
                 crate::meeting_runtime::notes_are_external(&self.core_settings_snapshot())
             }),
-            ..meeting_options_from_settings(&self.core_settings_snapshot().meetings)
+            ..meeting_options_from_settings(
+                &self.core_settings_snapshot().meetings,
+                self.client_only(),
+            )
         };
 
-        let outcome = match self
-            .meetings
-            .engine
-            .start_capturing(options, self.root_speech_cancel.token())
-            .await
-        {
+        let started = if demo {
+            self.meetings.engine.start_demo(options).await
+        } else {
+            self.meetings
+                .engine
+                .start_capturing(options, self.root_speech_cancel.token())
+                .await
+        };
+        let outcome = match started {
             Ok(out) => out,
             Err(err) => {
                 engine_lease.release();
@@ -350,8 +434,10 @@ impl AppController {
         }
 
         // Meter the microphone and system audio independently of transcript commits.
-        self.spawn_meeting_live_monitor(outcome.meeting_id.clone());
-        self.call_meeting_started();
+        if !demo {
+            self.spawn_meeting_live_monitor(outcome.meeting_id.clone());
+            self.call_meeting_started();
+        }
 
         self.publish_event(
             AppEvent::MeetingStarted {
@@ -667,6 +753,11 @@ impl AppController {
 
         let origin = host_index::origin(m.metadata_json.as_deref());
         UiMeetingSummary {
+            preview_text: None,
+            content_match: false,
+            has_recording_folder: None,
+            has_audio: None,
+            failed_start: m.status == "failed" && word_count == 0,
             origin_device_id: origin.as_ref().map(|o| o.device.clone()),
             origin_device_name: origin.as_ref().map(|o| o.name.clone()),
             reference: if !preview && origin.is_none() {
@@ -798,7 +889,7 @@ impl AppController {
         repo: &MeetingsRepository,
         preview: bool,
     ) -> ControllerResult<UiMeetingDetail> {
-        let segments = repo.list_segments(&m.id)?;
+        let segments = repo.displayed_segments(&m.id)?;
         let insights = repo.list_insights(&m.id, None)?;
         let speakers = repo.list_speakers(&m.id)?;
 

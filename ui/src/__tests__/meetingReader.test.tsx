@@ -1,11 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { TranscriptViewerModal } from "../components/TranscriptViewerModal";
-import { annotateMeeting, getMeetingDetail, type MeetingDetail } from "../lib/ipc";
-import { activeReaderPage, findOtherPage } from "../lib/readerCommands";
+import { meetingCardActions, meetingCardWarning } from "../components/MeetingSidebarCard";
+import { annotateMeeting, getMeetingDetail, listMeetings, type MeetingDetail } from "../lib/ipc";
+import { activeReaderPage, findOtherPage, readerSearchText } from "../lib/readerCommands";
 import { MeetingReaderEditor } from "../components/MeetingReaderEditor";
 import { previewReaderEdit, readerDraft, readerRoster } from "../lib/readerDraft";
-import { meetingPages, readerLines, readerHtml, findText } from "../lib/meetingReader";
+import { meetingPages, readerLines, readerHtml, readerPlain, findText } from "../lib/meetingReader";
 import { readerPdf } from "../lib/readerPdf";
 
 const meeting: MeetingDetail = {
@@ -21,6 +22,20 @@ const meeting: MeetingDetail = {
 };
 
 describe("meeting reader", () => {
+  it("offers the right actions for each local, hosted and remote meeting", () => {
+    const actions = (item: MeetingDetail) => meetingCardActions(item).filter(a => !a.disabled).map(a => a.action);
+    expect(actions({...meeting, hasRecordingFolder: true})).toEqual([
+      "read", "web", "edit", "copy", "reference", "folder", "notes", "delete",
+    ]);
+    expect(actions({...meeting, originDeviceId: "client", ref: undefined})).toEqual(["read", "copy", "delete"]);
+    expect(actions({...meeting, storedOn:{host:"Remote", scope:"scope", hasAudio:true}})).toEqual(["read", "delete"]);
+    const empty = { ...meeting, hasAudio: false, hasRecordingFolder:false, wordCount: 0 };
+    expect(actions(empty)).not.toContain("copy");
+    expect(actions(empty)).not.toContain("folder");
+    expect(meetingCardWarning(empty)).toContain("No audio or transcript");
+    expect(meetingCardWarning({...empty, failedStart:true})).toContain("failed to start");
+  });
+
   it("keeps a brief on all pages and emits each saved report and timestamped speaker turn once", () => {
     const pages = meetingPages(meeting);
     expect(pages.map(p => p.label)).toEqual(["Summary & Notes", "Transcript", "Full Document"]);
@@ -59,6 +74,7 @@ describe("meeting reader", () => {
       expect(html).toContain(label);
     }
     expect(html).not.toContain("## Summary");
+    expect(html).toContain("Open meeting");
     const paired = render({ ...meeting, originDeviceId: "host" });
     expect(paired).not.toContain("Open Web");
     expect(paired).not.toContain(">Edit<");
@@ -87,16 +103,38 @@ describe("meeting reader", () => {
     const saved = await annotateMeeting(id, { action: "save", summary: "Status", notes: "Ask Pat", tags: ["team"] });
     const edited = (await getMeetingDetail(id))!;
     expect(edited.agentAnnotation).toEqual(saved);
+    const card = (await listMeetings()).find(m => m.id === id);
+    expect(card?.agentBadge).toEqual({ summary: "Status", tags: ["team"], author: "User", linkCount: 0 });
+    expect(JSON.stringify(card)).not.toContain("Ask Pat");
     expect(meetingPages(edited)).toEqual(meetingPages(original));
     const render = (mode: "agent" | "edit") => renderToStaticMarkup(<MeetingReaderEditor
       meeting={edited} mode={mode} onSaved={() => {}} onClose={() => {}} />);
     expect(render("agent")).toContain("Ask Pat");
     expect(render("agent")).toContain("Clear…");
+    expect(render("agent")).toContain("Copy Notes");
     expect(render("edit")).not.toContain("Ask Pat");
     expect(render("edit")).toContain("Meeting title");
     await annotateMeeting(id, { action: "clear" });
     expect((await getMeetingDetail(id))?.agentAnnotation).toBeUndefined();
+    expect((await listMeetings()).find(m => m.id === id)?.agentBadge).toBeUndefined();
     await expect(annotateMeeting("missing", { action: "clear" })).rejects.toThrow();
+  });
+
+  it("offers opening only web references while allowing copies of all external IDs", () => {
+    const detail = {...meeting, agentAnnotation: {
+      summary: null, notes: "Private", tags: [], author: "Assistant", external_refs: [
+        {system: "Tracker", id: "1", url: "https://example.invalid/1"},
+        {system: "Wiki", id: "2", url: "obsidian://open/2"},
+        {system: "Tasks", id: "3"},
+      ],
+    }};
+    const html = renderToStaticMarkup(<MeetingReaderEditor mode="agent" meeting={detail}
+      onClose={() => {}} onSaved={() => {}} />);
+    expect(html).toContain("By Assistant");
+    expect(html).toContain("Tasks:3");
+    expect(html.match(/Open link/g)).toHaveLength(1);
+    expect(html.match(/Copy reference/g)).toHaveLength(3);
+    expect(html).not.toContain('href="obsidian:');
   });
 
   it("escapes source text in printable HTML and keeps raw and plain text distinct", () => {
@@ -108,6 +146,25 @@ describe("meeting reader", () => {
     expect(html).not.toMatch(/<script|<img/);
     expect(readerLines(source, false).map(line => line.text).join("\n")).toBe(source);
     expect(lines[2].text).toBe("Pat: <script>alert(1)</script>");
+  });
+
+  it("counts literal pipes in tables without counting the column borders", () => {
+    const search = readerSearchText(readerLines("A | B\n--- | ---\nx\\|y | **done**"));
+    expect(search).toBe("A\nB\nx|y\ndone");
+    expect(findText(search, "|", false, false)).toEqual([[5, 6]]);
+    expect(findText(search, "done", false, true)).toEqual([[8, 12]]);
+  });
+
+  it("matches the offscreen reader's list, plain-text copy, emphasis and paragraph examples", () => {
+    expect(readerPlain(readerLines("## a.mp3\n\nHello **there**"))).toBe("a.mp3\nHello there");
+    expect(readerPlain(readerLines("## Topics\n\n- [x] done\n- [ ] send"))).toBe("Topics\ndone\nsend");
+    expect(readerPlain(readerLines("Hello\nworld\n\nhello **test**\n\none  \ntwo"))).toBe("Hello world\nhello test\none\ntwo");
+    expect(readerPlain(readerLines("[01:11] First\n[01:12] Second"))).toBe("[01:11] First\n[01:12] Second");
+    const rows = readerLines("Name | Status\n--- | ---\n*Sam* | ~~Late~~ [ready](https://example.org)");
+    expect(readerPlain(rows)).toBe("Name\nStatus\nSam\nLate ready");
+    const html = readerHtml("Tasks", rows);
+    expect(html).toContain("<td><em>Sam</em></td><td><del>Late</del> ready</td>");
+    expect(html).not.toContain("https://");
   });
 
   it("stages edits by turn, retains unassigned speakers, and rejects stale or invalid batches", () => {
@@ -137,9 +194,26 @@ describe("meeting reader", () => {
   });
 
   it("matches escaped queries, case and whole words against visible text", () => {
+    expect(findText("abc ab abd", " ab ", false, false)).toEqual([[3, 7]]);
     expect(findText("C++ C++", "C++", false, false)).toEqual([[0, 3], [4, 7]]);
     expect(findText("Case case cases", "case", true, true)).toEqual([[5, 9]]);
     expect(findText("Café CAFÉ caféine", "café", false, true)).toEqual([[0, 4], [5, 9]]);
+  });
+
+  it("renders the chosen page and version in a new reader, with safe Markdown on standalone transcripts", () => {
+    const pages = [{id: "first", label: "First", text: "Overview"},
+      {id: "second", label: "Second", text: "Edited", rawText: "## Raw\n**word** <img src=x>"}];
+    const html = renderToStaticMarkup(<TranscriptViewerModal open standalone title="Interview"
+      text="" initialPageId="second" initialRaw pages={pages} onClose={() => {}} />);
+    expect(html).toContain("<strong>word</strong>");
+    expect(html).toContain("&lt;img src=x&gt;");
+    expect(html).not.toContain("Overview");
+    expect(html).not.toContain("Open in separate window");
+    expect(html).toContain("Copy plain text");
+    const single = renderToStaticMarkup(<TranscriptViewerModal open title="One"
+      text="## Topic\n**Hello**" onClose={() => {}} />);
+    expect(single).toContain("<strong>Hello</strong>");
+    expect(single).not.toContain("## Topic");
   });
 
   it("emits searchable vector text, paginates and indexes mixed Unicode rows by byte offset", async () => {

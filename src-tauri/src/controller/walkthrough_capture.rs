@@ -74,6 +74,9 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|item| !deleted.contains(&item.detail.id));
+            for id in &report.removed {
+                self.remove_walkthrough_annotation(id);
+            }
             self.emit_ui_event("walkthrough:removed", json!({"ids":report.removed}));
         }
         Ok(report)
@@ -168,6 +171,7 @@ impl AppController {
                 && let Ok(detail) = UiWalkthroughDetail::load(&dir)
             {
                 out.push(StoredWalkthrough {
+                    narration: None,
                     latest_thumbnail: None,
                     observer: None,
                     writeup_style: None,
@@ -489,56 +493,44 @@ impl AppController {
     ) -> ControllerResult<UiWalkthroughDetail> {
         let png_bytes = decode_base64(&image_data_url)
             .map_err(|e| ControllerError::InvalidInput(format!("invalid PNG data URL: {e}")))?;
-        if !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(ControllerError::InvalidInput(
-                "Expected a PNG screenshot".into(),
-            ));
-        }
         let _publish = self
             .walkthroughs
             .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = self.walkthrough_folder(id);
-        let mut list = self
-            .walkthroughs
-            .library
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(entry) = list.iter_mut().find(|w| w.detail.id == id) else {
-            return Err(ControllerError::NotFound(format!(
-                "Walkthrough `{id}` not found"
-            )));
-        };
-        entry.detail.require_editable()?;
-        let Some(shot) = entry.detail.shots.iter_mut().find(|s| s.id == shot_id) else {
-            return Err(ControllerError::NotFound(format!(
-                "Shot `{shot_id}` not found"
-            )));
-        };
-        let out_path =
-            wt_storage::save_frame(&folder, shot.step_number.saturating_add(1), &png_bytes)?;
-        entry.latest_thumbnail = None;
-        shot.image_data_url = None;
-        shot.image_path = Some(out_path.display().to_string());
-        shot.annotation_summary = annotation_summary;
-        let mut detail = entry.detail.clone();
-        drop(list);
-        if detail.status == "ready" {
-            let spoken = detail.publish(&folder, &self.core_settings_snapshot().walkthroughs)?;
-            detail.refresh_spoken(&spoken)?;
-            if let Some(entry) = self
-                .walkthroughs
+        let prefs = self.core_settings_snapshot().walkthroughs;
+        let library = || {
+            self.walkthroughs
                 .library
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter_mut()
-                .find(|w| w.detail.id == id)
-            {
-                entry.detail.clone_from(&detail);
-            }
+        };
+        let missing = || ControllerError::NotFound(format!("Walkthrough `{id}` not found"));
+        let list = library();
+        let entry = list
+            .iter()
+            .find(|w| w.detail.id == id)
+            .ok_or_else(missing)?;
+        if !entry.detail.shots.iter().any(|s| s.id == shot_id) {
+            return Err(ControllerError::NotFound(format!(
+                "Shot `{shot_id}` not found"
+            )));
         }
-        detail.save_metadata(&folder)?;
+        // Release the library lock during potentially long PDF/Word generation.
+        // Live boards retain it to prevent a concurrent shot addition or undo.
+        let prior = entry.detail.clone();
+        let guard = (prior.status != "ready").then_some(list);
+        let mut detail =
+            prior.save_markup(&folder, &prefs, shot_id, &png_bytes, annotation_summary)?;
+        let mut list = guard.unwrap_or_else(library);
+        let entry = list
+            .iter_mut()
+            .find(|w| w.detail.id == id)
+            .ok_or_else(missing)?;
+        entry.latest_thumbnail = None;
+        entry.detail.clone_from(&detail);
+        drop(list);
         if let Some(shot) = detail.shots.iter_mut().find(|s| s.id == shot_id) {
             shot.image_data_url = Some(image_data_url);
         }
@@ -655,6 +647,14 @@ impl AppController {
     }
 
     pub fn cancel_walkthrough(&self, id: &str) -> ControllerResult<bool> {
+        // A decoder holds the publication lock. Let MCP and panel cancellation
+        // reach the operation without waiting for every section to finish.
+        if let Some(job) = self
+            .walkthrough_writing()
+            .filter(|job| job.id == id && job.section.is_some())
+        {
+            return Ok(self.cancel_walkthrough_writeup(id, &job.operation));
+        }
         self.discard_walkthrough(id, true)
     }
 
@@ -734,6 +734,7 @@ impl AppController {
         }
         list.remove(pos);
         drop(list);
+        self.remove_walkthrough_annotation(id);
         self.emit_ui_event("walkthrough:removed", json!({"ids":[id]}));
         self.event_emitter.emit(
             "walkthrough:updated",
@@ -744,6 +745,12 @@ impl AppController {
             }),
         );
         Ok(true)
+    }
+
+    pub(crate) fn remove_walkthrough_annotation(&self, id: &str) {
+        if let Err(err) = self.history_repo.delete_annotation("walkthrough", id) {
+            warn!("Could not remove notes for a deleted walkthrough: {err}");
+        }
     }
 
     pub fn delete_walkthrough(&self, id: &str) -> ControllerResult<bool> {

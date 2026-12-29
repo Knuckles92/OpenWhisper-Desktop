@@ -1,0 +1,28 @@
+.ow-text-endpoint {
+  margin: auto;
+  width: min(520px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--ow-border-strong);
+  background: var(--ow-bg);
+  color: var(--ow-text);
+  font-size: 13px;
+  box-shadow: var(--ow-shadow-lg);
+}
+.ow-text-endpoint::backdrop { background: rgb(0 0 0 / 40%); }
+.ow-text-endpoint h2 { font-size: 18px; margin: 0; }
+.ow-text-endpoint :is(form, fieldset) {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.ow-text-endpoint fieldset:disabled { opacity: .65; }
+.ow-text-endpoint p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.ow-text-endpoint [role="alert"] { color: var(--ow-danger-text); }
+.ow-text-endpoint footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.ow-text-endpoint footer .ow-btn--danger-outline { margin-right: auto; }

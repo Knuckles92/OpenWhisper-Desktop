@@ -38,13 +38,123 @@ and write the update health acknowledgement token file.
 
 /// Execute `openwhisper-cli updater <args...>` by delegating to [`run_updater_cli`].
 pub fn run_updater_command(args: &[String]) -> i32 {
+    run_updater_with_reporter(args, |_| {})
+}
+
+/// The standalone Windows helper has no console. Keep reporting separate from
+/// the transaction so a modal dialog cannot hold the installation locks.
+pub fn run_updater_with_reporter(args: &[String], report: impl FnOnce(&str)) -> i32 {
     if args.first().map(String::as_str) == Some("--update-health") {
         return run_update_health_command(&args[1..]);
     }
     let normalized = normalize_updater_args(args);
     let launcher = parse_wait_for_launcher_arg(&normalized);
     let mut host = CliUpdaterHost::from_env().with_launcher(launcher);
-    run_updater_cli(&normalized, &mut host)
+    let recovery = normalized.first().is_some_and(|arg| arg == "--recover");
+    // RunOnce does not retain the original launcher's environment. The helper
+    // copy lives in <profile>/updates/tx-<id>, including for custom profiles.
+    #[cfg(windows)]
+    if recovery
+        && let Some(id) = find_flag_value(&normalized, "--transaction-id")
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(root) = recovery_profile(&exe, id)
+    {
+        host.data_root = root.to_owned();
+    }
+    let profile = host.data_root.clone();
+    let restart = |dir: &Path| restart_desktop(dir, &profile, recovery);
+    #[cfg(windows)]
+    let acquire = ow_platform::updater::windows_gate::updater;
+    #[cfg(not(windows))]
+    let acquire = || Ok(());
+    run_with_gate(&normalized, &mut host, acquire, restart, report)
+}
+
+#[cfg(any(windows, test))]
+fn recovery_profile<'a>(helper: &'a Path, id: &str) -> Option<&'a Path> {
+    ow_platform::updater::validate_transaction_id(id).ok()?;
+    let transaction = helper.parent()?;
+    let updates = transaction.parent()?;
+    if helper.file_name()? == ow_platform::updater::UPDATER_EXE_NAME
+        && transaction.file_name()?.to_str()? == format!("tx-{id}")
+        && updates.file_name()? == "updates"
+    {
+        return updates.parent();
+    }
+    None
+}
+
+fn restart_desktop(install_dir: &Path, profile: &Path, recovery: bool) -> std::io::Result<()> {
+    let exe = install_dir.join(if cfg!(windows) {
+        "openwhisper.exe"
+    } else {
+        "openwhisper"
+    });
+    let mut command = std::process::Command::new(exe);
+    command
+        .current_dir(install_dir)
+        .env("OPENWHISPER_DATA_DIR", profile)
+        .env_remove("OPENWHISPER_RECOVERY_INVITE");
+    if recovery
+        && let Ok(link) = std::env::var("OPENWHISPER_RECOVERY_INVITE")
+        && let Ok(invite) = ow_remote::invite::InviteLink::parse(&link)
+    {
+        command.arg(invite.link());
+    }
+    command.spawn().map(|_| ())
+}
+
+fn run_with_gate<G>(
+    args: &[String],
+    host: &mut CliUpdaterHost,
+    acquire: impl FnOnce() -> PlatformResult<G>,
+    restart: impl FnOnce(&Path) -> std::io::Result<()>,
+    report: impl FnOnce(&str),
+) -> i32 {
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("--apply" | "--recover")
+    ) || find_flag_value(args, "--transaction-id").is_none()
+    {
+        return run_updater_cli(args, host);
+    }
+    let code = match acquire() {
+        Ok(_gates) => run_updater_cli(args, host),
+        Err(reason) => {
+            host.show_message_box(&format!("Could not start the update: {reason}"));
+            1
+        }
+    };
+    finish_update(code, args, host, restart, report)
+}
+
+fn finish_update(
+    mut code: i32,
+    args: &[String],
+    host: &mut CliUpdaterHost,
+    restart: impl FnOnce(&Path) -> std::io::Result<()>,
+    report: impl FnOnce(&str),
+) -> i32 {
+    // Never start a replacement that Setup installed over a superseded
+    // transaction. An acknowledged install or a restored tree can relaunch.
+    let recovered = matches!(
+        host.recovered,
+        Some(TransactionState::Healthy | TransactionState::RolledBack)
+    );
+    if code == 0
+        && (args.first().is_some_and(|arg| arg == "--apply") || recovered)
+        && args.iter().any(|arg| arg == "--restart")
+        && let Err(err) = restart(&host.install_dir)
+    {
+        host.show_message_box(&format!(
+            "OpenWhisper could not restart. Start it manually. {err}"
+        ));
+        code = 1;
+    }
+    if let Some(message) = host.pending_error.take() {
+        report(&message);
+    }
+    code
 }
 
 /// Normalize `--wait-for-launcher <pid>:<creation_time>` into
@@ -265,6 +375,8 @@ pub struct CliUpdaterHost {
     health_timeout: Duration,
     launcher: Option<(u32, u64)>,
     log_opened: bool,
+    pending_error: Option<String>,
+    recovered: Option<TransactionState>,
 }
 
 impl CliUpdaterHost {
@@ -299,6 +411,8 @@ impl CliUpdaterHost {
             health_timeout: Duration::from_secs(20),
             launcher: None,
             log_opened: false,
+            pending_error: None,
+            recovered: None,
         }
     }
 
@@ -314,6 +428,8 @@ impl CliUpdaterHost {
             health_timeout: Duration::from_secs(20),
             launcher: None,
             log_opened: false,
+            pending_error: None,
+            recovered: None,
         }
     }
 
@@ -390,8 +506,15 @@ impl UpdaterCliHost for CliUpdaterHost {
     }
 
     fn show_message_box(&mut self, message: &str) {
-        // Headless CLI never blocks on a GUI dialog; report once on stderr.
+        self.open_log();
+        if let Ok(mut file) = OpenOptions::new()
+            .append(true)
+            .open(self.data_root.join("logs").join("updater.log"))
+        {
+            let _ = writeln!(file, "[{}] {message}", Utc::now().to_rfc3339());
+        }
         eprintln!("openwhisper-updater: {message}");
+        self.pending_error = Some(message.to_owned());
     }
 
     fn apply_transaction(&mut self, transaction_id: &str) -> PlatformResult<ApplyOutcome> {
@@ -437,6 +560,7 @@ impl UpdaterCliHost for CliUpdaterHost {
                 parent_pid: pid,
                 preserved_uninstallers: Vec::new(),
                 cleanup_rollback: false,
+                identity: None,
             };
             if !hooks.wait_for_parent_exit(&synthetic) {
                 return Err(PlatformError::Updater(
@@ -444,10 +568,145 @@ impl UpdaterCliHost for CliUpdaterHost {
                 ));
             }
         }
-        recover_transaction(&ctx, transaction_id, &mut hooks)
+        let state = recover_transaction(&ctx, transaction_id, &mut hooks)?;
+        self.recovered = Some(state);
+        Ok(state)
     }
 
     fn app_id(&self) -> &str {
         &self.app_id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+
+    fn host(root: &Path) -> CliUpdaterHost {
+        CliUpdaterHost::with_paths(root.join("profile"), root.join("app"))
+    }
+
+    fn no_restart(_: &Path) -> std::io::Result<()> {
+        panic!("unexpected restart")
+    }
+
+    #[test]
+    fn run_once_profile_requires_the_staged_helper_for_this_transaction() {
+        let profile = Path::new("custom profile");
+        let helper = profile.join("updates/tx-abc/openwhisper-updater.exe");
+        assert_eq!(recovery_profile(&helper, "abc"), Some(profile));
+        assert_eq!(recovery_profile(&helper, "other"), None);
+        assert_eq!(recovery_profile(&helper, "../abc"), None);
+        assert_eq!(
+            recovery_profile(&helper.with_file_name("openwhisper.exe"), "abc"),
+            None
+        );
+        assert_eq!(
+            recovery_profile(&profile.join("openwhisper-updater.exe"), "abc"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_confirmed_recovery_restarts_the_desktop() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = host(root.path());
+        let args = ["--recover", "--transaction-id", "123", "--restart"].map(String::from);
+        for (state, expected) in [
+            (TransactionState::Healthy, true),
+            (TransactionState::RolledBack, true),
+            (TransactionState::Superseded, false),
+        ] {
+            host.recovered = Some(state);
+            let mut restarted = false;
+            let code = finish_update(
+                0,
+                &args,
+                &mut host,
+                |_| {
+                    restarted = true;
+                    Ok(())
+                },
+                |_| panic!("unexpected dialog"),
+            );
+            assert_eq!(code, 0);
+            assert_eq!(restarted, expected);
+        }
+    }
+
+    #[test]
+    fn helper_reports_failed_transactions_only_after_releasing_gates() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = host(root.path());
+        let guard = Rc::new(());
+        for action in ["--apply", "--recover"] {
+            let mut error = String::new();
+            let args = [action, "--transaction-id", "0123456789abcdef"].map(String::from);
+            let code = run_with_gate(
+                &args,
+                &mut host,
+                || Ok(Rc::clone(&guard)),
+                no_restart,
+                |message| {
+                    assert_eq!(Rc::strong_count(&guard), 1);
+                    error = message.to_owned();
+                },
+            );
+            assert_eq!(code, 1);
+            assert!(error.contains("failed"));
+            assert!(host.pending_error.is_none());
+        }
+    }
+
+    #[test]
+    fn helper_reports_gate_and_restart_failures_and_logs_them() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = host(root.path());
+        let args = ["--apply", "--transaction-id", "123", "--restart"].map(String::from);
+        let mut errors = vec![];
+        let code = run_with_gate(
+            &args,
+            &mut host,
+            || Err::<(), _>(PlatformError::Updater("setup busy".into())),
+            no_restart,
+            |message| errors.push(message.to_owned()),
+        );
+        assert_eq!(code, 1);
+        let code = finish_update(
+            0,
+            &args,
+            &mut host,
+            |_| Err(std::io::Error::other("launch failed")),
+            |message| errors.push(message.to_owned()),
+        );
+        assert_eq!(code, 1);
+        assert_eq!(errors.len(), 2);
+        assert!(errors[0].contains("setup busy"));
+        assert!(errors[1].contains("Start it manually"));
+        let log = fs::read_to_string(host.data_root.join("logs/updater.log")).unwrap();
+        assert!(errors.iter().all(|message| log.contains(message)));
+    }
+
+    #[test]
+    fn helper_never_prompts_for_usage_packaging_or_an_already_reported_rollback() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = host(root.path());
+        for action in ["--apply", "--recover", "--pack-archive", "unknown"] {
+            let code = run_with_gate(
+                &[action.into()],
+                &mut host,
+                || -> PlatformResult<()> { panic!("unexpected gate") },
+                no_restart,
+                |_| panic!("unexpected dialog"),
+            );
+            assert_eq!(code, 2);
+        }
+        // When the previous app will report the rollback, run_updater_cli
+        // returns 1 without calling show_message_box.
+        let args = ["--apply", "--transaction-id", "123", "--restart"].map(String::from);
+        let code = finish_update(1, &args, &mut host, no_restart, |_| panic!("duplicate"));
+        assert_eq!(code, 1);
     }
 }

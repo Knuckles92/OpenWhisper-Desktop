@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -203,12 +203,11 @@ pub fn sanitize_evidence_ids(raw: &[String], valid_segment_ids: &HashSet<String>
         if trimmed.is_empty() || trimmed.starts_with("past:") || trimmed.starts_with("file:") {
             continue;
         }
-        let resolved: Option<&str> =
-            if valid_segment_ids.is_empty() || valid_segment_ids.contains(trimmed) {
-                Some(trimmed)
-            } else {
-                repair_single_segment_id(trimmed, valid_segment_ids)
-            };
+        let resolved: Option<&str> = if valid_segment_ids.contains(trimmed) {
+            Some(trimmed)
+        } else {
+            repair_single_segment_id(trimmed, valid_segment_ids)
+        };
         if let Some(valid) = resolved
             && seen.insert(valid.to_owned())
         {
@@ -345,6 +344,9 @@ pub struct StoreToolHost {
     actor_id: String,
     allowed: AtomicBool,
     sources: Arc<dyn ReadSourceProvider>,
+    pass: &'static str,
+    applied: AtomicUsize,
+    rejected: AtomicUsize,
 }
 
 impl StoreToolHost {
@@ -359,7 +361,22 @@ impl StoreToolHost {
             actor_id: actor_id.into(),
             allowed: AtomicBool::new(true),
             sources,
+            pass: "cards",
+            applied: AtomicUsize::new(0),
+            rejected: AtomicUsize::new(0),
         }
+    }
+
+    pub(crate) fn for_pass(mut self, pass: &'static str) -> Self {
+        self.pass = pass;
+        self
+    }
+
+    pub(crate) fn op_counts(&self) -> (usize, usize) {
+        (
+            self.applied.load(Ordering::Relaxed),
+            self.rejected.load(Ordering::Relaxed),
+        )
     }
 
     fn valid_segment_ids(&self) -> HashSet<String> {
@@ -429,6 +446,17 @@ impl MeetingToolHost for StoreToolHost {
             };
         }
 
+        if matches!(name, "ask_question" | "resolve_question")
+            && matches!(self.pass, "notes" | "polish")
+        {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return ToolCallResult {
+                ok: false,
+                tool_name: name.to_owned(),
+                payload: json!({"ok":false, "reason": format!("{}_only", self.pass)}),
+            };
+        }
+
         let valid_ids = self.valid_segment_ids();
 
         match name {
@@ -440,15 +468,35 @@ impl MeetingToolHost for StoreToolHost {
                         payload: json!({ "ok": false, "error": "ops must be an array" }),
                     };
                 };
-                let repaired_ops: Vec<Value> = ops_arr
-                    .iter()
-                    .map(|op| self.repair_op_evidence(op, &valid_ids))
-                    .collect();
-                let results =
+                let results = if matches!(self.pass, "notes" | "polish") {
+                    match super::external::apply_external_ops(
+                        &self.store,
+                        &self.actor_id,
+                        self.pass,
+                        ops_arr,
+                    ) {
+                        Ok(results) => results,
+                        Err(err) => {
+                            self.rejected.fetch_add(ops_arr.len(), Ordering::Relaxed);
+                            return ToolCallResult {
+                                ok: false,
+                                tool_name: name.to_owned(),
+                                payload: json!({"ok":false,"error":err.to_string()}),
+                            };
+                        }
+                    }
+                } else {
+                    let repaired_ops: Vec<Value> = ops_arr
+                        .iter()
+                        .map(|op| self.repair_op_evidence(op, &valid_ids))
+                        .collect();
                     self.store
-                        .apply(ActorType::Agent, Some(&self.actor_id), &repaired_ops);
+                        .apply(ActorType::Agent, Some(&self.actor_id), &repaired_ops)
+                };
                 let applied = results.iter().filter(|r| r.ok).count();
                 let rejected = results.len().saturating_sub(applied);
+                self.applied.fetch_add(applied, Ordering::Relaxed);
+                self.rejected.fetch_add(rejected, Ordering::Relaxed);
                 ToolCallResult {
                     ok: true,
                     tool_name: name.to_owned(),
@@ -460,33 +508,16 @@ impl MeetingToolHost for StoreToolHost {
                     }),
                 }
             }
-            "ask_question" => {
+            "ask_question" | "resolve_question" => {
                 let mut op = Map::new();
-                op.insert("op".to_owned(), Value::String("ask_question".to_owned()));
-                if let Some(t) = arguments.get("text") {
-                    op.insert("text".to_owned(), t.clone());
-                }
-                if let Some(e) = arguments.get("evidence") {
-                    op.insert("evidence".to_owned(), e.clone());
-                }
-                let repaired = self.repair_op_evidence(&Value::Object(op), &valid_ids);
-                let res = self
-                    .store
-                    .apply(ActorType::Agent, Some(&self.actor_id), &[repaired]);
-                let ok = res.first().is_some_and(|r| r.ok);
-                ToolCallResult {
-                    ok,
-                    tool_name: name.to_owned(),
-                    payload: json!({ "ok": ok, "result": res.first() }),
-                }
-            }
-            "resolve_question" => {
-                let mut op = Map::new();
-                op.insert(
-                    "op".to_owned(),
-                    Value::String("resolve_question".to_owned()),
-                );
-                for field in ["question_id", "answer_text", "confidence", "evidence"] {
+                op.insert("op".to_owned(), Value::String(name.to_owned()));
+                for field in [
+                    "text",
+                    "question_id",
+                    "answer_text",
+                    "confidence",
+                    "evidence",
+                ] {
                     if let Some(v) = arguments.get(field) {
                         op.insert(field.to_owned(), v.clone());
                     }
@@ -496,6 +527,11 @@ impl MeetingToolHost for StoreToolHost {
                     .store
                     .apply(ActorType::Agent, Some(&self.actor_id), &[repaired]);
                 let ok = res.first().is_some_and(|r| r.ok);
+                if ok {
+                    self.applied.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.rejected.fetch_add(1, Ordering::Relaxed);
+                }
                 ToolCallResult {
                     ok,
                     tool_name: name.to_owned(),
@@ -548,5 +584,46 @@ impl MeetingToolHost for StoreToolHost {
                 }),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{MeetingState, StoredSegment};
+
+    #[test]
+    fn questions_count_as_writes_but_missing_speech_and_human_corrections_are_refused() {
+        let store = Arc::new(MeetingStateStore::new(MeetingState::new("m", "Demo"), None));
+        let host = StoreToolHost::new(store.clone(), "assistant", Arc::new(DisabledReadSources));
+        let ask = json!({"text":"When?", "evidence":["sg_1"]});
+        assert!(!host.execute_tool("ask_question", &ask).ok);
+        store
+            .append_segments(vec![StoredSegment {
+                id: "sg_1".into(),
+                channel: "mic".into(),
+                seq: 1,
+                text: "When? Friday.".into(),
+                start_s: 0.,
+                end_s: 2.,
+                speaker_label: None,
+                speaker_participant_id: None,
+                speaker_source: "channel".into(),
+                speaker_pinned: false,
+            }])
+            .unwrap();
+        let asked = host.execute_tool("ask_question", &ask);
+        assert!(asked.ok);
+        let answer = json!({"question_id":asked.payload["result"]["target_id"],
+            "answer_text":"Friday", "confidence":0.95, "evidence":["sg_1"]});
+        assert!(host.execute_tool("resolve_question", &answer).ok);
+        let edits =
+            json!({"ops":[{"op":"add_term_correction","heard":"Friday","replacement":"Tuesday"}]});
+        assert_eq!(
+            host.execute_tool("patch_state", &edits).payload["rejected"],
+            1
+        );
+        assert_eq!(host.op_counts(), (2, 2));
+        assert_eq!(store.segments()[0].text, "When? Friday.");
     }
 }

@@ -6,27 +6,35 @@ pub mod cues;
 pub mod dsp;
 pub mod echo;
 pub mod error;
+pub mod input_preferences;
 pub mod journal;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 pub mod media;
 pub mod meeting;
+#[cfg(any(target_os = "linux", test))]
+mod monitor_clock;
 pub mod player;
+#[cfg(any(target_os = "linux", test))]
+mod pulse;
 pub mod recorder;
 pub mod splitter;
+pub mod system_audio;
 pub mod vad;
 pub mod wav;
 
 pub use backend::{
-    AudioBackend, AudioDevice, CaptureStream, CaptureStreamFormat, CpalAudioBackend,
-    DefaultMacOsLoopbackProbe, DeviceKey, DeviceKind, FakeAudioBackend, FakeAudioInjector,
-    FakeAudioSource, FakeLinuxLoopbackProbe, FakeMacOsLoopbackProbe, LINUX_MONITOR_SUFFIX,
-    LinuxAudioCapability, LinuxAudioProbeReason, LinuxAudioServerKind, LinuxLoopbackProbe,
-    LinuxMonitorSource, LoopbackStreamOpener, MacOsLoopbackBackendKind, MacOsLoopbackCapability,
-    MacOsLoopbackOpener, MacOsLoopbackProbe, PactlLinuxLoopbackProbe, ParecLoopbackOpener,
+    AudioBackend, AudioDevice, CORE_AUDIO_TAP_DEVICE_ID, CaptureStream, CaptureStreamFormat,
+    CpalAudioBackend, DefaultMacOsLoopbackProbe, DeviceKey, DeviceKind, FakeAudioBackend,
+    FakeAudioInjector, FakeAudioSource, FakeLinuxLoopbackProbe, FakeMacOsLoopbackProbe,
+    LINUX_MONITOR_SUFFIX, LinuxAudioCapability, LinuxAudioProbeReason, LinuxAudioServerKind,
+    LinuxLoopbackProbe, LinuxMonitorSource, LoopbackStreamOpener, MacOsLoopbackBackendKind,
+    MacOsLoopbackCapability, MacOsLoopbackOpener, MacOsLoopbackProbe, PactlLinuxLoopbackProbe,
     SCREENCAPTUREKIT_DEVICE_ID, StreamConfig, downmix_loopback_frames_bs775, is_linux_monitor_name,
     is_macos_virtual_loopback_name, parse_macos_major_version, parse_pactl_detailed_sources,
     parse_pactl_server_kind, parse_pactl_short_sources, probe_linux_loopback,
-    probe_linux_loopback_with, probe_macos_loopback_with, select_linux_monitor_source,
-    wrap_loopback_downmix_callback,
+    probe_linux_loopback_with, probe_macos_loopback, probe_macos_loopback_with,
+    request_screen_audio_permission, select_linux_monitor_source, wrap_loopback_downmix_callback,
 };
 pub use dsp::{
     AudioWindow, BS775_CENTER_GAIN, BS775_SURROUND_GAIN, DEFAULT_CAPTURE_SAMPLE_RATE_HZ, DcBlocker,

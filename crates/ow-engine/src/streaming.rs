@@ -945,6 +945,7 @@ impl StreamingPreviewMachine {
     pub fn start_live(
         machine: &Arc<Mutex<Self>>,
         recording_id: &str,
+        chunk_duration_s: f64,
         backend: Option<Arc<dyn SpeechBackend>>,
         publish: impl Fn(PreviewSnapshot) + Send + 'static,
     ) {
@@ -955,6 +956,10 @@ impl StreamingPreviewMachine {
         else {
             return;
         };
+        // Only the session that acquired ownership can change the window cadence.
+        if chunk_duration_s.is_finite() && chunk_duration_s > 0.0 {
+            preview.config.chunk_duration_s = chunk_duration_s;
+        }
         let (Some(backend), Some(session)) = (backend, preview.active.as_mut()) else {
             return;
         };
@@ -1553,6 +1558,18 @@ mod tests {
         let (pf, tf) = stab.finalize();
         assert_eq!(pf, "the quick brown dog jumps over");
         assert_eq!(tf, "");
+    }
+
+    #[test]
+    fn live_preview_respects_saved_duration_and_rejects_changes_from_refused_sessions() {
+        let machine = Arc::new(Mutex::new(StreamingPreviewMachine::new(
+            StreamingConfig::default(),
+        )));
+        StreamingPreviewMachine::start_live(&machine, "first", 0.5, None, |_| {});
+        StreamingPreviewMachine::start_live(&machine, "busy", 2.0, None, |_| {});
+        let mut preview = machine.lock().unwrap();
+        assert!(preview.push_audio("first", &[0.2; 7_999]).is_none());
+        assert!(preview.push_audio("first", &[0.2]).is_some());
     }
 
     #[test]

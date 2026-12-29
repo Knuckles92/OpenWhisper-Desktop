@@ -3,13 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use ow_core::EventAppInfo;
-
-use crate::actions::catalog::{
-    Action, ActionKind, agent_display_name, build_webhook_action_payload, expand_link_template,
-    shape_agent_prompt,
-};
+use crate::actions::catalog::{Action, ActionKind, agent_display_name, expand_link_template};
 use crate::actions::routing::RoutePlan;
+use crate::actions::runtime::ActionExecutionContext;
 
 /// Exact destination and payload material shown to the user before an action executes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +63,8 @@ pub trait ActionConsentGate: Send + Sync {
 
 /// Build the exact disclosure shown to the user for `action`.
 #[must_use]
-pub fn build_action_disclosure(
-    action: &Action,
-    text: &str,
-    selection: Option<&str>,
-    job_id: &str,
-    source: &str,
-    app: Option<&EventAppInfo>,
-) -> ActionDisclosure {
+pub fn build_action_disclosure(action: &Action, ctx: &ActionExecutionContext) -> ActionDisclosure {
+    let text = ctx.text.as_str();
     let (destination, material) = match action.kind {
         ActionKind::CopyOnly => ("Clipboard".to_owned(), text.to_owned()),
         ActionKind::OpenUrl => {
@@ -84,7 +74,7 @@ pub fn build_action_disclosure(
         }
         ActionKind::Webhook => {
             let url = action.param_str("url");
-            let body = build_webhook_action_payload(action, text, job_id, source, app);
+            let body = ctx.webhook_payload(action);
             let pretty = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             (url, pretty)
         }
@@ -121,13 +111,16 @@ pub fn build_action_disclosure(
                     format!("{name} ({model})")
                 }
             };
-            let prompt = shape_agent_prompt(
-                text,
-                selection.filter(|_| action.param_bool("include_selection")),
-            );
+            let prompt = ctx.agent_prompt(action);
             (agent, prompt)
         }
-        ActionKind::ClaudeChannel => ("Claude Code channel".to_owned(), text.to_owned()),
+        ActionKind::ClaudeChannel => {
+            let material = match &ctx.app {
+                Some(app) => format!("{text}\n\nApp: {}", serde_json::json!(app)),
+                None => text.to_owned(),
+            };
+            ("Claude Code channel".to_owned(), material)
+        }
         ActionKind::Scripts => ("Listening scripts (event bus)".to_owned(), text.to_owned()),
     };
 

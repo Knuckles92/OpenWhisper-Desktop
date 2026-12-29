@@ -20,10 +20,16 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { Badge, Modal, RemotePairModal, StatusBanner } from "../components";
-import { formatBytes } from "../lib/format";
+import { Badge, RemotePairModal } from "../components";
+import { useSpeechDownload } from "../components/SpeechDownloadPrompt";
+import { settingsSummary } from "../lib/settingsSummary";
+import { speechDownloadPlan } from "../lib/runtimeChoice";
+import { isLocalBackend } from "../lib/speechEngines";
+import { modelRailCaption } from "../lib/modelDownloads";
 import {
   downloadComponent,
+  getDictationState,
+  recordingMeetingId,
   getBackupStatus,
   type BackupStatus,
   getDiagnosticsSummary,
@@ -31,14 +37,15 @@ import {
   getRuntimeStatus,
   getServerStatuses,
   listApiKeyStatus,
-  listAudioDevices,
+  listTextEndpoints,
+  type TextEndpoint,
+  listCleanupRules, listDictionary, listSnippets, listTransforms, listAppStyles, listCleanupProfiles,
   listComponents,
   listSpeechModels,
   removeComponent,
   subscribeEvent,
   type ApiKeyStatus,
   type AppSettings,
-  type AudioDevice,
   type ComponentInfo,
   type DiagnosticsSummary,
   type DownloadProgressEvent,
@@ -110,6 +117,10 @@ import "./settings/settingsDialog.css";
 
 export interface SettingsDialogProps {
   open: boolean;
+  clientOnly?: boolean;
+  hostMode?: boolean;
+  onToggleHostMode?: () => void;
+  onOpenHostStats?: () => void;
   initialDestination?: string;
   settings: AppSettings;
   updateInfo: UpdateCheckResult | null;
@@ -133,6 +144,10 @@ const CHAPTER_ICONS: Record<SettingsChapterId, ReactNode> = {
 
 export function SettingsDialog({
   open,
+  clientOnly,
+  hostMode,
+  onToggleHostMode,
+  onOpenHostStats,
   initialDestination,
   settings,
   updateInfo,
@@ -145,6 +160,8 @@ export function SettingsDialog({
   onNotify,
 }: SettingsDialogProps): JSX.Element | null {
   const leaveAction = useRef<null | ((leave: () => void) => void)>(null);
+  const leaveHook = useRef<null | ((leave: () => void) => void)>(null);
+  const leaveSnippet = useRef<null | ((leave: () => void) => void)>(null);
   const leaveProfile = useRef<null | ((leave: () => void, closing: boolean) => void)>(null);
   const onClose = useCallback(() => {
     const finish = () => {
@@ -152,6 +169,8 @@ export function SettingsDialog({
       else closeDialog();
     };
     if (leaveAction.current) leaveAction.current(finish);
+    else if (leaveHook.current) leaveHook.current(finish);
+    else if (leaveSnippet.current) leaveSnippet.current(finish);
     else finish();
   }, [closeDialog]);
   const [destination, setDestination] = useState<SettingsDestinationId>(() =>
@@ -172,7 +191,6 @@ export function SettingsDialog({
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
 
   // Shared backend state
-  const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [models, setModels] = useState<SpeechModelInfo[]>([]);
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [components, setComponents] = useState<ComponentInfo[]>([]);
@@ -186,7 +204,6 @@ export function SettingsDialog({
 
   // Nested modals managed by shell
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
-  const [hfConsentComponent, setHfConsentComponent] = useState<ComponentInfo | null>(null);
   const [componentBusy, setComponentBusy] = useState<Record<string, boolean>>({});
 
   // Sync destination when dialog opens or initialDestination changes
@@ -209,14 +226,15 @@ export function SettingsDialog({
       if (ch) setExpandedChapter(ch);
     };
     if (dest !== "actions" && leaveAction.current) leaveAction.current(changePage);
+    else if (dest !== "hooks" && leaveHook.current) leaveHook.current(changePage);
+    else if (dest !== "snippets" && leaveSnippet.current) leaveSnippet.current(changePage);
     else if (dest !== "cleanup_profiles" && leaveProfile.current) leaveProfile.current(changePage, false);
     else changePage();
   }, []);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [devs, mods, rt, rem, diag, keys, comps, srvs] = await Promise.all([
-        listAudioDevices(),
+      const [mods, rt, rem, diag, keys, comps, srvs] = await Promise.all([
         listSpeechModels(),
         getRuntimeStatus(),
         getRemoteStatus(),
@@ -225,7 +243,6 @@ export function SettingsDialog({
         listComponents(),
         getServerStatuses(),
       ]);
-      setDevices(devs);
       setModels(mods);
       setRuntime(rt);
       setRemoteStatus(rem);
@@ -311,6 +328,7 @@ export function SettingsDialog({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector(".ow-download-review")) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -338,7 +356,7 @@ export function SettingsDialog({
           setPaletteOpen(false);
           return;
         }
-        if (remoteModalOpen || hfConsentComponent) {
+        if (remoteModalOpen) {
           return;
         }
         // A dialog opened by a page closes first.
@@ -349,7 +367,7 @@ export function SettingsDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, paletteOpen, remoteModalOpen, hfConsentComponent, onClose]);
+  }, [open, paletteOpen, remoteModalOpen, onClose]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -358,10 +376,10 @@ export function SettingsDialog({
   }, [paletteOpen]);
 
   const executeDownloadComponent = useCallback(
-    async (comp: ComponentInfo, hfConsentAccepted: boolean) => {
+    async (comp: ComponentInfo, onceOfflineModel?: string) => {
       setComponentBusy((prev) => ({ ...prev, [comp.id]: true }));
       try {
-        const res = await downloadComponent(comp.id, hfConsentAccepted);
+        const res = await downloadComponent(comp.id, true, onceOfflineModel);
         onNotify(res.started ? "success" : "warning", res.message);
         const [comps, mods] = await Promise.all([listComponents(), listSpeechModels()]);
         setComponents(comps);
@@ -375,20 +393,46 @@ export function SettingsDialog({
     [onNotify]
   );
 
-  const handleRequestComponentDownload = useCallback(
-    (comp: ComponentInfo) => {
-      if (comp.kind === "model" && settings.hfAccessPolicy === "offline") {
-        onNotify("warning", "Hugging Face download policy is set to Offline only.");
-        return;
-      }
-      if (comp.kind === "model" && settings.hfAccessPolicy === "ask") {
-        setHfConsentComponent(comp);
-        return;
-      }
-      void executeDownloadComponent(comp, true);
+  const {review, prompt} = useSpeechDownload({
+    settings, onUpdateSettings,
+    onSettings: () => {
+      navigateTo("downloads", "Speech model downloads");
+      requestAnimationFrame(() => {
+        const control = document.getElementById("ow-hf-policy");
+        control?.focus();
+        control?.scrollIntoView({block:"center"});
+      });
     },
-    [settings.hfAccessPolicy, onNotify, executeDownloadComponent]
-  );
+    download: (pkg, once) => {
+      if (pkg.kind === "runtime") navigateTo("downloads", "component:" + pkg.id);
+      void executeDownloadComponent(pkg, once);
+    },
+  });
+  const handleRequestComponentDownload = (comp: ComponentInfo) => {
+    if (comp.kind === "model") review(speechDownloadPlan(comp, components, settings));
+    else void executeDownloadComponent(comp);
+  };
+
+  // Offer a missing dependency after a deliberate engine, model or device
+  // selection. Opening Settings or restoring a saved profile grants nothing.
+  const selectedHere = useRef<Partial<AppSettings> | null>(null);
+  useEffect(() => {
+    const requested = selectedHere.current;
+    selectedHere.current = null;
+    if (!requested || !open || clientOnly || !isLocalBackend(settings.selectedBackend)) return;
+    if (requested.hfAccessPolicy !== undefined && settings.hfAccessPolicy !== requested.hfAccessPolicy ||
+        requested.selectedBackend !== undefined && settings.selectedBackend !== requested.selectedBackend ||
+        requested.selectedModelId !== undefined && settings.selectedModelId !== requested.selectedModelId ||
+        requested.computeDevice !== undefined && settings.computeDevice !== requested.computeDevice) return;
+    let active = true;
+    void Promise.all([listComponents(), getDictationState(), recordingMeetingId()]).then(([items, state, meeting]) => {
+      if (!active || state !== "idle" || meeting) return;
+      const model = items.find(c => c.kind === "model" && c.id === settings.selectedModelId);
+      if (!model || model.downloading || (requested.hfAccessPolicy && model.status === "installed")) return;
+      review(speechDownloadPlan(model, items, settings));
+    }).catch(err => { if (active) onNotify("error", String(err)); });
+    return () => { active = false; };
+  }, [open, clientOnly, settings.selectedBackend, settings.selectedModelId, settings.computeDevice, settings.hfAccessPolicy]);
 
   const handleRemoveComponent = useCallback(
     async (comp: ComponentInfo) => {
@@ -408,30 +452,69 @@ export function SettingsDialog({
     [onNotify]
   );
 
-  // Dynamic rail captions showing live values for key pages
+  const [endpoints, setEndpoints] = useState<TextEndpoint[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    // Credential statuses also refresh after adding, editing or removing a server.
+    void listTextEndpoints().then(items => { if (active) setEndpoints(items); })
+      .catch(() => { if (active) setEndpoints([]); });
+    return () => { active = false; };
+  }, [open, apiKeyStatuses]);
+
+  const [counts, setCounts] = useState({dictionary:0, snippets:0, rules:0, profiles:0, styles:0, commands:0});
+  useEffect(() => {
+    if (!open || (destination !== "overview" && expandedChapter !== "personalize")) return;
+    let active = true;
+    void Promise.all([listDictionary(), listSnippets(), listCleanupRules(), listCleanupProfiles(), listAppStyles(), listTransforms()])
+      .then(([dictionary, snippets, rules, library, styles, commands]) => {
+        if (active) setCounts({ dictionary:dictionary.length, snippets:snippets.length, rules:rules.length,
+          profiles:library.profiles.length, styles:styles.length, commands:commands.length });
+      }).catch(error => { if (active) onNotify("error", String(error)); });
+    return () => { active = false; };
+  }, [open, expandedChapter, destination, onNotify]);
+
+  const paired = remoteStatus ? remoteStatus.pairedHostName : settings.remotePairedHost;
+  const summary = useMemo(() => settingsSummary(settings, core, models, endpoints, paired),
+    [settings, core, models, endpoints, paired]);
   const railCaptions = useMemo<Partial<Record<SettingsDestinationId, string>>>(() => {
-    const installedCount = models.filter((m) => m.installed).length;
-    const totalMb = models.filter((m) => m.installed).reduce((s, m) => s + m.sizeMb, 0);
-    const keyCount = apiKeyStatuses.filter((k) => k.configured).length;
+    const keyCount = apiKeyStatuses.filter(k => k.configured).length;
+    const count = (n: number, word: string) => n + " " + word + (n === 1 ? "" : "s");
     return {
-      voice_model: settings.selectedBackend.startsWith("parakeet") ? settings.selectedModelId : settings.selectedBackend,
-      cleanup: settings.cleanupEnabled ? `${settings.cleanupLevel} · ${settings.cleanupProvider}` : "Off",
+      voice_model: summary.voice,
+      recording: settings.audioInputDeviceId || "System default",
+      cleanup: settings.cleanupEnabled ? settings.cleanupLevel + " · " + summary.cleanup.detail : "Off",
+      walkthroughs: settings.walkthroughAiWriteup ? "AI write-up on" : "As spoken",
+      dictionary: count(counts.dictionary, "spelling"),
+      snippets: core.snippets_enabled ? count(counts.snippets, "snippet") : "Off",
+      cleanup_profiles: count(counts.profiles, "profile"),
+      cleanup_rules: count(counts.rules, "rule"),
+      styles: core.app_styles_enabled ? count(counts.styles, "style") : "Off",
+      commands: count(counts.commands, "command"),
+      general: settings.autoPaste ? "Auto-paste on" : settings.copyToClipboard ? "Clipboard" : "Manual",
+      advanced: settings.developerMode ? "Developer mode on" : "Developer mode off",
+      meeting_voice: summary.meetingVoice,
+      meeting_intelligence: summary.meeting.detail,
+      meeting_fast: summary.fast,
+      meeting_after: summary.after,
+      meeting_dashboard: settings.meetingDashboardBind === "lan" ? "LAN · " + (settings.meetingDashboardPort || "auto") : "Localhost",
       remote_engine: remoteStatus?.hostModeEnabled ? `Sharing · ${remoteStatus.connectedClients.length} paired`
         : remoteStatus?.pairedHostName || settings.remotePairedHost ? `Paired · ${remoteStatus?.pairedHostName || settings.remotePairedHost}` : "Off",
       mcp: serverStatuses?.mcpServer.running ? `On · :${settings.mcpPort}` : "Off",
-      downloads: `${installedCount} of ${models.length} · ${totalMb} MB`,
+      downloads: clientOnly ? paired || "Connect to a host" : modelRailCaption(models, downloadProgress),
+      host_mode: clientOnly ? "Client edition" : undefined,
       backup: !backup ? "…" : backup.frequency === "off" ? "Manual" : `Auto (${backup.frequency})`,
       appearance: `${settings.themeMode} · ${settings.fontScale}%`,
       hotkeys: settings.recordToggleHotkey || "Unassigned",
-      api_keys: `${keyCount} configured`,
+      api_keys: `${keyCount} of ${apiKeyStatuses.length} set`,
     };
-  }, [models, apiKeyStatuses, settings, remoteStatus, serverStatuses, backup]);
+  }, [models, downloadProgress, apiKeyStatuses, settings, remoteStatus, serverStatuses, backup, clientOnly, summary, core, counts, paired]);
 
   // Filtered rail destinations when user types in the left rail search input
   const filteredRailDestinations = useMemo(() => {
     const q = railFilter.trim().toLowerCase();
     if (!q) return null;
-    return SETTINGS_DESTINATIONS.filter(
+    return SETTINGS_DESTINATIONS.map(({id}) => getDestinationMeta(id, clientOnly)).filter(
       (d) =>
         d.label.toLowerCase().includes(q) ||
         d.title.toLowerCase().includes(q) ||
@@ -439,12 +522,12 @@ export function SettingsDialog({
         d.settingTitles.some((t) => t.toLowerCase().includes(q)) ||
         d.keywords.some((kw) => kw.toLowerCase().includes(q))
     );
-  }, [railFilter]);
+  }, [railFilter, clientOnly]);
 
   // Search palette grouped results
   const paletteResults = useMemo(
-    () => searchSettingsIndex(paletteQuery, models, components),
-    [paletteQuery, models, components]
+    () => searchSettingsIndex(paletteQuery, models, components, clientOnly),
+    [paletteQuery, models, components, clientOnly]
   );
 
   const flatPaletteHits = useMemo<SettingsSearchHit[]>(
@@ -454,13 +537,18 @@ export function SettingsDialog({
 
   if (!open) return null;
 
-  const activeMeta = getDestinationMeta(destination);
+  const activeMeta = getDestinationMeta(destination, clientOnly);
 
   const ctx: SettingsSharedContext = {
+    clientOnly,
     backup,
     setBackup,
     settings,
-    onUpdateSettings,
+    onUpdateSettings: patch => {
+      selectedHere.current = patch.selectedBackend !== undefined || patch.selectedModelId !== undefined ||
+        patch.computeDevice !== undefined || patch.hfAccessPolicy === "always" ? patch : null;
+      return onUpdateSettings(patch);
+    },
     core,
     onPatchCore: async (patch) => {
       try {
@@ -472,9 +560,11 @@ export function SettingsDialog({
     onResetSettings,
     onOpenGuidedSetup,
     onOpenStats,
+    hostMode,
+    onToggleHostMode,
+    onOpenHostStats,
     onNavigate: navigateTo,
     onNotify,
-    devices,
     models,
     runtime,
     components,
@@ -500,7 +590,7 @@ export function SettingsDialog({
   const renderPage = (): ReactNode => {
     switch (destination) {
       case "overview":
-        return <SettingsHome ctx={ctx} />;
+        return <SettingsHome ctx={ctx} summary={summary} counts={counts} />;
       // Chapter 1: Dictation
       case "recording":
         return <RecordingPage ctx={ctx} />;
@@ -516,7 +606,7 @@ export function SettingsDialog({
       case "dictionary":
         return <DictionaryPage ctx={ctx} />;
       case "snippets":
-        return <SnippetsPage ctx={ctx} />;
+        return <SnippetsPage ctx={ctx} leave={leaveSnippet} />;
       case "styles":
         return <StylesPage ctx={ctx} />;
       case "cleanup_rules":
@@ -527,7 +617,7 @@ export function SettingsDialog({
       case "actions":
         return <ActionsPage ctx={ctx} leave={leaveAction} />;
       case "hooks":
-        return <HooksPage ctx={ctx} />;
+        return <HooksPage ctx={ctx} leave={leaveHook} />;
       case "plugins":
         return <PluginsPage ctx={ctx} />;
       case "mcp":
@@ -598,7 +688,7 @@ export function SettingsDialog({
                 {SETTINGS_CHAPTERS.map(chapter => (
                   <optgroup key={chapter.id} label={chapter.label}>
                     {chapter.destinations.map(id => (
-                      <option key={id} value={id}>{getDestinationMeta(id).label}</option>
+                      <option key={id} value={id}>{getDestinationMeta(id, clientOnly).label}</option>
                     ))}
                   </optgroup>
                 ))}
@@ -732,7 +822,7 @@ export function SettingsDialog({
                       {isOpen && (
                         <div className="ow-sd-rail__children">
                           {chapter.destinations.map((destId) => {
-                            const meta = getDestinationMeta(destId);
+                            const meta = getDestinationMeta(destId, clientOnly);
                             const caption = railCaptions[destId];
                             const selected = destination === destId;
                             return (
@@ -746,7 +836,7 @@ export function SettingsDialog({
                               >
                                 <span>{meta.label}</span>
                                 {caption && (
-                                  <span className="ow-sd-rail__child-caption">{caption}</span>
+                                  <span className="ow-sd-rail__child-caption" title={caption}>{caption}</span>
                                 )}
                               </button>
                             );
@@ -833,7 +923,7 @@ export function SettingsDialog({
                     } else if (e.key === "Enter" && flatPaletteHits[paletteIndex]) {
                       e.preventDefault();
                       const hit = flatPaletteHits[paletteIndex];
-                      navigateTo(hit.destination, hit.kind === "setting" ? hit.title : paletteQuery);
+                      navigateTo(hit.destination, hit.target ?? (hit.kind === "setting" ? hit.title : paletteQuery));
                       setPaletteOpen(false);
                     } else if (e.key === "Escape") {
                       e.preventDefault();
@@ -897,13 +987,13 @@ export function SettingsDialog({
                           const flatIdx = paletteResults.settings.length + i;
                           return (
                             <button
-                              key={`m-${hit.title}`}
+                              key={hit.target}
                               type="button"
                               className={`ow-sd-palette__item ${
                                 paletteIndex === flatIdx ? "ow-sd-palette__item--selected" : ""
                               }`}
                               onClick={() => {
-                                navigateTo(hit.destination);
+                                navigateTo(hit.destination, hit.target);
                                 setPaletteOpen(false);
                               }}
                             >
@@ -969,6 +1059,7 @@ export function SettingsDialog({
       {/* Remote Pairing & Host Mode Modal */}
       <RemotePairModal
         open={remoteModalOpen}
+        clientOnly={clientOnly}
         onClose={() => setRemoteModalOpen(false)}
         onStatusChange={setRemoteStatus}
         onUseForDictation={() => {
@@ -978,55 +1069,17 @@ export function SettingsDialog({
         }}
         onUseForMeetings={() => {
           setRemoteModalOpen(false);
-          navigateTo("meeting_voice");
+          navigateTo(clientOnly ? "remote_engine" : "meeting_voice");
           onNotify(
             "info",
-            "Opened Meeting audio & voice — confirm paired host settings for meetings"
+            clientOnly ? "Choose the paired computer for Meetings in Job routing."
+              : "Opened Meeting audio & voice — confirm paired host settings for meetings"
           );
         }}
         onNotify={(msg) => onNotify("info", msg)}
       />
 
-      {/* Hugging Face Component Download Consent Gate Modal */}
-      <Modal
-        open={Boolean(hfConsentComponent)}
-        title="Download component from Hugging Face?"
-        subtitle="OpenWhisper asks before initiating external model or runtime downloads."
-        onClose={() => setHfConsentComponent(null)}
-        footer={
-          hfConsentComponent ? (
-            <>
-              <button
-                type="button"
-                className="ow-btn ow-btn--neutral"
-                onClick={() => setHfConsentComponent(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="ow-btn ow-btn--primary"
-                onClick={async () => {
-                  const target = hfConsentComponent;
-                  setHfConsentComponent(null);
-                  await executeDownloadComponent(target, true);
-                }}
-              >
-                <Download size={14} />
-                Accept &amp; Download
-              </button>
-            </>
-          ) : undefined
-        }
-      >
-        {hfConsentComponent && (
-          <StatusBanner
-            tone="info"
-            title={`${hfConsentComponent.name} (v${hfConsentComponent.version})`}
-            message={`Download size: ${formatBytes(hfConsentComponent.sizeBytes)}. ${hfConsentComponent.detail} Files are verified locally after download; no user audio or transcripts are ever uploaded.`}
-          />
-        )}
-      </Modal>
+      {prompt}
     </div>
   );
 }

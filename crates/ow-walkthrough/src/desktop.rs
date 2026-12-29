@@ -17,7 +17,7 @@ const fn default_true() -> bool {
     true
 }
 
-/// Review always reveals the PDF for the selected version.
+/// Reveal selects the version's PDF or an interrupted capture's draft file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "bindings", derive(specta::Type))]
@@ -123,6 +123,57 @@ pub struct UiWalkthroughDetail {
     /// Only returned by the finish command. Never replay a clipboard confirmation on reopen.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub copied: Option<bool>,
+}
+
+/// The sidebar and library search the spoken sections, including narration
+/// after the final capture. Only matching summaries need to cross the IPC.
+#[derive(Default)]
+pub struct LibraryQuery {
+    reference: Option<String>,
+    terms: Vec<String>,
+}
+
+impl LibraryQuery {
+    #[must_use]
+    pub fn new(query: &str) -> Self {
+        Self {
+            reference: library::parse_ref_number(query).map(|n| library::format_number(Some(n))),
+            terms: query.split_whitespace().map(str::to_lowercase).collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn matches(&self, detail: &UiWalkthroughDetail) -> bool {
+        self.matches_with_metadata(detail, None, &[])
+    }
+
+    #[must_use]
+    pub fn matches_with_metadata(
+        &self,
+        detail: &UiWalkthroughDetail,
+        summary: Option<&str>,
+        tags: &[String],
+    ) -> bool {
+        if self.terms.is_empty() || self.reference.is_some() && self.reference == detail.reference {
+            return true;
+        }
+        let words = [
+            detail.reference.as_deref().unwrap_or_default(),
+            &detail.title,
+            &detail.created_at,
+            &detail.status,
+            &detail.trailing_narration,
+        ]
+        .into_iter()
+        .chain(summary)
+        .chain(tags.iter().map(String::as_str))
+        .chain(detail.shots.iter().map(|s| s.narration.as_str()))
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>();
+        self.terms
+            .iter()
+            .all(|term| words.iter().any(|s| s.contains(term)))
+    }
 }
 
 /// Result of exporting a walkthrough to PDF, DOCX, or Markdown.
@@ -565,8 +616,36 @@ impl UiWalkthroughDetail {
         }
     }
 
+    /// The text version of the board deliberately excludes the private
+    /// write-up notes and any screenshot omitted from the spoken document.
+    pub fn history_text(&self) -> String {
+        let mut parts = vec![String::new()];
+        for shot in &self.shots {
+            if !shot.narration.trim().is_empty() {
+                let section = parts.last_mut().expect("initial section");
+                if !section.is_empty() {
+                    section.push_str("\n\n");
+                }
+                section.push_str(shot.narration.trim());
+            }
+            if shot.included {
+                parts.push(String::new());
+            }
+        }
+        let tail = parts.last_mut().expect("final section");
+        if !tail.is_empty() && !self.trailing_narration.trim().is_empty() {
+            tail.push_str("\n\n");
+        }
+        tail.push_str(self.trailing_narration.trim());
+        crate::marked_text(&parts, parts.len() - 1)
+    }
+
     pub fn refresh_spoken(&mut self, result: &WalkthroughResult) -> Result<()> {
-        let text = fs::read_to_string(&result.markdown)?;
+        self.read_spoken(&result.markdown)
+    }
+
+    fn read_spoken(&mut self, markdown: &Path) -> Result<()> {
+        let text = fs::read_to_string(markdown)?;
         if let Some(v) = self.writeup_versions.first_mut() {
             v.markdown.clone_from(&text);
         }
@@ -731,7 +810,57 @@ impl UiWalkthroughDetail {
         Ok(())
     }
 
-    pub fn publish(&self, folder: &Path, prefs: &WalkthroughSettings) -> Result<WalkthroughResult> {
+    /// Keep the original image for older write-ups and the original manifest.
+    /// Only return a replacement UI snapshot after all current outputs commit.
+    pub fn save_markup(
+        &self,
+        folder: &Path,
+        prefs: &WalkthroughSettings,
+        shot_id: &str,
+        png: &[u8],
+        summary: String,
+    ) -> Result<Self> {
+        self.require_editable()?;
+        if storage::is_symlink(folder) {
+            return Err(WalkthroughError::invalid_input("Unsafe walkthrough folder"));
+        }
+        let mut updated = self.clone();
+        let shot = updated
+            .shots
+            .iter_mut()
+            .find(|s| s.id == shot_id)
+            .ok_or_else(|| WalkthroughError::invalid_input("Screenshot not found"))?;
+        // Check the pixel data too. A signature alone accepts truncated files.
+        crate::RgbaImage::from_png_bytes(png)?;
+        let image = storage::save_frame(folder, shot.step_number.saturating_add(1), png)?;
+        shot.image_data_url = None;
+        shot.image_path = Some(image.display().to_string());
+        shot.annotation_summary = summary;
+        let result = if updated.status == "ready" {
+            updated.spoken_document(folder).and_then(|doc| {
+                library::publish_review(
+                    folder,
+                    &doc,
+                    &DocumentFormat::from_settings(prefs),
+                    prefs.walkthrough_page_size,
+                    |stage| {
+                        updated.read_spoken(&stage.join(storage::MARKDOWN_NAME))?;
+                        updated.save_metadata(stage)?;
+                        Ok(Some(META))
+                    },
+                )
+            })
+        } else {
+            updated.save_metadata(folder)
+        };
+        if let Err(err) = result {
+            let _ = fs::remove_file(image);
+            return Err(err);
+        }
+        Ok(updated)
+    }
+
+    fn spoken_document(&self, folder: &Path) -> Result<Walkthrough> {
         let old = if folder.join(storage::MANIFEST_NAME).exists() {
             local_file(folder, storage::MANIFEST_NAME)?;
             Some(storage::load_document(folder)?)
@@ -790,7 +919,7 @@ impl UiWalkthroughDetail {
                 .collect();
         }
         sections.push(tail);
-        let doc = Walkthrough {
+        Ok(Walkthrough {
             started_at: storage::parse_timestamp(&self.created_at)?,
             duration_s: self.duration_sec as f64,
             sections,
@@ -799,21 +928,31 @@ impl UiWalkthroughDetail {
                 .as_deref()
                 .and_then(library::parse_ref_number),
             title: Some(self.title.clone()),
-        };
+        })
+    }
+
+    pub fn publish(&self, folder: &Path, prefs: &WalkthroughSettings) -> Result<WalkthroughResult> {
         publish_spoken(
             folder,
-            &doc,
+            &self.spoken_document(folder)?,
             &DocumentFormat::from_settings(prefs),
             prefs.walkthrough_page_size,
         )
     }
 
     fn saved_folder(&self, captures: &Path) -> Result<PathBuf> {
-        if self.status != "ready"
-            || !(storage::is_valid_folder_name(&self.id) || library::legacy_id(&self.id))
-        {
+        if self.status != "ready" {
             return Err(WalkthroughError::invalid_input(
                 "Choose a completed walkthrough.",
+            ));
+        }
+        self.capture_folder(captures)
+    }
+
+    fn capture_folder(&self, captures: &Path) -> Result<PathBuf> {
+        if !(storage::is_valid_folder_name(&self.id) || library::legacy_id(&self.id)) {
+            return Err(WalkthroughError::invalid_input(
+                "Invalid walkthrough folder",
             ));
         }
         let folder = dunce::canonicalize(captures)?.join(&self.id);
@@ -968,6 +1107,12 @@ impl UiWalkthroughDetail {
         version: u32,
         action: WalkthroughDocumentAction,
     ) -> Result<PathBuf> {
+        if self.status == "interrupted"
+            && action == WalkthroughDocumentAction::Reveal
+            && version == 1
+        {
+            return local_file(&self.capture_folder(captures)?, storage::DRAFT_NAME);
+        }
         let folder = self.saved_folder(captures)?;
         let (md, pdf, docx) = if version == 1 {
             (

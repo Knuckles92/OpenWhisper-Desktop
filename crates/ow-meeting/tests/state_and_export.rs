@@ -10,6 +10,114 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+fn provisional_names_reach_speech_and_human_names_stay_locked() {
+    let repo = Arc::new(MeetingsRepository::new(Database::in_memory().unwrap()));
+    let store = MeetingStateStore::new(
+        MeetingState::new("m_names", "Roll call"),
+        Some(repo.clone()),
+    );
+    store.ensure_persisted(None, None).unwrap();
+    let add = |kind: &str| {
+        json!({
+            "op":"upsert_participant", "kind":kind, "display_name":"Sam",
+            "is_provisional":false, "evidence":["sg_1"]
+        })
+    };
+    for actor in [ActorType::Host, ActorType::Agent] {
+        for kind in ["me", "guest"] {
+            assert!(!store.apply(actor, None, &[add(kind)])[0].ok);
+        }
+    }
+    let sam = store.apply(ActorType::Agent, Some("notes"), &[add("others_cluster")])[0]
+        .target_id
+        .clone()
+        .unwrap();
+    assert!(store.snapshot().participants[0].is_provisional);
+    store
+        .append_segments(vec![StoredSegment {
+            id: "sg_1".into(),
+            channel: "loopback".into(),
+            seq: 1,
+            text: "I go by Samantha.".into(),
+            start_s: 0.,
+            end_s: 3.,
+            speaker_label: Some("Sam".into()),
+            speaker_participant_id: Some(sam.clone()),
+            speaker_source: "diarizer".into(),
+            speaker_pinned: false,
+        }])
+        .unwrap();
+    let guess = json!({"op":"suggest_participant_name","participant_id":sam,
+        "display_name":"Samantha","evidence":["sg_1"]});
+    assert!(
+        store.apply(
+            ActorType::Agent,
+            Some("notes"),
+            std::slice::from_ref(&guess)
+        )[0]
+        .ok
+    );
+    let store = MeetingStateStore::open_from_db(repo.clone(), "m_names").unwrap();
+    let provisional = &store.snapshot().participants[0];
+    assert!(provisional.is_provisional);
+    assert_eq!(provisional.display_name, "Samantha");
+    assert_eq!(
+        store.segments()[0].speaker_label.as_deref(),
+        Some("Samantha")
+    );
+    let chosen = json!({"op":"upsert_participant","id":sam,"display_name":"Sam K."});
+    assert!(store.apply(ActorType::Host, Some("host"), &[chosen])[0].ok);
+    assert!(!store.apply(ActorType::Agent, Some("notes"), &[guess])[0].ok);
+    let store = MeetingStateStore::open_from_db(repo, "m_names").unwrap();
+    assert!(!store.snapshot().participants[0].is_provisional);
+    assert!(store.snapshot().participants[0].suggested_name.is_none());
+    assert_eq!(store.segments()[0].speaker_label.as_deref(), Some("Sam K."));
+}
+
+#[test]
+fn suggestions_keep_the_question_anchor_and_human_replies_stay_in_history() {
+    let repo = Arc::new(MeetingsRepository::new(Database::in_memory().unwrap()));
+    let store = MeetingStateStore::new(MeetingState::new("m_inbox", "Review"), Some(repo.clone()));
+    store.ensure_persisted(None, None).unwrap();
+    let ask = json!({"op":"ask_question","text":"When?","evidence":["sg_1"]});
+    let id = store.apply(ActorType::Agent, None, &[ask])[0]
+        .target_id
+        .clone()
+        .unwrap();
+    let answer = |confidence: f64| {
+        json!({"op":"resolve_question", "question_id":id,
+        "answer_text":"Monday", "confidence":confidence, "evidence":["sg_2","sg_1"]})
+    };
+    assert!(store.apply(ActorType::Agent, None, &[answer(0.6)])[0].ok);
+    assert_eq!(store.snapshot().questions[0].evidence, ["sg_1"]);
+    assert!(store.apply(ActorType::Agent, None, &[answer(0.9)])[0].ok);
+    let resolved = &store.snapshot().questions[0];
+    assert_eq!(resolved.evidence, ["sg_1", "sg_2"]);
+    assert_eq!(resolved.answer_source.as_deref(), Some("audio"));
+    let reply = |text: &str| json!({"op":"answer_question","question_id":id,"answer_text":text});
+    let reopen = json!({"op":"reopen_question","question_id":id});
+    assert!(
+        store
+            .apply(
+                ActorType::Host,
+                Some("host"),
+                &[reopen.clone(), reply("Friday"), reopen]
+            )
+            .iter()
+            .all(|r| r.ok)
+    );
+    assert!(store.apply(ActorType::Agent, None, &[answer(0.6)])[0].ok);
+    assert!(store.apply(ActorType::Host, Some("host"), &[reply("Wednesday")])[0].ok);
+    let reopened = MeetingStateStore::open_from_db(repo, "m_inbox").unwrap();
+    let q = &reopened.snapshot().questions[0];
+    assert_eq!(q.answer_text.as_deref(), Some("Wednesday"));
+    assert_eq!(q.answer_source.as_deref(), Some("user"));
+    assert_eq!(q.thread[0]["text"], "Friday");
+    assert_eq!(q.thread[1]["author_id"], "host");
+    assert!(q.suggested_answer.is_none());
+}
+
+#[test]
 fn state_store_enforces_actor_permissions_dedupe_undo_and_corrections() {
     let db = Database::in_memory().expect("in-memory db");
     let repo = Arc::new(MeetingsRepository::new(db));
@@ -220,7 +328,7 @@ fn deterministic_repair_and_exporters_work() {
 
     let txt = export_meeting(ExportFormat::Txt, &state, &segs).expect("txt");
     assert!(txt.contains("Quarterly Planning"));
-    assert!(txt.contains("[00:12] Me: Let's finalize the Q3 release date."));
+    assert!(txt.contains("[00:00:12] Me: Let's finalize the Q3 release date."));
 
     let json_str = export_meeting(ExportFormat::Json, &state, &segs).expect("json");
     let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("parse json");

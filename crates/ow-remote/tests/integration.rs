@@ -659,6 +659,11 @@ async fn audio_transcription_over_tls_via_remote_speech_backend() {
     .unwrap();
 
     assert_eq!(transcript.text, "Hello over TLS (en, 1600 samples)");
+    let session = host.session();
+    assert!(session.sharing_running);
+    assert_eq!(session.engine_label, "Parakeet TDT 0.6B v3");
+    assert_eq!(session.session_transcriptions, 1);
+    assert_eq!(session.session_errors, 0);
     assert_eq!(transcript.segments.len(), 1);
     assert!((transcript.audio_processed_s - 0.1).abs() < 1e-6);
 

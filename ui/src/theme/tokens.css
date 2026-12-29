@@ -142,6 +142,15 @@
   --ow-font-mono: "Cascadia Mono", "Consolas", "SF Mono", "Menlo", monospace;
 }
 
+:root[data-desktop="omarchy"] {
+  --ow-font-sans: "Noto Sans", "DejaVu Sans", sans-serif;
+  --ow-radius-sm: 2px;
+  --ow-radius-md: 2px;
+  --ow-radius-engine: 2px;
+  --ow-radius-lg: 2px;
+  --ow-radius-card: 2px;
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

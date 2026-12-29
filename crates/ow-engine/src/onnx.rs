@@ -1542,14 +1542,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "interactive"]
+    #[ignore = "requires ONNX Runtime and WeSpeaker model"]
     fn live_onnx_wespeaker_smoke() {
-        let Some(lib) = std::env::var_os("OPENWHISPER_TEST_ORT_LIB") else {
-            return;
-        };
-        let Some(model) = std::env::var_os("OPENWHISPER_TEST_WESPEAKER_ONNX") else {
-            return;
-        };
+        // This fixture supplies synthetic filter-bank frames without opening
+        // a device. A missing model should never be counted as a passing run.
+        let lib =
+            std::env::var_os("OPENWHISPER_TEST_ORT_LIB").expect("set OPENWHISPER_TEST_ORT_LIB");
+        let model = std::env::var_os("OPENWHISPER_TEST_WESPEAKER_ONNX")
+            .expect("set OPENWHISPER_TEST_WESPEAKER_ONNX");
         let rt = OnnxWeSpeakerRuntime::load(Path::new(&lib), Path::new(&model))
             .expect("load live ONNX Runtime + WeSpeaker");
         let fbank = vec![0.1f32; 100 * WESPEAKER_FBANK_BINS];

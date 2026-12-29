@@ -76,7 +76,7 @@ fn speech_endpoints_catalog_and_settings_parity() {
             true,
             "GEMINI_API_KEY",
             "gemini",
-            "gemini-transcribe-1",
+            "gemini-4-hydrogen",
         ),
         (
             "speaches",

@@ -42,6 +42,7 @@ import {
 
 export interface RemotePairModalProps {
   open: boolean;
+  clientOnly?: boolean;
   onClose: () => void;
   onStatusChange?: (status: RemoteStatusInfo) => void;
   onUseForDictation?: (hostName: string) => void;
@@ -72,6 +73,7 @@ function formatRemaining(expiresAt: string | null, nowMs: number): string {
 
 export function RemotePairModal({
   open,
+  clientOnly,
   onClose,
   onStatusChange,
   onUseForDictation,
@@ -127,7 +129,7 @@ export function RemotePairModal({
         onStatusChange?.(next);
       }),
       subscribeEvent("remote:pair_approval_request", (req) => {
-        if (!active) return;
+        if (!active || clientOnly) return;
         setLivePendingApproval(normalizeRemoteApprovalEvent(req));
         setRoleTab("host");
       }),
@@ -139,7 +141,7 @@ export function RemotePairModal({
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [open, onStatusChange]);
+  }, [open, onStatusChange, clientOnly]);
 
   // Live countdown ticker for 15-min read-only peer history & MCP session grants & host code
   useEffect(() => {
@@ -277,7 +279,7 @@ export function RemotePairModal({
   return (
     <Modal
       open={open}
-      title="Remote Engine & Host Mode"
+      title={clientOnly ? "Pair a remote computer" : "Remote Engine & Host Mode"}
       subtitle="Mutually authenticated TLS WebSocket (/openwhisper/v1/engine) on LAN or Tailscale"
       onClose={onClose}
       wide
@@ -288,7 +290,7 @@ export function RemotePairModal({
       }
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        <SegmentedControl
+        {!clientOnly && <SegmentedControl
           fullWidth
           value={roleTab}
           onChange={setRoleTab}
@@ -308,7 +310,7 @@ export function RemotePairModal({
                 : "Share your GPU with another device",
             },
           ]}
-        />
+        />}
 
         {roleTab === "client" && (
           <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
@@ -537,7 +539,7 @@ export function RemotePairModal({
                 </div>
 
                 <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--ow-border-subtle)" }}>
-                  <RecordTransfer key={status.pairedHostAddress} host={status.pairedHostName} />
+                  <RecordTransfer key={status.pairedScope} host={status.pairedHostName} scope={status.pairedScope} />
                 </div>
               </div>
             )}

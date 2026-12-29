@@ -192,6 +192,19 @@ fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_
         .expect("query history");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, entry.id);
+    let saved_details = found[0].details.as_ref().expect("saved recording details");
+    let live = entry.dictation_stats.as_ref().expect("live timing");
+    assert_eq!(saved_details.transcription_ms, Some(live.transcription_ms));
+    assert_eq!(saved_details.file_size_bytes, live.file_size_bytes);
+    assert!(saved_details.file_size_bytes.is_some_and(|size| size > 0));
+    assert!(
+        saved_details.cleanup_model.is_none(),
+        "local personalization has no AI provider"
+    );
+    assert!(
+        found[0].dictation_stats.is_none(),
+        "host timings stay transient"
+    );
 
     let retitled = harness
         .controller
@@ -222,6 +235,19 @@ fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_
         .export_history("markdown", Some(vec![entry.id.clone()]))
         .expect("export markdown");
     assert!(exported_md.contains("OpenWhisper supports https://openwhisper.app"));
+    let exported_json = harness
+        .controller
+        .export_history("json", Some(vec![entry.id.clone()]))
+        .expect("export json");
+    let export: serde_json::Value = serde_json::from_str(&exported_json).unwrap();
+    let row = &export["entries"][0];
+    assert_eq!(row["rawText"], entry.raw_text);
+    assert_eq!(row["cleanedText"], entry.text);
+    assert_eq!(row["showOriginal"], false);
+    let metadata: serde_json::Value =
+        serde_json::from_str(row["metadataJson"].as_str().unwrap()).unwrap();
+    assert_eq!(metadata["file_size"], live.file_size_bytes.unwrap());
+    assert!(metadata["transcription_time_s"].is_number());
 
     // 6. Explicit StatsRepository::record was invoked.
     let stats = harness
@@ -711,6 +737,10 @@ fn personalize_walkthrough_export_and_upload_queue_work() {
         .start_walkthrough("Setup Parakeet".to_owned())
         .expect("start walkthrough");
     assert_eq!(wt.status, "capturing");
+    harness
+        .controller
+        .capture_walkthrough_shot(&wt.id, None)
+        .unwrap();
     let stopped_wt = harness
         .controller
         .stop_walkthrough(&wt.id)
@@ -2122,6 +2152,67 @@ fn walkthrough_copy_uses_the_full_assigned_screenshot() {
 }
 
 #[test]
+fn walkthrough_markup_failure_preserves_cached_and_reopened_guide_then_retries() {
+    use ow_walkthrough::desktop::UiWalkthroughDetail;
+    let h = build_harness(vec![]);
+    let ctrl = &h.controller;
+    let id = ctrl.start_walkthrough("Markup retry".into()).unwrap().id;
+    let captured = ctrl.capture_walkthrough_shot(&id, None).unwrap();
+    let url = captured.shots[0].image_data_url.clone().unwrap();
+    ctrl.stop_walkthrough(&id).unwrap();
+    let prior = ctrl.get_walkthrough_detail(&id).unwrap();
+    let folder = ctrl.paths().walkthroughs_dir.join(&id);
+    let before = UiWalkthroughDetail::load(&folder).unwrap();
+    let manifest = std::fs::read(folder.join("walkthrough.json")).unwrap();
+    let save =
+        |url| ctrl.save_walkthrough_shot_markup(&id, &prior.shots[0].id, url, "1 arrow".into());
+    // A PNG signature without any pixel data must never reach the board.
+    assert!(save("data:image/png;base64,iVBORw0KGgo=".into()).is_err());
+    assert_eq!(ctrl.get_walkthrough_detail(&id).unwrap(), prior);
+    assert!(!folder.join("shot-2.png").exists());
+
+    // Block one destination without relying on platform permission behavior.
+    let docx = folder.join("walkthrough.docx");
+    let held = folder.join("held.docx");
+    std::fs::rename(&docx, &held).unwrap();
+    std::fs::create_dir(&docx).unwrap();
+    assert!(save(url.clone()).is_err());
+    std::fs::remove_dir(&docx).unwrap();
+    std::fs::rename(&held, &docx).unwrap();
+    assert_eq!(ctrl.get_walkthrough_detail(&id).unwrap(), prior);
+    assert_eq!(UiWalkthroughDetail::load(&folder).unwrap(), before);
+    assert_eq!(
+        std::fs::read(folder.join("walkthrough.json")).unwrap(),
+        manifest
+    );
+    assert!(!folder.join("shot-2.png").exists());
+
+    let saved = save(url).unwrap();
+    let reopened = UiWalkthroughDetail::load(&folder).unwrap();
+    assert_eq!(reopened.shots[0].annotation_summary, "1 arrow");
+    assert_eq!(reopened.shots[0].image_path, saved.shots[0].image_path);
+    assert!(
+        reopened.shots[0]
+            .image_path
+            .as_ref()
+            .unwrap()
+            .ends_with("shot-2.png")
+    );
+    assert!(folder.join("shot-1.png").exists());
+    assert!(
+        std::fs::read_to_string(folder.join("walkthrough.md"))
+            .unwrap()
+            .contains("shot-2.png")
+    );
+    assert!(
+        std::fs::read_to_string(folder.join("walkthrough.original.json"))
+            .unwrap()
+            .contains("shot-1.png")
+    );
+    let _ = ctrl.shutdown();
+}
+
+#[test]
 fn walkthrough_documents_clipboard_review_and_safe_delete() {
     use ow_core::WalkthroughCopyFormat::{Agent, AgentTask, Both, Word};
     use ow_walkthrough::desktop::WalkthroughDocumentAction::{OpenPdf, OpenWord, Reveal};
@@ -2129,6 +2220,7 @@ fn walkthrough_documents_clipboard_review_and_safe_delete() {
     let ctrl = Arc::new(h.controller);
     h.clipboard.simulate_external_copy("unchanged");
     let id = ctrl.start_walkthrough("Automated guide".into()).unwrap().id;
+    ctrl.capture_walkthrough_shot(&id, None).unwrap();
     ctrl.stop_walkthrough(&id).unwrap();
     assert_eq!(
         h.clipboard.read_text().unwrap().as_deref(),
@@ -2231,6 +2323,7 @@ fn walkthrough_documents_clipboard_review_and_safe_delete() {
         .start_interactive_walkthrough("Retry copy".into(), false, None)
         .unwrap()
         .id;
+    ctrl.capture_walkthrough_shot(&id, None).unwrap();
     h.clipboard.fail_next_write("busy");
     let done = ctrl.stop_interactive_walkthrough(&id).unwrap().unwrap();
     assert_eq!(done.copied, Some(false));
@@ -2328,6 +2421,7 @@ fn walkthrough_retention_prunes_only_eligible_finished_guides_in_the_confirmed_l
     };
     let guide = |name: &str| {
         let id = c.start_walkthrough(name.into()).unwrap().id;
+        c.capture_walkthrough_shot(&id, None).unwrap();
         c.stop_walkthrough(&id).unwrap();
         id
     };

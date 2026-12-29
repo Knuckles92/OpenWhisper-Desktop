@@ -35,13 +35,21 @@ fn add_action(h: &TestHarness, name: &str) -> String {
 
 /// Record `words` with Route by voice, answering the judge's consent prompt.
 fn route(h: &TestHarness, words: &str, approve: bool) -> bool {
+    route_recording(h, words, approve, true)
+}
+
+fn route_recording(h: &TestHarness, words: &str, approve: bool, shortcut: bool) -> bool {
     h.speech.push_response(Ok(Transcript {
         text: words.to_owned(),
         ..Default::default()
     }));
-    h.controller
-        .start_route_by_voice_dictation()
-        .expect("start routing");
+    if shortcut {
+        h.controller
+            .start_route_by_voice_dictation()
+            .expect("start routing");
+    } else {
+        h.controller.start_dictation().expect("start dictation");
+    }
     std::thread::sleep(Duration::from_millis(60));
     std::thread::scope(|scope| {
         let stop = scope.spawn(|| h.controller.stop_dictation().expect("stop routing"));
@@ -94,6 +102,69 @@ fn saved_words(h: &TestHarness) -> Vec<String> {
 }
 
 #[test]
+fn plain_dictation_needs_local_opt_in_a_leading_action_name_and_fresh_approval() {
+    let h = build_harness(vec![]);
+    let action = add_action(&h, "Journal");
+    configure_routing(&h);
+    let judge = Arc::new(FakeJudge::new("test", true));
+    judge.push_answer(Some(json!({"route":{"choice":action,"confidence":0.97}})));
+    h.controller.set_voice_route_judge(Some(judge.clone()));
+    let prompts = || {
+        h.emitter
+            .events()
+            .into_iter()
+            .filter(|(event, payload)| {
+                event == "consent:request" && payload["kind"] == "action_route"
+            })
+            .map(|(_, payload)| payload)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(route_recording(&h, "Journal, save this.", false, false));
+    assert!(prompts().is_empty());
+    h.controller
+        .patch_core_settings(&patch(json!({"voice_routing_confirm_on_dictation":true})))
+        .unwrap();
+    assert!(route_recording(&h, "The page is blue.", false, false));
+    assert!(prompts().is_empty(), "unmatched speech stays local");
+    assert!(!route_recording(&h, "Journal, cancel this.", false, false));
+    assert_eq!(prompts().len(), 1);
+    assert!(judge.recorded_calls().is_empty());
+    assert!(route_recording(&h, "Journal, keep this.", true, false));
+    let usage = h.controller.get_usage().unwrap();
+    let sent = usage.periods[0]
+        .features
+        .iter()
+        .find(|f| f.key == "actions")
+        .unwrap();
+    assert_eq!(
+        (sent.count, sent.top.clone()),
+        (1, vec![("Journal".to_owned(), 1)])
+    );
+    assert_eq!(usage.periods[0].dictations, 2);
+    assert_eq!(prompts().len(), 2);
+    assert!(
+        prompts()[1]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("keep this")
+    );
+    assert!(!prompts()[1]["destination"].as_str().unwrap().is_empty());
+    assert_eq!(judge.recorded_calls().len(), 1);
+    assert_eq!(
+        h.keys.actions().len(),
+        2,
+        "only the two ordinary dictations paste"
+    );
+    h.controller
+        .patch_core_settings(&patch(json!({"voice_routing_confirm_on_dictation":false})))
+        .unwrap();
+    assert!(route_recording(&h, "Journal, normal speech.", false, false));
+    assert_eq!(prompts().len(), 2);
+    assert_eq!(judge.recorded_calls().len(), 1);
+}
+
+#[test]
 fn unmatched_words_are_pasted_and_never_sent_to_the_first_action() {
     let h = routing_harness("none");
     add_action(&h, "Todo");
@@ -114,6 +185,9 @@ fn a_routed_action_gets_the_words_instead_of_the_focused_app() {
     ));
     h.controller.set_voice_route_judge(Some(Arc::new(judge)));
     assert!(route(&h, "Journal, today went well.", true));
+    let history = h.controller.query_history(Default::default()).unwrap();
+    assert_eq!(history[0].source, "action");
+    assert_eq!(history[0].source_name.as_deref(), Some("Action · Journal"));
     assert!(
         h.keys.actions().is_empty(),
         "the action already has the words"
@@ -694,6 +768,8 @@ fn cleanup_obeys_cursor_exclusions_and_app_style_preferences() {
     }));
     let p = dictation_prompt(&h, "check the project schedule");
     assert!(p.contains("CUSTOM_STYLE_DIRECTIVE"));
+    assert!(p.contains("work chat message"));
+    assert!(!p.contains("Slack"));
     assert!(!p.contains("PRIVATE_CARET"));
     c.patch_core_settings(&patch(json!({
         "app_context_read_text": true, "app_styles_enabled": false, "dictionary_learn_enabled":false,
@@ -727,6 +803,85 @@ fn cleanup_obeys_cursor_exclusions_and_app_style_preferences() {
     .unwrap();
     let p = dictation_prompt(&h, "check the project schedule");
     assert!(!p.contains("PRIVATE_CARET") && !p.contains("CUSTOM_STYLE_DIRECTIVE"));
+}
+
+#[test]
+fn saved_app_and_site_rules_reach_the_prompt_and_yield_to_profiles() {
+    use openwhisper_app_lib::controller::{UiAppSettingsPatch, UiAppStyleRuleInput};
+    let h = build_harness(vec![]);
+    let c = &h.controller;
+    c.update_settings(UiAppSettingsPatch {
+        cleanup_provider: Some("ollama".into()),
+        cleanup_enabled: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    c.patch_core_settings(&patch(json!({
+        "app_context_enabled":true,
+        "app_context_read_text":false,
+        "app_styles_enabled":true,
+        "app_style_tones":{"personal":"very_casual","work":"casual","email":"formal"}
+    })))
+    .unwrap();
+    let save = |name: &str, category: &str, instruction: &str, enabled| {
+        c.upsert_app_style(UiAppStyleRuleInput {
+            id: None,
+            app_name: name.into(),
+            category: category.into(),
+            tone: "inherit".into(),
+            custom_instruction: instruction.into(),
+            enabled,
+        })
+        .unwrap()
+    };
+    let prompt = |id: &str, name: &str, title: &str| {
+        h.focus.set_current(Some(FocusSnapshot {
+            app_id: id.into(),
+            app_name: name.into(),
+            window_title: title.into(),
+            pid: 42,
+            ..Default::default()
+        }));
+        dictation_prompt(&h, "check the project schedule")
+    };
+    save("Chrome", "work", "BROWSER_ONLY", true);
+    assert!(prompt("chrome.exe", "Chrome", "Notes - Chrome").contains("BROWSER_ONLY"));
+    let gmail = || prompt("chrome.exe", "Chrome", "Private - Gmail - Chrome");
+    assert!(!gmail().contains("BROWSER_ONLY"));
+    save("Gmail", "personal", "", true);
+    assert_eq!(
+        c.core_settings_snapshot().personalize.app_style_overrides[0]["match"],
+        "Gmail"
+    );
+    let p = gmail();
+    assert!(p.contains("very casual") && p.contains("personal message"));
+    assert!(!p.contains("Gmail") && !p.contains("Chrome") && !p.contains("Private"));
+    c.patch_core_settings(&patch(
+        json!({"app_style_tones":{"personal":"casual","work":"casual"}}),
+    ))
+    .unwrap();
+    let p = gmail();
+    assert!(p.contains("personal message") && !p.contains("very casual"));
+    save("Gmail", "personal", "", false);
+    assert!(!gmail().contains("personal message"));
+    let restored = save("Gmail", "personal", "", true);
+    assert_eq!(c.list_app_styles().unwrap().len(), 2);
+    assert!(gmail().contains("personal message"));
+    assert!(c.delete_app_style(&restored.id).unwrap());
+    assert!(!gmail().contains("personal message"));
+    save("Terminal", "work", "TERMINAL_ONLY", true);
+    let p = prompt("org.gnome.console", "Console", "Notes");
+    assert!(p.contains("TERMINAL_ONLY") && p.contains("never insert line breaks"));
+    let p = prompt("notepad.exe", "Notepad", "Terminal - Gmail");
+    assert!(!p.contains("TERMINAL_ONLY") && !p.contains("personal message"));
+
+    let mut profile = c.list_cleanup_profiles().profiles[0].clone();
+    profile.targets = vec!["Google Chat".into()];
+    c.save_cleanup_profile(&profile).unwrap();
+    save("Google Chat", "personal", "SITE_ONLY", true);
+    let p = prompt("chrome.exe", "Chrome", "Inbox - Google Chat - Chrome");
+    assert!(p.contains("clear support ticket"));
+    assert!(!p.contains("SITE_ONLY") && !p.contains("BROWSER_ONLY"));
 }
 
 #[test]
@@ -910,6 +1065,178 @@ fn clipboard_variable_needs_local_consent_and_never_enters_the_cleanup_request()
     let request = dictation_prompt(&h, "insert my token");
     assert!(!request.contains("CLIPBOARD_VALUE"));
     assert!(saved_words(&h).contains(&"insert Mail CLIPBOARD_VALUE".to_owned()));
+}
+
+#[test]
+fn program_recordings_keep_their_source_use_scratchpad_and_respect_audio_limits() {
+    use ow_core::JobSource;
+    let h = action_harness();
+    let c = &h.controller;
+    c.update_settings(openwhisper_app_lib::controller::UiAppSettingsPatch {
+        retention_mode: Some("count".into()),
+        retention_max_count: Some(1),
+        ..Default::default()
+    })
+    .unwrap();
+    let action_id = add_action(&h, "Copy my note");
+    let channel = c
+        .save_action_edit(
+            serde_json::from_value(json!({
+                "baseline":null, "draft":{"id":"", "name":"Send to channel", "kind":"channel"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    for (source, label) in [(JobSource::Api, "api"), (JobSource::Mcp, "mcp")] {
+        assert!(c.start_action_dictation_from(&channel.id, source).is_err());
+        h.speech.push_response(Ok(Transcript {
+            text: format!("{label} words"),
+            ..Default::default()
+        }));
+        c.start_action_dictation_from(&action_id, source).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let entry = c.stop_dictation().unwrap().entry.unwrap();
+        assert_eq!(entry.source, "action");
+        assert!(
+            h.emitter
+                .events()
+                .iter()
+                .any(|(name, p)| name == "window:control"
+                    && p["action"] == "show_in_scratchpad"
+                    && p["text"] == format!("{label} words"))
+        );
+        assert!(
+            h.emitter
+                .events()
+                .iter()
+                .any(|(name, p)| name == "overlay:state"
+                    && p["state"] == "MomentNotice"
+                    && p["noticeText"] == "Put in the Scratchpad")
+        );
+        let events = c.event_bus().recent(20, None);
+        for kind in ["recording.started", "action.ran", "transcription.completed"] {
+            let event = events
+                .iter()
+                .find(|event| event.event_type == kind && event.data["source"] == label)
+                .unwrap();
+            assert_eq!(event.data["action_id"], action_id);
+            if kind == "action.ran" {
+                assert_eq!(event.data["output"], "scratchpad");
+            } else {
+                assert_eq!(event.data["mode"], "action");
+            }
+        }
+    }
+    assert!(h.keys.actions().is_empty());
+    let saved = c.query_history(Default::default()).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(saved[0].audio_path.is_some());
+    assert!(saved[1].audio_path.is_none());
+}
+
+fn action_harness() -> TestHarness {
+    use ow_audio::{FakeAudioBackend, FakeAudioSource};
+    let audio = Arc::new(FakeAudioBackend::scripted(FakeAudioSource::Sine {
+        freq_hz: 440.0,
+        amplitude: 0.35,
+        duration_ms: 400,
+        sample_rate: 16000,
+        channels: 1,
+    }));
+    audio.set_scripted_pacing(320, Duration::from_millis(2));
+    common::with_action_prompts(
+        tempfile::TempDir::new().unwrap(),
+        vec![],
+        false,
+        audio,
+        None,
+        Default::default(),
+        true,
+    )
+}
+
+#[test]
+fn quick_record_webhook_shows_pre_cleanup_words_and_only_allowed_app_identity() {
+    let h = action_harness();
+    let c = &h.controller;
+    c.update_settings(openwhisper_app_lib::controller::UiAppSettingsPatch {
+        cleanup_provider: Some("ollama".into()),
+        cleanup_enabled: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    let action = c
+        .upsert_automation_action(AutomationActionInput {
+            id: None,
+            name: "Post Note".into(),
+            kind: "webhook".into(),
+            target: "https://example.invalid/note".into(),
+            voice_trigger: "note".into(),
+            hotkey: None,
+            require_confirmation: true,
+            enabled: true,
+        })
+        .unwrap();
+    h.focus.set_current(Some(FocusSnapshot {
+        app_id: "notes.exe".into(),
+        app_name: "Notes".into(),
+        window_title: "Private title".into(),
+        selected_text: Some("Private selection".into()),
+        ..Default::default()
+    }));
+    for (index, excluded) in [false, true].into_iter().enumerate() {
+        let exclusions = if excluded { vec!["notes.exe"] } else { vec![] };
+        c.patch_core_settings(&patch(json!({
+            "app_context_enabled":true, "app_context_excluded_apps": exclusions
+        })))
+        .unwrap();
+        h.speech.push_response(Ok(Transcript {
+            text: "send my note".into(),
+            ..Default::default()
+        }));
+        h.llm.push_text_reply("Send my note.");
+        c.start_action_dictation(action.id.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        std::thread::scope(|scope| {
+            let stop = scope.spawn(|| c.stop_dictation());
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            let payload = loop {
+                if let Some((_, payload)) = h
+                    .emitter
+                    .events()
+                    .into_iter()
+                    .filter(|(key, p)| key == "consent:request" && p["kind"] == "action_delivery")
+                    .nth(index)
+                {
+                    break payload;
+                }
+                if std::time::Instant::now() > end || stop.is_finished() {
+                    c.desktop_consent_gate().cancel_all();
+                    panic!("Missing webhook disclosure");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            // Do not allow an HTTP request, even if a later assertion fails.
+            assert!(
+                c.desktop_consent_gate()
+                    .respond(payload["requestId"].as_str().unwrap(), false)
+            );
+            assert!(stop.join().unwrap().unwrap().entry.is_none());
+            assert_eq!(payload["destination"], "https://example.invalid/note");
+            let detail: Value = serde_json::from_str(payload["detail"].as_str().unwrap()).unwrap();
+            assert_eq!(detail["text"], "Send my note.");
+            assert_eq!(detail["raw_text"], "send my note");
+            assert!(detail["language"].is_string());
+            assert!(!detail.to_string().contains("Private"));
+            if excluded {
+                assert_eq!(detail["app"], Value::Null);
+            } else {
+                assert_eq!(detail["app"]["id"], "notes.exe");
+                assert_eq!(detail["app"]["name"], "Notes");
+            }
+        });
+    }
+    assert!(saved_words(&h).is_empty());
 }
 
 #[test]

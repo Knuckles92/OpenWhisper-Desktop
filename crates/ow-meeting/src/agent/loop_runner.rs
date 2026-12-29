@@ -36,8 +36,8 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use uuid::Uuid;
 
 use crate::agent::charter::{
-    ActivityTick, ReportView, build_checkpoint_prompt, build_consolidation_prompt,
-    build_polish_prompt, copilot_system_prompt,
+    ActivityTick, ReportView, build_checkpoint_with_context, build_consolidation_prompt,
+    build_notes_prompt, build_polish_prompt, copilot_system_prompt,
 };
 use crate::agent::tools::{
     MEETING_TOOL_NAMES, MeetingToolHost, mcp_meeting_tool_definitions, meeting_function_tools,
@@ -82,11 +82,36 @@ pub struct CheckpointPayload {
     pub request_id: String,
     pub state_snapshot: MeetingState,
     pub new_segments: Vec<StoredSegment>,
+    /// Earlier permitted speech for resolving an ambiguous name. Never advances delivery.
+    pub recent_segments: Vec<StoredSegment>,
     pub is_polish: bool,
     pub is_consolidation: bool,
     pub is_note_taker: bool,
     pub note_adjustment: Option<String>,
     pub report_views: Vec<ReportView>,
+}
+
+impl CheckpointPayload {
+    fn prompt(&self) -> String {
+        if self.is_consolidation {
+            build_consolidation_prompt(&self.state_snapshot, &self.new_segments, &self.report_views)
+        } else if self.is_polish {
+            build_polish_prompt(&self.state_snapshot, &self.new_segments)
+        } else if self.is_note_taker {
+            build_notes_prompt(
+                &self.state_snapshot,
+                &self.new_segments,
+                self.note_adjustment.as_deref(),
+            )
+        } else {
+            build_checkpoint_with_context(
+                &self.state_snapshot,
+                &self.recent_segments,
+                &self.new_segments,
+                self.note_adjustment.as_deref(),
+            )
+        }
+    }
 }
 
 /// Result returned by a single meeting agent pass.
@@ -456,21 +481,7 @@ impl MeetingAgentCore for NativeAgentCore {
         }
 
         let system_prompt = copilot_system_prompt(payload.is_note_taker);
-        let user_prompt = if payload.is_consolidation {
-            build_consolidation_prompt(
-                &payload.state_snapshot,
-                &payload.new_segments,
-                &payload.report_views,
-            )
-        } else if payload.is_polish {
-            build_polish_prompt(&payload.state_snapshot, &payload.new_segments)
-        } else {
-            build_checkpoint_prompt(
-                &payload.state_snapshot,
-                &payload.new_segments,
-                payload.note_adjustment.as_deref(),
-            )
-        };
+        let user_prompt = payload.prompt();
 
         let tools = meeting_function_tools();
         let mut messages = vec![
@@ -669,11 +680,8 @@ impl InstalledAgentCore {
         final_report: ow_core::settings::ReasoningEffort,
         runner: Arc<dyn InstalledAgentRunner>,
     ) -> Self {
-        use ow_ai::llm::{
-            catalog::{agent_levels, effective_level},
-            profiles::reasoning_effort_str,
-        };
-        let levels = agent_levels(agent_id, model);
+        use ow_ai::llm::{catalog::effective_level, profiles::reasoning_effort_str};
+        let levels = runner.thinking_levels(agent_id, model);
         let resolve = |value| reasoning_effort_str(effective_level(value, &levels));
         let mut core = Self::new(agent_id, model, resolve(live), runner);
         core.final_effort = resolve(final_report).into();
@@ -763,21 +771,7 @@ impl MeetingAgentCore for InstalledAgentCore {
             "{}\n\n{contract}",
             copilot_system_prompt(payload.is_note_taker)
         );
-        let user_prompt = if payload.is_consolidation {
-            build_consolidation_prompt(
-                &payload.state_snapshot,
-                &payload.new_segments,
-                &payload.report_views,
-            )
-        } else if payload.is_polish {
-            build_polish_prompt(&payload.state_snapshot, &payload.new_segments)
-        } else {
-            build_checkpoint_prompt(
-                &payload.state_snapshot,
-                &payload.new_segments,
-                payload.note_adjustment.as_deref(),
-            )
-        };
+        let user_prompt = payload.prompt();
 
         let timeout_s = if payload.is_consolidation {
             900.0
@@ -1395,6 +1389,7 @@ mod tests {
                 CheckpointPayload {
                     request_id: "req_1".to_owned(),
                     state_snapshot: store.snapshot(),
+                    recent_segments: Vec::new(),
                     new_segments: store.segments(),
                     is_polish: false,
                     is_consolidation: false,

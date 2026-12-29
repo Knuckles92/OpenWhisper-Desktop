@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import {
   deleteWalkthrough, getCoreSettings, getWalkthroughDetail, listWalkthroughs, subscribeEvent,
@@ -20,6 +20,7 @@ export interface WalkthroughLibraryModalProps {
   initialWalkthroughId?: string | null;
   onClose: () => void;
   onResume: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onNotify: (kind: "info" | "success" | "warning" | "error", message: string) => void;
 }
 
@@ -38,7 +39,7 @@ export function WalkthroughLibraryModal(props: WalkthroughLibraryModalProps) {
   return props.open ? <Library {...props}/> : null;
 }
 
-function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }: WalkthroughLibraryModalProps) {
+function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyChange, onNotify }: WalkthroughLibraryModalProps) {
   const [items, setItems] = useState<WalkthroughSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<WalkthroughDetail | null>(null);
@@ -47,6 +48,10 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
   const [retention, setRetention] = useState<WalkthroughRetention>();
   const [pending, setPending] = useState<Request>();
   const [review, setReview] = useState(idleReview);
+  useLayoutEffect(() => {
+    onDirtyChange?.(review.dirty);
+    return () => onDirtyChange?.(false);
+  }, [review.dirty, onDirtyChange]);
   const writing = useWalkthroughWriting();
   const [running, setRunning] = useState(false);
   const busy = running || review.busy || review.modal;
@@ -154,10 +159,18 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
     return () => window.removeEventListener("keydown", escape);
   }, [busy, pending, review.dirty, review.cancelWriteup, onClose]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((w) => [w.title, w.ref, w.createdAt, w.status].some((v) => v?.toLowerCase().includes(q)));
-  }, [items, query]);
+  const [matching, setMatching] = useState<Set<string>>();
+  useEffect(() => {
+    if (!query.trim()) { setMatching(undefined); return; }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void listWalkthroughs(query).then(rows => {
+        if (active) setMatching(new Set(rows.map(w => w.id)));
+      }).catch(err => { if (active) onNotify("error", String(err)); });
+    }, 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [items, query, onNotify]);
+  const filtered = matching ? items.filter(w => matching.has(w.id)) : items;
   const choices = retention && !RETENTION_OPTIONS.some((r) => r.days === retention.days)
     ? [...RETENTION_OPTIONS, { days: retention.days, label: `${retention.days} days` }] : RETENTION_OPTIONS;
 
@@ -185,7 +198,7 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
           <aside className="ow-wt-lib-rail">
             <div className="ow-wt-lib-rail__head">
               <h3>Walkthroughs</h3>
-              <span className="ow-wt-lib-rail__count">{items.length}</span>
+              <span className="ow-wt-lib-rail__count">{filtered.length}</span>
               <button type="button" className="ow-sidebar__icon-btn" disabled={busy}
                 onClick={() => request({ kind: "refresh" })} aria-label="Refresh walkthroughs" title="Refresh walkthroughs">
                 <RefreshCw size={14}/>

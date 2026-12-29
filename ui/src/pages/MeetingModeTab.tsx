@@ -1,4 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { confirmDeletion, DeleteRecordDialog } from "../components/DeleteRecordDialog";
+import { MicrophoneOptions } from "../components/RecordingInputs";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { MeetingClock, OtherRecording } from "../components/useModeRecordings";
 import {
   CheckCircle2,
   ChevronDown,
@@ -58,13 +61,14 @@ import {
   type MeetingSummary,
 } from "../lib/ipc";
 import { locationLabel, mergeCopies, openMeeting, recordKey, removePairedCopy, usePairedRecords } from "../lib/pairedRecords";
+import { PairedCheckout } from "../components/PairedCheckout";
 import { MeetingScreenshots } from "../components/MeetingScreenshots";
 import type { Recovery } from "../components/MeetingRecovery";
 import { MeetingSetup } from "./MeetingSetup";
 import { MeetingLine } from "../components/MeetingLine";
 import { MeetingAgentCard } from "../components/MeetingAgentCard";
 import { FinishingMeeting, MeetingSteps, useMeetingFinish } from "./MeetingFinalization";
-import { formatBytes, formatDurationSec, meetingNotesText, meetingProcessingFailed, meetingStatusLabel } from "../lib/format";
+import { formatBytes, formatDurationSec, formatMeetingClock, meetingNotesText, meetingProcessingFailed, meetingStatusLabel, meetingTranscriptText } from "../lib/format";
 import { useStudioScroll } from "./useStudioScroll";
 import "./tabs.css";
 
@@ -133,21 +137,10 @@ export interface MeetingModeTabProps {
 }
 
 type BrowserPreviewConsent =
-  | { kind: "start" }
+  | { kind: "start"; demo: boolean }
   | { kind: "mid_meeting_insights"; meetingId: string }
   | { kind: "rerun_insights"; meetingId: string }
   | { kind: "openai_speakers"; meetingId: string };
-
-function formatClockMmSs(totalSec: number): string {
-  const sec = Math.max(0, Math.floor(totalSec));
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (h > 0) {
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
 
 function formatMeetingDateLine(iso: string, durationSec?: number): string {
   const d = new Date(iso);
@@ -265,6 +258,7 @@ export function MeetingModeTab({
   const [noteTaker, setNoteTaker] = useState<"none" | "builtin" | "own">("none");
   const wantInsights = noteTaker === "builtin";
   const [sharing, setSharing] = useState<boolean | null>(null);
+  const [dashboardPending, setDashboardPending] = useState(false);
   const [changingAccess, setChangingAccess] = useState(false);
   const [starting, setStarting] = useState(false);
 
@@ -280,13 +274,15 @@ export function MeetingModeTab({
   const [liveMeetingId, setLiveMeetingId] = useState<string | null>(null);
   const [livePaused, setLivePaused] = useState(false);
   const [liveInsightsOn, setLiveInsightsOn] = useState(false);
-  const [liveSeconds, setLiveSeconds] = useState(0);
+  const clock = useContext(MeetingClock);
+  const otherRecording = useContext(OtherRecording);
   const [liveTitleDraft, setLiveTitleDraft] = useState<{ id: string; value: string } | null>(null);
   const [liveDetail, setLiveDetail] = useState<MeetingDetail | null>(null);
   const liveTitleInput = liveTitleDraft?.id === liveMeetingId ? liveTitleDraft.value
     : liveDetail?.id === liveMeetingId ? liveDetail.title : "";
   const savingTitle = useRef<Promise<void> | null>(null);
   const audioOnly = liveDetail?.id === liveMeetingId && liveDetail.engineLabel === "Audio only";
+  const demoMeeting = liveDetail?.id === liveMeetingId && liveDetail.engineLabel === "Demo meeting";
   const [captions, setCaptions] = useState<MeetingCaptionsEvent | null>(null);
   const [captureEvent, setCaptureEvent] = useState<MeetingCaptureEvent | null>(null);
   const capture = captureEvent?.meetingId === liveMeetingId ? captureEvent.capture
@@ -313,17 +309,20 @@ export function MeetingModeTab({
       // A user action supersedes an older status request.
       active = false;
       setSharing(running);
+      setDashboardPending(false);
       if (!running) setDashboardLinks(null);
     });
     void getServerStatuses().then(({ meetingDashboard }) => {
       if (!active) return;
-      setSharing(meetingDashboard.running);
+      const pending = !liveMeetingId && meetingDashboard.autoStart && !meetingDashboard.running;
+      setSharing(meetingDashboard.running || pending);
+      setDashboardPending(pending);
       if (!meetingDashboard.running) setDashboardLinks(null);
     }).catch((err) => {
       if (active) onNotify("error", `Could not check dashboard access: ${String(err)}`);
     });
     return () => { active = false; unsubscribe(); };
-  }, [onNotify, settings.meetingDashboardBind, settings.meetingDashboardPort]);
+  }, [liveMeetingId, onNotify, settings.meetingDashboardBind, settings.meetingDashboardPort]);
 
   const changeAccess = async (enabled: boolean) => {
     if (changingAccess || sharing === enabled) return;
@@ -409,7 +408,6 @@ export function MeetingModeTab({
       setLiveInsightsOn(Boolean(live?.hasInsights));
       if (live) {
         if (current.current && current.current.id !== live.id) leave();
-        setLiveSeconds((seconds) => Math.max(seconds, live.durationSec));
         const d = await getMeetingDetail(live.id).catch(() => null);
         if (d && revision === listRevision.current) {
           setLiveDetail(d);
@@ -470,6 +468,11 @@ export function MeetingModeTab({
             }).catch(() => {});
           }
         }
+        if (resultDetail && !resultDetail.storedOn && ev.deletedIds?.includes(resultDetail.id)) {
+          setResultDetail(null);
+          setDeleteConfirmId(null);
+          return;
+        }
         if (ev.meetingId && resultDetail?.id === ev.meetingId && !resultDetail.storedOn) {
           if (ev.deleted) {
             setResultDetail(null);
@@ -501,23 +504,19 @@ export function MeetingModeTab({
     };
   }, [loadMeetings, resultDetail?.id, begin, current, finish, showReview]);
 
-  // Live timer + fallback meters in browser preview
+  // Fallback meters in browser preview
   useEffect(() => {
     if (!liveMeetingId || livePaused) {
       setCaptureEvent(null);
       setCaptions(null);
       if (!liveMeetingId) {
-        setLiveSeconds(0);
         setMicLevel(0);
         setLoopbackLevel(0);
         hasLiveMeterRef.current = false;
       }
       return;
     }
-    const secTimer = window.setInterval(() => {
-      setLiveSeconds((s) => s + 1);
-    }, 1000);
-    if (isTauriRuntime()) return () => window.clearInterval(secTimer);
+    if (isTauriRuntime()) return;
     const meterTimer = window.setInterval(() => {
       if (!hasLiveMeterRef.current) {
         const now = Date.now();
@@ -532,7 +531,6 @@ export function MeetingModeTab({
       }
     }, 130);
     return () => {
-      window.clearInterval(secTimer);
       window.clearInterval(meterTimer);
     };
   }, [liveMeetingId, livePaused, captureSystemAudio]);
@@ -609,15 +607,19 @@ export function MeetingModeTab({
     startWithConsent();
   };
 
-  const startWithConsent = () => {
-    if (wantInsights && !isTauriRuntime()) {
-      setPreviewConsent({ kind: "start" });
+  const startWithConsent = (demo = false) => {
+    if (wantInsights && !settings.meetingBuiltinAvailable) {
+      onOpenSettings("meeting_intelligence");
       return;
     }
-    void executeStartMeeting(wantInsights);
+    if (wantInsights && !isTauriRuntime()) {
+      setPreviewConsent({ kind: "start", demo });
+      return;
+    }
+    void executeStartMeeting(wantInsights, false, false, demo);
   };
 
-  const executeStartMeeting = async (approvedInsights: boolean, captureOnly = false, shortcut = false) => {
+  const executeStartMeeting = async (approvedInsights: boolean, captureOnly = false, shortcut = false, demo = false) => {
     setPreviewConsent(null);
     if (current.current && !current.current.backgroundAvailable) return;
     if (current.current) leave();
@@ -625,14 +627,15 @@ export function MeetingModeTab({
     const brief = meetingBrief.trim();
     try {
       let created = await startMeeting(
-        shortcut ? "Live Meeting" : newTitle.trim() || "Team Meeting",
+        demo ? "Demo Planning Sync" : shortcut ? "Live Meeting" : newTitle.trim() || "Team Meeting",
         approvedInsights,
-        captureSystemAudio,
+        !demo && captureSystemAudio,
         !captureOnly && !shortcut && noteTaker === "own",
-        captureOnly
+        captureOnly,
+        demo
       );
       if (captureOnly) onNotify("info", "Recording audio only. Recover this meeting to transcribe it after installing the speech files.");
-      if (brief && !shortcut) {
+      if (brief && !shortcut && !demo) {
         const updated = await updateMeeting(created.id, { meetingBrief: brief }).catch(err => {
           onNotify("warning", `Recording started but the brief could not be saved: ${String(err)}`);
           return null;
@@ -644,17 +647,18 @@ export function MeetingModeTab({
       setLiveInsightsOn(Boolean(created.hasInsights));
       setLiveDetail(created);
       setLiveTitleDraft(null);
-      setLiveSeconds(0);
       setResultDetail(null);
       setDashboardLinks(null);
-      setNewTitle("");
-      setMeetingBrief("");
+      if (!demo) {
+        setNewTitle("");
+        setMeetingBrief("");
+      }
       // Reset next-meeting toggle to OFF so subsequent sessions stay opt-in
       setNoteTaker("none");
       await loadMeetings();
       onMeetingsChanged?.();
     } catch (err) {
-      onNotify("error", `Could not start meeting: ${String(err)}`);
+      if (String(err) !== "Meeting start canceled.") onNotify("error", `Could not start meeting: ${String(err)}`);
     } finally {
       setStarting(false);
     }
@@ -723,6 +727,10 @@ export function MeetingModeTab({
 
   const handleToggleMidMeetingInsights = async (next: boolean) => {
     if (!liveMeetingId) return;
+    if (next && !settings.meetingBuiltinAvailable) {
+      onOpenSettings("meeting_intelligence");
+      return;
+    }
     if (next && !isTauriRuntime()) {
       setPreviewConsent({ kind: "mid_meeting_insights", meetingId: liveMeetingId });
       return;
@@ -923,7 +931,7 @@ export function MeetingModeTab({
     }
   };
 
-  const handleDeleteMeeting = async (id: string) => {
+  const handleDeleteMeeting = async (id: string, recordings: boolean) => {
     try {
       if (!resultDetail || resultDetail.id !== id) return;
       if (resultDetail.storedOn) {
@@ -933,7 +941,7 @@ export function MeetingModeTab({
         onNotify("success", "Deleted the meeting on " + resultDetail.storedOn.host);
         return;
       }
-      const ok = await deleteMeeting(id);
+      const ok = await deleteMeeting(id, recordings);
       setDeleteConfirmId(null);
       if (ok) {
         if (resultDetail?.id === id) setResultDetail(null);
@@ -956,11 +964,14 @@ export function MeetingModeTab({
     }
   };
 
-  const formatTranscriptText = (detail: MeetingDetail): string => {
-    if (detail.segments.length === 0) return meetingNotesText(detail);
-    return detail.segments
-      .map((s) => `[${formatDurationSec(s.startSec)}] ${s.speaker}: ${s.text}`)
-      .join("\n\n");
+  const copyTranscript = (detail: MeetingDetail) => {
+    const text = meetingTranscriptText(detail);
+    const live = detail.status === "live" || detail.status === "paused";
+    if (!text) {
+      onNotify("info", live ? "No transcript to copy yet." : "No transcript to copy.");
+      return;
+    }
+    void handleCopyText(text, live ? "Live transcript" : "Transcript");
   };
 
   const recentMeetings = useMemo(
@@ -988,7 +999,8 @@ export function MeetingModeTab({
               id="successButton"
               type="button"
               className="ow-cta-success"
-              disabled={starting || changingAccess || Boolean(run && !run.backgroundAvailable)}
+              disabled={!!otherRecording || starting || changingAccess || Boolean(run && !run.backgroundAvailable)}
+              title={otherRecording ? "Finish the current recording before starting a meeting." : undefined}
               onClick={handleStartClick}
             >
               {starting ? "Starting…" : "Start Meeting"}
@@ -1018,9 +1030,7 @@ export function MeetingModeTab({
                 <button
                   type="button"
                   className="ow-btn ow-btn--neutral ow-btn--sm"
-                  onClick={() =>
-                    void handleCopyText(formatTranscriptText(liveDetail), "Live transcript")
-                  }
+                  onClick={() => copyTranscript(liveDetail)}
                 >
                   <Copy size={13} />
                   Copy transcript
@@ -1040,7 +1050,9 @@ export function MeetingModeTab({
               ]}
             />
             <span className="ow-muted" role="status">
-              {sharing === null ? "Checking dashboard access…" : sharing
+              {sharing === null ? "Checking dashboard access…" : dashboardPending
+                ? settings.meetingDashboardBind === "lan" ? "The next meeting will be shared on your local network." : "The dashboard will start on this computer with your next meeting."
+                : sharing
                 ? settings.meetingDashboardBind === "lan" ? "Dashboard available on the local network." : "Dashboard on this computer only."
                 : "Private in this app. The dashboard server is off."}
             </span>
@@ -1062,12 +1074,7 @@ export function MeetingModeTab({
                   value={settings.audioInputDeviceId ?? ""}
                   onChange={(e) => void onUpdateSettings({ audioInputDeviceId: e.target.value || null })}
                 >
-                  <option value="">System Default</option>
-                  {devices.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
+                  <MicrophoneOptions devices={devices} settings={settings} />
                 </select>
               </label>
 
@@ -1113,7 +1120,10 @@ export function MeetingModeTab({
               ] as const).map(([value, title, description]) => (
                 <label key={value}>
                   <input type="radio" name="note-taker" checked={noteTaker === value}
-                    onChange={() => setNoteTaker(value)} />
+                    onChange={() => {
+                      if (value === "builtin" && !settings.meetingBuiltinAvailable) onOpenSettings("meeting_intelligence");
+                      else setNoteTaker(value);
+                    }} />
                   <span>{title}<small>{description}</small></span>
                 </label>
               ))}
@@ -1170,6 +1180,15 @@ export function MeetingModeTab({
 
           {/* Left Column Footer */}
           <div className="ow-studio-col-footer">
+            {settings.developerMode && !liveMeetingId && !run && (
+              <button type="button" className="ow-studio-link"
+                aria-label="Load demo meeting"
+                disabled={!!otherRecording || starting || changingAccess}
+                title="Test End, cleanup and reporting with a sample transcript. No audio is recorded."
+                onClick={() => startWithConsent(true)}>
+                Demo
+              </button>
+            )}
             <button
               type="button"
               className="ow-studio-link"
@@ -1192,18 +1211,18 @@ export function MeetingModeTab({
             /* PANE 2: LIVE / PAUSED MEETING STAGE */
             <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
               <div className={`ow-mtg-onair ${livePaused ? "ow-mtg-onair--paused" : ""}`}>
-                <div className="ow-mtg-onair-status" role="status" aria-label="Meeting recording">
+                <div className="ow-mtg-onair-status" role="status" aria-label={demoMeeting ? "Demo meeting" : "Meeting recording"}>
                   <span
                     className={`ow-status-dot ${
-                      livePaused
+                      livePaused || demoMeeting
                         ? "ow-status-dot--warning"
                         : "ow-status-dot--danger ow-status-dot--pulse"
                     }`}
                   />
-                  <span>{livePaused ? "PAUSED" : "ACTIVE"}</span>
+                  <span>{livePaused ? "PAUSED" : demoMeeting ? "DEMO" : "ACTIVE"}</span>
                 </div>
 
-                <div className="ow-mtg-clock">{formatClockMmSs(liveSeconds)}</div>
+                <div className="ow-mtg-clock">{formatMeetingClock(clock?.id === liveMeetingId ? clock.elapsedSec : 0)}</div>
 
                 <div className="ow-mtg-onair-btns">
                   <button
@@ -1240,7 +1259,7 @@ export function MeetingModeTab({
                   <MeetingScreenshots key={liveMeetingId} meetingId={liveMeetingId} live paused={livePaused} />
                 </div>
 
-                <div className="ow-mtg-meters-grid">
+                {!demoMeeting && <div className="ow-mtg-meters-grid">
                   <AudioLevelMeter
                     level={capture?.mic_receiving === false ? 0 : micLevel}
                     active={!livePaused}
@@ -1255,13 +1274,17 @@ export function MeetingModeTab({
                     bars={20}
                     label={captureSystemAudio ? "System audio" : "System audio (Off)"}
                   />
-                </div>
+                </div>}
                 {liveDetail?.noteTakerMessage && (
                   <div role="status" className="ow-mtg-capture-status">
                     {liveDetail.noteTakerMessage}
                   </div>
                 )}
-                {!livePaused && capture?.message && (
+                {demoMeeting ? (
+                  <div role="status" className="ow-mtg-capture-status">
+                    Demo meeting loaded — no audio is being captured.
+                  </div>
+                ) : !livePaused && capture?.message && (
                   <div role="status" className="ow-mtg-capture-status">
                     {capture.message}
                   </div>
@@ -1539,6 +1562,11 @@ export function MeetingModeTab({
 
               {resultTab === "transcript" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm"
+                    style={{ alignSelf: "flex-start" }} onClick={() => copyTranscript(resultDetail)}>
+                    <Copy size={13} />
+                    Copy transcript
+                  </button>
                   {!readOnly && renamingSpeaker && (
                     <div className="ow-row" style={{ gap: "6px" }}>
                       <span className="ow-muted" style={{ fontSize: "0.82rem" }}>
@@ -1786,6 +1814,9 @@ export function MeetingModeTab({
                     <CheckCircle2 size={14} />
                     Done
                   </button>
+                  {resultDetail.storedOn && <PairedCheckout meeting={resultDetail}
+                    disabled={Boolean(getting || playingMeeting)}
+                    onOpen={local => { setResultDetail(local); onOpenMeetingReader(local); }} />}
                   {!resultDetail.storedOn && <>
                   <button
                     type="button"
@@ -1833,7 +1864,10 @@ export function MeetingModeTab({
                     className="ow-btn ow-btn--danger-outline ow-btn--icon"
                     title="Delete meeting"
                     aria-label={`Delete meeting ${resultDetail.title}`}
-                    onClick={() => setDeleteConfirmId(resultDetail.id)}
+                    onClick={async () => {
+                      if (await confirmDeletion(resultDetail)) setDeleteConfirmId(resultDetail.id);
+                      else void handleDeleteMeeting(resultDetail.id, false);
+                    }}
                   >
                     <Trash2 size={13} />
                   </button>
@@ -1983,7 +2017,7 @@ export function MeetingModeTab({
               onClick={() => {
                 if (!previewConsent) return;
                 if (previewConsent.kind === "start") {
-                  void executeStartMeeting(true);
+                  void executeStartMeeting(true, false, false, previewConsent.demo);
                 } else if (previewConsent.kind === "mid_meeting_insights") {
                   void executeEnableMidMeetingInsights(previewConsent.meetingId);
                 } else if (previewConsent.kind === "rerun_insights") {
@@ -2004,41 +2038,9 @@ export function MeetingModeTab({
         </p>
       </Modal>
 
-      {/* Delete Confirmation Modal */}
-      <Modal
-        open={Boolean(deleteConfirmId)}
-        title={resultDetail?.storedOn ? `Delete from ${resultDetail.storedOn.host}?` : "Delete meeting?"}
-        subtitle={resultDetail?.storedOn
-          ? `This permanently removes the transcript, notes and recordings on ${resultDetail.storedOn.host}.`
-          : resultDetail?.alsoOn
-          ? `This removes only the copy on this computer. The copy on ${resultDetail.alsoOn.host} stays there.`
-          : resultDetail?.originDeviceName
-          ? `This removes the transcript, notes and recordings kept here for ${resultDetail.originDeviceName}. That computer will lose access to this copy.`
-          : "Removes the local meeting transcript, notes, and audio from this computer."}
-        onClose={() => setDeleteConfirmId(null)}
-        footer={
-          <div className="ow-row" style={{ gap: "8px" }}>
-            <button
-              type="button"
-              className="ow-btn ow-btn--neutral"
-              onClick={() => setDeleteConfirmId(null)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="ow-btn ow-btn--danger"
-              onClick={() => deleteConfirmId && void handleDeleteMeeting(deleteConfirmId)}
-            >
-              Delete
-            </button>
-          </div>
-        }
-      >
-        <p className="ow-muted" style={{ fontSize: "0.9rem" }}>
-          {resultDetail?.title}
-        </p>
-      </Modal>
+      {resultDetail && deleteConfirmId === resultDetail.id && <DeleteRecordDialog item={resultDetail}
+        onCancel={() => setDeleteConfirmId(null)} onWarning={text => onNotify("warning", text)}
+        onDelete={audio => void handleDeleteMeeting(resultDetail.id, audio)} />}
     </div>
   );
 }

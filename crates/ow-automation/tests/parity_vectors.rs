@@ -740,7 +740,8 @@ fn actions_runtime_context_escaping_reply_text_short_and_program_words() {
         &wh,
         "Licht an",
         "0123456789abcdef",
-        "hotkey",
+        Some("licht an"),
+        "de",
         Some(&EventAppInfo {
             id: "outlook.exe".into(),
             name: "Outlook".into(),
@@ -1696,6 +1697,47 @@ fn agent_mcp_events_ext_controls_and_setup_golden_vectors() {
         )
         .unwrap();
     assert!(bad_update.is_error);
+    let capabilities = reg
+        .call("get_capabilities", &json!({}))
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(capabilities["writable_settings"], json!(["ui_font_scale"]));
+    let listing = reg
+        .call("get_settings", &json!({}))
+        .unwrap()
+        .structured
+        .unwrap();
+    let controls = listing["settings"].as_array().unwrap();
+    assert_eq!(controls.len(), 62);
+    assert_eq!(
+        controls
+            .iter()
+            .filter(|item| item["writable"] == true)
+            .count(),
+        1
+    );
+    assert!(
+        !controls
+            .iter()
+            .any(|item| item["key"] == "mcp_settings_access")
+    );
+    let denied = reg
+        .call(
+            "update_settings",
+            &json!({"changes":{"ui_theme":"light", "ui_font_scale":130}}),
+        )
+        .unwrap();
+    assert!(denied.is_error);
+    let receipt = reg
+        .call("update_settings", &json!({"changes":{"ui_font_scale":115}}))
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(
+        receipt,
+        json!({"updated":{"ui_font_scale":115}, "previous":{"ui_font_scale":100}, "restore":{"ui_font_scale":100}})
+    );
     // Live tools are hidden in saved_only policy (`a19-live-api-not-served`)
     assert!(!reg.has_tool("run_action"));
     // Write tools are hidden in read_only_saved policy (`a20-host-mcp-read-only`)

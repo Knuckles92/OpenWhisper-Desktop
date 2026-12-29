@@ -15,7 +15,25 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::error::{AiError, AiResult};
-use crate::text::dictionary::is_common_word;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct SnippetHints {
+    pub note: String,
+    pub duplicate: bool,
+    pub characters: usize,
+}
+
+/// Preview without reading any snippet variables, including clipboard text.
+#[must_use]
+pub fn draft_hints(draft: &SnippetEntry, existing: &[SnippetEntry]) -> SnippetHints {
+    SnippetHints {
+        note: trigger_note(&draft.trigger, existing, &draft.id),
+        duplicate: find_duplicate(&draft.trigger, existing, &draft.id).is_some(),
+        characters: plain_text(draft).chars().count(),
+    }
+}
 
 /// Expansion plan created before AI cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,9 +62,39 @@ pub struct SnippetExpansion {
 pub struct PreparedText {
     pub plan: SnippetPlan,
     pub terms: Vec<ow_core::DictionaryEntry>,
+    pub usage: PersonalizationUsage,
     spoken: String,
     snippets: Vec<SnippetEntry>,
     variables: Variables,
+}
+
+/// Usage counts are taken before any AI rewrite, variable expansion or
+/// clipboard substitution. Keep the actual trigger and snippet private.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PersonalizationUsage {
+    pub snippets: i64,
+    pub snippet_words: i64,
+    pub corrections: i64,
+}
+
+impl PersonalizationUsage {
+    fn measure(plan: &SnippetPlan, spoken: &str, local: &str) -> Self {
+        use ow_core::words::{count_words, words_edited};
+        let mut result = Self {
+            corrections: words_edited(spoken, local),
+            ..Self::default()
+        };
+        for snippet in plan
+            .whole
+            .iter()
+            .chain(plan.placeholders.iter().map(|(_, item)| item))
+        {
+            result.snippets += 1;
+            result.snippet_words +=
+                (count_words(&snippet.text) - count_words(&snippet.trigger)).max(0);
+        }
+        result
+    }
 }
 
 impl PreparedText {
@@ -62,8 +110,10 @@ impl PreparedText {
                 local = local.replace(&from, &to);
             }
         }
+        let plan = plan_expansion(&local, &snippets);
         Self {
-            plan: plan_expansion(&local, &snippets),
+            usage: PersonalizationUsage::measure(&plan, spoken, &local),
+            plan,
             spoken: spoken.into(),
             variables: Variables::default(),
             terms,
@@ -328,13 +378,10 @@ pub fn trigger_note(trigger: &str, snippets: &[SnippetEntry], exclude_id: &str) 
         }
     }
 
-    // Near-identical edit distance <= 1 for multi-char triggers.
+    // Compare normalized text as Python does, after checking exact overlap.
     for other in snippets.iter().filter(|s| s.id != exclude_id) {
         let other_norm = normalize_trigger(&other.trigger);
-        if norm.chars().count() >= 4
-            && other_norm.chars().count() >= 4
-            && edit_distance_at_most_one(&norm, &other_norm)
-        {
+        if similar_trigger(&norm, &other_norm) {
             return format!(
                 "Very close to \"{}\"; speech recognition could confuse them.",
                 other.trigger
@@ -342,7 +389,7 @@ pub fn trigger_note(trigger: &str, snippets: &[SnippetEntry], exclude_id: &str) 
         }
     }
 
-    if words.len() == 1 && is_common_word(words[0]) {
+    if words.len() == 1 {
         return "A single everyday word may expand when you didn't mean to.".to_owned();
     }
     String::new()
@@ -355,44 +402,49 @@ fn contains_subslice(haystack: &[&str], needle: &[&str]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn edit_distance_at_most_one(a: &str, b: &str) -> bool {
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
-    let len_diff = ac.len().abs_diff(bc.len());
-    if len_diff > 1 {
-        return false;
-    }
-    let (mut i, mut j, mut edits) = (0, 0, 0);
-    while i < ac.len() && j < bc.len() {
-        if ac[i] == bc[j] {
-            i += 1;
-            j += 1;
-        } else {
-            edits += 1;
-            if edits > 1 {
-                return false;
-            }
-            if ac.len() > bc.len() {
-                i += 1;
-            } else if bc.len() > ac.len() {
-                j += 1;
-            } else {
-                i += 1;
-                j += 1;
+/// SequenceMatcher's ratio for short triggers. Split at the longest common
+/// contiguous block, choosing the earliest pair of offsets in a tie.
+fn similar_trigger(a: &str, b: &str) -> bool {
+    fn matched(a: &[char], b: &[char]) -> usize {
+        let mut lengths = vec![0; b.len() + 1];
+        let (mut length, mut left, mut right) = (0, 0, 0);
+        for (i, x) in a.iter().enumerate() {
+            for (j, y) in b.iter().enumerate().rev() {
+                let n = if x == y { lengths[j] + 1 } else { 0 };
+                lengths[j + 1] = n;
+                if n > length || (n == length && n != 0 && i + 1 - n == left && j + 1 - n < right) {
+                    (length, left, right) = (n, i + 1 - n, j + 1 - n);
+                }
             }
         }
+        if length == 0 {
+            return 0;
+        }
+        length
+            + matched(&a[..left], &b[..right])
+            + matched(&a[left + length..], &b[right + length..])
     }
-    if i < ac.len() || j < bc.len() {
-        edits += 1;
-    }
-    edits == 1
+    let a: Vec<_> = a.chars().collect();
+    let b: Vec<_> = b.chars().collect();
+    200 * a.len().min(b.len()) >= 85 * (a.len() + b.len())
+        && 200 * matched(&a, &b) >= 85 * (a.len() + b.len())
 }
 
 /// Validate a snippet before saving to settings.
 pub fn validate_snippet(snippet: &SnippetEntry, settings: &AppSettings) -> AiResult<()> {
+    validate_in_library(snippet, &load_snippets(settings))
+}
+
+pub fn validate_in_library(snippet: &SnippetEntry, existing: &[SnippetEntry]) -> AiResult<()> {
     let trigger = snippet.trigger.trim();
     if trigger.is_empty() {
         return Err(AiError::Snippet("Add a trigger phrase to say.".to_owned()));
+    }
+    static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[S\d+\]\]").unwrap());
+    if PLACEHOLDER.is_match(trigger) {
+        return Err(AiError::Snippet(
+            "Use words you can say for the trigger.".into(),
+        ));
     }
     let norm = normalize_trigger(trigger);
     if norm.chars().count() < MIN_SNIPPET_TRIGGER_CHARS
@@ -410,8 +462,7 @@ pub fn validate_snippet(snippet: &SnippetEntry, settings: &AppSettings) -> AiRes
             "Keep the text to {MAX_SNIPPET_TEXT_CHARS} characters or fewer."
         )));
     }
-    let existing = load_snippets(settings);
-    if let Some(dup) = find_duplicate(trigger, &existing, &snippet.id) {
+    if let Some(dup) = find_duplicate(trigger, existing, &snippet.id) {
         return Err(AiError::Snippet(format!(
             "Another snippet already uses \"{}\".",
             dup.trigger

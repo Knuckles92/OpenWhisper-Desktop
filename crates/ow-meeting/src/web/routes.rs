@@ -34,7 +34,7 @@ use crate::intel::review::InsightReviewer;
 use crate::intel::voice::voice_command_guide;
 use crate::refinalize::RefinalizeCoordinator;
 use crate::state::{
-    ActorType, MAX_TITLE_LEN, MeetingState, MeetingStateStore, StoredSegment,
+    ActorType, MAX_TITLE_LEN, MeetingState, MeetingStateStore, ReportStatus, StoredSegment,
     public_meeting_summary,
 };
 use crate::web::auth::{
@@ -60,6 +60,10 @@ pub enum DashboardControl {
 /// A desktop host also owns the audio monitor, worker leases and UI events.
 #[async_trait::async_trait]
 pub trait DashboardControls: Send + Sync {
+    /// Resolve the current opt-in and local route on each request. A disabled
+    /// setting must never fall back to the listener's startup snapshot.
+    fn local_judge(&self, review: bool) -> Option<Arc<dyn FastJudge>>;
+    fn read_sources(&self, id: &str) -> Option<Arc<dyn ReadSourceProvider>>;
     async fn control(&self, meeting_id: &str, control: DashboardControl) -> Result<(), String>;
     fn delete_saved(&self, meeting_id: &str) -> Result<bool, String>;
     fn insights_changed(&self, meeting_id: &str, enabled: bool);
@@ -233,6 +237,10 @@ pub fn build_router(state: Arc<DashboardState>) -> Router {
         // Meeting controls
         .route("/api/meeting/notes/request", post(post_note_request))
         .route("/api/meeting/end", post(post_end_meeting))
+        .route(
+            "/api/meeting/finalization/skip",
+            post(post_skip_finalization),
+        )
         .route("/api/meeting/pause", post(post_pause_meeting))
         .route("/api/meeting/resume", post(post_resume_meeting))
         .route("/api/meeting/cloud", post(post_cloud_toggle))
@@ -287,6 +295,24 @@ async fn get_asset(
     AxumPath(rel_path): AxumPath<String>,
     headers: HeaderMap,
 ) -> Response {
+    // These assets contain no meeting data. Serve them with the embedded page
+    // even when a configured external bundle is temporarily unavailable.
+    let bundled = match rel_path.as_str() {
+        "ow-report.js" => Some(include_str!("../../webui/report.js")),
+        "ow-archive.js" => Some(include_str!("../../webui/archive.js")),
+        "ow-report.css" => Some(include_str!("../../webui/report.css")),
+        _ => None,
+    };
+    if let Some(content) = bundled {
+        return (
+            [
+                (header::CONTENT_TYPE, content_type_for(Path::new(&rel_path))),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            content,
+        )
+            .into_response();
+    }
     let Some(dist) = &st.dist_dir else {
         return json_err(StatusCode::NOT_FOUND, "Not Found");
     };
@@ -355,7 +381,9 @@ async fn get_session(State(st): State<Arc<DashboardState>>, RawQuery(query): Raw
         ),
         _ => (None, None),
     };
-    let guide = voice_command_guide(&[]);
+    let guide = live
+        .as_ref()
+        .map_or_else(|| voice_command_guide(&[]), |s| s.voice_guide());
     Json(json!({
         "role": role.as_str(),
         "active": live.is_some(),
@@ -662,7 +690,11 @@ async fn get_search(State(st): State<Arc<DashboardState>>, RawQuery(query): RawQ
 
     let recall = MeetingRecallService::new(Arc::clone(&st.repo));
     if mode == "semantic" {
-        match recall.semantic_search(&q, st.fast_judge.clone(), 50).await {
+        let judge = match &st.controls {
+            Some(controls) => controls.local_judge(false),
+            None => st.fast_judge.clone(),
+        };
+        match recall.semantic_search(&q, judge, 50).await {
             Ok(res) => Json(res).into_response(),
             Err(err) => json_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
         }
@@ -724,14 +756,30 @@ async fn get_export(
         Some(id) => id,
         None => return json_err(StatusCode::NOT_FOUND, "meeting not found"),
     };
-    let (state, segments, _) = match st.load_meeting_state_and_segments(&meeting_id) {
+    let store = match st.report_store(&meeting_id) {
         Ok(x) => x,
         Err(resp) => return resp,
     };
-    match export_meeting(format, &state, &segments) {
+    let state = store.snapshot();
+    let result = if format == ExportFormat::Json {
+        match st.repo.get(&meeting_id) {
+            Ok(Some(row)) => crate::export::export_json_from_store(&store, &state, &row),
+            Ok(None) => return json_err(StatusCode::NOT_FOUND, "meeting not found"),
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "could not load meeting"),
+        }
+    } else {
+        export_meeting(format, &state, &store.segments())
+    };
+    match result {
         Ok(body) => (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, format.content_type())],
+            [
+                (header::CONTENT_TYPE, format.content_type().to_owned()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"meeting.{}\"", format.extension()),
+                ),
+            ],
             body,
         )
             .into_response(),
@@ -777,6 +825,12 @@ async fn delete_report(
     if let Err(resp) = st.require_host(query.as_deref()) {
         return resp;
     }
+    let Ok(_claim) = st.refinalize.claim(&id) else {
+        return json_err(
+            StatusCode::CONFLICT,
+            "Wait for the current meeting update to finish.",
+        );
+    };
     let store = match st.report_store(&id) {
         Ok(store) => store,
         Err(resp) => return resp,
@@ -862,6 +916,12 @@ async fn post_create_report(
         );
     };
 
+    let Ok(_claim) = st.refinalize.claim(&id) else {
+        return json_err(
+            StatusCode::CONFLICT,
+            "Wait for the current meeting update to finish.",
+        );
+    };
     let store = match st.report_store(&id) {
         Ok(store) => store,
         Err(resp) => return resp,
@@ -888,10 +948,16 @@ async fn post_review(
     let Some(op) = parsed.get("op").and_then(Value::as_str) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid review action");
     };
-    if !matches!(op, "start" | "accept" | "skip" | "note") {
+    if !matches!(
+        op,
+        "start" | "accept" | "skip" | "note" | "review_answer" | "review_skip" | "review_reopen"
+    ) {
         return json_err(StatusCode::BAD_REQUEST, "invalid review action");
     }
 
+    let Ok(_claim) = st.refinalize.claim(&id) else {
+        return json_err(StatusCode::CONFLICT, "Wait for final insights to finish.");
+    };
     let store = if st.engine.active_meeting_id().as_deref() == Some(id.as_str()) {
         match st.engine.active_store() {
             Some(s) => s,
@@ -904,23 +970,69 @@ async fn post_review(
         }
     };
 
+    let state = store.snapshot();
+    if state.status != "ended"
+        || matches!(state.finalization.status.as_str(), "pending" | "running")
+    {
+        return json_err(StatusCode::CONFLICT, "Wait for final insights to finish.");
+    }
+    if state
+        .custom_reports
+        .iter()
+        .any(|r| r.status == ReportStatus::Running)
+    {
+        return json_err(
+            StatusCode::CONFLICT,
+            "Wait for the report being written to finish.",
+        );
+    }
     if op == "start" {
         // Enforce `a30-dashboard-local-judgments`: review runs ONLY on a device-local judge.
-        if require_local_judge(st.fast_judge.clone(), LocalJudgePurpose::InsightReview).is_err() {
+        let judge = match &st.controls {
+            Some(controls) => controls.local_judge(true),
+            None => st.fast_judge.clone(),
+        };
+        if require_local_judge(judge.clone(), LocalJudgePurpose::InsightReview).is_err() {
             return json_err(
                 StatusCode::CONFLICT,
-                "Turn on AI insights in an active meeting first.",
+                "Enable insight review and choose a local Fast Judgments model in Settings.",
             );
         }
-        let reviewer = InsightReviewer::new(
-            st.fast_judge.clone(),
-            InsightReviewSensitivity::Normal,
-            12.0,
-        );
+        let Some(sensitivity) = state
+            .runtime
+            .get("insight_review_sensitivity")
+            .and_then(|v| serde_json::from_value::<InsightReviewSensitivity>(v.clone()).ok())
+        else {
+            return json_err(
+                StatusCode::CONFLICT,
+                "Insight review was not enabled for this meeting.",
+            );
+        };
+        if !state.cloud_enabled || (st.controls.is_none() && !st.settings.meetings.review_enabled())
+        {
+            return json_err(
+                StatusCode::CONFLICT,
+                "Enable AI insights and insight review for this meeting first.",
+            );
+        }
+        let reviewer = InsightReviewer::new(judge, sensitivity, 12.0);
         let outcome = reviewer.run(&store).await;
         return Json(outcome).into_response();
     }
 
+    if op.starts_with("review_") {
+        let results = store.apply(ActorType::Host, Some("host"), &[parsed]);
+        let Some(result) = results.first() else {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "No review result.");
+        };
+        if !result.ok {
+            return json_err(
+                StatusCode::CONFLICT,
+                result.reason.as_deref().unwrap_or("Cannot apply review."),
+            );
+        }
+        return Json(json!({"ok":true,"state":store.snapshot()})).into_response();
+    }
     let item_id = parsed
         .get("review_item_id")
         .or_else(|| parsed.get("id"))
@@ -931,8 +1043,11 @@ async fn post_review(
         "skip" => "skipped",
         _ => "resolved",
     };
+    if !state.review.items.iter().any(|q| q.id == item_id) {
+        return json_err(StatusCode::BAD_REQUEST, "unknown_review_question");
+    }
     let note = parsed.get("note").and_then(Value::as_str);
-    let _ = store.apply(
+    let applied = store.apply(
         ActorType::Host,
         Some("host"),
         &[json!({
@@ -942,6 +1057,9 @@ async fn post_review(
             "note": note,
         })],
     );
+    if !applied.first().is_some_and(|r| r.ok) {
+        return json_err(StatusCode::CONFLICT, "Could not save the review.");
+    }
     Json(json!({ "ok": true, "review": store.snapshot().review })).into_response()
 }
 
@@ -950,9 +1068,13 @@ async fn post_note_request(
     RawQuery(query): RawQuery,
     body: String,
 ) -> Response {
-    if let Err(resp) = st.require_host(query.as_deref()) {
-        return resp;
-    }
+    let live = match st.authenticate(query.as_deref()) {
+        Ok((_, Some(live))) => live,
+        Ok((_, None)) => {
+            return json_err(StatusCode::CONFLICT, NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG);
+        }
+        Err(resp) => return resp,
+    };
     let parsed: Value = match serde_json::from_str::<Value>(&body) {
         Ok(v) if v.is_object() => v,
         _ => return json_err(StatusCode::BAD_REQUEST, "invalid json body"),
@@ -960,16 +1082,19 @@ async fn post_note_request(
     let Some(text) = parsed.get("text").and_then(Value::as_str) else {
         return json_err(StatusCode::BAD_REQUEST, "text must be a string");
     };
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 4_000 {
+    if text.trim().is_empty() || text.chars().count() > 4_000 {
         return json_err(
             StatusCode::BAD_REQUEST,
             "text must be between 1 and 4000 characters",
         );
     }
-    match st.engine.request_note_adjustment(trimmed).await {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(_) => json_err(StatusCode::CONFLICT, NOTE_ADJUSTMENT_REQUIRES_INSIGHTS_MSG),
+    let request = match st.engine.queue_note_adjustment(&live.id, text) {
+        Ok(request) => request,
+        Err(err) => return json_err(StatusCode::CONFLICT, err.to_string()),
+    };
+    match request.finish().await {
+        Ok(outcome) => Json(outcome).into_response(),
+        Err(err) => json_err(StatusCode::CONFLICT, err.to_string()),
     }
 }
 
@@ -1046,10 +1171,11 @@ async fn post_reinsights(
     let Some(core) = factory(dest) else {
         return json_err(StatusCode::CONFLICT, "Could not create agent core.");
     };
-    let sources: Arc<dyn ReadSourceProvider> = st
-        .read_sources
-        .clone()
-        .unwrap_or_else(|| Arc::new(DisabledReadSources));
+    let sources = match &st.controls {
+        Some(controls) => controls.read_sources(&id),
+        None => st.read_sources.clone(),
+    }
+    .unwrap_or_else(|| Arc::new(DisabledReadSources));
 
     match st
         .refinalize
@@ -1190,6 +1316,21 @@ async fn post_end_meeting(
     control_meeting(st, query, DashboardControl::End).await
 }
 
+async fn post_skip_finalization(
+    State(st): State<Arc<DashboardState>>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let live = match st.live_host(query.as_deref()) {
+        Ok(live) => live,
+        Err(resp) => return resp,
+    };
+    let skipped = st
+        .engine
+        .external_notes_for(&live.id)
+        .is_some_and(|notes| notes.skip_finalization());
+    Json(json!({ "ok": true, "skipped": skipped })).into_response()
+}
+
 async fn post_pause_meeting(
     State(st): State<Arc<DashboardState>>,
     RawQuery(query): RawQuery,
@@ -1241,7 +1382,7 @@ async fn post_cloud_toggle(
     let Some(dest) = destination else {
         return json_err(
             StatusCode::FORBIDDEN,
-            "Start the meeting with AI insights to authorize its destination.",
+            "Choose a built-in note taker in Meeting Intelligence settings on the host computer.",
         );
     };
     match st.engine.enable_live_intelligence(dest, true).await {

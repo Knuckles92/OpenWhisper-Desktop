@@ -698,14 +698,7 @@ fn neutralize_context_tags(raw: &str) -> String {
 /// Shape an agent prompt with optional selected text wrapped in `<context source="OpenWhisper">`.
 #[must_use]
 pub fn shape_agent_prompt(text: &str, selection: Option<&str>) -> String {
-    let trimmed_text = text.trim();
-    match selection.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sel) => {
-            let safe_sel = neutralize_context_tags(sel);
-            format!("{CONTEXT_OPEN}\n{safe_sel}\n{CONTEXT_CLOSE}\n\n{trimmed_text}")
-        }
-        None => trimmed_text.to_owned(),
-    }
+    prompt_with_context(text, None, selection, selection.is_some(), false)
 }
 
 /// Build an agent prompt with structured focus context (`services/actions/runtime.py:prompt_with_context`).
@@ -739,11 +732,7 @@ pub fn prompt_with_context(
     block.push_str(&safe_sel);
     block.push_str("\n</selected_text>\n");
     block.push_str(CONTEXT_CLOSE);
-    if text.is_empty() {
-        block
-    } else {
-        format!("{block}\n\n{text}")
-    }
+    format!("{text}\n\n{block}")
 }
 
 /// Build the webhook action JSON payload (`{"v":1,"action":{...},"text":...,"app":...}`).
@@ -752,7 +741,8 @@ pub fn build_webhook_action_payload(
     action: &Action,
     text: &str,
     job_id: &str,
-    source: &str,
+    raw_text: Option<&str>,
+    language: &str,
     app: Option<&ow_core::EventAppInfo>,
 ) -> Value {
     let mut obj = Map::new();
@@ -765,8 +755,12 @@ pub fn build_webhook_action_payload(
         }),
     );
     obj.insert("job_id".to_owned(), json!(job_id));
-    obj.insert("source".to_owned(), json!(source));
     obj.insert("text".to_owned(), json!(text));
+    obj.insert(
+        "raw_text".to_owned(),
+        json!(raw_text.filter(|raw| !raw.is_empty() && *raw != text)),
+    );
+    obj.insert("language".to_owned(), json!(language));
     if let Some(app_info) = app {
         obj.insert("app".to_owned(), json!(app_info));
     } else {

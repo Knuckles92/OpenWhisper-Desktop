@@ -26,7 +26,46 @@ use crate::error::{MeetingError, MeetingResult};
 use crate::finalization::{
     EndRun, FinalizationStepKey, POLISH_TIMEOUT_S, polish_transcript, run_agent_call_bounded,
 };
-use crate::state::{MeetingState, MeetingStateStore};
+use crate::state::{FinalizationDocument, MeetingState, MeetingStateStore, ReportStatus};
+
+/// Translate an agent's retry request into the saved-meeting operations.
+/// A failed local decode must never request new AI insights just because
+/// the caller omitted the step. Speaker uploads always require the desktop.
+pub fn agent_retry_steps(
+    step: &str,
+    document: Option<&FinalizationDocument>,
+) -> MeetingResult<&'static [&'static str]> {
+    match step {
+        "redecode" => Ok(&["retranscribe"]),
+        "all" => Ok(&["retranscribe", "insights"]),
+        "insights" | "report" | "polish" => Ok(&["insights"]),
+        "" | "failed" => {
+            let failed = |key: &str| {
+                document.is_some_and(|doc| {
+                    doc.steps
+                        .iter()
+                        .any(|s| s.key == key && s.status == "failed")
+                })
+            };
+            let decode = failed("redecode");
+            let insights = failed("cleanup_report")
+                || failed("insights")
+                || failed("report")
+                || failed("polish");
+            match (decode, insights) {
+                (true, true) => Ok(&["retranscribe", "insights"]),
+                (true, false) => Ok(&["retranscribe"]),
+                (false, true) => Ok(&["insights"]),
+                _ => Err(MeetingError::Validation(
+                    "No failed transcription or insights step is available to retry.".to_owned(),
+                )),
+            }
+        }
+        other => Err(MeetingError::Validation(format!(
+            "{other} runs only from Past Meetings."
+        ))),
+    }
+}
 
 /// Exact busy refusal text matching `tools/parity/transcripts/meeting_api.py`.
 pub const FINALIZATION_BUSY_MSG: &str = "post-meeting steps are already running for this meeting";
@@ -136,6 +175,21 @@ impl RefinalizeCoordinator {
             .lock()
             .map(|s| s.contains(meeting_id))
             .unwrap_or(false)
+    }
+
+    /// Return identifiers only. Read the corresponding meeting state after
+    /// releasing the claim lock so a slow database read cannot stall a job.
+    #[must_use]
+    pub fn in_flight_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// Retry speaker identification from End/dashboard/retry gates.
@@ -277,6 +331,15 @@ impl RefinalizeCoordinator {
         }
 
         let initial_state = store.snapshot();
+        if initial_state
+            .custom_reports
+            .iter()
+            .any(|r| r.status == ReportStatus::Running)
+        {
+            return Err(MeetingError::InvalidState(
+                "Wait for the report being written to finish.".into(),
+            ));
+        }
         if destination.requires_external_approval() {
             let req = InsightsConsentRequest {
                 meeting_id: meeting_id.to_owned(),
@@ -328,15 +391,23 @@ impl RefinalizeCoordinator {
             "rerun_insights",
             Arc::clone(&sources),
         ));
+        let state_snapshot = store.snapshot();
+        let report_views = state_snapshot
+            .runtime
+            .get("report_views")
+            .and_then(|views| serde_json::from_value::<Vec<ReportView>>(views.clone()).ok())
+            .filter(|views| !views.is_empty())
+            .unwrap_or_else(|| vec![ReportView::Ribbon, ReportView::Brief, ReportView::Signal]);
         let payload = CheckpointPayload {
             request_id: Uuid::new_v4().simple().to_string(),
-            state_snapshot: store.snapshot(),
+            state_snapshot,
+            recent_segments: Vec::new(),
             new_segments: refreshed_segments,
             is_polish: false,
             is_consolidation: true,
             is_note_taker: false,
             note_adjustment: None,
-            report_views: vec![ReportView::Ribbon, ReportView::Brief, ReportView::Signal],
+            report_views,
         };
 
         let result = run_agent_call_bounded(&core, payload, host, Duration::from_secs(900)).await;

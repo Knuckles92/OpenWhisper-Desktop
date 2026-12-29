@@ -1,0 +1,45 @@
+.ow-export-scope, .ow-meeting-export {
+  display: grid;
+  gap: .75rem;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.ow-export-scope label, .ow-meeting-export label, .ow-export-scope__row {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ow-export-scope__row { flex-wrap: wrap; column-gap: 1rem; }
+.ow-export-scope input { min-width: 0; }
+.ow-export-scope input[type="search"] { flex: 1 1 11rem; }
+.ow-export-scope input:is([type="radio"], [type="checkbox"]), .ow-meeting-export input[type="checkbox"] {
+  flex-shrink: 0;
+  accent-color: var(--ow-accent);
+}
+.ow-export-scope__list {
+  display: grid;
+  gap: .7rem;
+  padding: .75rem;
+  border-radius: 8px;
+  border: 1px solid var(--ow-border-subtle);
+  max-height: 11rem;
+  overflow-y: auto;
+  background: var(--ow-surface-sunken);
+}
+.ow-meeting-export__output {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .8rem;
+  border-top: 1px solid var(--ow-border-subtle);
+  padding-top: 1rem;
+  margin-top: .25rem;
+}
+.ow-meeting-export__output label { flex-direction: column; align-items: stretch; }
+.ow-meeting-export__output .ow-select { width: 100%; }
+.ow-meeting-export__progress { display: grid; gap: .5rem; overflow-wrap: anywhere; }
+.ow-meeting-export__progress progress { width: 100%; accent-color: var(--ow-accent); }

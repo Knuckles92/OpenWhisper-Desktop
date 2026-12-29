@@ -3,24 +3,52 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::op::{
     AuthorType, CardKey, Change, ItemStatus, MeetingOp, ParticipantKind, QuestionStatus,
-    ReportStatus, ReportUpdate,
+    ReportStatus, ReportUpdate, check_occurrence_correction,
 };
 use super::{
     ActorType, CardItem, CitationCheckRecord, CustomReportRecord, InboxQuestion,
-    MAX_CUSTOM_REPORTS, MAX_EVIDENCE_IDS, MAX_HIGHLIGHT_PULSES, MAX_ITEMS_PER_CARD, MAX_QUESTIONS,
-    MAX_TERM_RULES, MeetingState, OpResult, Participant, RESOLVE_CONFIDENCE, ScopedCorrection,
-    StoredSegment, TermCorrectionRule, item_text_too_similar, new_prefixed_id,
-    normalize_text_for_dedupe,
+    MAX_CUSTOM_REPORTS, MAX_EVIDENCE_IDS, MAX_HIGHLIGHT_PULSES, MAX_ITEMS_PER_CARD,
+    MAX_OPEN_QUESTIONS, MAX_OPEN_QUESTIONS_HUMAN, MAX_TERM_RULES, MeetingState, OpResult,
+    Participant, RESOLVE_CONFIDENCE, ScopedCorrection, StoredSegment, TermCorrectionRule,
+    item_text_too_similar, new_prefixed_id, normalize_text_for_dedupe, review,
 };
+use crate::intel::citations;
 
 const MAX_PARTICIPANTS: usize = 200;
 
 /// What changed, or the reason nothing did.
-type Outcome = Result<Value, &'static str>;
+type Outcome = Result<Value, Refusal>;
+
+struct Refusal {
+    reason: &'static str,
+    /// What the sender should read again before retrying.
+    target_id: Option<String>,
+    current_revision: Option<u64>,
+}
+
+impl From<&'static str> for Refusal {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            target_id: None,
+            current_revision: None,
+        }
+    }
+}
+
+impl Refusal {
+    fn conflict(item: &CardItem) -> Self {
+        Self {
+            reason: "revision_conflict",
+            target_id: Some(item.id.clone()),
+            current_revision: Some(item.revision),
+        }
+    }
+}
 
 /// Apply one JSON-encoded op to `state` and `segments`, enforcing OpenWhisper actor permissions,
 /// duplicate rejection, revision checks, and card limits.
@@ -44,14 +72,61 @@ pub(super) fn apply_tracked_op(
     op: &Value,
     before_edit: &mut impl FnMut(usize, &StoredSegment),
 ) -> OpResult {
+    let result = apply_op(state, segments, actor_type, actor_id, op, before_edit);
+    if result.ok && !state.citation_checks.is_empty() {
+        recheck_citations(state, &result, op);
+    }
+    result
+}
+
+/// Checks that read wording or a speaker this edit changed no longer count.
+fn recheck_citations(state: &mut MeetingState, result: &OpResult, op: &Value) {
+    let item = result
+        .effect
+        .as_ref()
+        .and_then(|effect| effect.get("item").or_else(|| effect.get("removed")));
+    if item.is_some_and(|item| item["card"] == CardKey::UserNotes.as_str())
+        || matches!(
+            result.op.as_str(),
+            "add_term_correction" | "remove_term_correction"
+        )
+    {
+        for check in state.citation_checks.values_mut() {
+            check.invalidated = true;
+        }
+    } else if result.op == "reassign_segment_speaker"
+        && let Some(id) = op["segment_id"].as_str()
+    {
+        for item in state.cards.values().flatten() {
+            if item.evidence.iter().any(|cited| cited == id)
+                && let Some(check) = state.citation_checks.get_mut(&item.id)
+            {
+                check.invalidated = true;
+            }
+        }
+    }
+}
+
+fn apply_op(
+    state: &mut MeetingState,
+    segments: &mut [StoredSegment],
+    actor_type: ActorType,
+    actor_id: Option<&str>,
+    op: &Value,
+    before_edit: &mut impl FnMut(usize, &StoredSegment),
+) -> OpResult {
     state.ensure_canonical_cards();
+    // Review answers change the insight, its note and the review together.
+    if let Some(name @ ("review_answer" | "review_skip" | "review_reopen")) = op["op"].as_str() {
+        return review::apply(state, actor_type, actor_id, op, name);
+    }
     let MeetingOp {
         name,
         evidence,
         change,
     } = match MeetingOp::parse(op, actor_type) {
         Ok(op) => op,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     let edit = Edit {
         state,
@@ -64,7 +139,11 @@ pub(super) fn apply_tracked_op(
     };
     match edit.apply(change) {
         Ok(effect) => OpResult::ok(name, Some(effect)),
-        Err(reason) => OpResult::rejected(name, reason),
+        Err(refusal) => OpResult {
+            target_id: refusal.target_id,
+            current_revision: refusal.current_revision,
+            ..OpResult::rejected(name, refusal.reason)
+        },
     }
 }
 
@@ -86,7 +165,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 id,
                 text,
                 data,
-            } => self.add_item(card, id, text, Value::Object(data)),
+            } => self.add_item(card, id, text, data),
             Change::UpdateItem {
                 id,
                 base_revision,
@@ -98,8 +177,15 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 let (card, item) = self.item(&id)?;
                 self.may_edit(&card, item)?;
                 let item = &mut self.state.cards.get_mut(&card).ok_or("item_not_found")?[item];
-                if base_revision.is_some_and(|expected| item.revision != expected) {
-                    return Err("revision_conflict");
+                let agent = self.actor == ActorType::Agent;
+                if (agent || base_revision.is_some()) && base_revision != Some(item.revision) {
+                    return Err(Refusal::conflict(item));
+                }
+                if text.is_none() && data.is_none() && restore_status.is_none() {
+                    return Err("empty_update".into());
+                }
+                if agent && self.evidence.is_empty() && item.evidence.is_empty() {
+                    return Err("missing_evidence".into());
                 }
                 if let Some(text) = text {
                     item.text = text;
@@ -120,6 +206,9 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 if let Some(status) = restore_status {
                     item.confirmed = status == ItemStatus::Confirmed;
                     item.status = status;
+                } else if matches!(self.actor, ActorType::Host | ActorType::Guest) {
+                    item.confirmed = false;
+                    item.status = ItemStatus::Edited;
                 }
                 if force && !self.evidence.is_empty() {
                     item.evidence = self.evidence;
@@ -135,6 +224,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 }
                 item.revision += 1;
                 item.updated_at = self.now;
+                self.state.citation_checks.remove(&id);
                 Ok(json!({ "item": item }))
             }
             Change::RemoveItem { id, base_revision } => {
@@ -145,8 +235,10 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                     reason => reason,
                 })?;
                 let items = self.state.cards.get_mut(&card).ok_or("item_not_found")?;
-                if base_revision.is_some_and(|expected| items[at].revision != expected) {
-                    return Err("revision_conflict");
+                if (self.actor == ActorType::Agent || base_revision.is_some())
+                    && base_revision != Some(items[at].revision)
+                {
+                    return Err(Refusal::conflict(&items[at]));
                 }
                 let removed = items.remove(at);
                 self.state.citation_checks.remove(&removed.id);
@@ -163,6 +255,20 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
             }),
             Change::SetTopic { text } => {
                 self.state.topic = text;
+                if let Some(history) = self
+                    .state
+                    .runtime
+                    .entry("topic_history")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                {
+                    history.push(json!({
+                        "text": self.state.topic,
+                        "ts": self.now,
+                        "evidence": self.evidence,
+                        "actor_type": self.actor,
+                    }));
+                }
                 Ok(json!({ "topic": self.state.topic }))
             }
             Change::SetRollingSummary { text } => {
@@ -194,16 +300,13 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 is_provisional,
             } => {
                 self.participant(&id)?;
-                self.name_participant(&id, display_name, is_provisional)
+                self.name_participant(&id, display_name, is_provisional, false)
             }
             Change::SuggestParticipantName { id, name } => {
-                let actor = self.actor;
-                let person = self.participant(&id)?;
-                if actor == ActorType::Agent && !person.is_provisional {
-                    return Err("participant_locked_by_human");
+                if confirmed_person(self.participant(&id)?) {
+                    return Err("participant_locked_by_human".into());
                 }
-                person.suggested_name = Some(name);
-                Ok(json!({ "participant": person }))
+                self.name_participant(&id, name, true, true)
             }
             Change::AskQuestion { text } => self.ask(text),
             Change::ResolveQuestion {
@@ -214,32 +317,41 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 let agent = self.actor == ActorType::Agent;
                 let question = self.question(&id)?;
                 if agent && question.status != QuestionStatus::Open {
-                    return Err("question_not_open");
+                    return Err("question_not_open".into());
                 }
                 if !agent || confidence >= RESOLVE_CONFIDENCE {
-                    return self.settle(&id, answer, confidence);
+                    let source = if self.actor == ActorType::Host {
+                        "user"
+                    } else {
+                        "audio"
+                    };
+                    return self.settle(&id, answer, confidence, source);
                 }
-                let evidence = std::mem::take(&mut self.evidence);
-                let question = self.question(&id)?;
                 question.suggested_answer = Some(answer);
                 question.confidence = Some(confidence);
-                if !evidence.is_empty() {
-                    question.evidence = evidence;
-                }
                 Ok(json!({ "question": question, "suggested": true }))
             }
             Change::AnswerQuestion { id, answer } => {
                 // The host's own answer keeps the evidence the question was asked with.
                 self.evidence.clear();
-                self.settle(&id, answer, 1.0)
+                let reply = json!({
+                    "text": answer,
+                    "author_type": self.actor.as_str(),
+                    "author_id": self.actor_id,
+                    "ts": self.now,
+                });
+                self.question(&id)?.thread.push(reply);
+                self.settle(&id, answer, 1.0, "user")
             }
             Change::ReopenQuestion { id } => {
                 let question = self.question(&id)?;
                 if question.status == QuestionStatus::Open {
-                    return Err("already_open");
+                    return Err("already_open".into());
                 }
                 question.status = QuestionStatus::Open;
                 question.answer_text = None;
+                question.answer_source = None;
+                question.confidence = None;
                 question.resolved_at = None;
                 question.resolved_by = None;
                 Ok(json!({ "question": question }))
@@ -248,7 +360,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 let (now, by) = (self.now.clone(), self.actor_id.map(str::to_owned));
                 let question = self.question(&id)?;
                 if question.status == QuestionStatus::Dismissed {
-                    return Err("already_dismissed");
+                    return Err("already_dismissed".into());
                 }
                 question.status = QuestionStatus::Dismissed;
                 question.resolved_at = Some(now);
@@ -264,7 +376,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                     .find(|correction| correction.id == id)
                     .ok_or("correction_not_found")?;
                 if correction.reverted {
-                    return Err("already_reverted");
+                    return Err("already_reverted".into());
                 }
                 if let Some((at, segment)) = find_segment(self.segments, &correction.segment_id) {
                     (self.before_edit)(at, segment);
@@ -279,16 +391,19 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 force,
                 source,
             } => {
-                let name = self.participant(&participant_id)?.display_name.clone();
+                let name = match &participant_id {
+                    Some(id) => Some(self.participant(id)?.display_name.clone()),
+                    None => None,
+                };
                 let (at, segment) =
                     find_segment(self.segments, &segment_id).ok_or("segment_not_found")?;
                 let host = self.actor == ActorType::Host;
                 if segment.speaker_pinned && !host && !force {
-                    return Err("segment_speaker_pinned");
+                    return Err("segment_speaker_pinned".into());
                 }
                 (self.before_edit)(at, segment);
-                segment.speaker_participant_id = Some(participant_id);
-                segment.speaker_label = Some(name);
+                segment.speaker_participant_id = participant_id;
+                segment.speaker_label = name;
                 if host {
                     segment.speaker_pinned = true;
                     segment.speaker_source = "human".to_owned();
@@ -299,7 +414,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
             }
             Change::AddTermCorrection { heard, replacement } => {
                 if self.state.term_corrections.len() >= MAX_TERM_RULES {
-                    return Err("term_rule_limit_reached");
+                    return Err("term_rule_limit_reached".into());
                 }
                 let rule = TermCorrectionRule {
                     id: new_prefixed_id("tc"),
@@ -318,7 +433,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 let before = rules.len();
                 rules.retain(|rule| rule.id != id);
                 if rules.len() == before {
-                    return Err("rule_not_found");
+                    return Err("rule_not_found".into());
                 }
                 Ok(json!({ "removed_id": id }))
             }
@@ -332,10 +447,10 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
             } => {
                 let reports = &mut self.state.custom_reports;
                 if reports.len() >= MAX_CUSTOM_REPORTS {
-                    return Err("report_limit_reached");
+                    return Err("report_limit_reached".into());
                 }
                 if only_one_running && reports.iter().any(|r| r.status == ReportStatus::Running) {
-                    return Err("report_already_running");
+                    return Err("report_already_running".into());
                 }
                 let report = CustomReportRecord {
                     id: id.unwrap_or_else(|| new_prefixed_id("r")),
@@ -358,7 +473,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
                 let before = reports.len();
                 reports.retain(|report| report.id != id);
                 if reports.len() == before {
-                    return Err("report_not_found");
+                    return Err("report_not_found".into());
                 }
                 Ok(json!({ "removed_id": id }))
             }
@@ -379,10 +494,32 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
             }
             Change::CitationCheck {
                 item_id,
+                revision,
+                status,
+                model,
+                source_fingerprint,
                 supported,
                 score,
             } => {
+                if let Some(revision) = revision {
+                    let item = self.state.find_item(&item_id).ok_or("item_not_found")?;
+                    if item.revision != revision {
+                        return Err("revision_conflict".into());
+                    }
+                    // Read the corrected sources again under the lock that publishes the result.
+                    // This catches speaker and wording changes made during the check.
+                    if !source_fingerprint.is_empty() {
+                        let sources = citations::evidence(self.state, self.segments, item);
+                        if citations::fingerprint(&sources) != source_fingerprint {
+                            return Err("citation_sources_changed".into());
+                        }
+                    }
+                }
                 let check = CitationCheckRecord {
+                    status,
+                    revision,
+                    model,
+                    source_fingerprint,
                     item_id: item_id.clone(),
                     supported,
                     score,
@@ -490,46 +627,44 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
         Ok(json!({ "item": item }))
     }
 
-    fn add_item(self, card: CardKey, id: Option<String>, text: String, data: Value) -> Outcome {
+    fn add_item(
+        self,
+        card: CardKey,
+        id: Option<String>,
+        text: String,
+        mut data: Map<String, Value>,
+    ) -> Outcome {
+        if card == CardKey::UserNotes
+            && data.get("kind").and_then(Value::as_str) == Some("occurrence_correction")
+        {
+            self.anchor_correction(&mut data)?;
+        }
+        if self.state.cards[card.as_str()].len() >= MAX_ITEMS_PER_CARD {
+            return Err("card_limit_reached".into());
+        }
+        if self.actor == ActorType::Agent && self.repeats_an_item(card, &text) {
+            return Err("duplicate_item".into());
+        }
         let items = self
             .state
             .cards
             .entry(card.as_str().to_owned())
             .or_default();
-        if items.len() >= MAX_ITEMS_PER_CARD {
-            return Err("card_limit_reached");
-        }
-        if self.actor == ActorType::Agent {
-            let words = normalize_text_for_dedupe(&text);
-            let repeated = items
-                .iter()
-                .filter(|item| item.status != ItemStatus::Removed)
-                .any(|item| {
-                    if card == CardKey::LiveNotes {
-                        normalize_text_for_dedupe(&item.text) == words
-                    } else {
-                        item_text_too_similar(&item.text, &text, 0.6, 0.75)
-                    }
-                });
-            if repeated {
-                return Err("duplicate_item");
-            }
-        }
-        let confirmed = matches!(self.actor, ActorType::Host | ActorType::Guest);
+        let edited = matches!(self.actor, ActorType::Host | ActorType::Guest);
         let item = CardItem {
             id: id.unwrap_or_else(|| new_prefixed_id("it")),
             card: card.as_str().to_owned(),
             text,
-            status: if confirmed {
-                ItemStatus::Confirmed
+            status: if edited {
+                ItemStatus::Edited
             } else {
                 ItemStatus::Proposed
             },
             pinned: false,
-            confirmed,
+            confirmed: false,
             revision: 1,
             evidence: self.evidence,
-            data,
+            data: Value::Object(data),
             author_type: AuthorType::from(self.actor),
             author_id: self.actor_id.map(str::to_owned),
             created_at: self.now.clone(),
@@ -538,6 +673,58 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
         let effect = json!({ "item": item });
         items.push(item);
         Ok(effect)
+    }
+
+    /// Tie a correction to the words the sender selected in the corrected transcript.
+    fn anchor_correction(&self, data: &mut Map<String, Value>) -> Result<(), &'static str> {
+        let line = self
+            .segments
+            .iter()
+            .find(|line| self.evidence.first() == Some(&line.id))
+            .ok_or("unknown_evidence")?;
+        let words = |key| data.get(key).and_then(Value::as_str).unwrap_or_default();
+        if let Some(start) = data.get("display_start").and_then(Value::as_u64) {
+            let selected = words("selected_text").trim();
+            if selected.chars().count() > 120 {
+                return Err("invalid_occurrence_correction");
+            }
+            let (index, fingerprint) = self
+                .state
+                .corrections()
+                .anchor(
+                    &line.id,
+                    &line.text,
+                    selected,
+                    start,
+                    words("display_fingerprint"),
+                )
+                .ok_or("Select an unchanged word or phrase in the transcript.")?;
+            data.insert("occurrence_index".to_owned(), json!(index));
+            data.insert("base_fingerprint".to_owned(), json!(fingerprint));
+        }
+        check_occurrence_correction(data, &self.evidence).ok_or("invalid_occurrence_correction")
+    }
+
+    /// Whether the agent already said this. Running notes repeat the other cards by design.
+    fn repeats_an_item(&self, card: CardKey, text: &str) -> bool {
+        self.state.cards.iter().any(|(other, items)| {
+            let same_card = other == card.as_str();
+            let notes = CardKey::LiveNotes;
+            if other == CardKey::UserNotes.as_str()
+                || (!same_card && (other == notes.as_str() || card == notes))
+            {
+                return false;
+            }
+            let (jaccard, containment) = if same_card {
+                (0.60, 0.75)
+            } else {
+                (0.75, 0.90)
+            };
+            items.iter().any(|item| {
+                item.status != ItemStatus::Removed
+                    && item_text_too_similar(&item.text, text, jaccard, containment)
+            })
+        })
     }
 
     fn participant(&mut self, id: &str) -> Result<&mut Participant, &'static str> {
@@ -558,14 +745,17 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
         if let Some(id) = &id
             && let Ok(person) = self.participant(id)
         {
-            let locked = !person.is_provisional;
+            let locked = confirmed_person(person);
             if self.actor == ActorType::Agent && locked {
-                return Err("participant_locked_by_human");
+                return Err("participant_locked_by_human".into());
             }
-            return self.name_participant(id, display_name, is_provisional);
+            return self.name_participant(id, display_name, is_provisional, false);
+        }
+        if self.actor == ActorType::Agent && id.is_some() {
+            return Err("participant_not_found".into());
         }
         if self.state.participants.len() >= MAX_PARTICIPANTS {
-            return Err("participant_limit_reached");
+            return Err("participant_limit_reached".into());
         }
         let person = Participant {
             id: id
@@ -582,7 +772,13 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
     }
 
     /// Rename someone and every transcript line that shows their name.
-    fn name_participant(mut self, id: &str, name: String, is_provisional: bool) -> Outcome {
+    fn name_participant(
+        mut self,
+        id: &str,
+        name: String,
+        is_provisional: bool,
+        suggested: bool,
+    ) -> Outcome {
         for (at, segment) in self.segments.iter_mut().enumerate() {
             if segment.speaker_participant_id.as_deref() == Some(id)
                 && segment.speaker_label.as_ref() != Some(&name)
@@ -592,6 +788,7 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
             }
         }
         let person = self.participant(id)?;
+        person.suggested_name = suggested.then(|| name.clone());
         person.display_name = name;
         person.is_provisional = is_provisional;
         Ok(json!({ "participant": person }))
@@ -607,21 +804,31 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
 
     fn ask(self, text: String) -> Outcome {
         let questions = &mut self.state.questions;
-        if questions.len() >= MAX_QUESTIONS {
-            return Err("question_limit_reached");
+        let limit = match self.actor {
+            ActorType::Agent => MAX_OPEN_QUESTIONS,
+            ActorType::Host | ActorType::Guest => MAX_OPEN_QUESTIONS_HUMAN,
+            ActorType::System => usize::MAX,
+        };
+        let open = questions
+            .iter()
+            .filter(|question| question.status == QuestionStatus::Open);
+        if open.count() >= limit {
+            return Err("question_limit".into());
         }
         let words = normalize_text_for_dedupe(&text);
         if questions.iter().any(|question| {
             question.status == QuestionStatus::Open
                 && normalize_text_for_dedupe(&question.text) == words
         }) {
-            return Err("duplicate_question");
+            return Err("duplicate_question".into());
         }
         let question = InboxQuestion {
             id: new_prefixed_id("q"),
             text,
             status: QuestionStatus::Open,
             answer_text: None,
+            answer_source: None,
+            thread: Vec::new(),
             suggested_answer: None,
             confidence: None,
             evidence: self.evidence,
@@ -634,22 +841,38 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
         Ok(effect)
     }
 
-    fn settle(mut self, id: &str, answer: String, confidence: f64) -> Outcome {
+    fn settle(mut self, id: &str, answer: String, confidence: f64, source: &str) -> Outcome {
         let (now, by) = (self.now.clone(), self.author());
         let evidence = std::mem::take(&mut self.evidence);
         let question = self.question(id)?;
         question.status = QuestionStatus::Resolved;
         question.answer_text = Some(answer);
+        question.suggested_answer = None;
+        question.answer_source = Some(source.to_owned());
         question.confidence = Some(confidence);
         question.resolved_at = Some(now);
         question.resolved_by = Some(by);
-        if !evidence.is_empty() {
-            question.evidence = evidence;
+        for id in evidence {
+            if !question.evidence.contains(&id) {
+                question.evidence.push(id);
+            }
         }
         Ok(json!({ "question": question }))
     }
 
     fn revise_segment(self, segment_id: String, text: String) -> Outcome {
+        // The agent sees corrected text. Writing a one-off human edit back into the raw speech
+        // would prevent removing that edit later.
+        if self.actor == ActorType::Agent
+            && self.state.correction_notes().any(|note| {
+                note.data["kind"] == "occurrence_correction" && note.evidence.contains(&segment_id)
+            })
+        {
+            return Err(Refusal {
+                target_id: Some(segment_id),
+                ..Refusal::from("human_scoped_correction")
+            });
+        }
         let author = self.author();
         let (at, segment) = find_segment(self.segments, &segment_id).ok_or("segment_not_found")?;
         (self.before_edit)(at, segment);
@@ -685,17 +908,17 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
             .ok_or("report_not_found")?;
         if update.finishes {
             if report.status != ReportStatus::Running {
-                return Err("stale_report");
+                return Err("stale_report".into());
             }
             match update.status {
                 Some(ReportStatus::Failed) => {}
                 Some(ReportStatus::Ready) => {
                     let text = update.markdown.as_deref().unwrap_or("");
                     if text.trim().is_empty() {
-                        return Err("empty_report_markdown");
+                        return Err("empty_report_markdown".into());
                     }
                 }
-                _ => return Err("invalid_report_status"),
+                _ => return Err("invalid_report_status".into()),
             }
         }
         if let Some(status) = update.status {
@@ -716,6 +939,11 @@ impl<F: FnMut(usize, &StoredSegment)> Edit<'_, F> {
         report.updated_at = self.now;
         Ok(json!({ "report": report }))
     }
+}
+
+/// The host or the recorder settled who this is.
+fn confirmed_person(person: &Participant) -> bool {
+    !person.is_provisional || person.kind != ParticipantKind::OthersCluster
 }
 
 fn find_segment<'a>(

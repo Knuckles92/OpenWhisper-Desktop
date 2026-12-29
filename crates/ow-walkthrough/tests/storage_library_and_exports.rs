@@ -693,6 +693,16 @@ fn opening_a_saved_walkthrough_resolves_only_the_displayed_version() {
     assert!(detail.saved_document(&root, 2, OpenPdf).is_ok());
     fs::write(folder.join("write-up-7.md"), "Changed externally").unwrap();
     assert!(detail.saved_document(&root, 2, Reveal).is_err());
+    let mut draft = detail.clone();
+    draft.status = "interrupted".into();
+    assert!(draft.saved_document(&root, 1, Reveal).is_err());
+    let manifest = folder.join(ow_walkthrough::DRAFT_NAME);
+    fs::write(&manifest, "{}").unwrap();
+    assert_eq!(draft.saved_document(&root, 1, Reveal).unwrap(), manifest);
+    assert!(draft.saved_document(&root, 2, Reveal).is_err());
+    assert!(draft.saved_document(&root, 1, OpenPdf).is_err());
+    draft.id = format!("../{}", draft.id);
+    assert!(draft.saved_document(&root, 1, Reveal).is_err());
     #[cfg(unix)]
     {
         let pdf = folder.join("walkthrough.pdf");

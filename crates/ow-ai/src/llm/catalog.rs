@@ -157,7 +157,24 @@ fn is_openai_reasoning_model(lower: &str) -> bool {
 }
 
 fn is_openai_responses_model(lower: &str) -> bool {
-    lower.contains("codex") || lower.starts_with("o3-pro") || lower.starts_with("gpt-5-pro")
+    (lower.starts_with("gpt-4o") || lower.starts_with("gpt-4.1"))
+        && !["audio", "realtime", "search", "tts", "transcribe"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+}
+
+fn opencode_spec(profile: &TextLlmProfile, model: &str) -> AiResult<TextModelSpec> {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    let catalog = CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("data/text_model_catalog.json")).unwrap_or_default()
+    });
+    let spec = catalog[profile.kind.as_str()].get(model).ok_or_else(|| {
+        AiError::Validation(format!(
+            "{model} has no supported API route for {}. Choose a supported model.",
+            profile.name
+        ))
+    })?;
+    spec_from_mapping(spec)
 }
 
 /// Resolve the [`TextModelSpec`] for `model` on `profile`.
@@ -170,17 +187,24 @@ pub fn model_spec(profile: &TextLlmProfile, model: &str) -> AiResult<TextModelSp
 
     // OpenAI routes are always computed dynamically from model ID conventions.
     if profile.kind == "openai" {
-        let reasoning = is_openai_reasoning_model(&lower);
-        let protocol =
-            if profile.protocol == LlmProtocol::Responses || is_openai_responses_model(&lower) {
-                LlmProtocol::Responses
-            } else {
-                LlmProtocol::Chat
-            };
+        let base = lower
+            .trim_start_matches("ft:")
+            .split(':')
+            .next()
+            .unwrap_or_default();
+        let reasoning = is_openai_reasoning_model(base);
+        let protocol = if reasoning
+            || profile.protocol == LlmProtocol::Responses
+            || is_openai_responses_model(base)
+        {
+            LlmProtocol::Responses
+        } else {
+            LlmProtocol::Chat
+        };
         return Ok(TextModelSpec {
             protocol,
             tools: true,
-            context_window: 128_000,
+            context_window: 131_072,
             max_output_tokens: 16_384,
             reasoning,
             reasoning_format: if reasoning {
@@ -188,13 +212,19 @@ pub fn model_spec(profile: &TextLlmProfile, model: &str) -> AiResult<TextModelSp
             } else {
                 ReasoningFormat::None
             },
-            thinking_levels: None,
+            thinking_levels: (base == "gpt-6-luna").then(|| serde_json::json!({"off":"none"})),
         });
     }
 
     // Saved meeting metadata wins for non-OpenAI profiles when present.
-    if let Some(meta) = &profile.model_metadata {
+    if let Some(meta) = &profile.model_metadata
+        && meta.get("model").is_none_or(|name| name == trimmed)
+    {
         return spec_from_mapping(meta);
+    }
+
+    if matches!(profile.kind.as_str(), "opencode_go" | "opencode_zen") {
+        return opencode_spec(profile, trimmed);
     }
 
     if profile.kind == "anthropic" || profile.protocol == LlmProtocol::Anthropic {
@@ -237,36 +267,26 @@ pub fn model_spec(profile: &TextLlmProfile, model: &str) -> AiResult<TextModelSp
     }
 
     if profile.kind == "groq" {
-        if is_non_chat_model_name(&lower) {
+        if ["whisper", "tts", "orpheus", "guard", "compound"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+        {
             return Err(AiError::Validation(
                 "Choose a Groq text-generation model.".to_owned(),
             ));
         }
-        let reasoning =
-            lower.contains("deepseek-r1") || lower.contains("qwen-qwq") || lower.contains("qwen3");
-        return Ok(TextModelSpec {
-            protocol: LlmProtocol::Chat,
-            tools: true,
-            context_window: 131_072,
-            max_output_tokens: 8_192,
-            reasoning,
-            reasoning_format: if reasoning {
-                ReasoningFormat::DeepSeek
-            } else {
-                ReasoningFormat::None
-            },
-            thinking_levels: None,
-        });
+        return Ok(TextModelSpec::default());
     }
 
     if profile.kind == "custom" && profile.protocol == LlmProtocol::Responses {
+        let reasoning = is_openai_reasoning_model(lower.trim_start_matches("ft:"));
         return Ok(TextModelSpec {
             protocol: LlmProtocol::Responses,
             tools: true,
-            context_window: 128_000,
+            context_window: 131_072,
             max_output_tokens: 16_384,
-            reasoning: is_openai_reasoning_model(&lower),
-            reasoning_format: if is_openai_reasoning_model(&lower) {
+            reasoning,
+            reasoning_format: if reasoning {
                 ReasoningFormat::OpenAi
             } else {
                 ReasoningFormat::None
@@ -283,28 +303,17 @@ pub fn model_spec(profile: &TextLlmProfile, model: &str) -> AiResult<TextModelSp
         {
             return Ok(spec.clone());
         }
-        return Ok(spec_by_name(trimmed).unwrap_or_default());
+        return Ok(TextModelSpec::default());
     }
 
-    // Hosted OpenRouter / OpenCode / generic defaults.
-    let reasoning = lower.contains("deepseek-r1")
-        || lower.contains("o1")
-        || lower.contains("o3")
-        || lower.contains("o4")
-        || lower.contains("thinking")
-        || lower.contains("gpt-5")
-        || lower.contains("gpt-6");
+    // OpenRouter accepts a reasoning object independently of the model slug.
     Ok(TextModelSpec {
         protocol: profile.protocol,
         tools: true,
-        context_window: 128_000,
+        context_window: 131_072,
         max_output_tokens: 16_384,
-        reasoning,
-        reasoning_format: if reasoning {
-            ReasoningFormat::OpenAi
-        } else {
-            ReasoningFormat::None
-        },
+        reasoning: profile.kind == "openrouter",
+        reasoning_format: ReasoningFormat::None,
         thinking_levels: None,
     })
 }
@@ -372,86 +381,89 @@ pub const fn thinking_label(level: ReasoningEffort) -> &'static str {
     }
 }
 
-/// Thinking levels supported by an installed coding agent for `model`.
+/// Fallback when no installed model cache is present.
 #[must_use]
-pub fn agent_levels(agent_id: &str, model: &str) -> Vec<ReasoningEffort> {
+pub fn agent_levels(agent_id: &str, _model: &str) -> Vec<ReasoningEffort> {
+    use ReasoningEffort::{High, Low, Max, Medium, Xhigh};
     match agent_id {
-        "claude_code" => vec![
-            ReasoningEffort::Off,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Max,
-        ],
-        "codex" => {
-            let lower = model.to_lowercase();
-            if lower.contains("mini") {
-                vec![
-                    ReasoningEffort::Low,
-                    ReasoningEffort::Medium,
-                    ReasoningEffort::High,
-                ]
-            } else {
-                vec![
-                    ReasoningEffort::Low,
-                    ReasoningEffort::Medium,
-                    ReasoningEffort::High,
-                    ReasoningEffort::Xhigh,
-                ]
-            }
-        }
-        "opencode_cli" => vec![
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ],
+        "claude_code" => vec![Low, Medium, High, Xhigh, Max],
+        "codex" | "opencode_cli" => vec![Low, Medium, High],
         _ => Vec::new(),
     }
 }
 
-/// Thinking levels supported by a text endpoint and model (empty when non-reasoning).
+/// Prefer the named model's advertised levels. For an unknown model, use the
+/// common set accepted by every model in the cache before the generic fallback.
+#[must_use]
+pub fn codex_levels(model: &str, codex_dir: &std::path::Path) -> Vec<ReasoningEffort> {
+    use crate::agents::{codex_model_efforts_from_cache, configured_default_model_in};
+    let efforts = codex_model_efforts_from_cache(codex_dir);
+    if efforts.is_empty() {
+        return agent_levels("codex", model);
+    }
+    let default;
+    let model = if model.trim().is_empty() {
+        default = configured_default_model_in("codex", codex_dir, codex_dir, codex_dir);
+        default.as_str()
+    } else {
+        model.trim()
+    };
+    let offered: Vec<_> = THINKING_ORDER
+        .iter()
+        .copied()
+        .filter(|&level| {
+            let accepts =
+                |levels: &Vec<String>| levels.iter().any(|s| s == reasoning_effort_str(level));
+            efforts
+                .get(model)
+                .map_or_else(|| efforts.values().all(accepts), accepts)
+        })
+        .collect();
+    if offered.is_empty() {
+        agent_levels("codex", model)
+    } else {
+        offered
+    }
+}
+
+/// The base four levels are modified by individual model entries. A null wire
+/// value removes a level, a non-null value adds it, and absent keys inherit.
 #[must_use]
 pub fn endpoint_levels(profile: Option<&TextLlmProfile>, model: &str) -> Vec<ReasoningEffort> {
     let Some(profile) = profile else {
         return Vec::new();
     };
-    let Ok(spec) = model_spec(profile, model) else {
-        return Vec::new();
+    let spec = model_spec(profile, model).ok();
+    let supports = match profile.kind.as_str() {
+        "openai" => spec.as_ref().is_none_or(|s| s.reasoning),
+        "openrouter" => true,
+        _ => spec.as_ref().is_some_and(|s| {
+            matches!(
+                s.reasoning_format,
+                ReasoningFormat::OpenAi | ReasoningFormat::DeepSeek
+            )
+        }),
     };
-    if let Some(map) = spec.thinking_levels.as_ref().and_then(Value::as_object) {
-        let mut offered = Vec::new();
-        for &level in THINKING_ORDER {
-            let key = reasoning_effort_str(level);
-            if map.get(key).is_some_and(|v| !v.is_null()) {
-                offered.push(level);
-            }
-        }
-        return offered;
-    }
-    if !spec.reasoning {
+    if !supports {
         return Vec::new();
     }
-    match profile.kind.as_str() {
-        "openai" => vec![
-            ReasoningEffort::Off,
-            ReasoningEffort::Minimal,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ],
-        "openrouter" | "anthropic" | "google" => vec![
-            ReasoningEffort::Off,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ],
-        _ => vec![
-            ReasoningEffort::Off,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ],
-    }
+    let map = spec.as_ref().and_then(|s| s.thinking_levels.as_ref());
+    THINKING_ORDER
+        .iter()
+        .copied()
+        .filter(
+            |&level| match map.and_then(|entries| entries.get(reasoning_effort_str(level))) {
+                Some(wire) => !wire.is_null(),
+                None => matches!(
+                    level,
+                    ReasoningEffort::Off
+                        | ReasoningEffort::Low
+                        | ReasoningEffort::Medium
+                        | ReasoningEffort::High
+                ),
+            },
+        )
+        .collect()
 }
 
 /// Thinking levels offered by a cleanup provider (endpoint profile or installed agent).
@@ -542,12 +554,12 @@ pub fn server_spec(
     } else {
         4_096
     };
-    let thinking_levels = effort.filter(|v| v.as_object().is_some_and(|m| !m.is_empty()));
-    let reasoning_format = if reasoning || thinking_levels.is_some() {
+    let reasoning_format = if effort.is_some() {
         ReasoningFormat::OpenAi
     } else {
         ReasoningFormat::None
     };
+    let thinking_levels = effort.filter(|v| v.as_object().is_some_and(|m| !m.is_empty()));
     TextModelSpec {
         protocol: LlmProtocol::Chat,
         tools,
@@ -601,11 +613,7 @@ pub fn spec_by_name(model: &str) -> Option<TextModelSpec> {
     if lower.is_empty() || is_non_chat_model_name(&lower) {
         return None;
     }
-    let reasoning = lower.contains("r1")
-        || lower.contains("qwq")
-        || lower.contains("thinking")
-        || lower.contains("qwen3");
-    Some(server_spec(0, true, reasoning, None))
+    Some(TextModelSpec::default())
 }
 
 /// Describe an Ollama model from its `POST /api/show` JSON response.
@@ -618,13 +626,14 @@ pub fn describe_ollama_model(show: &Value) -> Option<TextModelSpec> {
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
 
-    if !caps.is_empty() && !caps.contains(&"completion") {
+    if !caps.contains(&"completion") {
         return None;
     }
 
     let tools = caps.contains(&"tools");
     let reasoning = caps.contains(&"thinking");
-    let mut context = 0i64;
+    // The advertised architecture limit is not Ollama's configured context.
+    let mut context = 4_096i64;
     if let Some(params) = obj.get("parameters").and_then(Value::as_str) {
         for line in params.lines() {
             let mut parts = line.split_whitespace();
@@ -633,18 +642,6 @@ pub fn describe_ollama_model(show: &Value) -> Option<TextModelSpec> {
                 && val > 0
             {
                 context = val;
-                break;
-            }
-        }
-    }
-    if context == 0
-        && let Some(info) = obj.get("model_info").and_then(Value::as_object)
-    {
-        for (k, v) in info {
-            if k.ends_with(".context_length")
-                && let Some(n) = v.as_i64()
-            {
-                context = n;
                 break;
             }
         }
@@ -665,9 +662,12 @@ pub fn describe_vllm_model(row: &Value) -> Option<TextModelSpec> {
         .get("max_model_len")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    let reasoning = id.to_lowercase().contains("r1") || id.to_lowercase().contains("thinking");
-    let effort = reasoning.then(|| serde_json::json!({ "off": "none" }));
-    Some(server_spec(context, true, reasoning, effort))
+    Some(server_spec(
+        context,
+        true,
+        false,
+        Some(serde_json::json!({ "off": "none" })),
+    ))
 }
 
 /// Describe a llama.cpp model from one `/v1/models` row.
@@ -685,7 +685,12 @@ pub fn describe_llama_cpp_model(row: &Value) -> Option<TextModelSpec> {
         .or_else(|| obj.get("context_length").and_then(Value::as_i64))
         .or_else(|| obj.get("n_ctx").and_then(Value::as_i64))
         .unwrap_or(0);
-    Some(server_spec(context, true, false, None))
+    Some(server_spec(
+        context,
+        true,
+        false,
+        Some(serde_json::json!({ "off": "none" })),
+    ))
 }
 
 /// Describe LM Studio models from `/api/v1/models` (or legacy `/api/v0/models`).
@@ -724,17 +729,20 @@ pub fn describe_lm_studio(
                 .and_then(Value::as_str)
                 .unwrap_or("llm")
                 .to_lowercase();
-            if kind == "embeddings" || kind == "embedding" {
+            if !matches!(kind.as_str(), "llm" | "vlm") {
                 out.insert(id.clone(), None);
                 continue;
             }
             let loaded_ctx = row
                 .get("loaded_instances")
                 .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(|inst| inst.get("config"))
-                .and_then(|cfg| cfg.get("context_length"))
-                .and_then(Value::as_i64);
+                .and_then(|arr| {
+                    arr.iter().find_map(|inst| {
+                        inst["config"]["context_length"]
+                            .as_i64()
+                            .filter(|size| *size > 0)
+                    })
+                });
             let context = loaded_ctx
                 .or_else(|| row.get("loaded_context_length").and_then(Value::as_i64))
                 .or_else(|| row.get("max_context_length").and_then(Value::as_i64))
@@ -764,19 +772,21 @@ pub fn describe_lm_studio(
                             .get("enabled")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                    let mut eff = serde_json::Map::new();
-                    if has_reasoning {
-                        eff.insert("off".to_owned(), Value::Null);
-                        for opt in &allowed {
-                            if !opt.eq_ignore_ascii_case("off") {
-                                eff.insert(opt.to_lowercase(), Value::String((*opt).to_owned()));
-                            }
+                    let levels = ["low", "medium", "high"];
+                    let effort = levels.iter().any(|level| allowed.contains(level)).then(|| {
+                        let mut map = serde_json::Map::new();
+                        map.insert("off".to_owned(), Value::Null);
+                        for level in levels {
+                            let wire = if allowed.contains(&level) {
+                                Value::String(level.to_owned())
+                            } else {
+                                Value::Null
+                            };
+                            map.insert(level.into(), wire);
                         }
-                    }
-                    (
-                        has_reasoning,
-                        (!eff.is_empty()).then_some(Value::Object(eff)),
-                    )
+                        Value::Object(map)
+                    });
+                    (has_reasoning, effort)
                 }
                 _ => (false, None),
             };
@@ -798,41 +808,34 @@ pub fn describe_localai(
     listing: &Value,
 ) -> HashMap<String, Option<TextModelSpec>> {
     let mut out = HashMap::new();
-    let caps_map = listing.as_object();
+    // Current LocalAI returns a data array. Older deployments also expose a
+    // model-keyed object whose values can be bare arrays of capabilities.
+    let rows: HashMap<_, _> = listing["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
     for id in model_ids {
-        match caps_map.and_then(|m| m.get(id)) {
-            Some(Value::Array(caps)) => {
-                let names: Vec<&str> = caps.iter().filter_map(Value::as_str).collect();
-                if !names.is_empty() && !names.contains(&"chat") && !names.contains(&"completion") {
-                    out.insert(id.clone(), None);
-                } else {
-                    let tools = names.is_empty() || names.contains(&"tools");
-                    let reasoning = names.contains(&"thinking");
-                    out.insert(id.clone(), Some(server_spec(0, tools, reasoning, None)));
-                }
-            }
-            Some(Value::Object(obj)) => {
-                let names: Vec<&str> = obj
-                    .get("capabilities")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                if !names.is_empty() && !names.contains(&"chat") && !names.contains(&"completion") {
-                    out.insert(id.clone(), None);
-                } else {
-                    let context = obj.get("context_size").and_then(Value::as_i64).unwrap_or(0);
-                    let tools = names.is_empty() || names.contains(&"tools");
-                    let reasoning = names.contains(&"thinking");
-                    out.insert(
-                        id.clone(),
-                        Some(server_spec(context, tools, reasoning, None)),
-                    );
-                }
-            }
-            _ => {
-                out.insert(id.clone(), spec_by_name(id));
-            }
-        }
+        let Some(entry) = rows.get(id.as_str()).copied().or_else(|| listing.get(id)) else {
+            out.insert(id.clone(), spec_by_name(id));
+            continue;
+        };
+        let caps = entry.get("capabilities").unwrap_or(entry);
+        let supports = |cap: &str| {
+            caps.as_array()
+                .is_some_and(|values| values.iter().any(|v| v == cap))
+        };
+        let spec = (supports("chat") || supports("completion")).then(|| {
+            let context = entry
+                .get("context_size")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let reasoning = supports("thinking");
+            let effort = reasoning.then(|| serde_json::json!({ "off":"none" }));
+            server_spec(context, supports("tools"), reasoning, effort)
+        });
+        out.insert(id.clone(), spec);
     }
     out
 }
