@@ -22,6 +22,7 @@ import {
   type RemotePairingSave,
   type RemoteStatusInfo,
 } from "../../lib/ipc";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 /** A web page and QR code that set another computer up. */
@@ -286,7 +287,7 @@ export function InviteConfirm({
 /** Records paired computers keep here, and how much room they may use. */
 export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
   const { core, onPatchCore, onNotify } = ctx;
-  const [state, setState] = useState<HostFolderState | null>(null);
+  const [state, setState] = useKept<HostFolderState | null>("host_folders", null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ computer?: ComputerFolder; path: string; reset: boolean } | null>(null);
   const [error, setError] = useState("");

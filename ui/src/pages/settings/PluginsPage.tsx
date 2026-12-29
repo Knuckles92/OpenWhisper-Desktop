@@ -13,6 +13,7 @@ import {
   type PluginOption,
   type PluginsState,
 } from "../../lib/ipc";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 const MAX_BYTES = 32 * 1024;
@@ -34,7 +35,7 @@ function optionLabel(key: string): string {
 
 export function PluginsPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { onNotify } = ctx;
-  const [state, setState] = useState<PluginsState | null>(null);
+  const [state, setState] = useKept<PluginsState | null>("plugins", null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
@@ -179,7 +180,7 @@ export function PluginsPage({ ctx }: { ctx: SettingsSharedContext }) {
           ) : undefined
         }
       >
-        {plugins.length === 0 ? (
+        {!state ? null : plugins.length === 0 ? (
           <EmptyState
             icon={<Puzzle size={20} />}
             title="No plugins yet"

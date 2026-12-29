@@ -39,6 +39,7 @@ import {
   type MeetingServerBind,
 } from "../../lib/ipc";
 import { isLocalBackend } from "../../lib/speechEngines";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 // ---------------------------------------------------------------------------
@@ -46,7 +47,7 @@ import type { SettingsSharedContext } from "./destinations";
 // ---------------------------------------------------------------------------
 
 function LocalSpeakers({ ctx }: {ctx: SettingsSharedContext}) {
-  const [setup, setSetup] = useState<SpeakerSetup>();
+  const [setup, setSetup] = useKept<SpeakerSetup | undefined>("speaker_setup", undefined);
   const [error, setError] = useState("");
   const [percent, setPercent] = useState<number | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -263,7 +264,7 @@ function checkInLabel(minutes: number): string {
 
 export function MeetingCallsPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { core, onPatchCore, onNotify } = ctx;
-  const [apps, setApps] = useState<CallAppRule[]>([]);
+  const [apps, setApps] = useKept<CallAppRule[]>("call_apps", []);
 
   // A call seen while this page is open adds its app to the list.
   useEffect(() => {
@@ -384,7 +385,7 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
         : NOTE_AGENTS.includes(taker)
           ? "cli"
           : "api";
-  const [agents, setAgents] = useState<InstalledAgentInfo[]>([]);
+  const [agents, setAgents] = useKept<InstalledAgentInfo[]>("note_agents", []);
   useEffect(() => {
     listInstalledAgents().then((all) => setAgents(all.filter((a) => NOTE_AGENTS.includes(a.id)))).catch(() => {});
   }, []);
@@ -396,14 +397,14 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
   });
   const thinkingAgent = notesMode === "cli" ? taker : backup;
   const thinkingModel = core.meeting_agent_models[thinkingAgent] ?? "";
-  const [levels, setLevels] = useState<CleanupThinking[]>([]);
+  const [levels, setLevels] = useKept<CleanupThinking[]>("agent_levels", []);
   useEffect(() => {
     let active = true;
-    setLevels([]);
-    if (thinkingAgent) {
+    if (!thinkingAgent) setLevels([]);
+    else {
       void meetingAgentLevels(thinkingAgent, thinkingModel)
         .then((values) => { if (active) setLevels(values); })
-        .catch(() => {});
+        .catch(() => { if (active) setLevels([]); });
     }
     return () => { active = false; };
   }, [thinkingAgent, thinkingModel]);

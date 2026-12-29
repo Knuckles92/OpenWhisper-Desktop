@@ -11,6 +11,7 @@ import {
   type HookKind,
   type HooksState,
 } from "../../lib/ipc";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 const NEW_ITEMS: { [K in HookKind]: Extract<HookItem, { kind: K }> } = {
@@ -97,7 +98,7 @@ function edit(hook: HookItem, patch: Record<string, unknown>): HookItem {
 
 export function HooksPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { onNotify } = ctx;
-  const [state, setState] = useState<HooksState | null>(null);
+  const [state, setState] = useKept<HooksState | null>("hooks", null);
   const [draft, setDraft] = useState<HookItem | null>(null);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");

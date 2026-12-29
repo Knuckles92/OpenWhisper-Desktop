@@ -6637,9 +6637,18 @@ export async function meetingAgentLevels(agentId: string, model: string): Promis
   return ["low", "medium", "high"];
 }
 
-export async function listInstalledAgents(): Promise<InstalledAgentInfo[]> {
+const AGENT_SCAN_MS = 60_000;
+let agentScan: { at: number; list: Promise<InstalledAgentInfo[]> } | null = null;
+
+/** Each scan starts several programs, so visits within a minute share one unless `again` is set. */
+export async function listInstalledAgents(again = false): Promise<InstalledAgentInfo[]> {
   if (isTauriRuntime()) {
-    return invoke("list_installed_agents");
+    if (again || !agentScan || Date.now() - agentScan.at > AGENT_SCAN_MS) {
+      const scan = { at: Date.now(), list: invoke("list_installed_agents") as Promise<InstalledAgentInfo[]> };
+      agentScan = scan;
+      scan.list.catch(() => { if (agentScan === scan) agentScan = null; });
+    }
+    return agentScan.list;
   }
   return mockInstalledAgents.map((a) => ({ ...a, models: [...a.models] }));
 }

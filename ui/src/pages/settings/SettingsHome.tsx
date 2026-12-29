@@ -21,6 +21,7 @@ import {
 import { LOCAL_ENGINES } from "../../lib/speechEngines";
 import { formatBytes } from "../../lib/format";
 import { FONT_SCALE_OPTIONS, useTheme } from "../../theme";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 const WHATS_NEW_DISMISSED_KEY = "openwhisper.settings.whatsnew.dismissed.v1";
@@ -38,7 +39,7 @@ export function SettingsHome({ ctx }: { ctx: SettingsSharedContext }) {
     }
   });
 
-  const [counts, setCounts] = useState({ dictionary: 0, snippets: 0, rules: 0 });
+  const [counts, setCounts] = useKept("home_counts", { dictionary: 0, snippets: 0, rules: 0 });
 
   useEffect(() => {
     let active = true;

@@ -45,6 +45,7 @@ import {
   type SpeechBackendId,
 } from "../../lib/ipc";
 import { formatBytes } from "../../lib/format";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 import { HostModelsPage } from "./HostModelsPage";
 import { HideNamesTile, HostStorageTile } from "./RemoteSharing";
@@ -525,7 +526,7 @@ const SAVE_FOLDER_ROWS: ReadonlyArray<{ kind: SaveFolderInfo["kind"]; name: stri
 
 export function StoragePage({ ctx }: { ctx: SettingsSharedContext }) {
   const { onNavigate, onNotify } = ctx;
-  const [state, setState] = useState<SaveFoldersState | null>(null);
+  const [state, setState] = useKept<SaveFoldersState | null>("save_folders", null);
   const [busy, setBusy] = useState(false);
   // The folder change waiting for the user to say whether files move with it.
   const [pending, setPending] = useState<{ kind: SaveFolderKind; path: string } | null>(null);

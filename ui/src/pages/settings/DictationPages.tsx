@@ -57,6 +57,7 @@ import {
   type WalkthroughCopyFormat,
 } from "../../lib/ipc";
 import { LOCAL_ENGINES, previewUnavailableReason, usesTranscribeCpp } from "../../lib/speechEngines";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 import { UseInviteTile } from "./RemoteSharing";
 import { RemoteHostPanel } from "./RemoteHostPanel";
@@ -618,7 +619,7 @@ const CLEANUP_LEVEL_NOTES: Record<CleanupLevel, string> = {
 
 export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNavigate, onNotify } = ctx;
-  const [installedAgents, setInstalledAgents] = useState<InstalledAgentInfo[]>([]);
+  const [installedAgents, setInstalledAgents, agentsKnown] = useKept<InstalledAgentInfo[]>("installed_agents", []);
 
   const savedRunner = parseSavedRunner(settings.cleanupProvider);
   const [stagedProvider, setStagedProvider] = useState<string>(savedRunner.baseProvider);
@@ -665,7 +666,7 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
       .then((agents) => {
         if (active) setInstalledAgents(agents);
       })
-      .catch(() => {});
+      .catch(() => { if (active) setInstalledAgents([]); });
     return () => {
       active = false;
     };
@@ -812,6 +813,16 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
             </span>
           </button>
 
+          {/* Same size as the real tiles, so the page doesn't shift when the check finishes. */}
+          {!agentsKnown && ["Claude Code", "Codex", "OpenCode"].map((name) => (
+            <button key={name} type="button" disabled className="ow-cleanup-tile">
+              <span className="ow-row" style={{ gap: "6px" }}>
+                <Terminal size={13} className="ow-ic-blue" />
+                <strong style={{ fontSize: "13px", color: "var(--ow-text-heading)" }}>{name}</strong>
+              </span>
+              <span className="ow-muted" style={{ fontSize: "11.5px" }}>Checking…</span>
+            </button>
+          ))}
           {installedAgents.map((agent) => {
             const isStaged =
               stagedProvider === "installed-agent" && stagedAgentId === agent.id;

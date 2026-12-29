@@ -765,8 +765,14 @@ fn pick_single_file(wav: bool) -> Result<Option<PathBuf>, String> {
 }
 
 fn run_folder_dialog(program: &str, args: &[&str]) -> Result<Option<PathBuf>, String> {
-    let out = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW hides the console, not the dialog
+    }
+    let out = command
         .output()
         .map_err(|err| format!("Could not open the folder picker: {err}"))?;
     let chosen = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -1154,10 +1160,16 @@ pub fn discover_installed_agents_with(
 ) -> Vec<crate::phase8_dtos::InstalledAgentInfo> {
     let probed: BTreeMap<String, Option<ow_ai::agents::InstalledAgent>> =
         crate::controller::run_future_sync(async move {
-            let mut out = BTreeMap::new();
+            let mut checks = tokio::task::JoinSet::new();
             for spec in ow_ai::agents::AGENT_SPECS {
-                let res = discovery.probe_agent(spec.id).await;
-                out.insert(spec.id.to_owned(), res);
+                let discovery = Arc::clone(&discovery);
+                checks.spawn(
+                    async move { (spec.id.to_owned(), discovery.probe_agent(spec.id).await) },
+                );
+            }
+            let mut out = BTreeMap::new();
+            while let Some(check) = checks.join_next().await {
+                out.extend(check);
             }
             out
         })
