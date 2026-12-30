@@ -67,6 +67,9 @@ body.ow-window-transparent #root {
 .ow-standalone-overlay-root .ow-overlay-pill {
   min-height: 80px;
   border-width: 0;
+  /* The window is exactly the size of the card, so a shadow has no room and
+     shows only as grey marks outside the rounded corners. */
+  box-shadow: none;
 }
 
 .ow-standalone-overlay-root .ow-overlay-pill::after {
@@ -117,9 +120,10 @@ body.ow-window-transparent #root {
 /* Transient toast notification */
 .ow-toast {
   position: fixed;
-  bottom: 58px;
-  right: 18px;
+  inset: auto 18px 58px auto;
   z-index: 1400;
+  margin: 0;
+  overflow: visible;
   background: var(--ow-surface-elevated);
   color: var(--ow-text-heading);
   border: 1px solid var(--ow-border-strong);

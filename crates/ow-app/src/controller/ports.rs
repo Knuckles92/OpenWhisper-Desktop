@@ -5,6 +5,10 @@ use super::*;
 /// Receives UI-facing events from [`AppController`].
 pub trait EventEmitter: Send + Sync {
     fn emit(&self, event_name: &str, payload: Value);
+    fn tray_meeting_starting(&self, _starting: bool) {}
+    fn insert_into_scratchpad(&self, _text: &str) -> bool {
+        false
+    }
     fn walkthrough_click(&self, _id: &str, _point: ow_walkthrough::snap::Point) -> bool {
         false
     }

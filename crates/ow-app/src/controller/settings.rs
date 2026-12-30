@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn meeting_mode_notice(s: &AppSettings) -> Option<ow_core::settings::MeetingModeNotice> {
+pub(crate) fn meeting_mode_notice(s: &AppSettings) -> Option<ow_core::settings::MeetingModeNotice> {
     #[cfg(target_os = "macos")]
     let major = {
         use ow_audio::backend::{DefaultMacOsLoopbackProbe, MacOsLoopbackProbe};
@@ -22,28 +22,13 @@ pub(super) fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages
     }
     .to_owned();
 
-    let audio_input_device_id = s
-        .audio
-        .audio_input_device
-        .as_ref()
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let audio_input_priority = s
-        .audio
-        .audio_input_priority
-        .iter()
-        .filter_map(Value::as_str)
-        .map(ToOwned::to_owned)
-        .collect();
+    let (audio_input_device_id, audio_input_priority) = input_preferences(s).selection();
 
     let selected_backend = map_core_backend_to_ui(&s.speech.selected_model).to_owned();
+    let (endpoint, api_model) =
+        ow_core::speech_endpoints::current(&s.speech, &chrono::Utc::now().date_naive().to_string());
     let selected_model_id = match selected_backend.as_str() {
-        "openai_api" => s
-            .speech
-            .local_asr_models
-            .get("api")
-            .cloned()
-            .unwrap_or_else(|| "gpt-4o-transcribe".to_owned()),
+        "openai_api" => api_model,
         "remote" => "remote".to_owned(),
         _ => catalog::selected_model_for_backend(s, &s.speech.selected_model)
             .unwrap_or_else(|_| "parakeet-v3".to_owned()),
@@ -82,10 +67,11 @@ pub(super) fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages
     }
     .to_owned();
 
-    let theme_mode = match s.appearance.ui_theme {
+    let theme_mode = match ow_platform::desktop_theme::effective(&s.appearance) {
         UiTheme::Light => "light",
         UiTheme::System => "system",
-        UiTheme::Dark | UiTheme::Omarchy => "dark",
+        UiTheme::Dark => "dark",
+        UiTheme::Omarchy => "omarchy",
     }
     .to_owned();
 
@@ -169,6 +155,10 @@ pub(super) fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages
 
         selected_backend,
         selected_model_id,
+        speech_destination: ow_core::speech_endpoints::audio_destination_sentence(&endpoint),
+        speech_service_name: ow_core::speech_endpoints::destination(&endpoint),
+        speech_service_local: endpoint.is_local(),
+        speech_endpoint_id: endpoint.id,
         compute_device,
         language: languages.current().to_owned(),
         engine_language: languages.engine,
@@ -201,8 +191,20 @@ pub(super) fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages
 
         theme_mode,
         accent_color,
+        accent_pinned: s.extra.get("ui_accent_color").is_some_and(Value::is_string),
         font_scale: s.appearance.ui_font_scale,
         last_tab_index: s.saved_tab(),
+        desktop_mode: s.general.desktop_mode(),
+        host_view: s.host_view(),
+        scratchpad_always_on_top: s.general.scratchpad_always_on_top,
+        guided_setup_state: s.general.setup_state(),
+        whats_new_seen: s.general.whats_new_seen.clone(),
+        macos_accessibility_intro_seen: s.paste.macos_accessibility_intro_seen,
+        macos_accessibility_granted: s.paste.macos_accessibility_granted,
+        macos_signing_notice_seen: s.paste.macos_signing_notice_seen,
+        update_restart_prompt_enabled: s.updates.update_restart_prompt_enabled,
+        walkthrough_intro_seen: s.walkthroughs.walkthrough_intro_seen,
+        walkthrough_closed: s.walkthroughs.walkthrough_closed.clone(),
         meeting_mode_notice: meeting_mode_notice(s),
         overlay_look,
         overlay_visible_look,
@@ -218,18 +220,40 @@ pub(super) fn core_settings_to_ui(s: &AppSettings, languages: DictationLanguages
         cleanup_preset,
         cleanup_provider: s.ai.transcript_cleanup_provider.clone(),
         cleanup_model: s.ai.transcript_cleanup_model.clone(),
+        cleanup_model_sort: s.ai.transcript_cleanup_model_sort.clone(),
+        cleanup_agent_offer_pending: s.cleanup_agent_offer_pending(),
+        cleanup_endpoint_provider: s.ai.cleanup_endpoint_provider.clone(),
+        cleanup_installed_agent_id: s
+            .extra
+            .get("cleanup_installed_agent_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        cleanup_model_memory: s
+            .ai
+            .cleanup_model_memory
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
         cleanup_custom_prompt,
 
         meeting_setup_complete: s.meetings.meeting_setup_complete,
         meeting_mode_intro_seen: s.meetings.meeting_mode_intro_seen,
         meeting_separate_engine: s.meetings.meeting_speech_separate,
+        meeting_resolved_model: catalog::resolve_meeting_speech(s).model_key,
         meeting_auto_notes: s.meetings.meeting_end_report,
         meeting_insights_enabled: s.privacy.meeting_cloud_last_enabled,
         meeting_past_recall_enabled: s.meetings.meeting_past_recall_enabled,
         meeting_dashboard_bind,
         meeting_dashboard_port: s.meetings.meeting_server_port,
+        meeting_builtin_available: s.meetings.builtin_note_taker().is_some(),
         meeting_llm_provider: s.meetings.meeting_llm_provider.clone(),
         meeting_llm_model: s.meetings.meeting_llm_model.clone(),
+        meeting_model_memory: s
+            .meetings
+            .meeting_model_memory
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect(),
 
         walkthrough_default_export,
         walkthrough_ai_writeup: s.walkthroughs.walkthrough_write_up,
@@ -335,11 +359,11 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     if let Some(v) = p.retention_max_mb {
         s.audio.max_saved_recordings_mb = v;
     }
-    if let Some(v) = p.audio_input_device_id {
-        s.audio.audio_input_device = v.map(Value::String);
-    }
-    if let Some(v) = p.audio_input_priority {
-        s.audio.audio_input_priority = v.into_iter().map(Value::String).collect();
+    if p.audio_input_device_id.is_some() || p.audio_input_priority.is_some() {
+        let mut preferences = input_preferences(s);
+        preferences.update(p.audio_input_device_id, p.audio_input_priority);
+        s.audio.audio_input_device = None;
+        s.audio.audio_input_priority = preferences.saved();
     }
     if let Some(v) = p.echo_cancellation {
         s.audio.audio_echo_cancellation = v;
@@ -357,7 +381,7 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
         let backend = s.speech.selected_model.clone();
         let key = runtime_discovery::normalize_component_id(&v);
         if catalog::is_local_backend(&backend)
-            && let Some(model) = catalog::find_speech_model(key)
+            && let Some(model) = ow_core::custom_speech::descriptor(s, key)
         {
             s.speech.selected_model = model.backend.to_owned();
         }
@@ -424,9 +448,11 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
         };
     }
     if let Some(v) = p.theme_mode {
+        s.appearance.ui_theme_inherited = false;
         s.appearance.ui_theme = match v.as_str() {
             "light" => UiTheme::Light,
             "system" => UiTheme::System,
+            "omarchy" => UiTheme::Omarchy,
             _ => UiTheme::Dark,
         };
     }
@@ -435,6 +461,39 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     }
     if let Some(id @ (0 | 2 | 3)) = p.last_tab_index {
         s.general.last_tab_index = Some(json!(id));
+    }
+    if let Some(mode) = p.desktop_mode {
+        s.general.set_desktop_mode(mode);
+    }
+    if let Some(view) = p.host_view {
+        s.set_host_view(view);
+    }
+    if let Some(pin) = p.scratchpad_always_on_top {
+        s.general.scratchpad_always_on_top = pin;
+    }
+    if let Some(state) = p.guided_setup_state {
+        s.general.set_setup_progress(state);
+    }
+    if let Some(value) = p.whats_new_seen {
+        s.general.whats_new_seen = value;
+    }
+    if let Some(value) = p.macos_accessibility_granted {
+        s.paste.macos_accessibility_granted = Some(value);
+    }
+    if let Some(value) = p.macos_accessibility_intro_seen {
+        s.paste.macos_accessibility_intro_seen = value;
+    }
+    if let Some(value) = p.macos_signing_notice_seen {
+        s.paste.macos_signing_notice_seen = value;
+    }
+    if let Some(value) = p.update_restart_prompt_enabled {
+        s.updates.update_restart_prompt_enabled = value;
+    }
+    if let Some(value) = p.walkthrough_intro_seen {
+        s.walkthroughs.walkthrough_intro_seen = value;
+    }
+    if let Some(value) = p.walkthrough_closed {
+        s.walkthroughs.walkthrough_closed = value;
     }
     if let Some(notice) = p.acknowledge_meeting_mode
         && meeting_mode_notice(s) == Some(notice)
@@ -493,6 +552,13 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     }
     if let Some(v) = p.cleanup_provider {
         s.ai.transcript_cleanup_provider = v;
+        s.ai.cleanup_agent_offer_answered = true;
+    }
+    if let Some(v) = p.cleanup_model_sort {
+        s.ai.transcript_cleanup_model_sort = v;
+    }
+    if let Some(true) = p.cleanup_agent_offer_answered {
+        s.ai.cleanup_agent_offer_answered = true;
     }
     if let Some(v) = p.cleanup_model {
         s.ai.transcript_cleanup_model = v;
@@ -527,11 +593,12 @@ fn apply_ui_patch(s: &mut AppSettings, p: UiAppSettingsPatch) {
     if let Some(v) = p.meeting_dashboard_port {
         s.meetings.meeting_server_port = v;
     }
-    if let Some(v) = p.meeting_llm_provider {
-        s.meetings.meeting_llm_provider = v;
-    }
-    if let Some(v) = p.meeting_llm_model {
-        s.meetings.meeting_llm_model = v;
+    if p.meeting_llm_provider.is_some() || p.meeting_llm_model.is_some() {
+        ow_ai::llm::profiles::select_meeting_model(
+            &mut s.meetings,
+            p.meeting_llm_provider,
+            p.meeting_llm_model,
+        );
     }
     if let Some(v) = p.walkthrough_default_export {
         s.walkthroughs.walkthrough_copy_format = match v.as_str() {
@@ -645,32 +712,20 @@ impl AppController {
     /// Apply raw key/value setting updates strictly validated against the MCP/Live API allowlist.
     pub fn apply_raw_settings_changes(
         &self,
-        changes: BTreeMap<String, Value>,
-    ) -> ControllerResult<AppSettings> {
-        let mut validated = BTreeMap::new();
-        for (k, v) in changes {
-            let clean = validate_setting_control(&k, &v).map_err(ControllerError::InvalidInput)?;
-            validated.insert(k, clean);
-        }
-
-        let (updated, ui) = {
+        changes: &BTreeMap<String, Value>,
+    ) -> ControllerResult<(AppSettings, AppSettings)> {
+        let (previous, updated, ui) = {
             let mut guard = self
                 .settings
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut val = serde_json::to_value(&*guard)
-                .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
-            if let Some(obj) = val.as_object_mut() {
-                for (k, v) in validated {
-                    obj.insert(k, v);
-                }
-            }
-            let updated: AppSettings = serde_json::from_value(val)
-                .map_err(|e| ControllerError::InvalidInput(e.to_string()))?;
-            *guard = updated.clone();
+            let updated = ow_core::mcp_preferences::change(&guard, changes)
+                .map_err(ControllerError::InvalidInput)?;
+            self.check_edition_settings(&guard, &updated)?;
             if self.persist_settings {
-                save_settings_atomic(&self.paths.settings_file(), &guard)?;
+                save_settings_atomic(&self.paths.settings_file(), &updated)?;
             }
+            let previous = std::mem::replace(&mut *guard, updated.clone());
             let restore_clip = guard.paste.restore_clipboard;
             let mut paste = self
                 .dictation
@@ -681,7 +736,7 @@ impl AppController {
             cfg.restore_clipboard = restore_clip;
             paste.set_config(cfg);
             let ui = self.ui_settings(&guard);
-            (updated, ui)
+            (previous, updated, ui)
         };
         self.sync_speech_route_from_settings(&updated);
         if self.hotkey_runtime.is_running() {
@@ -691,7 +746,24 @@ impl AppController {
             "openwhisper://settings-updated",
             serde_json::to_value(&ui).unwrap_or(Value::Null),
         );
-        Ok(updated)
+        // Layout is independent of the React settings snapshot. Apply the
+        // latest saved choice without echoing a second settings write or
+        // displacing Host mode if the user switched views during the save.
+        if changes.contains_key("compact_mode") {
+            let general = &self.core_settings_snapshot().general;
+            if !general.host_mode {
+                let action = if general.compact_mode {
+                    "set_compact_mode"
+                } else {
+                    "set_normal_mode"
+                };
+                self.event_emitter.emit(
+                    "window:control",
+                    json!({ "action": action, "saved": true, "text": "", "tab": "" }),
+                );
+            }
+        }
+        Ok((previous, updated))
     }
 
     pub(crate) fn ui_settings(&self, s: &AppSettings) -> UiAppSettings {
@@ -721,6 +793,9 @@ impl AppController {
         mut patch: UiAppSettingsPatch,
         routing: Option<(&ow_core::host_jobs::RouteChange, &Value)>,
     ) -> ControllerResult<UiAppSettings> {
+        if patch.compute_device.is_some() {
+            self.require_local_models()?;
+        }
         let hotkeys_changed = patch.record_toggle_hotkey.is_some()
             || patch.global_hotkeys_enabled.is_some()
             || patch.cancel_hotkey.is_some()
@@ -739,6 +814,8 @@ impl AppController {
         let speech_changed = routing.is_some_and(|(change, _)| change.dictation)
             || patch.selected_backend.is_some()
             || patch.selected_model_id.is_some()
+            || patch.speech_endpoint_id.is_some()
+            || patch.speech_server.is_some()
             || patch.compute_device.is_some();
         let audio_changed = patch.audio_input_device_id.is_some()
             || patch.audio_input_priority.is_some()
@@ -768,24 +845,52 @@ impl AppController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut next = match routing {
                 Some((change, offers)) => change
-                    .apply(
-                        &guard,
-                        offers,
-                        std::env::var("OPENWHISPER_EDITION")
-                            .is_ok_and(|e| e.eq_ignore_ascii_case("client")),
-                    )
+                    .apply(&guard, offers, self.client_only())
                     .map_err(ControllerError::InvalidInput)?,
                 None => guard.clone(),
             };
+            if patch.speech_endpoint_id.is_some()
+                || patch.speech_server.is_some()
+                || (patch.selected_model_id.is_some()
+                    && matches!(
+                        patch
+                            .selected_backend
+                            .as_deref()
+                            .unwrap_or(&next.speech.selected_model),
+                        "openai_api" | "api"
+                    ))
+            {
+                let id = patch
+                    .speech_endpoint_id
+                    .take()
+                    .unwrap_or_else(|| next.speech.api_transcription_endpoint.clone());
+                ow_core::speech_endpoints::apply_choice(
+                    &mut next.speech,
+                    &id,
+                    patch.selected_model_id.take().as_deref(),
+                    patch.speech_server.as_ref(),
+                    &chrono::Utc::now().date_naive().to_string(),
+                )
+                .map_err(ControllerError::InvalidInput)?;
+            }
             let requested = patch
                 .selected_model_id
                 .as_deref()
                 .map(runtime_discovery::normalize_component_id)
                 .map(str::to_owned);
+            if requested.is_some() {
+                self.require_local_models()?;
+            }
             let chosen = patch.dictation_languages.take();
             let add = patch.add_dictation_language.take();
             let active = patch.active_language.take();
+            if let (Some(provider), Some(model)) =
+                (&patch.meeting_llm_provider, &patch.meeting_llm_model)
+            {
+                crate::text_endpoints::validate_model(&next, provider, model)?;
+            }
             apply_ui_patch(&mut next, patch);
+            self.check_edition_settings(&guard, &next)?;
             if let Some(codes) = chosen {
                 self.dictation_preferences(&next)
                     .set_chosen(&mut next.speech, &codes);
@@ -817,7 +922,8 @@ impl AppController {
                 }
                 if catalog::is_local_backend(backend)
                     && let Some(key) = requested
-                    && catalog::backend_of_model(&key) != backend
+                    && ow_core::custom_speech::descriptor(&next, &key)
+                        .is_none_or(|m| m.backend != backend)
                 {
                     return Err(ControllerError::InvalidInput(
                         "Incompatible speech model and engine.".into(),
@@ -923,7 +1029,13 @@ impl AppController {
             self.servers
                 .set_remote_host_tailscale_trust(remote.remote_host_tailscale_trust);
         }
-        if style_changed && !self.capture_active() {
+        if style_changed
+            && self.speech_router.active_route() == crate::speech_router::ActiveSpeechRoute::Cloud
+        {
+            // Hosted Cohere takes the style on each request. Update the route
+            // snapshot without unloading an unrelated local or shared model.
+            self.sync_speech_route_from_settings(&self.core_settings_snapshot());
+        } else if style_changed && !self.capture_active() {
             // The model is told its style when it loads.
             let _reload = self.servers.engine_updates.begin_reload();
             if let Err(err) = self.speech_router.local_backend().unload() {
@@ -953,6 +1065,7 @@ impl AppController {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let next = edit(&guard)?;
+            self.check_edition_settings(&guard, &next)?;
             if self.persist_settings {
                 save_settings_atomic(&self.paths.settings_file(), &next)?;
             }
@@ -1003,7 +1116,10 @@ impl AppController {
                 .settings
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let next = crate::bootstrap::desktop_defaults();
+            let mut next = crate::bootstrap::desktop_defaults();
+            if self.client_only() {
+                next.use_client_edition();
+            }
             if self.persist_settings {
                 save_settings_atomic(&self.paths.settings_file(), &next)?;
             }

@@ -43,6 +43,27 @@ pub enum ConsentAction {
     OpenSettings,
 }
 
+/// A deliberate "Download once" under Never covers only the named bundled
+/// speech model. The downloader still checks HF_HUB_OFFLINE and consent.
+/// This effective policy is used for one transfer and is never persisted.
+#[must_use]
+pub fn bundled_download_policy(
+    saved: HfAccessPolicy,
+    component: &str,
+    consent: bool,
+    once_offline_model: Option<&str>,
+) -> HfAccessPolicy {
+    if saved == HfAccessPolicy::Never
+        && consent
+        && once_offline_model == Some(component)
+        && find_speech_model(component).is_some_and(|model| model.key == component)
+    {
+        HfAccessPolicy::Ask
+    } else {
+        saved
+    }
+}
+
 /// One error node in an exception cause chain passed to [`describe_model_download_error`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DownloadErrorLink {

@@ -2,7 +2,6 @@ import type {
   ApiKeyStatus,
   AppSettings,
   AppSettingsPatch,
-  AudioDevice,
   BackupStatus,
   ComponentInfo,
   CoreSettings,
@@ -202,6 +201,9 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<SettingsDestinationMeta> = [
     ],
     settingTitles: [
       "Recording engine",
+      "Speech service",
+      "Cloud model",
+      "Transcription server URL",
       "Compute device",
       "Active speech model",
       "Languages I dictate in",
@@ -430,6 +432,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<SettingsDestinationMeta> = [
       "8766",
       "history api",
       "paired host mcp",
+      "read app preferences",
+      "preference changes",
       "permissions",
     ],
     settingTitles: [
@@ -453,6 +457,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<SettingsDestinationMeta> = [
       "Speech engine for meetings",
       "Runs on",
       "Meeting speech model",
+      "Test connection",
+      "Spoken language",
       "Speaker identification",
     ],
   },
@@ -580,7 +586,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<SettingsDestinationMeta> = [
     title: "Host Mode",
     subtitle: "Overview of shared speech engine capacity, storage quotas, and paired clients.",
     keywords: ["host mode", "clients", "quota", "capacity", "server", "storage", "folder", "move", "paired computer"],
-    settingTitles: ["Host overview", "Keep records from paired computers", "Host save folders", "Recover stored records", "Paired clients"],
+    settingTitles: ["Host overview", "Primarily use this computer as a host", "View host stats", "Keep records from paired computers", "Host save folders", "Recover stored records", "Paired clients", "Hide device names in shared stats"],
   },
   {
     id: "backup",
@@ -588,7 +594,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<SettingsDestinationMeta> = [
     chapterLabel: "MODELS & STORAGE",
     label: "Backup & restore",
     title: "Backup & data",
-    subtitle: "Local .owbackup archives, schedule calendar, sanitized restore, and OpenWhisper import.",
+    subtitle: "Local .owbackup archives, schedule calendar, restore, and OpenWhisper import.",
     keywords: [
       "backup",
       "restore",
@@ -811,12 +817,45 @@ export function resolveSettingsDestination(raw?: string): SettingsDestinationId 
   return LEGACY_DESTINATION_ALIASES[key] ?? "overview";
 }
 
-export function getDestinationMeta(id: SettingsDestinationId): SettingsDestinationMeta {
-  return DESTINATION_BY_ID.get(id) ?? SETTINGS_DESTINATIONS[0];
+const CLIENT_PAGES: Partial<Record<SettingsDestinationId, Partial<SettingsDestinationMeta>>> = {
+  voice_model: {
+    subtitle: "Use a paired host or a speech API for dictation.",
+    keywords: ["speech", "api", "host", "remote"],
+    settingTitles: ["Recording engine", "Speech service", "Cloud model", "Transcription server URL",
+      "Manage host models", "Configure remote engine", "Manage API keys"],
+  },
+  remote_engine: {
+    subtitle: "Pair a host and choose which jobs it handles.",
+    keywords: ["remote", "host", "pair", "tailscale", "lan", "transfer", "jobs", "send all", "pairing code", "meeting speech"],
+    settingTitles: ["Find a computer", "Paired host", "Which computer does each job?", "Copy existing records"],
+  },
+  downloads: {
+    label: "Host models & engines",
+    title: "Host models & engines",
+    subtitle: "Manage speech models on your paired computer.",
+    keywords: ["downloads", "runtimes", "remote", "host"],
+    settingTitles: ["Speech models", "Manage host models", "Connect to a host"],
+  },
+  storage: { settingTitles: ["Main save folder", "Individual folders"] },
+  meeting_voice: {
+    keywords: ["meeting", "voice", "speakers", "diarization", "loopback", "remote"],
+    settingTitles: ["Speech engine for meetings", "Configure remote engine", "Test connection", "Spoken language", "Speaker identification"],
+  },
+  host_mode: {
+    subtitle: "Sharing this computer requires the full edition of OpenWhisper.",
+    keywords: ["host mode", "client edition"],
+    settingTitles: [],
+  },
+};
+
+export function getDestinationMeta(id: SettingsDestinationId, clientOnly = false): SettingsDestinationMeta {
+  const meta = DESTINATION_BY_ID.get(id) ?? SETTINGS_DESTINATIONS[0];
+  return clientOnly && CLIENT_PAGES[id] ? { ...meta, ...CLIENT_PAGES[id] } : meta;
 }
 
 export interface SettingsSearchHit {
   kind: "setting" | "destination" | "model";
+  target?: `model:${string}` | `component:${string}`;
   destination: SettingsDestinationId;
   title: string;
   subtitle: string;
@@ -827,7 +866,8 @@ export interface SettingsSearchHit {
 export function searchSettingsIndex(
   query: string,
   models: ReadonlyArray<SpeechModelInfo>,
-  components: ReadonlyArray<ComponentInfo>
+  components: ReadonlyArray<ComponentInfo>,
+  clientOnly = false
 ): {
   settings: SettingsSearchHit[];
   models: SettingsSearchHit[];
@@ -841,7 +881,8 @@ export function searchSettingsIndex(
   const settingHits: SettingsSearchHit[] = [];
   const helpHits: SettingsSearchHit[] = [];
 
-  for (const dest of SETTINGS_DESTINATIONS) {
+  for (const {id} of SETTINGS_DESTINATIONS) {
+    const dest = getDestinationMeta(id, clientOnly);
     const labelMatch = dest.label.toLowerCase().includes(q) || dest.title.toLowerCase().includes(q);
     if (labelMatch) {
       settingHits.push({
@@ -875,7 +916,7 @@ export function searchSettingsIndex(
   }
 
   const modelHits: SettingsSearchHit[] = [];
-  for (const m of models) {
+  for (const m of clientOnly ? [] : models) {
     if (
       m.name.toLowerCase().includes(q) ||
       m.family.toLowerCase().includes(q) ||
@@ -884,6 +925,7 @@ export function searchSettingsIndex(
     ) {
       modelHits.push({
         kind: "model",
+        target: `model:${m.id}`,
         destination: "downloads",
         title: m.name,
         subtitle: `${m.languages} · ${m.description}`,
@@ -892,10 +934,11 @@ export function searchSettingsIndex(
       });
     }
   }
-  for (const c of components) {
+  for (const c of clientOnly ? [] : components) {
     if (c.kind !== "model" && (c.name.toLowerCase().includes(q) || c.detail.toLowerCase().includes(q))) {
       modelHits.push({
         kind: "model",
+        target: `component:${c.id}`,
         destination: "downloads",
         title: c.name,
         subtitle: c.detail,
@@ -922,6 +965,7 @@ export function searchSettingsIndex(
 }
 
 export interface SettingsSharedContext {
+  clientOnly?: boolean;
   backup: BackupStatus | null;
   setBackup: (next: BackupStatus) => void;
   settings: AppSettings;
@@ -932,10 +976,12 @@ export interface SettingsSharedContext {
   onResetSettings: () => Promise<void>;
   onOpenGuidedSetup: () => void;
   onOpenStats: () => void;
+  hostMode?: boolean;
+  onToggleHostMode?: () => void;
+  onOpenHostStats?: () => void;
   onNavigate: (dest: SettingsDestinationId, target?: string) => void;
   onNotify: (kind: SettingsNotifyKind, message: string) => void;
   // Shared live hardware & backend snapshot
-  devices: AudioDevice[];
   models: SpeechModelInfo[];
   runtime: RuntimeStatus | null;
   components: ComponentInfo[];

@@ -47,14 +47,106 @@ fn walkthrough_detail_to_summary(d: &UiWalkthroughDetail) -> UiWalkthroughSummar
 impl AppController {
     #[must_use]
     pub fn list_walkthroughs(&self) -> Vec<UiWalkthroughSummary> {
+        self.walkthroughs
+            .library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|w| walkthrough_detail_to_summary(&w.detail))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn search_walkthroughs(&self, query: &str) -> Vec<UiWalkthroughSummary> {
+        self.walkthrough_sidebar_cards(query)
+            .into_iter()
+            .map(|card| card.item)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn walkthrough_sidebar_cards(
+        &self,
+        query: &str,
+    ) -> Vec<AnnotatedCard<UiWalkthroughSummary>> {
+        let search = ow_walkthrough::desktop::LibraryQuery::new(query);
+        let mut badges = self
+            .history_repo
+            .annotation_badges("walkthrough", None)
+            .unwrap_or_default();
         let list = self
             .walkthroughs
             .library
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         list.iter()
-            .map(|w| walkthrough_detail_to_summary(&w.detail))
+            .filter_map(|w| {
+                let agent_badge = badges.remove(&w.detail.id);
+                let found = match &agent_badge {
+                    Some(badge) => search.matches_with_metadata(
+                        &w.detail,
+                        badge.summary.as_deref(),
+                        &badge.tags,
+                    ),
+                    None => search.matches(&w.detail),
+                };
+                found.then(|| AnnotatedCard {
+                    item: walkthrough_detail_to_summary(&w.detail),
+                    agent_badge,
+                })
+            })
             .collect()
+    }
+
+    pub fn walkthrough_annotation(
+        &self,
+        id: &str,
+        edit: Option<ow_db::history::RecordAnnotationEdit>,
+    ) -> ControllerResult<Option<RecordAnnotation>> {
+        let _publish = self.walkthroughs.publish.try_lock().map_err(|_| {
+            ControllerError::Busy("A walkthrough is being saved. Please try again.".into())
+        })?;
+        if !self
+            .walkthroughs
+            .library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|w| w.detail.id == id)
+        {
+            return Err(ControllerError::NotFound(
+                "Walkthrough no longer available.".into(),
+            ));
+        }
+        Ok(match edit {
+            Some(edit) => self.history_repo.edit_annotation("walkthrough", id, edit)?,
+            None => self.history_repo.get_annotation("walkthrough", id)?,
+        })
+    }
+
+    pub fn open_walkthrough_reference(&self, id: &str, url: &str) -> ControllerResult<()> {
+        self.open_record_reference(RecordKind::Walkthrough, id, url)
+    }
+
+    pub fn open_record_reference(
+        &self,
+        kind: RecordKind,
+        id: &str,
+        url: &str,
+    ) -> ControllerResult<()> {
+        let saved = self.record_annotation(kind, id, None)?;
+        if !saved.is_some_and(|a| {
+            a.external_refs
+                .iter()
+                .any(|r| r.url.as_deref() == Some(url))
+        }) {
+            return Err(ControllerError::NotFound("This link has changed.".into()));
+        }
+        let url = crate::adapters::OsLinkOpener::validate_http_url(url)
+            .map_err(ControllerError::InvalidInput)?;
+        self.link_opener
+            .open_url(&url)
+            .map_err(ControllerError::InvalidInput)
     }
 
     #[must_use]
@@ -110,18 +202,46 @@ impl AppController {
             .into_iter()
             .find(|w| matches!(w.status.as_str(), "capturing" | "paused"))
         {
-            if !self.event_emitter.finish_open_snap(&active.id) {
-                self.stop_interactive_walkthrough(&active.id)?;
-            }
+            self.finish_walkthrough_capture(&active.id)?;
         } else {
-            let prefs = self.core_settings_snapshot().walkthroughs;
-            self.start_interactive_walkthrough(
-                prefs.walkthrough_title,
-                prefs.walkthrough_auto_mode,
-                prefs.walkthrough_write_up.then(|| "Walkthrough".to_owned()),
-            )?;
+            self.start_walkthrough_with_preferences()?;
         }
         Ok(())
+    }
+
+    pub fn start_walkthrough_with_preferences(self: &Arc<Self>) -> ControllerResult<()> {
+        let prefs = self.core_settings_snapshot().walkthroughs;
+        self.start_interactive_walkthrough(
+            prefs.walkthrough_title,
+            prefs.walkthrough_auto_mode,
+            prefs.walkthrough_write_up.then(|| "Walkthrough".to_owned()),
+        )
+        .map(|_| ())
+    }
+
+    pub fn finish_walkthrough_capture(self: &Arc<Self>, id: &str) -> ControllerResult<()> {
+        if !self.event_emitter.finish_open_snap(id) {
+            self.stop_interactive_walkthrough(id)?;
+        }
+        Ok(())
+    }
+
+    /// Snapshot active walkthrough recorder status (`id`, `paused`, `elapsed_sec`) for rail/mode restore.
+    #[must_use]
+    pub fn active_walkthrough_recording(&self) -> Option<(String, bool, i64)> {
+        self.walkthroughs
+            .library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find_map(|item| {
+                let recorder = item.recorder.as_ref()?;
+                Some((
+                    item.detail.id.clone(),
+                    recorder.is_paused(),
+                    recorder.elapsed_seconds() as i64,
+                ))
+            })
     }
 
     /// Only the interactive Start action may opt into automatic screen capture.
@@ -152,6 +272,85 @@ impl AppController {
         );
     }
 
+    pub(super) fn narration_target(
+        &self,
+        saved_audio: bool,
+    ) -> ControllerResult<ow_core::host_jobs::NarrationTarget> {
+        use ow_core::host_jobs::NarrationTarget;
+        let settings = self.core_settings_snapshot();
+        let target =
+            NarrationTarget::selected(&settings, &chrono::Utc::now().date_naive().to_string())
+                .map_err(ControllerError::InvalidInput)?;
+        if saved_audio && target != NarrationTarget::Local {
+            let ui = self.ui_settings(&settings);
+            let destination = match &target {
+                NarrationTarget::Paired(_) => ui
+                    .remote_paired_host
+                    .unwrap_or_else(|| "Paired computer".into()),
+                _ => ui.speech_destination,
+            };
+            let allowed = self.desktop_consent_gate().prompt_blocking(crate::consent::ConsentRequestPayload {
+                request_id: String::new(),
+                kind: "walkthrough_audio".into(),
+                title: "Send saved walkthrough audio for transcription?".into(),
+                destination,
+                detail: "The selected speech engine will receive narration and spoken notes. Screenshots stay out of the transcription request.".into(),
+                allow_label: "Allow for this draft".into(),
+                deny_label: "Cancel".into(),
+            }).map_err(ControllerError::InvalidInput)?;
+            if !allowed {
+                return Err(ControllerError::InvalidInput(
+                    "The saved recording was not sent.".into(),
+                ));
+            }
+        }
+        Ok(target)
+    }
+
+    pub(super) fn narration_backend(
+        &self,
+        target: &ow_core::host_jobs::NarrationTarget,
+    ) -> ControllerResult<Arc<dyn SpeechBackend>> {
+        use ow_core::host_jobs::NarrationTarget;
+        let changed = || {
+            ControllerError::InvalidInput(
+                "The speech destination changed. Check your settings and recover this draft."
+                    .into(),
+            )
+        };
+        let settings = self.core_settings_snapshot();
+        let today = chrono::Utc::now().date_naive().to_string();
+        if NarrationTarget::selected(&settings, &today).as_ref().ok() != Some(target) {
+            return Err(changed());
+        }
+        match target {
+            NarrationTarget::Local => Ok(self.speech_router.local_backend()),
+            NarrationTarget::Server { .. } => {
+                let (ep, model) = ow_core::speech_endpoints::current(&settings.speech, &today);
+                Ok(
+                    crate::speech_router::SwitchableSpeechBackend::cloud_backend(
+                        &ep,
+                        model,
+                        self.speech_credential(&ep),
+                        settings.speech.transcript_style != "verbatim",
+                    ),
+                )
+            }
+            NarrationTarget::Paired(fp) => {
+                let (pairing, token) = self
+                    .load_active_remote_pairing_and_token()
+                    .ok_or_else(changed)?;
+                if !pairing.fingerprint.eq_ignore_ascii_case(fp) {
+                    return Err(changed());
+                }
+                let speech = ow_remote::RemoteSpeechBackend::new(pairing, token);
+                speech.set_connect_options(self.remote_options.clone());
+                speech.connect()?;
+                Ok(Arc::new(speech))
+            }
+        }
+    }
+
     fn start_walkthrough_inner(
         &self,
         title: String,
@@ -180,6 +379,7 @@ impl AppController {
             ));
         }
 
+        let narration = self.narration_target(resume.is_some())?;
         let clean_title = if title.trim().is_empty() {
             self.core_settings_snapshot().walkthroughs.walkthrough_title
         } else {
@@ -191,6 +391,17 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.check_desktop_maintenance()?;
+        if self
+            .activity_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot()
+            .unsaved_walkthrough
+        {
+            return Err(ControllerError::Busy(
+                "Save or discard your Walkthrough edits before starting another recording.".into(),
+            ));
+        }
         if self.capture_active() {
             return Err(ControllerError::Busy(
                 "Finish the active recording before starting a walkthrough.".into(),
@@ -311,7 +522,13 @@ impl AppController {
                 on_level: self.dictation.recorder_callbacks.on_level.clone(),
                 on_pcm_16k: None,
                 on_vad_event: None,
-                on_error: None,
+                on_device_switch: self.dictation.recorder_callbacks.on_device_switch.clone(),
+                on_error: Some({
+                    let emitter = self.event_emitter.clone();
+                    Arc::new(move |error| {
+                        emitter.emit("toast", json!({"message": error, "tone":"warning"}));
+                    })
+                }),
             });
 
         let detail = if let Some(mut detail) = previous {
@@ -384,6 +601,7 @@ impl AppController {
         list.insert(
             0,
             StoredWalkthrough {
+                narration: Some(narration),
                 latest_thumbnail: None,
                 observer,
                 writeup_style,
@@ -551,13 +769,16 @@ impl AppController {
         interactive: bool,
         recovering: bool,
     ) -> ControllerResult<Option<UiWalkthroughDetail>> {
+        let recovery_target = recovering
+            .then(|| self.narration_target(true))
+            .transpose()?;
         let publishing = self
             .walkthroughs
             .publish
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = self.walkthrough_folder(id);
-        let (mut detail, mut session, recorder, _guard, writeup_style) = if recovering {
+        let (mut detail, mut session, recorder, _guard, writeup_style, narration) = if recovering {
             if self.is_shutting_down() || self.capture_active() {
                 return Err(ControllerError::Busy(
                     "Finish the active recording before recovering a walkthrough.".into(),
@@ -569,7 +790,7 @@ impl AppController {
             let mut detail = self.prepare_walkthrough_audio(id, None)?;
             let session = ow_walkthrough::session::recover_session(&folder, false)?;
             detail.restore_session(&folder, &session);
-            (detail, session, None, Some(guard), None)
+            (detail, session, None, Some(guard), None, recovery_target)
         } else {
             let mut list = self
                 .walkthroughs
@@ -594,14 +815,15 @@ impl AppController {
                 Some(recorder),
                 entry.recording_guard.take(),
                 entry.writeup_style.take(),
+                entry.narration.take(),
             )
         };
         session.end();
         detail.notes_enabled = false;
         let prefs = self.core_settings_snapshot().walkthroughs;
-        let saved = (|| -> ControllerResult<()> {
+        let saved = (|| -> ControllerResult<bool> {
             let wav = folder.join(&session.audio_name);
-            let samples = if let Some(mut recorder) = recorder {
+            let mut samples = if let Some(mut recorder) = recorder {
                 let audio = recorder.stop_and_finalize(Some(&wav))?;
                 recorder.acknowledge_recording()?;
                 let _ = std::fs::remove_dir(ow_audio::journal::recovery_directory(
@@ -612,86 +834,141 @@ impl AppController {
             } else {
                 ow_audio::wav::read_wav_as_16k_mono_i16(&wav)?
             };
-            // Narration always stays with the local speech backend.
-            let backend = self.speech_router.local_backend();
+            let target = narration.ok_or_else(|| {
+                ControllerError::InvalidInput("Missing walkthrough speech selection.".into())
+            })?;
+            let board = session.storyboard();
+            let marks = &board.cuts_s;
+            let sections = marks.len() + 1 + board.notes_s.len();
+            let progress =
+                self.begin_walkthrough_job(id, Uuid::new_v4().to_string(), true, Some(sections))?;
+            let backend = self.narration_backend(&target)?;
             let options = TranscribeOptions {
                 language: Some(self.get_settings().language),
                 ..Default::default()
             };
-            let board = session.storyboard();
-            let marks = &board.cuts_s;
-            let aligned = if !board.notes_s.is_empty() || marks.len() > 1 {
-                ow_walkthrough::sections::decode_with_notes(
-                    &samples,
-                    16_000,
-                    marks,
-                    &board.notes_s,
-                    |clip| {
-                        if audible(clip) {
-                            backend.transcribe(clip, &options, None).map(|t| t.text)
-                        } else {
-                            Ok(String::new())
-                        }
-                    },
-                )?
-            } else {
-                let samples: Vec<_> = samples
-                    .into_iter()
-                    .map(|s| f32::from(s) / 32768.0)
-                    .collect();
-                let transcript = if audible(&samples) {
-                    backend.transcribe(&samples, &options, None)?
-                } else {
-                    Default::default()
-                };
-                use ow_walkthrough::sections::TranscriptSegment;
-                let segment = |text, start_s, end_s| TranscriptSegment {
-                    text,
-                    start_s,
-                    end_s,
-                    words: Vec::new(),
-                };
-                let segments: Vec<_> = if transcript.words.is_empty() {
-                    transcript
-                        .segments
-                        .into_iter()
-                        .map(|s| segment(s.text, s.start_s, s.end_s))
-                        .collect()
-                } else {
-                    transcript
-                        .words
-                        .into_iter()
-                        .map(|w| segment(w.text, w.start_s, w.end_s))
-                        .collect()
-                };
-                if segments.is_empty() {
-                    ow_walkthrough::sections::AlignedTranscript {
-                        section_texts: vec![transcript.text],
-                        notes: Vec::new(),
+            let aligned = ow_walkthrough::sections::decode_with_progress(
+                &samples,
+                16_000,
+                marks,
+                &board.notes_s,
+                |index| {
+                    if progress.report_section(index, sections, false) {
+                        Ok(())
+                    } else {
+                        Err(ow_engine::EngineError::Canceled)
                     }
-                } else {
-                    ow_walkthrough::sections::split_transcript_by_marks(&segments, marks, &[])
+                },
+                |clip| {
+                    if audible(clip) {
+                        backend.transcribe(clip, &options, None).map(|t| t.text)
+                    } else {
+                        Ok(String::new())
+                    }
+                },
+            )?;
+            let aligned = board.arrange(aligned);
+            let raw = ow_walkthrough::marked_text(&aligned.section_texts, board.shots.len());
+            let cleanup = self.core_settings_snapshot();
+            let mut index = 0;
+            let total = aligned
+                .section_texts
+                .iter()
+                .filter(|text| !text.trim().is_empty())
+                .count();
+            detail.apply_narration(aligned, |text| {
+                index += 1;
+                if !progress.report_section(index, total, true) {
+                    return text;
                 }
-            };
-            detail.apply_narration(board.arrange(aligned), |text| {
-                self.prepare_personalized_text(
+                let Ok(prepared) = self.prepare_personalized_text(
                     &text,
                     interactive.then_some(LiveSnippets {
                         focus: None,
                         personal_dictation: false,
                     }),
-                )
-                .map(|t| t.local().plain)
-                .unwrap_or(text)
+                ) else {
+                    return text;
+                };
+                let cleaned = if interactive && cleanup.ai.transcript_cleanup_enabled {
+                    self.try_ai_transcript_cleanup(
+                        &prepared,
+                        cleanup.ai.transcript_cleanup_level,
+                        None,
+                        None,
+                        CleanupJob::Restyle(&cleanup),
+                    )
+                } else {
+                    None
+                };
+                cleaned
+                    .map(|(result, _)| result)
+                    .unwrap_or_else(|| prepared.local())
+                    .plain
             });
-            let spoken = detail.publish(&folder, &prefs)?;
+            self.finish_writeup_operation()?;
+            drop(progress);
+            ow_walkthrough::sections::silence_held_notes(&mut samples, 16_000, &board.notes_s);
+            let text = detail.history_text();
+            if text.is_empty()
+                && detail.shots.is_empty()
+                && detail.writeup_markdown.trim() == format!("# {}", detail.title).trim()
+            {
+                // A recovered recording can be irreplaceable, and private
+                // notes may still matter even with no public narration.
+                if recovering || session.is_continuation() || !board.notes_s.is_empty() {
+                    return Err(ControllerError::InvalidInput(
+                        "No narration or screenshots were found.".into(),
+                    ));
+                }
+                ow_walkthrough::library::delete_entry(&folder)?;
+                return Ok(false);
+            }
+            if !text.is_empty()
+                && let Err(error) = self.save_walkthrough_history(
+                    &detail,
+                    raw,
+                    &text,
+                    &samples,
+                    interactive || recovering,
+                )
+            {
+                warn!("Walkthrough History save failed: {error}");
+                self.emit_ui_event(
+                    "toast",
+                    json!({"tone":"warning","message":"Could not add the walkthrough to History."}),
+                );
+            }
+            let spoken = detail.publish(&folder, &prefs).inspect_err(|_| {
+                if interactive && !text.is_empty() && self.clipboard.write_text(&text).is_ok() {
+                    self.emit_ui_event("toast", json!({"tone":"warning","message":"Could not write the document. Copied the transcript instead."}));
+                }
+            })?;
             detail.refresh_spoken(&spoken)?;
             detail.status = "ready".into();
             detail.draft_audio_ready = None;
             detail.save_metadata(&folder)?;
             session.complete_draft(&folder)?;
-            Ok(())
+            Ok(true)
         })();
+        if matches!(saved, Ok(false)) {
+            self.walkthroughs
+                .library
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|item| item.detail.id != id);
+            self.remove_walkthrough_annotation(id);
+            self.emit_ui_event("walkthrough:removed", json!({"ids":[id]}));
+            self.emit_ui_event(
+                "walkthrough:updated",
+                json!({"walkthroughId":id, "shotCount":0, "status":"ready"}),
+            );
+            self.emit_ui_event(
+                "toast",
+                json!({"tone":"info", "message":"No speech or screenshots to save."}),
+            );
+            return Ok(None);
+        }
         if let Err(err) = saved {
             // Preserve the checkpoint on any failure, including local model
             // failures. A failed attempt must never report a successful copy.

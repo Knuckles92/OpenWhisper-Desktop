@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Box, Ellipsis, FileText, Laptop, MessageSquareText, Mic, Server, Users, WandSparkles, Zap,
 } from "lucide-react";
-import { Modal, SegmentedControl } from "../../components";
+import { Modal, SegmentedControl, useConfirm } from "../../components";
 import { RemoteLinkWire, useRemoteActivity } from "../../components/RemoteLinkWire";
 import { RecordTransfer } from "../../components/RecordTransfer";
 import {
@@ -21,13 +21,16 @@ const details = {
 type Job = RemoteJobId | "dictation" | "meetings";
 
 export function ComputerName({ ctx, name, clientId, close }: {
-  ctx: SettingsSharedContext; name: string; clientId?: string; close: () => void;
+  ctx: Pick<SettingsSharedContext, "setRemoteStatus">; name: string; clientId?: string; close: () => void;
 }) {
   const [value, setValue] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  return <Modal open title={`Rename ${name}`} onClose={() => { if (!busy) close(); }}>
-    <form className="ow-remote-stack" onSubmit={async e => {
+  return <Modal open title={`Rename ${name}`} onClose={() => { if (!busy) close(); }} footer={<>
+    <button type="button" className="ow-btn ow-btn--neutral" onClick={close} disabled={busy}>Cancel</button>
+    <button form="ow-computer-name" className="ow-btn ow-btn--primary" disabled={busy || (!!clientId && !value.trim())}>Save name</button>
+  </>}>
+    <form id="ow-computer-name" className="ow-remote-stack" onSubmit={async e => {
       e.preventDefault();
       if (busy) return;
       setBusy(true);
@@ -41,16 +44,17 @@ export function ComputerName({ ctx, name, clientId, close }: {
       </label>
       {!clientId && <small>Leave the name blank to restore the original.</small>}
       {error && <span role="alert">{error}</span>}
-      <div className="ow-row ow-row--wrap">
-        <button type="button" className="ow-btn ow-btn--neutral" onClick={close} disabled={busy}>Cancel</button>
-        <button className="ow-btn ow-btn--primary" disabled={busy || (!!clientId && !value.trim())}>Save name</button>
-      </div>
     </form>
   </Modal>;
 }
 
-export function RemoteRoutes({ ctx, host }: { ctx: SettingsSharedContext; host: string }) {
+export function RemoteRoutes({ ctx, host }: {
+  ctx: Pick<SettingsSharedContext, "core" | "settings" | "remoteStatus" | "setRemoteStatus"
+    | "models" | "runtime" | "onNotify" | "onOpenRemoteModal" | "onNavigate" | "clientOnly">;
+  host: string;
+}) {
   const { remoteStatus: status, settings, core, setRemoteStatus } = ctx;
+  const { ask, confirmation } = useConfirm();
   const [state, setState] = useState<RemoteJobs>();
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,8 +85,9 @@ export function RemoteRoutes({ ctx, host }: { ctx: SettingsSharedContext; host: 
   }, [check, fingerprint]);
 
   const activity = useRemoteActivity(status);
+  const clientOnly = ctx.clientOnly || state?.clientOnly;
   const dictating = settings.selectedBackend === "remote";
-  const meeting = state?.meetingOnHost ?? (core.meeting_speech_separate && core.meeting_asr_source === "remote");
+  const meeting = state?.meetingOnHost ?? (!clientOnly && core.meeting_speech_separate && core.meeting_asr_source === "remote");
   const live = dictating && status?.connected;
   const offline = dictating ? !live && !status?.reconnecting && (!!problem || status?.retryAfterMs != null) : !!problem;
   const connected = live || (!offline && !!state && !state.problem && !status?.reconnecting);
@@ -105,8 +110,8 @@ export function RemoteRoutes({ ctx, host }: { ctx: SettingsSharedContext; host: 
   const engineWarning = !live && !problem && state?.engineAvailable === false
     ? `Engine unavailable on ${host}${state.engineStatus ? " (" + state.engineStatus + ")" : ""}` : "";
   const rows = [
-    { id: "dictation" as const, title: "Dictation", icon: Mic, color: "blue", moved: dictating, warning: engineWarning, detail: dictating ? engine : own },
-    { id: "meetings" as const, title: "Meetings", icon: Users, color: "amber", moved: meeting, warning: engineWarning, detail: meeting ? `${engine} · asks before each meeting` : localMeeting },
+    { id: "dictation" as const, title: "Dictation", icon: Mic, color: "blue", moved: dictating, warning: engineWarning, detail: dictating ? engine : clientOnly ? "Speech API" : own },
+    { id: "meetings" as const, title: "Meetings", icon: Users, color: "amber", moved: meeting, warning: engineWarning, detail: meeting ? `${engine} · asks before each meeting` : clientOnly ? "Choose the paired computer to transcribe meetings." : localMeeting },
     ...(state ? state.jobs.filter(j => j.offered || j.onHost).map(j => {
       const [name, icon, color] = details[j.id];
       const title = j.id === "meeting_ai" ? meetingJobTitle(state, j.onHost) : name;
@@ -158,7 +163,8 @@ export function RemoteRoutes({ ctx, host }: { ctx: SettingsSharedContext; host: 
   }
 
   async function forget() {
-    if (!window.confirm(`Forget ${host}? You’ll need to pair again. Saved records stay in place.`)) return;
+    if (!await ask({ title: `Forget ${host}?`, message: "To use it again, you’ll need to pair again. Saved records stay in place.",
+      action: "Forget computer", danger: true })) return;
     setBusy(true);
     try {
       if (dictating) await moveRemoteRoutes({fingerprint, toHost:false, dictation:true, meetings:false, ai:[]});
@@ -168,6 +174,7 @@ export function RemoteRoutes({ ctx, host }: { ctx: SettingsSharedContext; host: 
   }
 
   return <>
+    {confirmation}
     <section className="ow-route-card ow-route-link" aria-label="Paired computer">
       <div className="ow-link-end"><Laptop size={25}/><div><strong>This computer</strong><small>{state?.localName}</small></div></div>
       <div className={`ow-route-wire ${connected ? "is-online" : ""}`}>
@@ -205,17 +212,22 @@ export function RemoteRoutes({ ctx, host }: { ctx: SettingsSharedContext; host: 
           <Icon size={17} className={`ow-ic-${color}`}/>
           <div><strong>{title}</strong>{detail && <small>{detail}</small>}
             {warning && id !== "dictation" && id !== "meetings" && <small className="ow-link-warning">{warning}</small>}</div>
-          <SegmentedControl compact ariaLabel={title} value={moved ? "host" : "here"}
+          {clientOnly && id === "meetings" ? (
+            <button className="ow-btn ow-btn--neutral ow-btn--sm" disabled={moved || busy || !fingerprint || !state}
+              onClick={() => void move(["meetings"], true)}>
+              {moved ? `Using ${host}` : `Use ${host}`}
+            </button>
+          ) : <SegmentedControl compact ariaLabel={title} value={moved ? "host" : "here"}
             options={[
-              {value:"here",label:"This computer",disabled:busy || !fingerprint || (id === "meetings" && !!state?.clientOnly)},
+              {value:"here",label:id === "dictation" && clientOnly ? "Speech API" : "This computer",disabled:busy || !fingerprint},
               {value:"host",label:host,disabled:busy || !fingerprint},
-            ]} onChange={v => { if ((v === "host") !== moved) void move([id], v === "host"); }}/>
+            ]} onChange={v => { if ((v === "host") !== moved) void move([id], v === "host"); }}/>}
         </div>
       )}
       <div className="ow-job-row ow-job-records">
         <Box size={17} className="ow-ic-blue" />
         <div><strong>Records</strong><small>Kept here. Choose which records to copy to {host}.</small>
-          <RecordTransfer key={status?.pairedHostAddress} host={host}/>
+          <RecordTransfer key={status?.pairedScope} host={host} scope={status?.pairedScope}/>
         </div>
       </div>
       {(offers || askWarning) && <small className="ow-route-footer" role="status" title={problem}>

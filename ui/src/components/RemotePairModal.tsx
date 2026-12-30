@@ -42,6 +42,7 @@ import {
 
 export interface RemotePairModalProps {
   open: boolean;
+  clientOnly?: boolean;
   onClose: () => void;
   onStatusChange?: (status: RemoteStatusInfo) => void;
   onUseForDictation?: (hostName: string) => void;
@@ -72,6 +73,7 @@ function formatRemaining(expiresAt: string | null, nowMs: number): string {
 
 export function RemotePairModal({
   open,
+  clientOnly,
   onClose,
   onStatusChange,
   onUseForDictation,
@@ -127,7 +129,7 @@ export function RemotePairModal({
         onStatusChange?.(next);
       }),
       subscribeEvent("remote:pair_approval_request", (req) => {
-        if (!active) return;
+        if (!active || clientOnly) return;
         setLivePendingApproval(normalizeRemoteApprovalEvent(req));
         setRoleTab("host");
       }),
@@ -139,7 +141,7 @@ export function RemotePairModal({
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [open, onStatusChange]);
+  }, [open, onStatusChange, clientOnly]);
 
   // Live countdown ticker for 15-min read-only peer history & MCP session grants & host code
   useEffect(() => {
@@ -231,8 +233,8 @@ export function RemotePairModal({
       }
       onNotify(
         kind === "history"
-          ? "Granted 15-minute read-only peer history session"
-          : "Granted 15-minute read-only peer MCP session"
+          ? "History is open to read for 15 minutes"
+          : "Read-only MCP session started for 15 minutes"
       );
     } catch (err) {
       onNotify(`Failed to grant ${kind} session: ${String(err)}`);
@@ -245,7 +247,7 @@ export function RemotePairModal({
       setStatus(next);
       onStatusChange?.(next);
       if (kind === "history") setPeerHistory([]);
-      onNotify(kind === "history" ? "Revoked peer history grant" : "Revoked peer MCP grant");
+      onNotify(kind === "history" ? "History session ended" : "MCP session ended");
     } catch (err) {
       onNotify(`Failed to revoke ${kind} session: ${String(err)}`);
     }
@@ -257,7 +259,7 @@ export function RemotePairModal({
       const items = await listPeerHistory(20);
       setPeerHistory(items);
     } catch (err) {
-      onNotify(`Could not load peer history: ${String(err)}`);
+      onNotify(`Could not load its history: ${String(err)}`);
     } finally {
       setLoadingPeerHistory(false);
     }
@@ -277,8 +279,8 @@ export function RemotePairModal({
   return (
     <Modal
       open={open}
-      title="Remote Engine & Host Mode"
-      subtitle="Mutually authenticated TLS WebSocket (/openwhisper/v1/engine) on LAN or Tailscale"
+      title={clientOnly ? "Pair a remote computer" : "Pair another computer"}
+      subtitle="Connect two of your computers over your network or Tailscale. The connection is encrypted."
       onClose={onClose}
       wide
       footer={
@@ -288,27 +290,27 @@ export function RemotePairModal({
       }
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        <SegmentedControl
+        {!clientOnly && <SegmentedControl
           fullWidth
           value={roleTab}
           onChange={setRoleTab}
           options={[
             {
               value: "client",
-              label: "Use a Remote Host",
+              label: "Use another computer",
               detail: status?.pairedHostName
                 ? `Paired · ${status.pairedHostName}`
-                : "Discover & pair via 6-digit SAS",
+                : "Find it and pair with a 6-digit code",
             },
             {
               value: "host",
-              label: "Host Mode (Share This PC)",
+              label: "Share this computer",
               detail: status?.hostModeEnabled
                 ? `Sharing on :${status.hostBindPort}`
-                : "Share your GPU with another device",
+                : "Let another computer use its speed",
             },
           ]}
-        />
+        />}
 
         {roleTab === "client" && (
           <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
@@ -336,7 +338,7 @@ export function RemotePairModal({
                         {status.pairedHostName}
                       </strong>
                       <Badge size="sm" tone={status.connected ? "success" : "warning"} dot>
-                        {status.connected ? "Connected" : "Paired (Offline)"}
+                        {status.connected ? "Connected" : "Paired, offline"}
                       </Badge>
                       {status.viaTailscale && (
                         <Badge size="sm" tone="accent">
@@ -345,7 +347,7 @@ export function RemotePairModal({
                       )}
                     </div>
                     <p className="ow-muted ow-mono" style={{ fontSize: "0.78rem", marginTop: "0.2rem" }}>
-                      wss://{status.pairedHostAddress}/openwhisper/v1/engine
+                      {status.pairedHostAddress}
                     </p>
                   </div>
                   <div className="ow-row ow-row--wrap" style={{ gap: "0.4rem" }}>
@@ -355,7 +357,7 @@ export function RemotePairModal({
                         className="ow-btn ow-btn--primary ow-btn--sm"
                         onClick={() => onUseForDictation(status.pairedHostName!)}
                       >
-                        Use for Dictation
+                        Use for dictation
                       </button>
                     )}
                     {onUseForMeetings && (
@@ -368,7 +370,7 @@ export function RemotePairModal({
                           onUseForMeetings();
                         }}
                       >
-                        Use for Meetings…
+                        Use for meetings…
                       </button>
                     )}
                     <button
@@ -377,7 +379,7 @@ export function RemotePairModal({
                       onClick={() => void handleForget()}
                     >
                       <Trash2 size={13} />
-                      Forget Host
+                      Forget computer
                     </button>
                   </div>
                 </div>
@@ -387,7 +389,7 @@ export function RemotePairModal({
                   <div className="ow-remote-grant-row">
                     <div>
                       <div style={{ fontWeight: 600, fontSize: "0.84rem" }}>
-                        Peer History Session (Read-Only · 15 min)
+                        History session (read-only, 15 min)
                       </div>
                       <div className="ow-muted" style={{ fontSize: "0.76rem" }}>
                         Temporarily browse up to 20 saved dictations from {status.pairedHostName}.
@@ -416,7 +418,7 @@ export function RemotePairModal({
                           className="ow-btn ow-btn--primary ow-btn--sm"
                           onClick={() => void handleGrant("history")}
                         >
-                          Grant 15m
+                          Allow for 15 min
                         </button>
                       )}
                     </div>
@@ -438,7 +440,7 @@ export function RemotePairModal({
                       <div className="ow-row ow-row--between">
                         <span className="ow-row" style={{ gap: "0.35rem", fontSize: "0.8rem", fontWeight: 600 }}>
                           <History size={13} style={{ color: "var(--ow-accent)" }} />
-                          Peer History ({peerHistory.length} items · read-only)
+                          History ({peerHistory.length} items, read-only)
                         </span>
                         <button
                           type="button"
@@ -452,7 +454,7 @@ export function RemotePairModal({
                       </div>
                       {peerHistory.length === 0 ? (
                         <span className="ow-muted" style={{ fontSize: "0.77rem" }}>
-                          No peer dictations available in this 15-minute session.
+                          It has no dictations to show.
                         </span>
                       ) : (
                         <div className="ow-list" style={{ maxHeight: "150px", overflowY: "auto" }}>
@@ -472,7 +474,7 @@ export function RemotePairModal({
                                 type="button"
                                 className="ow-btn ow-btn--ghost ow-btn--icon"
                                 title="Copy transcript"
-                                onClick={() => void copyText(item.text, "peer transcript")}
+                                onClick={() => void copyText(item.text, "transcript")}
                               >
                                 <Copy size={12} />
                               </button>
@@ -486,7 +488,7 @@ export function RemotePairModal({
                   <div className="ow-remote-grant-row">
                     <div>
                       <div style={{ fontWeight: 600, fontSize: "0.84rem" }}>
-                        Peer MCP Session (Read-Only · 15 min · Port {status.mcpGrant.port})
+                        MCP session (read-only, 15 min, port {status.mcpGrant.port})
                       </div>
                       <div className="ow-muted" style={{ fontSize: "0.76rem" }}>
                         Allows local assistants to query paired host records without write
@@ -529,7 +531,7 @@ export function RemotePairModal({
                           className="ow-btn ow-btn--primary ow-btn--sm"
                           onClick={() => void handleGrant("mcp")}
                         >
-                          Grant 15m
+                          Allow for 15 min
                         </button>
                       )}
                     </div>
@@ -537,7 +539,7 @@ export function RemotePairModal({
                 </div>
 
                 <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--ow-border-subtle)" }}>
-                  <RecordTransfer key={status.pairedHostAddress} host={status.pairedHostName} />
+                  <RecordTransfer key={status.pairedScope} host={status.pairedHostName} scope={status.pairedScope} />
                 </div>
               </div>
             )}
@@ -555,7 +557,7 @@ export function RemotePairModal({
                     disabled={scanning}
                     onClick={() => void scan(true)}
                   >
-                    Check Every Address
+                    Check every address
                   </button>
                   <button
                     type="button"
@@ -564,7 +566,7 @@ export function RemotePairModal({
                     onClick={() => void scan(false)}
                   >
                     <RefreshCw size={13} />
-                    {scanning ? "Scanning…" : "Search Again"}
+                    {scanning ? "Scanning…" : "Search again"}
                   </button>
                 </div>
               </div>
@@ -627,7 +629,7 @@ export function RemotePairModal({
             {!pairing.busy && (
               <div className="ow-grid-2">
                 <label className="ow-field">
-                  <span className="ow-field__label">Enter an Address</span>
+                  <span className="ow-field__label">Enter an address</span>
                   <input
                     className="ow-input ow-mono"
                     value={manualAddress}
@@ -636,7 +638,7 @@ export function RemotePairModal({
                   />
                 </label>
                 <label className="ow-field">
-                  <span className="ow-field__label">6-Digit Code (Optional)</span>
+                  <span className="ow-field__label">6-digit code (optional)</span>
                   <div className="ow-row">
                     <input
                       className="ow-input ow-mono"
@@ -673,13 +675,13 @@ export function RemotePairModal({
               tone={status?.hostModeEnabled ? "success" : "info"}
               title={
                 status?.hostModeEnabled
-                  ? `Host Mode active on port ${status.hostBindPort}`
+                  ? "This computer is sharing its speech engine"
                   : "Share this computer's speech engine"
               }
               message={
                 status?.hostFingerprint
-                  ? `Other OpenWhisper devices on your LAN or Tailnet can stream 16 kHz PCM dictation audio over pinned TLS (${status.hostFingerprint}).`
-                  : "Other OpenWhisper devices on your LAN or Tailnet can stream 16 kHz PCM dictation audio to this GPU over pinned TLS."
+                  ? `Your other computers can send dictation here over an encrypted connection. Security ID: ${status.hostFingerprint}`
+                  : "Your other computers can send dictation here to transcribe. The connection is encrypted."
               }
             />
 
@@ -696,18 +698,17 @@ export function RemotePairModal({
                 <div className="ow-row" style={{ gap: "0.45rem" }}>
                   <Network size={15} style={{ color: "var(--ow-accent)" }} />
                   <strong style={{ color: "var(--ow-text-heading)" }}>
-                    Enable Host Mode (Port {status?.hostBindPort ?? 47821})
+                    Share this computer
                   </strong>
                 </div>
                 <p className="ow-muted" style={{ fontSize: "0.8rem", marginTop: "2px" }}>
-                  Responds to UDP discovery (<span className="ow-mono">OWHISPER?1</span>) and
-                  serves <span className="ow-mono">/openwhisper/v1/engine</span>.
+                  Other computers can find this one on port {status?.hostBindPort ?? 47821}.
                 </p>
               </div>
               <Switch
                 checked={Boolean(status?.hostModeEnabled)}
                 onChange={(v) => void handleToggleHostMode(v)}
-                label="Enable Remote Host Mode"
+                label="Share this computer"
               />
             </div>
 
@@ -727,7 +728,7 @@ export function RemotePairModal({
                   <div>
                     <div className="ow-row" style={{ gap: "0.4rem" }}>
                       <KeyRound size={14} style={{ color: "var(--ow-accent)" }} />
-                      <strong style={{ fontSize: "0.86rem" }}>6-Digit Pairing Code</strong>
+                      <strong style={{ fontSize: "0.86rem" }}>6-digit pairing code</strong>
                       {status.activePairingCode && (
                         <Badge size="sm" tone="accent">
                           <Clock size={11} />
@@ -741,7 +742,7 @@ export function RemotePairModal({
                       </div>
                     ) : (
                       <p className="ow-muted" style={{ fontSize: "0.78rem", marginTop: "2px" }}>
-                        Generate a single-use code for quick client pairing without SAS prompts.
+                        Type this code on the other computer to pair it. It works once.
                       </p>
                     )}
                   </div>
@@ -755,7 +756,7 @@ export function RemotePairModal({
                         }
                       >
                         <Copy size={12} />
-                        Copy Code
+                        Copy code
                       </button>
                     )}
                     <button
@@ -765,7 +766,7 @@ export function RemotePairModal({
                       onClick={() => void handleGenerateHostCode()}
                     >
                       <KeyRound size={13} />
-                      {hostCodeBusy ? "Generating…" : "Generate 6-Digit Code"}
+                      {hostCodeBusy ? "Generating…" : "Generate code"}
                     </button>
                   </div>
                 </div>
@@ -777,7 +778,7 @@ export function RemotePairModal({
                       <div className="ow-row" style={{ gap: "0.45rem" }}>
                         <Shield size={16} style={{ color: "var(--ow-warning)" }} />
                         <strong style={{ color: "var(--ow-text-heading)" }}>
-                          Incoming Pair Request from {pendingApproval.clientName}
+                          {pendingApproval.clientName} wants to pair
                         </strong>
                       </div>
                       <Badge size="sm" tone="warning">
@@ -788,7 +789,7 @@ export function RemotePairModal({
                     <div className="ow-sas-code ow-mono">{pendingApproval.sasCode}</div>
                     <p className="ow-muted" style={{ fontSize: "0.79rem", textAlign: "center" }}>
                       Address: <span className="ow-mono">{pendingApproval.clientAddress}</span>.
-                      Approve only if this 6-digit SAS code matches the requesting computer.
+                      Approve only if the other computer shows this same 6-digit code.
                     </p>
                     <div className="ow-row" style={{ justifyContent: "center" }}>
                       <button
@@ -809,7 +810,7 @@ export function RemotePairModal({
                         }
                       >
                         <Check size={14} />
-                        Approve Device
+                        Approve
                       </button>
                     </div>
                   </div>
@@ -818,11 +819,11 @@ export function RemotePairModal({
                 {/* Paired Client Devices with Revoke */}
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
                   <span className="ow-field__label">
-                    Paired Client Devices ({status.connectedClients.length})
+                    Paired computers ({status.connectedClients.length})
                   </span>
                   {status.connectedClients.length === 0 ? (
                     <p className="ow-muted" style={{ fontSize: "0.82rem" }}>
-                      No paired client devices yet.
+                      No paired computers yet.
                     </p>
                   ) : (
                     status.connectedClients.map((client) => (

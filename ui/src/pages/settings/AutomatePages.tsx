@@ -18,6 +18,9 @@ import {
 } from "../../components";
 import {
   copyMcpSetup,
+  mcpConnections,
+  clearMcpSubscriptions,
+  type McpConnections,
   previewMcpSetup,
   type McpSetupKind,
   getRemoteStatus,
@@ -30,11 +33,72 @@ import {
 } from "../../lib/ipc";
 import { LocalMcpConfirmation } from "../../components/LocalMcpConfirmation";
 import type { SettingsSharedContext } from "./destinations";
+import preferences from "../../../../crates/ow-core/src/mcp_preferences.json";
+
+const groups = [...new Set(preferences.map(p => p.group))].map(group => ({
+  group, items: preferences.filter(p => p.group === group),
+}));
+
+function PreferencePermissions({ ctx }: { ctx: SettingsSharedContext }) {
+  const [saving, setSaving] = useState(false);
+  const enabled = ctx.settings.mcpAllowWriteTools;
+  const allowed = (p: { key: string }) => ctx.core.mcp_writable_settings[p.key] === true;
+  async function grant(items: { key: string }[], allow: boolean) {
+    setSaving(true);
+    try {
+      await ctx.onPatchCore({ mcp_writable_settings: Object.fromEntries(items.map(p => [p.key, allow])) });
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="ow-mcp-prefs">
+      <div className="ow-sd-home-row">
+        <div className="ow-sd-home-row__text">
+          <span className="ow-sd-home-row__label">Read app preferences</span>
+          <span className="ow-sd-home-row__desc">
+            Let assistants read the preferences listed below. Choose which ones they can change.
+          </span>
+        </div>
+        <Switch checked={enabled} label="Read app preferences"
+          onChange={v => void ctx.onUpdateSettings({ mcpAllowWriteTools: v })} />
+      </div>
+      <details>
+        <summary>Preference changes · {enabled ? preferences.filter(allowed).length + " allowed" : "Needs read access"}</summary>
+        <fieldset disabled={!enabled || saving} aria-label="Preference changes">
+          <div className="ow-row ow-row--wrap">
+            <button className="ow-btn ow-btn--neutral ow-btn--sm" type="button" onClick={() => void grant(preferences, true)}>Allow all</button>
+            <button className="ow-btn ow-btn--neutral ow-btn--sm" type="button" onClick={() => void grant(preferences, false)}>Clear all</button>
+          </div>
+          {groups.map(({group, items}) => (
+            <details key={group}>
+              <summary>{group} · {items.filter(allowed).length} of {items.length}</summary>
+              <label>
+                <input type="checkbox" checked={items.every(allowed)}
+                  ref={node => { if (node) node.indeterminate = items.some(allowed) && !items.every(allowed); }}
+                  onChange={e => void grant(items, e.target.checked)} />
+                Allow all {group}
+              </label>
+              {items.map(item => (
+                <label key={item.key} title={item.effect}>
+                  <input type="checkbox" checked={allowed(item)}
+                    aria-label={"Allow agent changes to " + item.label}
+                    onChange={e => void grant([item], e.target.checked)} />
+                  {item.label}
+                </label>
+              ))}
+            </details>
+          ))}
+        </fieldset>
+      </details>
+    </div>
+  );
+}
 
 // 15. API & MCP (`mcp`) — Preserves a20-local-mcp-saved-content & a21-paired-host-frame
 // ---------------------------------------------------------------------------
 
-type AssistantTarget = Exclude<McpSetupKind, "token">;
+type AssistantTarget = Exclude<McpSetupKind, "token" | "curl">;
 const copyLabels: Record<AssistantTarget, string> = {
   prompt: "Copy setup prompt",
   claude: "Copy Claude Code command",
@@ -110,6 +174,122 @@ const MCP_PERMISSIONS = [
     detail: "Choose models and microphones, transcribe files and move windows.",
   },
 ] as const satisfies ReadonlyArray<{ key: keyof CoreSettings; label: string; detail: string }>;
+
+const LIVE_ENDPOINTS = [
+  ["GET", "/v1/events", "Follow live events"],
+  ["GET", "/v1/live/state", "Read current activity"],
+  ["GET", "/v1/actions", "List saved actions"],
+  ["POST", "/v1/actions/{id}/run", "Run an action with text"],
+  ["POST", "/v1/recording/start", "Start dictation, or use /stop and /cancel"],
+  ["POST", "/v1/meetings/start", "Start a meeting, or use /pause, /resume, /end and /live"],
+  ["POST", "/v1/meetings/intelligence/patch", "Update meeting notes, or use /context, /finalize and /reports/submit"],
+  ["GET", "/v1/walkthroughs", "Read guides, or use /start, /snap, /finish and /cancel"],
+  ["POST", "/v1/filters", "Register or renew a one-minute text filter"],
+  ["POST", "/v1/window", "Show or minimize a window, open Scratchpad or switch tabs"],
+  ["POST", "/v1/notify", "Show a notification"],
+] as const;
+
+function LiveConnections({ ctx, running, base, copy, copyExample, canCopy }: {
+  ctx: SettingsSharedContext;
+  running: boolean;
+  base: string;
+  copy: (text: string, label: string) => Promise<void>;
+  copyExample: () => void;
+  canCopy: boolean;
+}) {
+  const [status, setStatus] = useState<McpConnections>();
+  const [clearing, setClearing] = useState(false);
+  useEffect(() => {
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const result = await mcpConnections();
+        if (!closed) setStatus(result);
+      } catch {
+        if (!closed) setStatus(undefined);
+      } finally {
+        if (!closed && running) timer = setTimeout(refresh, 3000);
+      }
+    }
+    if (!clearing) void refresh();
+    return () => { closed = true; clearTimeout(timer); };
+  }, [running, clearing]);
+  async function clear() {
+    setClearing(true);
+    try {
+      const count = await clearMcpSubscriptions();
+      setStatus(old => old && { ...old, subscriptions: 0 });
+      ctx.onNotify("success", count ? `Cleared ${count} subscription${count === 1 ? "" : "s"}.` : "Nothing to clear.");
+    } catch (err) {
+      ctx.onNotify("error", `Could not clear subscriptions. ${String(err)}`);
+    } finally {
+      setClearing(false);
+    }
+  }
+  const button = "ow-btn ow-btn--sm ow-btn--neutral";
+  return (
+    <div className="ow-mcp-connections">
+      <section aria-label="Live API">
+        <strong>Live API</strong>
+        <span className="ow-muted">{!running ? "Off while MCP is off" : !status ? "Checking listeners…"
+          : status.programs ? `${status.programs} program${status.programs === 1 ? "" : "s"} listening` : "No programs listening yet"}</span>
+        {running && (
+          <>
+            <div className="ow-row ow-row--wrap">
+              <code>{base}</code>
+              <button type="button" className={button} onClick={() => void copy(base, "Live API address")}>Copy API address</button>
+            </div>
+            <details>
+              <summary>Endpoints</summary>
+              <p>Use the MCP access token as a Bearer header. Select an endpoint to copy its address.</p>
+              {LIVE_ENDPOINTS.map(([method, path, hint]) => (
+                <button key={path} type="button" className="ow-mcp-endpoint" onClick={() => void copy(base + path, "endpoint address")}>
+                  <code>{method} {path}</code>{hint}
+                </button>
+              ))}
+            </details>
+            <div>
+              <button type="button" className={button} disabled={!canCopy} onClick={copyExample}>Copy a curl example</button>
+            </div>
+            <span className="ow-muted">The example includes your access token. Keep it private.</span>
+          </>
+        )}
+      </section>
+      <section aria-label="MCP Events">
+        <div className="ow-row ow-row--between ow-row--wrap">
+          <strong>MCP Events</strong>
+          {!!status?.subscriptions && (
+            <button type="button" className={button} onClick={() => void clear()} disabled={clearing}
+              title="Forget all subscriptions and their signing secrets">Clear subscriptions</button>
+          )}
+        </div>
+        <span className="ow-muted">{status?.subscriptions
+          ? `${status.subscriptions} subscription${status.subscriptions === 1 ? "" : "s"}`
+          : status ? "No subscriptions yet" : "Checking subscriptions…"}</span>
+        {(!running || !ctx.core.mcp_events_enabled || !ctx.core.api_live_events) &&
+          <span className="ow-muted">Delivery needs MCP, Read live events and Push events turned on.</span>}
+      </section>
+      <section aria-label="Claude Code channel">
+        <strong>Claude Code channel</strong>
+        <span className="ow-muted">{!running ? "Needs MCP on" : !status ? "Checking sessions…"
+          : status.channels ? `${status.channels} session${status.channels === 1 ? "" : "s"} connected` : "No sessions connected"}</span>
+        {status && (
+          <details>
+            <summary>Set up the channel</summary>
+            <p>Merge this entry into a trusted project’s .mcp.json. Keep your other servers. The entry contains a local path and no access token.</p>
+            <pre className="ow-sd-code-box">{status.channelConfig}</pre>
+            <button type="button" className={button} onClick={() => void copy(status.channelConfig, "channel entry")}>Copy .mcp.json entry</button>
+            <p>Run this command in that project’s folder. Only enable development channels you trust.</p>
+            <pre className="ow-sd-code-box">{status.channelCommand}</pre>
+            <button type="button" className={button} onClick={() => void copy(status.channelCommand, "launch command")}>Copy command</button>
+            <p className="ow-muted">Programs can send words to your coding agents only when you grant that permission.</p>
+          </details>
+        )}
+      </section>
+    </div>
+  );
+}
 
 export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { core, onPatchCore, settings, onUpdateSettings, onNotify, remoteStatus, serverStatuses } = ctx;
@@ -472,6 +652,14 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
                       </div>
                     )}
                   </div>
+                  <LiveConnections
+                    ctx={ctx}
+                    running={mcpRunning}
+                    base={mcpUrl.replace(/\/mcp$/, "")}
+                    copy={copyText}
+                    copyExample={() => void copySetup("curl")}
+                    canCopy={canCopy}
+                  />
                 </>
               )}
             </div>
@@ -554,19 +742,7 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
                 </div>
               ))}
 
-              <div className="ow-sd-home-row">
-                <div className="ow-sd-home-row__text">
-                  <span className="ow-sd-home-row__label">Allow preference writes over MCP</span>
-                  <span className="ow-sd-home-row__desc">
-                    Let assistants change app preferences such as theme, auto-paste and cleanup.
-                  </span>
-                </div>
-                <Switch
-                  checked={settings.mcpAllowWriteTools}
-                  onChange={(v) => void onUpdateSettings({ mcpAllowWriteTools: v })}
-                  label="Allow preference writes over MCP"
-                />
-              </div>
+              <PreferencePermissions ctx={ctx} />
 
               <div className="ow-sd-subcard" style={{ marginTop: "6px", fontSize: "11.5px", color: "var(--ow-text-secondary)" }}>
                 Never allowed: deleting recordings, or reading audio files.
@@ -620,8 +796,7 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Paired-Host MCP Confirmation Modal */}
       <Modal
         open={hostMcpConfirmOpen}
-        title={`Authorize MCP Session on ${pairedHost || "Paired Host"}?`}
-        subtitle="Starts a read-only, 15-minute host MCP session for saved content."
+        title={`Allow a read-only session on ${pairedHost || "the paired computer"}?`}
         onClose={() => setHostMcpConfirmOpen(false)}
         footer={
           <>
@@ -649,14 +824,14 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
                 }
               }}
             >
-              Authorize 15m session
+              Allow for 15 minutes
             </button>
           </>
         }
       >
         <StatusBanner
           tone="info"
-          message="The paired host session is read-only and expires automatically after 15 minutes. Live microphone capture and settings writes remain blocked."
+          message="Assistants on this computer can read what is saved there for 15 minutes. They can’t use its microphone or change its settings."
         />
       </Modal>
     </>

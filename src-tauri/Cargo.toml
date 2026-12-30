@@ -38,6 +38,7 @@ ow-ai.workspace = true
 ow-meeting.workspace = true
 ow-walkthrough.workspace = true
 ow-automation.workspace = true
+ow-cli.workspace = true
 ow-remote.workspace = true
 ow-platform = { workspace = true, features = ["gtk-clipboard"] }
 ow-app.workspace = true
@@ -55,7 +56,11 @@ uuid = { version = "1", features = ["v4", "serde"] }
 gtk = "0.19"
 
 [dev-dependencies]
+tauri = { workspace = true, features = ["test"] }
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input"] }
 
 [lints]
 workspace = true

@@ -336,6 +336,7 @@
 }
 
 .ow-sd-rail__child-caption {
+  max-width: 100%;
   font-size: 11px;
   font-weight: 400;
   color: var(--ow-text-secondary);
@@ -577,6 +578,62 @@
   font-weight: 700;
   color: var(--ow-text-heading);
 }
+
+.ow-mcp-prefs {
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ow-mcp-prefs fieldset {
+  min-inline-size: 0;
+  padding: 6px 0 0 10px;
+  margin: 0;
+  border: 0;
+}
+.ow-mcp-prefs fieldset:disabled label { opacity: .6; }
+.ow-mcp-prefs summary {
+  color: var(--ow-text-secondary);
+  cursor: pointer;
+  padding: 7px 0;
+  font-weight: 600;
+}
+.ow-mcp-prefs label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 0 4px 8px;
+}
+.ow-mcp-prefs input { flex-shrink: 0; }
+
+.ow-mcp-connections {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ow-mcp-connections section {
+  border-top: 1px solid var(--ow-border);
+  padding-top: 12px;
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+.ow-mcp-connections summary { cursor: pointer; font-weight: 600; }
+.ow-mcp-connections .ow-sd-code-box { margin-top: 6px; min-height: 0; }
+.ow-mcp-endpoint {
+  display: block;
+  background: none;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ow-text-secondary);
+  padding: 5px 0;
+  font: inherit;
+  width: 100%;
+}
+.ow-mcp-endpoint code { display: block; color: var(--ow-text-heading); }
+.ow-mcp-endpoint:hover code { text-decoration: underline; }
 
 .ow-sd-home-row {
   display: flex;
@@ -1410,6 +1467,7 @@ button.ow-action-card:disabled { opacity: .62; cursor: default; }
 
 @container settings (max-width: 540px) {
   .ow-voice-fields .ow-field:first-child { flex-basis: 100%; }
+  .ow-voice-card .ow-qr-fields-row--cloud { grid-template-columns: minmax(0, 1fr); }
 }
 
 .ow-dictation-languages {
@@ -1502,7 +1560,7 @@ button.ow-action-card:disabled { opacity: .62; cursor: default; }
   cursor: pointer;
 }
 
-.ow-host-folders .ow-host-folder-details {
+:is(.ow-host-folders, .ow-host-locations) .ow-host-folder-details {
   min-width: 0;
   flex: 1 1 180px;
   display: grid;

@@ -32,3 +32,4 @@ pub mod runtime_discovery;
 pub mod servers;
 pub mod speakers;
 pub mod speech_router;
+pub mod text_endpoints;

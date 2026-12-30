@@ -510,8 +510,8 @@ END;
     },
     Migration {
         version: 9,
-        name: "history_retry_kept",
-        sql: "ALTER TABLE transcription_history ADD COLUMN retry_kept INTEGER",
+        name: "walkthrough_history_references",
+        sql: crate::refs::SHARED_WALKTHROUGH_REFS,
     },
 ];
 
@@ -675,16 +675,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                     }
                 }
                 9 => {
-                    // Python already tracks this choice. Preserve it across profile imports.
-                    let columns = legacy_compat::table_columns(&tx, "transcription_history")?;
-                    if !columns.iter().any(|c| c.name == "retry_kept") {
-                        tx.execute_batch(migration.sql)?;
-                    }
-                    tx.execute_batch(
-                        "CREATE INDEX IF NOT EXISTS idx_pending_recordings
-                        ON transcription_history(created_at DESC, id DESC)
-                        WHERE source='failed_recording' AND retry_kept IS NULL",
-                    )?;
+                    tx.execute_batch(migration.sql)?;
+                    tx.execute_batch(crate::refs::MIGRATION)?;
+                    crate::refs::import_walkthrough_numbers(&tx)?;
                 }
                 _ => {
                     tx.execute_batch(migration.sql)?;

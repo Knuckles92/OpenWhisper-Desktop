@@ -8,7 +8,7 @@
 //! - Bounded timeout + immediate cancellation on `shutdown()`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -47,10 +47,17 @@ pub struct ConsentRequestPayload {
 /// Approvals are NEVER cached or persisted across meetings or requests.
 pub struct DesktopConsentGate {
     emitter: Arc<dyn EventEmitter>,
+    routing_settings: OnceLock<Weak<RwLock<ow_core::AppSettings>>>,
     timeout: Duration,
-    pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    pending: Mutex<HashMap<String, oneshot::Sender<PromptReply>>>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PromptReply {
+    Decision(bool),
+    RetryAudio,
 }
 
 // A pending dialog belongs to the future that requested it. Ending a meeting
@@ -91,6 +98,7 @@ impl DesktopConsentGate {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Self {
             emitter,
+            routing_settings: OnceLock::new(),
             timeout,
             pending: Mutex::new(HashMap::new()),
             shutdown_tx,
@@ -98,10 +106,22 @@ impl DesktopConsentGate {
         }
     }
 
+    pub(crate) fn use_routing_settings(&self, settings: &Arc<RwLock<ow_core::AppSettings>>) {
+        let _ = self.routing_settings.set(Arc::downgrade(settings));
+    }
+
     /// Resolve a pending consent prompt by `request_id`.
     ///
     /// Returns `true` if a waiting request was found and resolved, `false` if unknown/expired.
     pub fn respond(&self, request_id: &str, approved: bool) -> bool {
+        self.send(request_id, PromptReply::Decision(approved))
+    }
+
+    pub fn retry_audio(&self, request_id: &str) -> bool {
+        request_id.starts_with("meeting-audio-") && self.send(request_id, PromptReply::RetryAudio)
+    }
+
+    fn send(&self, request_id: &str, reply: PromptReply) -> bool {
         let sender = {
             let mut guard = self
                 .pending
@@ -110,7 +130,7 @@ impl DesktopConsentGate {
             guard.remove(request_id)
         };
         match sender {
-            Some(tx) => tx.send(approved).is_ok(),
+            Some(tx) => tx.send(reply).is_ok(),
             None => false,
         }
     }
@@ -118,7 +138,7 @@ impl DesktopConsentGate {
     /// Cancel all in-flight consent prompts immediately (called during `shutdown()`).
     pub fn cancel_all(&self) {
         let _ = self.shutdown_tx.send(true);
-        let drained: Vec<oneshot::Sender<bool>> = {
+        let drained: Vec<_> = {
             let mut guard = self
                 .pending
                 .lock()
@@ -126,7 +146,7 @@ impl DesktopConsentGate {
             guard.drain().map(|(_, tx)| tx).collect()
         };
         for tx in drained {
-            let _ = tx.send(false);
+            let _ = tx.send(PromptReply::Decision(false));
         }
     }
 
@@ -140,7 +160,34 @@ impl DesktopConsentGate {
     }
 
     /// Emit a fresh `"consent:request"` event and await an explicit user decision, timeout, or shutdown.
-    pub async fn prompt(&self, mut payload: ConsentRequestPayload) -> Result<bool, String> {
+    pub async fn prompt(&self, payload: ConsentRequestPayload) -> Result<bool, String> {
+        Ok(self.prompt_inner(payload, None).await? == PromptReply::Decision(true))
+    }
+
+    pub(crate) async fn prompt_audio(
+        &self,
+        issue: ow_audio::system_audio::AudioIssue,
+    ) -> Result<PromptReply, String> {
+        self.prompt_inner(
+            ConsentRequestPayload {
+                request_id: format!("meeting-audio-{}", Uuid::new_v4()),
+                kind: "meeting_system_audio".into(),
+                title: issue.title.into(),
+                detail: issue.detail.into(),
+                destination: issue.platform.into(),
+                allow_label: "Continue microphone only".into(),
+                deny_label: "Go back".into(),
+            },
+            Some(issue),
+        )
+        .await
+    }
+
+    async fn prompt_inner(
+        &self,
+        mut payload: ConsentRequestPayload,
+        audio: Option<ow_audio::system_audio::AudioIssue>,
+    ) -> Result<PromptReply, String> {
         if *self.shutdown_rx.borrow() {
             return Err("OpenWhisper is shutting down.".to_owned());
         }
@@ -150,7 +197,7 @@ impl DesktopConsentGate {
         }
         let request_id = payload.request_id.clone();
 
-        let (tx, rx) = oneshot::channel::<bool>();
+        let (tx, rx) = oneshot::channel();
         {
             let mut guard = self
                 .pending
@@ -163,7 +210,7 @@ impl DesktopConsentGate {
             gate: self,
             id: &request_id,
         };
-        let wire = json!({
+        let mut wire = json!({
             "requestId": payload.request_id,
             "kind": payload.kind,
             "title": payload.title,
@@ -172,6 +219,9 @@ impl DesktopConsentGate {
             "allowLabel": payload.allow_label,
             "denyLabel": payload.deny_label,
         });
+        if let Some(issue) = audio {
+            wire["systemAudio"] = json!(issue);
+        }
         self.emitter.emit("consent:request", wire);
 
         let mut shutdown_rx = self.shutdown_rx.clone();
@@ -288,13 +338,13 @@ impl MeetingConsentGate for DesktopConsentGate {
             request_id: format!("consent-{}", Uuid::new_v4()),
             kind: "openai_speaker_pass".to_owned(),
             title: format!("Identify speakers for \"{}\"?", request.meeting_title),
-            destination: "OpenAI Speech API (system audio only)".to_owned(),
+            destination: "OpenAI".to_owned(),
             detail: format!(
-                "Upload ONLY the system-audio track ({} s) from \"{}\" to OpenAI for speaker labeling. \
-                 Your microphone track, transcript, and participant names stay local.",
+                "Send only the call audio ({} s) from \"{}\" to label who is speaking. \
+                 Your microphone audio, transcript and participant names stay on this computer.",
                 request.system_audio_duration_s, request.meeting_title
             ),
-            allow_label: "Upload system audio once".to_owned(),
+            allow_label: "Send call audio once".to_owned(),
             deny_label: "Cancel".to_owned(),
         };
 
@@ -311,7 +361,7 @@ impl MeetingConsentGate for DesktopConsentGate {
 impl DesktopConsentGate {
     /// Ask from synchronous code on any thread. The prompt runs on its own runtime because the
     /// caller may be inside a single-threaded one, which cannot block on itself.
-    fn prompt_blocking(&self, payload: ConsentRequestPayload) -> Result<bool, String> {
+    pub(crate) fn prompt_blocking(&self, payload: ConsentRequestPayload) -> Result<bool, String> {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -348,6 +398,21 @@ fn action_decision(decision: Result<bool, String>) -> ActionConsentDecision {
 }
 
 impl ActionConsentGate for DesktopConsentGate {
+    /// Ordinary speech can only enter the local name matcher after opting
+    /// in here. Each match still requires confirm_route_judgment below.
+    fn allow_auto_routing(&self) -> bool {
+        self.routing_settings
+            .get()
+            .and_then(Weak::upgrade)
+            .is_some_and(|settings| {
+                settings.read().is_ok_and(|s| {
+                    s.automation.voice_routing_enabled
+                        && s.automation.voice_routing_confirm_on_dictation
+                        && s.meetings.typesafe_enabled
+                })
+            })
+    }
+
     /// Programs reach actions only with the Run actions permission, checked before this.
     fn allow_program_initiated(&self) -> bool {
         true

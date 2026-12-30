@@ -64,6 +64,44 @@ impl AppControlError {
     }
 }
 
+/// Optional modes for a single recording. Neither changes the default profile.
+#[derive(Debug, Clone, Copy)]
+pub enum DictationTarget<'a> {
+    Plain,
+    Action(&'a str),
+    Profile(&'a str),
+    Route,
+}
+
+impl<'a> DictationTarget<'a> {
+    pub fn parse(args: &'a serde_json::Map<String, Value>) -> Result<Self, AppControlError> {
+        let id = |key| match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
+            Some(Value::String(value)) if value.chars().count() <= super::live::MAX_ID_CHARS => {
+                Ok(Some(value.trim()))
+            }
+            _ => Err(AppControlError::Refused(format!(
+                "{key} must be a string up to 64 characters."
+            ))),
+        };
+        match (
+            id("action_id")?,
+            id("profile_id")?,
+            args.get("route").unwrap_or(&Value::Bool(false)),
+        ) {
+            (Some(action), None, Value::Bool(false)) => Ok(Self::Action(action)),
+            (None, Some(profile), Value::Bool(false)) => Ok(Self::Profile(profile)),
+            (None, None, Value::Bool(true)) => Ok(Self::Route),
+            (None, None, Value::Bool(false)) => Ok(Self::Plain),
+            (_, _, Value::Bool(_)) => Err(AppControlError::Refused(
+                "Choose at most one of action_id, profile_id, or route.".into(),
+            )),
+            _ => Err(AppControlError::Refused("route must be a boolean.".into())),
+        }
+    }
+}
+
 /// Cross-crate port implemented by `src-tauri` (or `ow-cli`) to serve live state,
 /// recording controls, action triggers, notifications, and settings updates.
 pub trait AppControlPort: Send + Sync {
@@ -88,6 +126,20 @@ pub trait AppControlPort: Send + Sync {
         source: JobSource,
     ) -> Result<String, AppControlError>;
 
+    fn start_targeted_dictation(
+        &self,
+        target: DictationTarget<'_>,
+        source: JobSource,
+    ) -> Result<String, AppControlError> {
+        match target {
+            DictationTarget::Plain => self.start_dictation(None, source),
+            DictationTarget::Action(id) => self.start_dictation(Some(id), source),
+            DictationTarget::Profile(_) | DictationTarget::Route => Err(
+                AppControlError::Unavailable("This recording mode needs the desktop app.".into()),
+            ),
+        }
+    }
+
     /// Stop an active recording so it transcribes and delivers.
     fn stop_dictation(&self) -> Result<(), AppControlError>;
 
@@ -111,11 +163,11 @@ pub trait AppControlPort: Send + Sync {
     /// Read a snapshot of current `AppSettings`.
     fn get_settings(&self) -> AppSettings;
 
-    /// Apply allowlisted setting changes and persist/return the updated settings.
+    /// Check grants and persist changes atomically. Return both snapshots for undo.
     fn update_settings(
         &self,
-        changes: BTreeMap<String, Value>,
-    ) -> Result<AppSettings, AppControlError>;
+        changes: &BTreeMap<String, Value>,
+    ) -> Result<(AppSettings, AppSettings), AppControlError>;
 }
 
 /// Recorded control calls captured by [`FakeAppControl`].
@@ -346,19 +398,12 @@ impl AppControlPort for FakeAppControl {
 
     fn update_settings(
         &self,
-        changes: BTreeMap<String, Value>,
-    ) -> Result<AppSettings, AppControlError> {
+        changes: &BTreeMap<String, Value>,
+    ) -> Result<(AppSettings, AppSettings), AppControlError> {
         let mut guard = self.inner.lock().expect("fake control lock");
-        let mut raw = serde_json::to_value(&guard.settings)
-            .map_err(|e| AppControlError::Refused(e.to_string()))?;
-        if let Some(obj) = raw.as_object_mut() {
-            for (k, v) in changes {
-                obj.insert(k, v);
-            }
-        }
-        let updated: AppSettings = serde_json::from_value(raw)
-            .map_err(|e| AppControlError::Refused(format!("Invalid settings update: {e}")))?;
-        guard.settings = updated.clone();
-        Ok(updated)
+        let next = ow_core::mcp_preferences::change(&guard.settings, changes)
+            .map_err(AppControlError::Refused)?;
+        let old = std::mem::replace(&mut guard.settings, next.clone());
+        Ok((old, next))
     }
 }

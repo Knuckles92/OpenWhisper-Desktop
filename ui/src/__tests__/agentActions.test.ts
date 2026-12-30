@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { actionLibrary, deleteAutomationAction, listInstalledAgents, saveActionEdit } from "../lib/ipc";
-import { changeAgentFields, preferredAgent, presetDraft } from "../pages/settings/ActionsPage";
+import { actionSummary, changeAgentFields, linkPreview, preferredAgent, presetDraft, trialFeedback } from "../pages/settings/ActionsPage";
+
+describe("Custom action destinations and replies", () => {
+  it("shows reply destinations and hides webhook paths and tokens on the card", async () => {
+    const { presets } = await actionLibrary();
+    const hook = presetDraft(presets.find(p => p.id === "webhook")!, [], "");
+    hook.params = { url: "https://example.test/private/key?token=SECRET", output: "notice" };
+    expect(actionSummary(hook)).toBe("Send to example.test · A notice");
+    const program = presetDraft(presets.find(p => p.id === "program")!, [], "");
+    program.params = { program: "C:\\Private\\run.exe", output: "scratchpad" };
+    expect(actionSummary(program)).toBe("run.exe · Scratchpad");
+  });
+
+  it("keeps chat and web previews within the supported destinations and encodes the words", () => {
+    expect(linkPreview("https://example.test/?q={text}", "a/b & c")).toBe("Opens https://example.test/?q=a%2Fb%20%26%20c");
+    expect(linkPreview("codex://new?prompt={text}", "go")).toBe("Opens codex://new?prompt=go");
+    for (const link of ["file:///tmp/{text}", "claude://code/new?q={text}", "codex://other?q={text}"]) {
+      expect(linkPreview(link, "go")).toMatch(/supported chat link/);
+    }
+  });
+
+  it("reports failed trials separately from cancellations and limits replies without splitting characters", () => {
+    expect(trialFeedback({ok:false, canceled:false, message:"HTTP 500"})).toEqual({failed:true, text:"HTTP 500"});
+    expect(trialFeedback({ok:false, canceled:true, message:"Canceled"})).toEqual({failed:false, text:"Canceled"});
+    const result = {ok:true, canceled:false, message:"OK"};
+    expect(trialFeedback({...result, output:"1\r\n2\n3\n4\n5\n6\n7"}).text).toBe("OK\n1\n2\n3\n4\n5\n6…");
+    expect(trialFeedback({...result, output:"🌿".repeat(501)}).text).toBe("OK\n" + "🌿".repeat(500) + "…");
+  });
+});
 
 describe("Agent hotkey", () => {
   it("preserves an available pick across rescans without creating an action", async () => {

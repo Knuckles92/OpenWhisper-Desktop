@@ -116,7 +116,11 @@ class ParityReport(unittest.TestCase):
         self.assertEqual(parity_report.main(["--root", str(root), "--check"]), 1)
 
     def test_the_committed_parity_files_are_valid(self):
-        self.assertEqual(parity_report.main(["--check"]), 0)
+        # These 65 historical evidence files describe the C++ checkout.
+        # The Rust workspace has its own current_source.py inventory.
+        root = Path(os.environ.get("OW_CPP_SOURCE", "D:/coding/fiorivoce_cpp"))
+        self.assertTrue((root / "CMakePresets.json").is_file(), "Set OW_CPP_SOURCE to the C++ reference checkout")
+        self.assertEqual(parity_report.main(["--root", str(root), "--check"]), 0)
 
 
 class Isolation(unittest.TestCase):

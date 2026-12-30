@@ -11,6 +11,7 @@ pub(crate) struct Dictation {
     pub(super) preview_options: Arc<Mutex<TranscribeOptions>>,
     pub(super) state: Mutex<DictationStateMachine>,
     pub(super) active: Mutex<DictationSlot>,
+    pub(super) rule_take: Mutex<Option<super::rules::RuleTake>>,
     pub(crate) recent: ow_db::last_dictation::RecentDictation,
     pub(super) context: ContextCapture,
     pub(super) corrections: Arc<Mutex<ai_dict::CorrectionTracker>>,
@@ -93,6 +94,7 @@ impl Drop for PrivateMeetingMic {
 
 pub(super) struct ActiveDictation {
     pub(super) job_id: JobId,
+    pub(super) source: JobSource,
     pub(super) private_mic: Option<PrivateMeetingMic>,
     pub(super) prefetch:
         Option<tokio::sync::oneshot::Receiver<ow_platform::clipboard::ClipboardPrefetch>>,
@@ -103,6 +105,7 @@ pub(super) struct ActiveDictation {
     pub(super) started_at: DateTime<Utc>,
     pub(super) command_mode: bool,
     pub(super) route_by_voice: bool,
+    pub(super) ask_on_action_name: bool,
     pub(super) target_action_id: Option<String>,
     /// Output format chosen when the recording started.
     pub(super) profile: Option<RecordingProfile>,
@@ -113,10 +116,14 @@ impl AppController {
     /// Recover any unacknowledged dictation recording journals left over from a prior crash
     /// (`A04-35`) and persist them as `failed_recording` history rows ready for Retry.
     pub fn recover_unacknowledged_recordings(&self) -> Vec<UiHistoryEntry> {
+        self.recover_capture(None, true)
+    }
+
+    pub(super) fn recover_capture(&self, id: Option<&str>, retry: bool) -> Vec<UiHistoryEntry> {
         let recovered = match recover_recordings(
             &self.paths.recorded_audio_file(),
             &self.save_folders().recordings,
-            None,
+            id,
         ) {
             Ok(list) => list,
             Err(err) => {
@@ -124,6 +131,11 @@ impl AppController {
                 return Vec::new();
             }
         };
+        // An interrupted command or action must never become a dictation
+        // retry. Keep its recovered file in Recordings.
+        if !retry {
+            return Vec::new();
+        }
         let mut created = Vec::new();
         for session in recovered {
             let duration_s = if session.format.sample_rate > 0 {
@@ -213,7 +225,8 @@ impl AppController {
         } else if self.get_dictation_state() == DictationState::Recording {
             self.stop_dictation().map(|_| ())
         } else if let Some(id) = binding.strip_prefix("cleanup_profile:") {
-            self.start_profile_dictation(id).map(|_| ())
+            self.start_profile_dictation_from(id, JobSource::Hotkey)
+                .map(|_| ())
         } else if let Some(id) = binding.strip_prefix("action:") {
             self.start_action_dictation(id.to_owned()).map(|_| ())
         } else {
@@ -226,12 +239,20 @@ impl AppController {
 
     /// Record once from a profile tile or shortcut. Leave Start unchanged.
     pub fn start_profile_dictation(&self, profile_id: &str) -> ControllerResult<DictationState> {
+        self.start_profile_dictation_from(profile_id, JobSource::Ui)
+    }
+
+    pub(crate) fn start_profile_dictation_from(
+        &self,
+        profile_id: &str,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
         let profile = RecordingProfile::resolve(&self.core_settings_snapshot(), profile_id)
             .ok_or_else(|| {
                 ControllerError::NotFound("Cleanup profile no longer exists.".to_owned())
             });
         profile
-            .and_then(|p| self.start_dictation_inner(false, false, None, Some(p)))
+            .and_then(|p| self.start_dictation_inner(false, false, None, Some(p), source))
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
@@ -245,18 +266,31 @@ impl AppController {
     }
 
     /// Run a saved action on words a program sent. The user still confirms actions that ask first.
-    pub fn run_program_action(&self, action_id: &str, text: &str) -> ControllerResult<String> {
+    pub(crate) fn run_program_action(
+        &self,
+        action_id: &str,
+        text: &str,
+        source: JobSource,
+    ) -> ControllerResult<String> {
         let item = self
             .list_automation_actions()
             .into_iter()
             .find(|a| a.id == action_id && a.enabled)
             .ok_or_else(|| ControllerError::NotFound("That action was not found.".into()))?;
         let action = item.to_action();
-        let job_id = JobId::from(format!("mcp-{}", Uuid::new_v4()));
+        let prefix = if source == JobSource::Api {
+            "api"
+        } else {
+            "mcp"
+        };
+        let job_id = JobId::from(format!("{prefix}-{}", Uuid::new_v4()));
         let context = ow_automation::actions::runtime::ActionExecutionContext {
             job_id: job_id.clone(),
-            source: JobSource::Mcp,
+            source,
             text: text.to_owned(),
+            raw_text: None,
+            language: String::new(),
+            html: None,
             selection: None,
             app: None,
             program_words: true,
@@ -297,6 +331,27 @@ impl AppController {
             .state()
     }
 
+    /// Link live API responses to the same job the recording events carry.
+    pub(crate) fn recording_identifiers(&self) -> (Option<String>, Option<String>) {
+        let slot = self
+            .dictation
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(recording) = &slot.recording {
+            return (
+                Some(recording.job_id.as_str().to_owned()),
+                recording.target_action_id.clone(),
+            );
+        }
+        (
+            slot.finishing
+                .as_ref()
+                .map(|job| job.job_id.as_str().to_owned()),
+            None,
+        )
+    }
+
     pub(crate) fn input_priority(&self) -> Vec<ow_audio::DeviceKey> {
         let devices = self.audio_backend.list_input_devices().unwrap_or_default();
         self.input_priority_for(&devices)
@@ -306,32 +361,24 @@ impl AppController {
         &self,
         devices: &[ow_audio::AudioDevice],
     ) -> Vec<ow_audio::DeviceKey> {
-        let audio = self.core_settings_snapshot().audio;
-        audio
-            .audio_input_device
-            .iter()
-            .chain(&audio.audio_input_priority)
-            .filter_map(|value| {
-                if let Some(id) = value.as_str() {
-                    devices
-                        .iter()
-                        .find(|d| d.id == id || d.name == id)
-                        .map(|d| d.key())
-                } else {
-                    serde_json::from_value(value.clone()).ok()
-                }
-            })
-            .collect()
+        input_preferences(&self.core_settings_snapshot()).capture_keys(devices)
     }
 
     pub fn start_dictation(&self) -> ControllerResult<DictationState> {
-        self.start_dictation_inner(false, false, None, None)
+        self.start_dictation_from(JobSource::Ui)
+    }
+
+    pub(crate) fn start_dictation_from(
+        &self,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
+        self.start_dictation_inner(false, false, None, None, source)
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
     /// Start a Command Mode dictation session (spoken instruction over current selection / cursor).
     pub fn start_command_dictation(&self) -> ControllerResult<DictationState> {
-        self.start_dictation_inner(true, false, None, None)
+        self.start_dictation_inner(true, false, None, None, JobSource::Ui)
     }
 
     pub fn voice_routing_status(&self) -> ow_automation::actions::routing::RoutingStatus {
@@ -349,22 +396,30 @@ impl AppController {
             .resolved_hotkeys(ow_core::TargetOs::current())
             .get("route_record")
             .is_some_and(|s| !s.trim().is_empty());
-        ow_automation::actions::routing::explicit_routing_status(
+        ow_automation::actions::routing::desktop_routing_status(
             enabled,
             judge_ready,
             self.list_automation_actions().iter().any(|a| a.enabled),
             shortcut,
+            settings.automation.voice_routing_confirm_on_dictation,
         )
     }
 
     /// Start an explicit Route-by-Voice dictation session (`a19-explicit-routing`).
     pub fn start_route_by_voice_dictation(&self) -> ControllerResult<DictationState> {
+        self.start_route_by_voice_from(JobSource::Hotkey)
+    }
+
+    pub(crate) fn start_route_by_voice_from(
+        &self,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
         let status = self.voice_routing_status();
         if !status.ready {
             self.emit_ui_event("toast", json!({"message":status.message, "tone":"warning"}));
             return Err(ControllerError::InvalidInput(status.message));
         }
-        self.start_dictation_inner(false, true, None, None)
+        self.start_dictation_inner(false, true, None, None, source)
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
@@ -383,12 +438,25 @@ impl AppController {
 
     /// Start an action-targeted dictation session (`a19-confirmed-actions`).
     pub fn start_action_dictation(&self, action_id: String) -> ControllerResult<DictationState> {
+        self.start_action_dictation_from(&action_id, JobSource::Hotkey)
+    }
+
+    pub fn start_action_dictation_from(
+        &self,
+        action_id: &str,
+        source: JobSource,
+    ) -> ControllerResult<DictationState> {
         let target = self
             .list_automation_actions()
             .into_iter()
             .find(|a| a.id == action_id && a.enabled)
             .ok_or_else(|| ControllerError::NotFound("That action is unavailable.".into()))?;
-        self.start_dictation_inner(false, false, Some(target), None)
+        if !source.is_user_started() && !self.takes_program_words(&target) {
+            return Err(ControllerError::InvalidInput(
+                ow_automation::actions::runtime::PROGRAM_WORDS_REFUSED_MESSAGE.to_owned(),
+            ));
+        }
+        self.start_dictation_inner(false, false, Some(target), None, source)
             .inspect_err(|err| self.report_dictation_error(err))
     }
 
@@ -398,6 +466,7 @@ impl AppController {
         route_by_voice: bool,
         target_action: Option<AutomationActionItem>,
         profile: Option<RecordingProfile>,
+        source: JobSource,
     ) -> ControllerResult<DictationState> {
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
@@ -466,6 +535,11 @@ impl AppController {
             .clone()
             .filter(|_| self.core_settings_snapshot().paste.app_context_enabled);
         let plain = !command_mode && !route_by_voice && target_action.is_none();
+        let ask_on_action_name = plain
+            && source.is_user_started()
+            && profile.is_none()
+            && !self.meetings.engine.is_active()
+            && self.desktop_consent_gate.allow_auto_routing();
         let (profile, mut destination) = if plain && profile.is_none() {
             self.dictation_profile(focus.as_ref())
         } else {
@@ -480,7 +554,7 @@ impl AppController {
 
         let in_meeting = self.meetings.engine.is_active();
         // Start live preview session if enabled, carrying the active dictation language.
-        let (streaming_enabled, preview_lang, echo_enabled, prefetch) = {
+        let (streaming_enabled, preview_chunk_seconds, preview_lang, echo_enabled, prefetch) = {
             let s = self
                 .settings
                 .read()
@@ -492,6 +566,7 @@ impl AppController {
                     && status.live_preview_supported
                     && !s.audio.audio_echo_cancellation
                     && !in_meeting,
+                s.audio.streaming_chunk_duration,
                 Some(lang),
                 s.audio.audio_echo_cancellation,
                 plain && s.paste.auto_paste && s.paste.restore_clipboard,
@@ -530,6 +605,7 @@ impl AppController {
             StreamingPreviewMachine::start_live(
                 &self.dictation.preview,
                 job_id.as_str(),
+                preview_chunk_seconds,
                 self.speech_router.preview_backend(),
                 move |snapshot| {
                     emitter.emit(
@@ -582,6 +658,32 @@ impl AppController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             recorder.set_input_priority(self.input_priority());
+            if let Some(owner) = self.capture_owner.get() {
+                let owner = owner.clone();
+                let id = job_id.clone();
+                let mut callbacks = self.dictation.recorder_callbacks.clone();
+                callbacks.on_error = Some(Arc::new(move |_| {
+                    let owner = owner.clone();
+                    let id = id.clone();
+                    // The recorder can fire this on its own worker or during
+                    // startup. Neither thread can join or lock itself.
+                    let _ = std::thread::Builder::new()
+                        .name("ow-capture-recovery".into())
+                        .spawn(move || {
+                            if let Some(controller) = owner.upgrade() {
+                                // Let start_dictation_inner publish the job first.
+                                drop(
+                                    controller
+                                        .runtime_change
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                                );
+                                let _ = controller.stop_dictation_job(Some(&id));
+                            }
+                        });
+                }));
+                recorder.set_callbacks(callbacks);
+            }
             recorder.start()
         };
         if let Err(err) = start_res {
@@ -634,6 +736,7 @@ impl AppController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             active.recording = Some(ActiveDictation {
                 job_id: job_id.clone(),
+                source,
                 private_mic,
                 prefetch: prefetch.then(|| self.prefetch_clipboard()),
                 incremental,
@@ -643,7 +746,8 @@ impl AppController {
                 started_at: Utc::now(),
                 command_mode,
                 route_by_voice,
-                target_action_id,
+                ask_on_action_name,
+                target_action_id: target_action_id.clone(),
                 profile,
                 _activity_guard: activity_guard,
             });
@@ -659,13 +763,30 @@ impl AppController {
             });
         }
 
-        let mode_str = if command_mode { "command" } else { "dictation" };
+        let mode_str = if command_mode {
+            "command"
+        } else if target_action_id.is_some() {
+            "action"
+        } else {
+            "dictation"
+        };
+        let route = if route_by_voice {
+            if source.is_user_started() {
+                "hotkey"
+            } else {
+                "api"
+            }
+        } else if ask_on_action_name {
+            "auto"
+        } else {
+            ""
+        };
         let ev = AppEvent::RecordingStarted {
             job_id,
             mode: mode_str.to_owned(),
-            action_id: None,
-            source: JobSource::Ui,
-            route: mode_str.to_owned(),
+            action_id: target_action_id,
+            source,
+            route: route.to_owned(),
         };
         self.publish_event(ev, None);
         self.emit_dictation_state(DictationState::Recording);
@@ -677,7 +798,19 @@ impl AppController {
         Ok(DictationState::Recording)
     }
 
+    /// Bind recorder failures to the lifetime of this desktop controller.
+    pub fn enable_capture_recovery(self: &Arc<Self>) {
+        let _ = self.capture_owner.set(Arc::downgrade(self));
+    }
+
     pub fn stop_dictation(&self) -> ControllerResult<StopDictationResponse> {
+        self.stop_dictation_job(None)
+    }
+
+    pub(super) fn stop_dictation_job(
+        &self,
+        expected: Option<&JobId>,
+    ) -> ControllerResult<StopDictationResponse> {
         let requested_at = Instant::now();
         let (active, finish) = {
             let mut slot = self
@@ -685,7 +818,10 @@ impl AppController {
                 .active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(active) = slot.recording.take() else {
+            let Some(active) = slot
+                .recording
+                .take_if(|recording| expected.is_none_or(|id| id == &recording.job_id))
+            else {
                 return Ok(StopDictationResponse {
                     state: self.get_dictation_state(),
                     entry: None,
@@ -717,6 +853,8 @@ impl AppController {
             .recordings
             .join(format!("recording_{}.wav", active.job_id.as_str()));
         let job_id = active.job_id.clone();
+        let retry_capture =
+            !active.command_mode && active.target_action_id.is_none() && !active.route_by_voice;
         let result = self.finalize_dictation(active, &wav, &finish);
         // Errors and early exits also close the cancellation window.
         let result = if self.settle_dictation(&finish).is_err() {
@@ -730,12 +868,26 @@ impl AppController {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .release_recording(job_id.as_str());
         if result.is_err() {
-            self.dictation
+            let mut recorder = self
+                .dictation
                 .recorder
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let id = recorder.journal_id();
+            recorder
                 .preserve_journal_for_recovery()
                 .unwrap_or_else(|e| warn!("Recording recovery: {e}"));
+            drop(recorder);
+            if let Some(id) = id
+                && matches!(
+                    result,
+                    Err(ControllerError::Audio(ow_audio::AudioError::CaptureFailed(
+                        _
+                    )))
+                )
+            {
+                self.recover_capture(Some(&id), retry_capture);
+            }
         }
         if let Err(err) = self.history_repo.enforce_retention(
             &self.save_folders().recordings,
@@ -868,6 +1020,8 @@ impl AppController {
         self.diagnostics.record(&[
             ("captured_frames", recording.captured_frames as f64),
             ("dropped_frames", recording.dropped_frames as f64),
+            ("device_switches", recording.device_switches as f64),
+            ("input_overflows", recording.input_overflows as f64),
         ]);
         if let Some(early) = &active.incremental {
             early.stop();
@@ -1103,11 +1257,14 @@ impl AppController {
                     pcm_16k: pcm_f32,
                     options: options.clone(),
                     coalesce_key: None,
-                    progress_cb: None,
+                    progress_cb: Some(self.split_overlay(&cancel)),
                 };
                 let heard = if in_meeting {
-                    self.speech_router
-                        .transcribe(&job.pcm_16k, &job.options, None)
+                    self.speech_router.transcribe(
+                        &job.pcm_16k,
+                        &job.options,
+                        job.progress_cb.clone(),
+                    )
                 } else {
                     self.speech_scheduler.submit(job).wait()
                 };
@@ -1243,9 +1400,11 @@ impl AppController {
                 Filtered::Handled => handled_by_filter = true,
             }
             cancel.check()?;
-            if active.route_by_voice && !handled_by_filter {
+            let ask_on_name =
+                active.ask_on_action_name && self.desktop_consent_gate.allow_auto_routing();
+            if (active.route_by_voice || ask_on_name) && !handled_by_filter {
                 // Words that no action claims are pasted as a normal dictation.
-                let routed = self.resolve_routed_action(&active.job_id, &spoken);
+                let routed = self.resolve_routed_action(&active.job_id, &spoken, ask_on_name);
                 cancel.check()?;
                 match routed {
                     RoutedDictation::Action(item, payload) => {
@@ -1329,6 +1488,7 @@ impl AppController {
             .as_ref()
             .filter(|_| {
                 !handled_by_filter
+                    && active.source.is_user_started()
                     && prefs.app_context_enabled
                     && action.as_ref().is_some_and(|a| {
                         a.kind == ow_automation::actions::ActionKind::InstalledAgent
@@ -1346,6 +1506,8 @@ impl AppController {
         let mut rich_delivery = None;
         let mut before_ai = None;
         let mut cleanup_ms = None;
+        let mut cleanup_info = None;
+        let mut personalization = ai_snippets::PersonalizationUsage::default();
         let (final_text, was_cleaned) = if active.command_mode {
             self.emit_overlay(json!({"state":"CleaningUp", "cleaningLabel":"Rewriting..."}));
             let rewrite = self.run_command_mode_rewrite(&raw_text, finish.cleanup.clone());
@@ -1390,13 +1552,15 @@ impl AppController {
                 &spoken,
                 Some(LiveSnippets {
                     focus: active.focus.as_ref(),
-                    personal_dictation: active.target_action_id.is_none()
+                    personal_dictation: active.source.is_user_started()
+                        && active.target_action_id.is_none()
                         && !active.route_by_voice
                         && target.is_none()
                         && !program_words
                         && spoken == raw_text,
                 }),
             )?;
+            personalization = prepared.usage;
             cancel.check()?;
             let cleaned = if cleanup_enabled {
                 let started = Instant::now();
@@ -1412,6 +1576,8 @@ impl AppController {
             } else {
                 None
             };
+            let (cleaned, info) = cleaned.unzip();
+            cleanup_info = info;
             let by_ai = cleaned.is_some();
             let local = prepared.local();
             if cleaned.as_ref().is_some_and(|res| res.plain != local.plain) {
@@ -1433,7 +1599,10 @@ impl AppController {
             let transformed = self.transform_cancelable(id, &final_text, finish.cleanup.clone());
             cancel.check()?;
             match transformed {
-                Ok(text) if !text.trim().is_empty() => final_text = text,
+                Ok(text) if !text.trim().is_empty() => {
+                    before_ai.get_or_insert_with(|| final_text.clone());
+                    final_text = text;
+                }
                 _ => self.emit_ui_event("toast", json!({"message":"The transform was unavailable. Review the original words before sending.", "tone":"warning"})),
             }
         }
@@ -1462,16 +1631,36 @@ impl AppController {
         )]);
         finish.speech.token().check()?;
         let mut delivered_by_action = false;
+        let action_target = action.as_ref().map(|a| a.name.clone());
+        // A post-cleanup filter may have changed the text. Never paste or copy stale HTML.
+        let html = rich_delivery
+            .as_ref()
+            .filter(|(plain, _)| plain == &final_text)
+            .map(|(_, html)| html.as_str());
+        let app_category = active.focus.as_ref().and_then(|f| self.usage_category(f));
         if !handled_by_filter && let Some(action) = action {
             let action_name = action.name.clone();
             let act_ctx = ow_automation::actions::runtime::ActionExecutionContext {
                 job_id: active.job_id.clone(),
-                source: JobSource::Ui,
+                source: active.source,
                 text: final_text.clone(),
+                raw_text: before_ai.clone(),
+                language: language.clone(),
+                html: html.map(str::to_owned),
                 selection: selected
                     .and_then(|p| p.finish())
                     .and_then(|s| s.selected_text),
-                app: None,
+                app: active
+                    .focus
+                    .as_ref()
+                    .filter(|f| {
+                        !f.app_id.is_empty() && !ow_platform::context_capture::excluded(f, &prefs)
+                    })
+                    .map(|f| EventAppInfo {
+                        id: f.app_id.clone(),
+                        name: f.app_name.clone(),
+                        category: app_category.clone().unwrap_or_default(),
+                    }),
                 program_words,
             };
             let settings_snap = self.core_settings_snapshot();
@@ -1493,16 +1682,18 @@ impl AppController {
                         entry: None,
                     });
                 }
+                let message = if outcome.copied_fallback {
+                    format!("{} — copied instead", outcome.message)
+                } else if outcome.message.is_empty() {
+                    format!("Ran action \"{action_name}\".")
+                } else {
+                    outcome.message
+                };
+                self.emit_overlay_moment("MomentNotice", Some(&message), None);
                 self.emit_ui_event(
                     "toast",
                     json!({
-                        "message": if outcome.copied_fallback {
-                            format!("{} — copied instead",outcome.message)
-                        } else if outcome.message.is_empty() {
-                            format!("Ran action \"{action_name}\".")
-                        } else {
-                            outcome.message
-                        },
+                        "message": message,
                         "tone": if outcome.ok { "success" } else { "warning" },
                     }),
                 );
@@ -1513,11 +1704,6 @@ impl AppController {
             self.settle_dictation(finish)?;
         }
 
-        // A post-cleanup filter may have changed the text. Never paste stale HTML.
-        let html = rich_delivery
-            .as_ref()
-            .filter(|(plain, _)| plain == &final_text)
-            .map(|(_, html)| html.as_str());
         // The recording already has a recoverable row. Dispatch before the
         // final database writes and save the text even if delivery fails.
         self.transition_dictation(DictationState::Pasting);
@@ -1532,6 +1718,9 @@ impl AppController {
                 Some("Transcript recovered. Ready to copy."),
                 None,
             );
+            Ok(())
+        } else if self.event_emitter.insert_into_scratchpad(&final_text) {
+            self.emit_overlay_moment("MomentNotice", Some("Added to Scratchpad"), None);
             Ok(())
         } else if auto_paste_enabled {
             self.paste_dictation(
@@ -1577,15 +1766,22 @@ impl AppController {
             .map(|f| f.window_title.clone())
             .filter(|s| !s.is_empty());
 
-        let source_name = match &active.profile {
+        let source_name = match (&action_target, &active.profile) {
             _ if active.command_mode => "Command Mode".to_owned(),
-            Some(RecordingProfile::Named(p)) => format!("Quick Record · {}", p.name),
+            (Some(name), _) => format!("Action · {name}"),
+            (_, Some(RecordingProfile::Named(p))) => format!("Quick Record · {}", p.name),
             _ => "Quick Record".to_owned(),
         };
+        let file_size_bytes = wav.metadata().ok().map(|metadata| metadata.len());
         let saved = self.history_repo.update(
             &pending.id,
             HistoryUpdate {
                 metadata_json: Some(Some(json!({ "source_name": source_name }).to_string())),
+                transcription_details: Some(ow_db::history::TranscriptionDetails {
+                    seconds: transcription_ms as f64 / 1000.0,
+                    file_size: file_size_bytes,
+                    cleanup: cleanup_info,
+                }),
                 raw_text: Some(raw_text.clone()),
                 cleaned_text: Some(
                     (was_cleaned || cleanup_enabled || final_text != raw_text)
@@ -1594,6 +1790,8 @@ impl AppController {
                 source: Some(
                     if active.command_mode {
                         "command"
+                    } else if action_target.is_some() {
+                        "action"
                     } else {
                         "dictation"
                     }
@@ -1611,6 +1809,18 @@ impl AppController {
 
         self.dictation.recent.saved(&saved);
         let mut stat_input = StatRecordInput::from_history_entry(&saved);
+        stat_input.snippets_used = personalization.snippets;
+        stat_input.snippet_words = personalization.snippet_words;
+        stat_input.corrections = personalization.corrections;
+        if let Some(name) = action_target {
+            stat_input.entry_kind = "action".into();
+            stat_input.target = Some(name);
+        }
+        if stat_input.entry_kind != "dictation" {
+            stat_input.word_count = 0;
+            stat_input.duration_ms = 0;
+        }
+        stat_input.app_category = app_category;
         if cleanup_enabled {
             stat_input.cleanup_level = Some(cleanup_level_str(cleanup_level).to_owned());
         }
@@ -1627,9 +1837,9 @@ impl AppController {
                 "dictation"
             }
             .to_owned(),
-            routed: active.route_by_voice && target.is_some(),
+            routed: (active.route_by_voice || active.ask_on_action_name) && target.is_some(),
             action_id: target.map(|item| item.id),
-            source: JobSource::Ui,
+            source: active.source,
             text: final_text.clone(),
             raw_text: Some(raw_text),
             language,
@@ -1673,7 +1883,7 @@ impl AppController {
             profile: active.profile.as_ref().map(UiRecordingProfile::from),
             transcription_ms,
             cleanup_ms,
-            file_size_bytes: wav.metadata().ok().map(|metadata| metadata.len()),
+            file_size_bytes,
             remote_host: remote_timing.as_ref().map(|t| t.host.clone()),
             network_ms: remote_timing.as_ref().and_then(|t| t.network_s).map(millis),
             host_ms: remote_timing.as_ref().and_then(|t| t.host_s).map(millis),
@@ -1826,7 +2036,12 @@ impl AppController {
         )
     }
 
-    fn resolve_routed_action(&self, job_id: &JobId, spoken: &str) -> RoutedDictation {
+    fn resolve_routed_action(
+        &self,
+        job_id: &JobId,
+        spoken: &str,
+        ask_on_name: bool,
+    ) -> RoutedDictation {
         use ow_automation::actions::routing::{
             ROUTE_TIMEOUT_SECS, RouteTrigger, RoutingFailure, TEXT_MODEL_ROUTE_TIMEOUT_SECS,
             VoiceRouter,
@@ -1836,6 +2051,18 @@ impl AppController {
             .into_iter()
             .filter(|a| a.enabled)
             .collect();
+        let actions: Vec<_> = items.iter().map(AutomationActionItem::to_action).collect();
+        let trigger = if ask_on_name {
+            // Keep unmatched speech out of the judge and credential store.
+            if ow_automation::actions::routing::gate(spoken, &actions, RouteTrigger::Auto)
+                .is_empty()
+            {
+                return RoutedDictation::Paste;
+            }
+            RouteTrigger::Auto
+        } else {
+            RouteTrigger::Hotkey
+        };
         if items.is_empty() {
             return RoutedDictation::Unavailable(
                 "Route by voice has no actions turned on. Your words were pasted.".to_owned(),
@@ -1859,7 +2086,6 @@ impl AppController {
                 "Set up Fast judgments to use Route by voice. Your words were pasted.".to_owned(),
             );
         };
-        let actions: Vec<_> = items.iter().map(AutomationActionItem::to_action).collect();
         let timeout = if route.profile.is_some() {
             TEXT_MODEL_ROUTE_TIMEOUT_SECS
         } else {
@@ -1872,12 +2098,11 @@ impl AppController {
         )
         .with_timeout(Duration::from_secs_f64(timeout));
         let (job_id, spoken) = (job_id.clone(), spoken.to_owned());
-        let decision = run_future_sync(async move {
-            router
-                .decide(&job_id, &spoken, RouteTrigger::Hotkey, &actions)
-                .await
-        })
-        .flatten();
+        let decision =
+            run_future_sync(
+                async move { router.decide(&job_id, &spoken, trigger, &actions).await },
+            )
+            .flatten();
         let Some(decision) = decision else {
             return RoutedDictation::Paste;
         };
@@ -1947,13 +2172,36 @@ impl AppController {
             .engine
             .set_dictating(state != DictationState::Idle);
         let state_val = serde_json::to_value(state).unwrap_or(Value::Null);
-        self.event_emitter
-            .emit("openwhisper://dictation-state", state_val.clone());
         let mut payload = json!({ "state": state_val });
         if state == DictationState::Recording {
             payload["profile"] = json!(self.recording_profile());
         }
         self.event_emitter.emit("dictation:state", payload);
+    }
+
+    /// Show a take being split for a cloud upload limit. Other progress keeps the current stage.
+    fn split_overlay(
+        &self,
+        cancel: &ow_engine::CancellationToken,
+    ) -> ow_engine::backend::ProgressCallback {
+        let look = overlay_look(
+            &self
+                .settings
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .to_owned();
+        let emitter = Arc::clone(&self.event_emitter);
+        let cancel = cancel.clone();
+        Arc::new(move |update| {
+            // A late report must not replace the canceled notice.
+            if !cancel.is_canceled()
+                && let Some(mut payload) = split_overlay_state(&update)
+            {
+                payload["look"] = json!(look);
+                emitter.emit("overlay:state", payload);
+            }
+        })
     }
 
     /// Project only the overlay setting. A recording-stage change shouldn't
@@ -1968,5 +2216,47 @@ impl AppController {
         };
         payload["look"] = json!(look);
         self.event_emitter.emit("overlay:state", payload);
+    }
+}
+
+/// The overlay for the start and the end of splitting.
+fn split_overlay_state(update: &ow_engine::backend::ProgressUpdate) -> Option<Value> {
+    let split = update.split?;
+    match split.chunks {
+        None => Some(json!({"state":"MomentLargeFileSplit", "largeFileSizeMb":split.size_mb})),
+        Some(_) if update.fraction == Some(0.0) => {
+            Some(json!({"state":"Processing", "processingStage":"transcribing"}))
+        }
+        Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ow_engine::backend::{ProgressUpdate, SplitProgress};
+
+    #[test]
+    fn only_a_take_that_is_split_shows_the_large_file_stage() {
+        let report = |split, fraction| ProgressUpdate {
+            message: String::new(),
+            fraction: Some(fraction),
+            transcribing: true,
+            split,
+        };
+        let split = |chunks| {
+            Some(SplitProgress {
+                size_mb: 48.5,
+                chunks,
+            })
+        };
+        assert!(split_overlay_state(&report(None, 0.0)).is_none());
+        let splitting = split_overlay_state(&report(split(None), 0.0)).unwrap();
+        assert_eq!(splitting["state"], "MomentLargeFileSplit");
+        assert_eq!(splitting["largeFileSizeMb"], 48.5);
+        let decoding = split_overlay_state(&report(split(Some(3)), 0.0)).unwrap();
+        assert_eq!(decoding["processingStage"], "transcribing");
+        // Finished chunks must not restart the animation.
+        assert!(split_overlay_state(&report(split(Some(3)), 0.5)).is_none());
     }
 }

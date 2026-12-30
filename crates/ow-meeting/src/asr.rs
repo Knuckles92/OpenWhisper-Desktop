@@ -9,7 +9,7 @@ pub(crate) mod offline;
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use ow_engine::backend::{SpeechBackend, TranscribeOptions};
 use ow_engine::{CancellationToken, TARGET_SAMPLE_RATE, audible};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::capture::{AudioChannel, AudioFrame, read_wav_pcm16, resample_to_16k};
 use crate::error::{MeetingError, MeetingResult};
-use crate::state::StoredSegment;
+use crate::state::{MeetingStateStore, StoredSegment};
 
 /// Known ASR hallucination phrases produced over silence or background noise.
 const HALLUCINATION_PHRASES: &[&str] = &[
@@ -158,6 +158,19 @@ impl Default for MeetingAsrConfig {
     }
 }
 
+impl MeetingAsrConfig {
+    /// A manual rerun uses the current language and guard settings. A live
+    /// session uses the preferences it captured when the meeting started.
+    pub fn for_rerun(settings: &ow_core::settings::MeetingSettings) -> Self {
+        Self {
+            language: settings.meeting_language.clone(),
+            coverage_guard_enabled: settings.meeting_redecode_coverage_guard,
+            preview_enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
 /// Outcome of an offline full-session re-decode pass.
 #[derive(Debug, Clone)]
 pub struct OfflineRedecodeOutcome {
@@ -186,6 +199,7 @@ pub struct MeetingAsrWorker {
     config: MeetingAsrConfig,
     previews: Mutex<(LivePreviewBuffer, LivePreviewBuffer)>,
     local_speakers: Option<Arc<crate::diarize::LocalSpeakerModel>>,
+    live_store: Weak<MeetingStateStore>,
 }
 
 impl MeetingAsrWorker {
@@ -195,12 +209,35 @@ impl MeetingAsrWorker {
             backend,
             config,
             local_speakers: None,
+            live_store: Weak::new(),
             previews: Mutex::new((LivePreviewBuffer::new(8.0), LivePreviewBuffer::new(8.0))),
         }
     }
 
-    pub(crate) fn fresh(&self) -> Self {
-        Self::new(self.backend.clone(), self.config.clone())
+    pub(crate) fn for_session(&self, store: &Arc<MeetingStateStore>) -> Self {
+        let mut worker = Self::new(self.backend.clone(), self.config.clone());
+        worker.live_store = Arc::downgrade(store);
+        worker
+    }
+
+    pub(crate) fn with_language(mut self, language: Option<&str>) -> Self {
+        if let Some(code) = language {
+            self.config.language = code.to_owned();
+        }
+        self
+    }
+
+    fn options(&self, cancel: &CancellationToken) -> TranscribeOptions {
+        // A grant for live audio does not grant access to written user notes.
+        let phrases = match self.live_store.upgrade() {
+            Some(store) if self.source() == "local" => store.vocabulary(),
+            _ => Vec::new(),
+        };
+        TranscribeOptions {
+            language: Some(self.config.language.clone()),
+            phrases,
+            cancel: cancel.clone(),
+        }
     }
 
     /// Only the local CPU embedder can be attached to a saved-audio pass.
@@ -211,7 +248,7 @@ impl MeetingAsrWorker {
     }
 
     pub(crate) fn for_saved_audio(&self, guard: bool, speakers: bool) -> Self {
-        let mut worker = self.fresh();
+        let mut worker = Self::new(self.backend.clone(), self.config.clone());
         worker.config.coverage_guard_enabled = guard;
         if speakers {
             worker.local_speakers.clone_from(&self.local_speakers);
@@ -298,11 +335,7 @@ impl MeetingAsrWorker {
         if !audible(&frame.samples_16k) {
             return Ok(Vec::new());
         }
-        let opts = TranscribeOptions {
-            language: Some(self.config.language.clone()),
-            phrases: Vec::new(),
-            cancel: cancel.clone(),
-        };
+        let opts = self.options(cancel);
         let transcript = self.backend.transcribe(&frame.samples_16k, &opts, None)?;
         let mut out = Vec::new();
         if transcript.segments.is_empty() {
@@ -368,15 +401,13 @@ impl MeetingAsrWorker {
         cancel: &CancellationToken,
     ) -> MeetingResult<String> {
         cancel.check()?;
-        let options = TranscribeOptions {
-            language: Some(self.config.language.clone()),
-            phrases: Vec::new(),
-            cancel: cancel.clone(),
-        };
+        let options = self.options(cancel);
         let result = self.backend.preview(samples, &options, None)?;
         let text = result.text.trim();
         Ok(if is_hallucination(text) {
             String::new()
+        } else if let Some(store) = self.live_store.upgrade() {
+            store.preview_text(text)
         } else {
             text.to_owned()
         })
@@ -680,4 +711,76 @@ fn make_segment(
 #[allow(dead_code)]
 fn _assert_engine_err_conversion(err: ow_engine::EngineError) -> MeetingError {
     MeetingError::from(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ActorType, MeetingState};
+    use ow_engine::Transcript;
+    use ow_engine::backend::{FakeSpeechBackend, ModelLoadConfig};
+    use serde_json::json;
+
+    #[test]
+    fn live_vocabulary_follows_edits_and_never_leaks_to_another_session() {
+        let backend = Arc::new(FakeSpeechBackend::new());
+        backend.load_model(ModelLoadConfig::default()).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        backend.set_responder(move |_, options| {
+            observed.lock().unwrap().push(options.phrases.clone());
+            Ok(Transcript {
+                text: "Bo spoke".into(),
+                ..Default::default()
+            })
+        });
+        let factory = MeetingAsrWorker::new(backend, MeetingAsrConfig::default());
+        let store = Arc::new(MeetingStateStore::new(
+            MeetingState::new("first", "One"),
+            None,
+        ));
+        let live = factory.for_session(&store);
+        let samples = vec![0.4; 16_000];
+        let cancel = CancellationToken::none();
+        let change = |replacement: &str| {
+            let edit = json!({"op":"add_item","card":"user_notes","text":replacement,
+                "data":{"kind":"term_correction","selected_text":"Bo","replacement":replacement}});
+            let result = store.apply(ActorType::Host, None, &[edit]).remove(0);
+            assert!(result.ok);
+            result.seq.unwrap()
+        };
+        change("Bo Jones");
+        assert_eq!(
+            live.preview_window(&samples, &cancel).unwrap(),
+            "Bo Jones spoke"
+        );
+        let seq = change("Beau");
+        let frame = AudioFrame {
+            channel: AudioChannel::Me,
+            start_s: 0.,
+            end_s: 1.,
+            samples_16k: samples,
+        };
+        let raw = live.transcribe_chunk(&frame, &cancel).unwrap();
+        assert_eq!(raw[0].text, "Bo spoke");
+        assert_eq!(store.append_segments(raw).unwrap()[0].text, "Beau spoke");
+        assert!(store.undo(seq, None).ok);
+        assert_eq!(
+            live.preview_window(&frame.samples_16k, &cancel).unwrap(),
+            "Bo Jones spoke"
+        );
+        let other = Arc::new(MeetingStateStore::new(
+            MeetingState::new("other", "Two"),
+            None,
+        ));
+        let fresh = factory.for_session(&other);
+        assert_eq!(
+            fresh.preview_window(&frame.samples_16k, &cancel).unwrap(),
+            "Bo spoke"
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [vec!["Bo Jones"], vec!["Beau"], vec!["Bo Jones"], vec![]]
+        );
+    }
 }

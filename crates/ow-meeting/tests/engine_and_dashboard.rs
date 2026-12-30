@@ -485,6 +485,46 @@ async fn dashboard_rest_routes_and_live_websocket_contract() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
+    // The same host-only downloads serve the active and archived dashboards.
+    for fmt in ["txt", "md", "json"] {
+        let (status, _, _) = send_req(
+            app.clone(),
+            Request::get(format!("/api/export/{fmt}?token={guest}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/export/{fmt}?token={host}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .contains("attachment;")
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = std::str::from_utf8(&body).unwrap();
+        assert!(!text.contains(&host) && !text.contains(&guest));
+        if fmt == "json" {
+            let data: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(data["format_version"], 1);
+            assert_eq!(data["meeting"]["id"], mid);
+            assert_eq!(data["meeting"]["state_seq"], data["state"]["seq"]);
+        } else if fmt == "md" {
+            assert!(text.contains("All systems go."));
+            assert!(text.contains("> Requested: Write an executive summary"));
+        }
+    }
+
     // Unsupported export format returns 400
     let (st, _, _) = send_req(
         app.clone(),

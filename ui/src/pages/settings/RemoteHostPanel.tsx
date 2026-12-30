@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Box, Cpu, Download, Ellipsis, FileText, KeyRound, Laptop, MessageSquareText, Server, WandSparkles, Zap,
 } from "lucide-react";
-import { Modal, Switch } from "../../components";
+import { Modal, Switch, useConfirm } from "../../components";
 import {
   cancelRemotePairCode, generateRemotePairCode, getRemoteStatus, getServerStatuses,
   grantRemoteSession, respondRemotePairApproval, revokeRemoteClient, revokeRemoteSession,
@@ -26,10 +26,12 @@ const permissions = [
 
 const trustLabel = "Pair my Tailscale computers without a code";
 
-export function RemoteHostPanel({ctx,target,tailnet}: {
-  ctx: SettingsSharedContext;
+export function RemoteHostPanel({ctx,target,tailnet,guided = false}: {
+  ctx: Pick<SettingsSharedContext, "core" | "remoteStatus" | "setRemoteStatus" | "onNotify"
+    | "serverStatuses" | "setServerStatuses" | "onPatchCore" | "onNavigate">;
   target: string;
   tailnet?: RemoteTailnetStatus;
+  guided?: boolean;
 }) {
   const onTailnet = tailnet?.state === "running" && !!tailnet.address;
   const owner = onTailnet ? tailnet.owner : null;
@@ -46,6 +48,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
   const [busy, setBusy] = useState(false);
   const [rename, setRename] = useState<RemoteConnectedClient>();
   const [grant, setGrant] = useState("");
+  const { ask, confirmation } = useConfirm();
   const [now, setNow] = useState(Date.now);
   const [port, setPort] = useState(String(core.remote_host_port));
   const clients = status?.connectedClients ?? [];
@@ -56,7 +59,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
   const address = ctx.serverStatuses?.remoteHost.url?.replace(/^tls:\/\//, "") || `port ${status?.hostBindPort ?? core.remote_host_port}`;
   const engine = status?.sharedEngine;
   const mcp = status?.mcpGrant;
-  const invalidPort = !/^\d+$/.test(port) || +port < 1 || +port > 65535;
+  const invalidPort = !/^\d+$/.test(port) || +port < 1024 || +port > 65535;
 
   useEffect(() => setPort(String(core.remote_host_port)), [core.remote_host_port]);
   useEffect(() => {
@@ -117,7 +120,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
           <strong className="ow-mono">{code.replace(/\s/g,"").replace(/^(\d{3})/, "$1 ")}</strong>
           <small>{seconds > 0 ? `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")} left` : "Code expired"}</small>
         </div>
-        <InviteTile ctx={ctx}/>
+        {!guided && <InviteTile ctx={ctx}/>}
       </div>}
       {approval && <div className="ow-host-code">
         <strong>{approval.clientName} wants to pair</strong>
@@ -142,15 +145,19 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
           <summary aria-label={`Options for ${client.name}`}><Ellipsis size={18}/></summary>
           <div onClick={e => e.currentTarget.closest("details")?.removeAttribute("open")}>
             <button onClick={() => setRename(client)}>Rename computer…</button>
-            <button onClick={() => {
-              if (window.confirm(`Remove ${client.name}? Its saved records will stay here.`)) void run(() => revokeRemoteClient(client.id));
+            <button onClick={async () => {
+              if (await ask({ title: `Remove ${client.name}?`, action: "Remove computer", danger: true,
+                message: "It will need to pair again to use this computer. Its saved records stay here." }))
+                void run(() => revokeRemoteClient(client.id));
             }}>Remove pairing…</button>
           </div>
         </details>
       </div>)}
+      {confirmation}
       {rename && <ComputerName ctx={ctx} name={rename.name} clientId={rename.id} close={() => setRename(undefined)} />}
     </section>
 
+    {guided && <InviteTile ctx={ctx}/>}
     <section className="ow-route-card ow-share-services">
       <header><strong>What they can use, besides speech</strong></header>
       <div className="ow-service-grid">
@@ -166,7 +173,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
         </div>)}
       </div>
       <small className="ow-route-footer">Paired computers get answers. Your API keys stay here. Paid services bill your account.</small>
-      {grant && <Modal open title="Grant a read-only MCP session?" onClose={() => setGrant("")}
+      {grant && <Modal open title="Allow a read-only MCP session?" onClose={() => setGrant("")}
         footer={<>
           <button className="ow-btn ow-btn--neutral" onClick={() => setGrant("")}>Cancel</button>
           <button className="ow-btn ow-btn--primary" disabled={busy || !clients.some(c=>c.id===grant)}
@@ -174,7 +181,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
               const next = await grantRemoteSession("mcp",15,grant);
               setGrant("");
               return next;
-            })}>Grant 15 minutes</button>
+            })}>Allow for 15 minutes</button>
         </>}>
         <p>This computer will let the selected computer start and stop a read-only session. The access token stays here.</p>
         <select className="ow-select" aria-label="Grant to computer" value={grant} onChange={e=>setGrant(e.target.value)}>
@@ -206,7 +213,7 @@ export function RemoteHostPanel({ctx,target,tailnet}: {
           <label>Port <input className="ow-input" style={{width:100}} inputMode="numeric" value={port}
             disabled={running} onChange={e=>setPort(e.target.value)} /></label>
           <button className="ow-btn ow-btn--neutral ow-btn--sm" disabled={running || invalidPort || +port === core.remote_host_port}>Save port</button>
-          {invalidPort && <small role="alert">Enter a port between 1 and 65535.</small>}
+          {invalidPort && <small role="alert">Enter a port between 1024 and 65535.</small>}
         </form>
         {running && <div className="ow-row ow-row--wrap">
           <span className="ow-selectable">{address}</span>

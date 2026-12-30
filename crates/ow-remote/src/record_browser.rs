@@ -127,10 +127,49 @@ impl RecordBrowser<'_> {
     }
 
     /// Return only record.json. Never transfer media just to read a transcript.
-    pub async fn meeting(&self, id: &str) -> Result<(Value, bool)> {
+    pub async fn meeting(&self, id: &str) -> Result<(Value, bool, bool)> {
         safe_record_id(id)?;
         let doc = record_download::download(&self.connection, HostedKind::Meeting, id).await?;
-        Ok((doc.manifest, doc.audio.is_some() || !doc.chunks.is_empty()))
+        Ok((
+            doc.manifest,
+            doc.audio.is_some() || !doc.chunks.is_empty(),
+            !doc.screenshots.is_empty(),
+        ))
+    }
+
+    /// Fetch the document and optional playable recording from one export.
+    /// Never let a second records_open pair newer audio with an older transcript.
+    pub async fn checkout_meeting(
+        &self,
+        id: &str,
+        include_audio: bool,
+        include_screenshots: bool,
+        root: &std::path::Path,
+        render: ow_core::meeting_audio::MixMeeting,
+    ) -> Result<(Value, Option<tempfile::TempDir>)> {
+        safe_record_id(id)?;
+        let mut cached = self.state.recording.lock().await;
+        let doc = record_download::download(&self.connection, HostedKind::Meeting, id).await?;
+        if !include_audio && !include_screenshots {
+            return Ok((doc.manifest, None));
+        }
+        tokio::fs::create_dir_all(root).await?;
+        let staged = tempfile::Builder::new()
+            .prefix("m_")
+            .rand_bytes(24)
+            .tempdir_in(root)?;
+        if include_screenshots {
+            record_download::save_screenshots(&self.connection, id, &doc, staged.path()).await?;
+        }
+        if !include_audio {
+            return Ok((doc.manifest, Some(staged)));
+        }
+        let manifest = doc.manifest.clone();
+        let recording = self
+            .audio_from(HostedKind::Meeting, id, doc, render, &mut cached)
+            .await?;
+        tokio::fs::copy(recording.as_ref(), staged.path().join("meeting-mix.wav")).await?;
+        Ok((manifest, Some(staged)))
     }
 
     pub async fn audio(
@@ -144,6 +183,17 @@ impl RecordBrowser<'_> {
         // Ask the host to confirm ownership and the current manifest on each
         // play. A deleted record or an expired grant must not replay from disk.
         let doc = record_download::download(&self.connection, kind, id).await?;
+        self.audio_from(kind, id, doc, render, &mut cached).await
+    }
+
+    async fn audio_from(
+        &self,
+        kind: HostedKind,
+        id: &str,
+        doc: record_download::Download,
+        render: ow_core::meeting_audio::MixMeeting,
+        cached: &mut Option<CachedTrack>,
+    ) -> Result<PreviewAudio> {
         if doc.audio.is_none() && doc.chunks.is_empty() {
             return Err(RemoteError::NotFound(
                 "No recording is available on this computer.".into(),

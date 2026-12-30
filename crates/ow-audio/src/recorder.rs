@@ -23,6 +23,8 @@ use crate::journal::{DEFAULT_SEGMENT_MAX_BYTES, JournalConfig, JournalFormat, Re
 use crate::vad::{AdaptiveVad, PostRollConfig, PostRollGate, VadConfig, VadEvent};
 use crate::wav::WavOrigination;
 
+mod input;
+
 /// Default trailing silence appended to finalized WAV recordings (`END_PADDING_MS = 500`).
 pub const DEFAULT_END_PADDING_MS: u32 = 500;
 
@@ -258,6 +260,8 @@ pub struct RecorderCallbacks {
     pub on_vad_event: Option<VadEventCallback>,
     /// Capture or storage error notifications.
     pub on_error: Option<RecorderErrorCallback>,
+    /// Previous and replacement microphone names, once both streams have been separated.
+    pub on_device_switch: Option<Arc<dyn Fn(String, String) + Send + Sync>>,
 }
 
 /// Output produced by [`AudioRecorder::stop_and_finalize`].
@@ -280,6 +284,10 @@ pub struct RecordingResult {
     pub dropped_samples: u64,
     /// Interleaved input samples expressed as whole frames at the capture rate.
     pub dropped_frames: u64,
+    /// Successful changes of microphone during the take.
+    pub device_switches: u64,
+    /// Number of input blocks that overflowed the bounded ring buffer.
+    pub input_overflows: u64,
     /// Active device display name.
     pub device_name: String,
     /// Why post-roll terminated (`"quiet"`, `"cap"`, `"paused"`, `"immediate"`, etc.).
@@ -332,6 +340,7 @@ struct PipelineShared {
     paused: AtomicBool,
     canceled: AtomicBool,
     captured_frames: AtomicU64,
+    input_overflows: AtomicU64,
     last_error: Mutex<Option<String>>,
     latest_level: Mutex<LoudnessMetrics>,
     ribbon: Mutex<VoiceRibbonMeter>,
@@ -427,11 +436,8 @@ impl PostRollCancel {
 
 struct ActiveSession {
     reference: Option<ReferenceCapture>,
-    device: AudioDevice,
-    stream: Box<dyn CaptureStream>,
-    ring: Arc<AudioRingBuffer>,
+    input: input::Watching,
     shared: Arc<PipelineShared>,
-    worker: Option<JoinHandle<()>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -571,6 +577,46 @@ impl AudioRecorder {
     /// Continue a take. Queue the previous mono recording before opening the
     /// input stream so the journal, capture clock and final WAV stay aligned.
     pub fn start_with_prefix(&mut self, prefix: Vec<i16>) -> AudioResult<AudioDevice> {
+        self.start_capture(prefix, true)
+    }
+
+    /// Capture one short instruction without ever creating a WAV or recovery
+    /// journal. The deadline belongs to the recorder even if the UI is hidden.
+    pub fn record_instruction(
+        &mut self,
+        on_level: impl FnMut(&str, f64, Duration) -> InstructionControl,
+    ) -> AudioResult<Option<RecordingResult>> {
+        self.record_bounded(Duration::from_secs(60), on_level)
+    }
+
+    fn record_bounded(
+        &mut self,
+        limit: Duration,
+        mut on_level: impl FnMut(&str, f64, Duration) -> InstructionControl,
+    ) -> AudioResult<Option<RecordingResult>> {
+        let name = self.start_capture(Vec::new(), false)?.display_name();
+        let started = Instant::now();
+        loop {
+            if let Some(error) = self.last_error() {
+                self.cancel()?;
+                return Err(AudioError::CaptureFailed(error));
+            }
+            let elapsed = started.elapsed();
+            let level = self.current_level().normalized_height;
+            match on_level(&name, level, elapsed) {
+                InstructionControl::Discard => {
+                    self.cancel()?;
+                    return Ok(None);
+                }
+                InstructionControl::Finish => break,
+                InstructionControl::Listen if elapsed >= limit => break,
+                InstructionControl::Listen => thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        self.stop_and_finalize(None).map(Some)
+    }
+
+    fn start_capture(&mut self, prefix: Vec<i16>, journaled: bool) -> AudioResult<AudioDevice> {
         if self.active.is_some() {
             return Err(AudioError::CaptureFailed(
                 "Recording already in progress".to_owned(),
@@ -584,6 +630,7 @@ impl AudioRecorder {
             paused: AtomicBool::new(false),
             canceled: AtomicBool::new(false),
             captured_frames: AtomicU64::new(prefix.len() as u64),
+            input_overflows: AtomicU64::new(0),
             last_error: Mutex::new(None),
             latest_level: Mutex::new(LoudnessMetrics::default()),
             ribbon: Mutex::new(VoiceRibbonMeter::new()),
@@ -596,37 +643,41 @@ impl AudioRecorder {
             samples_16k: Mutex::new(prefix),
         });
 
-        // Start crash-resilient journal at the finalized 16 kHz mono PCM16 format.
-        let mut jcfg = JournalConfig::for_output_file(&self.config.output_file);
-        if let Some(root) = &self.config.recovery_root {
-            jcfg.recovery_root = root.clone();
-        }
-        jcfg.format = JournalFormat {
-            sample_rate: self.config.target_sample_rate,
-            channels: 1,
-            sample_width: 2,
+        let journal = if journaled {
+            // Start crash-resilient journal at the finalized 16 kHz mono PCM16 format.
+            let mut jcfg = JournalConfig::for_output_file(&self.config.output_file);
+            if let Some(root) = &self.config.recovery_root {
+                jcfg.recovery_root = root.clone();
+            }
+            jcfg.format = JournalFormat {
+                sample_rate: self.config.target_sample_rate,
+                channels: 1,
+                sample_width: 2,
+            };
+            jcfg.segment_max_bytes = self.config.journal_segment_bytes;
+
+            let shared_for_jerr = Arc::clone(&shared);
+            let err_cb_for_jerr = self.callbacks.on_error.clone();
+            let journal = RecordingJournal::start(
+                jcfg,
+                Some(Arc::new(move |msg| {
+                    shared_for_jerr.set_error(msg, err_cb_for_jerr.as_ref());
+                })),
+            )?;
+            if !journal.append_i16(&shared.samples_16k.lock().expect("samples poisoned")) {
+                journal.discard()?;
+                return Err(AudioError::Journal(
+                    "Could not save the previous recording".into(),
+                ));
+            }
+            Some(journal)
+        } else {
+            None
         };
-        jcfg.segment_max_bytes = self.config.journal_segment_bytes;
+        let journal_holder = Arc::new(Mutex::new(journal));
 
-        let shared_for_jerr = Arc::clone(&shared);
-        let err_cb_for_jerr = self.callbacks.on_error.clone();
-        let journal = RecordingJournal::start(
-            jcfg,
-            Some(Arc::new(move |msg| {
-                shared_for_jerr.set_error(msg, err_cb_for_jerr.as_ref());
-            })),
-        )?;
-        if !journal.append_i16(&shared.samples_16k.lock().expect("samples poisoned")) {
-            journal.discard()?;
-            return Err(AudioError::Journal(
-                "Could not save the previous recording".into(),
-            ));
-        }
-        let journal_holder = Arc::new(Mutex::new(Some(journal)));
-
-        let ring = Arc::new(AudioRingBuffer::new(self.config.ring_buffer_capacity));
-        let stream = match self.open_best_stream(&ring, &shared) {
-            Ok(stream) => stream,
+        let (input, device) = match input::Watching::start(self, &shared, &journal_holder) {
+            Ok(started) => started,
             Err(err) => {
                 if let Some(j) = journal_holder.lock().expect("journal poisoned").take() {
                     let _ = j.discard();
@@ -635,45 +686,10 @@ impl AudioRecorder {
             }
         };
 
-        let fmt = stream.format().clone();
-        let device = fmt.device.clone();
-
-        // Spawn DSP + metering + journaling worker consuming from the bounded ring buffer.
-        let worker_ring = Arc::clone(&ring);
-        let worker_shared = Arc::clone(&shared);
-        let worker_journal = Arc::clone(&journal_holder);
-        let worker_callbacks = self.callbacks.clone();
-        let target_rate = self.config.target_sample_rate;
-        let remove_dc = self.config.remove_dc_offset;
-        let smoothing = self.config.level_smoothing;
-        let vad_cfg = self.config.vad.clone();
-        let src_rate = fmt.sample_rate;
-        let src_channels = fmt.channels;
-
-        let worker = thread::Builder::new()
-            .name("ow-audio-dsp".to_owned())
-            .spawn(move || {
-                dsp_worker_loop(
-                    worker_ring,
-                    worker_shared,
-                    worker_journal,
-                    worker_callbacks,
-                    src_rate,
-                    src_channels,
-                    target_rate,
-                    remove_dc,
-                    smoothing,
-                    vad_cfg,
-                );
-            })
-            .map_err(|e| {
-                AudioError::CaptureFailed(format!("failed to spawn DSP worker thread: {e}"))
-            })?;
-
         self.journal = Some(journal_holder);
         let reference = if self.config.echo_cancellation
             && self.config.device_kind == DeviceKind::Input
-            && target_rate == TARGET_SAMPLE_RATE_HZ
+            && self.config.target_sample_rate == TARGET_SAMPLE_RATE_HZ
         {
             ReferenceCapture::start(self.backend.clone())
         } else {
@@ -681,11 +697,8 @@ impl AudioRecorder {
         };
         self.active = Some(ActiveSession {
             reference,
-            device: device.clone(),
-            stream,
-            ring,
+            input,
             shared,
-            worker: Some(worker),
         });
 
         Ok(device)
@@ -738,6 +751,12 @@ impl AudioRecorder {
             ));
         };
 
+        // Freeze microphone selection immediately, before adaptive post-roll.
+        let mut input = session.input.finish()?;
+        if input.switches > 0 {
+            // Inserting a silence gap breaks alignment with the playback reference.
+            session.reference = None;
+        }
         // Arm adaptive post-roll before closing the capture stream.
         let was_paused = session.shared.paused.load(Ordering::Acquire);
         {
@@ -746,7 +765,7 @@ impl AudioRecorder {
         }
         if was_paused {
             session.shared.signal_post_roll_end("paused");
-        } else if !session.stream.is_active() {
+        } else if !input.is_active() {
             session.shared.signal_post_roll_end("stream ended");
         }
 
@@ -757,12 +776,10 @@ impl AudioRecorder {
             session.shared.wait_post_roll(max_wait)
         };
 
-        let channels = u64::from(session.stream.format().channels.max(1));
-        // Stop capture stream, close ring buffer, and wait for DSP worker to drain & flush.
-        session.stream.stop();
-        session.ring.close();
-        if let Some(worker) = session.worker.take() {
-            let _ = worker.join();
+        if let Some(reason) = input.stop() {
+            session
+                .shared
+                .set_error(reason, self.callbacks.on_error.as_ref());
         }
 
         if session.shared.canceled.load(Ordering::Acquire) {
@@ -796,7 +813,7 @@ impl AudioRecorder {
             tracing::info!(?echo_status, "Dictation echo cancellation");
         }
         let captured_frames = session.shared.captured_frames.load(Ordering::Acquire);
-        let dropped_samples = session.ring.dropped_samples();
+        let (dropped_samples, dropped_frames) = input.drops();
         let duration_secs =
             (captured_frames as f64) / f64::from(self.config.target_sample_rate.max(1));
 
@@ -845,8 +862,10 @@ impl AudioRecorder {
             duration_secs,
             captured_frames,
             dropped_samples,
-            dropped_frames: dropped_samples / channels,
-            device_name: session.device.display_name(),
+            dropped_frames,
+            device_switches: input.switches,
+            input_overflows: session.shared.input_overflows.load(Ordering::Relaxed),
+            device_name: input.device.display_name(),
             post_roll_reason,
             journal_id,
         })
@@ -854,13 +873,11 @@ impl AudioRecorder {
 
     /// Cancel an active (or recently finished) recording and discard its journal from disk.
     pub fn cancel(&mut self) -> AudioResult<()> {
-        if let Some(mut session) = self.active.take() {
+        if let Some(session) = self.active.take() {
             session.shared.canceled.store(true, Ordering::SeqCst);
             session.shared.signal_post_roll_end("cancel");
-            session.stream.stop();
-            session.ring.close();
-            if let Some(worker) = session.worker.take() {
-                let _ = worker.join();
+            if let Ok(mut input) = session.input.finish() {
+                input.stop();
             }
         }
         self.discard_journal()
@@ -896,78 +913,61 @@ impl AudioRecorder {
         }
         Ok(())
     }
+}
 
-    fn open_best_stream(
-        &self,
-        ring: &Arc<AudioRingBuffer>,
-        shared: &Arc<PipelineShared>,
-    ) -> AudioResult<Box<dyn CaptureStream>> {
-        let devices = match self.config.device_kind {
-            DeviceKind::Input => self.backend.list_input_devices()?,
-            DeviceKind::Loopback => self.backend.list_loopback_devices()?,
-        };
-        let candidates = ranked_candidates(&self.config.device_priority, &devices, &[]);
-        let mut last_err: Option<AudioError> = None;
-
-        // Try ranked candidates first; if list was empty, try default (device_id = None).
-        let ids_to_try: Vec<Option<String>> = if candidates.is_empty() {
-            vec![None]
-        } else {
-            candidates.into_iter().map(|d| Some(d.id)).collect()
-        };
-
-        for dev_id in ids_to_try {
-            let stream_cfg = StreamConfig {
-                device_id: dev_id,
-                kind: self.config.device_kind,
-                preferred_sample_rate: self.config.preferred_capture_rate,
-                preferred_channels: self.config.preferred_capture_channels,
-            };
-
-            let ring_cb = Arc::clone(ring);
-            let shared_cb = Arc::clone(shared);
-            let shared_err = Arc::clone(shared);
-            let err_cb = self.callbacks.on_error.clone();
-
-            match self.backend.open_capture(
-                &stream_cfg,
-                Box::new(move |frames: &[f32]| {
-                    if shared_cb.canceled.load(Ordering::Relaxed)
-                        || shared_cb.paused.load(Ordering::Relaxed)
-                    {
-                        return;
-                    }
-                    ring_cb.push_slice(frames);
-                }),
-                Box::new(move |msg: String| {
-                    shared_err.set_error(msg, err_cb.as_ref());
-                }),
-            ) {
-                Ok(stream) => return Ok(stream),
-                Err(err) => {
-                    tracing::warn!("Failed to open audio capture candidate: {err}");
-                    last_err = Some(err);
-                }
-            }
-        }
-
-        Err(last_err
-            .unwrap_or_else(|| AudioError::DeviceNotFound("No audio device available".to_owned())))
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InstructionControl {
+    Listen,
+    Finish,
+    Discard,
 }
 
 impl Drop for AudioRecorder {
     fn drop(&mut self) {
-        if let Some(mut session) = self.active.take() {
+        if let Some(session) = self.active.take() {
             session.shared.signal_post_roll_end("cleanup");
-            session.stream.stop();
-            session.ring.close();
-            if let Some(worker) = session.worker.take() {
-                let _ = worker.join();
+            if let Ok(mut input) = session.input.finish() {
+                input.stop();
             }
         }
         let _ = self.release_journal(false);
     }
+}
+
+fn append_pcm(
+    shared: &PipelineShared,
+    journal_holder: &Mutex<Option<RecordingJournal>>,
+    callbacks: &RecorderCallbacks,
+    mono_16k: &[f32],
+) {
+    // Optional live 16 kHz streaming callback.
+    if let Some(ref on_pcm) = callbacks.on_pcm_16k {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_pcm(mono_16k)));
+    }
+
+    // Convert to PCM16, retain in memory buffer, and enqueue into crash-resilient journal.
+    let pcm_i16 = pcm_f32_to_i16(mono_16k);
+    {
+        let guard = journal_holder.lock().expect("journal holder poisoned");
+        if let Some(j) = guard.as_ref()
+            && !j.append_i16(&pcm_i16)
+        {
+            let msg = j
+                .last_error()
+                .unwrap_or_else(|| "Recording storage failed".to_owned());
+            drop(guard);
+            shared.set_error(msg, callbacks.on_error.as_ref());
+            return;
+        }
+    }
+    shared
+        .captured_frames
+        .fetch_add(pcm_i16.len() as u64, Ordering::Release);
+    shared
+        .samples_16k
+        .lock()
+        .expect("samples_16k poisoned")
+        .extend_from_slice(&pcm_i16);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1043,34 +1043,7 @@ fn dsp_worker_loop(
             }
         }
 
-        // Optional live 16 kHz streaming callback.
-        if let Some(ref on_pcm) = callbacks.on_pcm_16k {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_pcm(mono_16k)));
-        }
-
-        // Convert to PCM16, retain in memory buffer, and enqueue into crash-resilient journal.
-        let pcm_i16 = pcm_f32_to_i16(mono_16k);
-        {
-            let guard = journal_holder.lock().expect("journal holder poisoned");
-            if let Some(j) = guard.as_ref()
-                && !j.append_i16(&pcm_i16)
-            {
-                let msg = j
-                    .last_error()
-                    .unwrap_or_else(|| "Recording storage failed".to_owned());
-                drop(guard);
-                shared.set_error(msg, callbacks.on_error.as_ref());
-                return;
-            }
-        }
-        shared
-            .captured_frames
-            .fetch_add(pcm_i16.len() as u64, Ordering::Release);
-        shared
-            .samples_16k
-            .lock()
-            .expect("samples_16k poisoned")
-            .extend_from_slice(&pcm_i16);
+        append_pcm(&shared, &journal_holder, &callbacks, mono_16k);
     };
 
     while ring.pop_batch(&mut raw_batch, batch_samples, Duration::from_millis(20)) {
@@ -1137,6 +1110,41 @@ mod tests {
         let mut out = Vec::new();
         assert!(ring.pop_batch(&mut out, 8, Duration::from_millis(1)));
         assert_eq!(out, vec![3.0, 4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn instruction_timeout_and_cancel_leave_no_file_or_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = Arc::new(FakeAudioBackend::scripted(
+            FakeAudioSource::SpeechThenSilence {
+                speech_freq_hz: 440.0,
+                speech_amp: 0.4,
+                speech_ms: 300,
+                silence_ms: 200,
+                sample_rate: 48_000,
+                channels: 2,
+            },
+        ));
+        let mut cfg = RecorderConfig::new(tmp.path().join("unused.wav"));
+        cfg.post_roll.max_ms = 0;
+        let mut recorder = AudioRecorder::new(backend, cfg);
+        let result = recorder
+            .record_bounded(Duration::from_millis(70), |_, _, _| {
+                InstructionControl::Listen
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.journal_id, None);
+        assert_eq!(result.wav_path, None);
+        assert!(!result.samples_16k.is_empty());
+        assert!(
+            recorder
+                .record_instruction(|_, _, _| InstructionControl::Discard)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!recorder.is_recording());
+        assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
@@ -1505,7 +1513,11 @@ mod tests {
         recorder.start().expect("start");
         assert!(injector.push_frames(vec![0.1_f32; 320]));
         assert!(injector.trigger_error("USB microphone disconnected"));
-        thread::sleep(Duration::from_millis(40));
+        // The error arrives on the capture thread, which a busy runner can delay.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen_errors.lock().unwrap().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
 
         assert_eq!(
             recorder.last_error().as_deref(),

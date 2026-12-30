@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, ExternalLink, Fold
 import {
   copyWalkthrough, deleteWalkthrough, exportWalkthrough, generateWalkthroughWriteup, isTauriRuntime,
   openWalkthroughDocument, type WalkthroughDocumentAction, type WalkthroughDestination,
-  saveWalkthroughShotMarkup, updateWalkthrough, type WalkthroughCopyFormat, type WalkthroughDetail,
+  saveWalkthroughShotMarkup, updateSettings, updateWalkthrough, type WalkthroughCopyFormat, type WalkthroughDetail,
   type WalkthroughExportFormat, type WalkthroughExportOutcome, type WalkthroughPromptState,
   type WalkthroughShot, type WalkthroughStyle,
 } from "../lib/ipc";
@@ -12,6 +12,7 @@ import { formatBytes, formatDurationSec } from "../lib/format";
 import type { WritingState } from "./useWalkthroughWriting";
 import { WalkthroughWritingStatus } from "./WalkthroughWritingStatus";
 import { Modal } from "./Modal";
+import { useConfirm } from "./useConfirm";
 import { SegmentedControl } from "./SegmentedControl";
 import { SnapCanvas } from "./SnapCanvas";
 import { Switch } from "./Switch";
@@ -22,6 +23,7 @@ import { useWalkthroughPreviews } from "./useWalkthroughPreviews";
 import { ScreenshotCopy, ScreenshotViewer, type ScreenshotSelection } from "./WalkthroughShots";
 import { WriteupStoryboard } from "./WriteupStoryboard";
 import type { WriteupDraft } from "../lib/writeupRows";
+import { spokenSnapshot } from "../lib/walkthroughReview";
 
 export const COPY_LABELS: Record<WalkthroughCopyFormat, string> = {
   pdf: "PDF", agent_task: "Agent", both: "PDF + Markdown", markdown: "Markdown", docx: "Word",
@@ -53,6 +55,7 @@ interface Props {
   styles: WalkthroughStyle[];
   onSaved: (state: WalkthroughPromptState) => void;
   onOpenLibrary?: (id: string) => void;
+  onCloseStoryboard?: () => void;
   onNotify: (kind: "success" | "warning" | "error" | "info", message: string) => void;
   onWalkthroughsChanged?: () => void;
   onStatus: (state: ReviewStatus) => void;
@@ -60,7 +63,7 @@ interface Props {
 
 export function WalkthroughReview({
   writing, openDetail, setOpenDetail, exportFormat, aiWriteupOn, instructions, styles, onSaved,
-  onOpenLibrary, onNotify, onWalkthroughsChanged, onStatus,
+  onOpenLibrary, onCloseStoryboard, onNotify, onWalkthroughsChanged, onStatus,
 }: Props) {
   const [draftTail, setDraftTail] = useState<string>();
   const [draftWriteup, setDraftWriteup] = useState<WriteupDraft>();
@@ -87,9 +90,13 @@ export function WalkthroughReview({
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const activeShots = draftShots ?? openDetail.shots;
+  // Only the browser demo can use SnapCanvas's sample backdrop. A real guide
+  // must wait for the full image, otherwise saving replaces it with a mock.
+  const sampleBackdrop = !isTauriRuntime();
   const annotatingShot = activeShots.find((s) => s.id === annotatingShotId) ?? null;
   const [choosingAgent, setChoosingAgent] = useState(false);
-  const modal = !!zoom || !!annotatingShot || !!deleteConfirmId || redo || choosingAgent;
+  const { ask, confirmation } = useConfirm();
+  const modal = !!zoom || !!annotatingShot || !!deleteConfirmId || redo || choosingAgent || !!confirmation;
   const [publishing, setPublishing] = useState(false);
   const busy = savingDraft || generatingWriteup || publishing;
   // Library must handle Escape as soon as the Cancel button becomes visible.
@@ -159,7 +166,7 @@ export function WalkthroughReview({
     try {
       const shots = draftShots.map(({ imageDataUrl: _preview, ...shot }) => shot);
       const updated = await updateWalkthrough(openDetail.id, draftWriteup === undefined
-        ? { shots, trailingNarration: draftTail }
+        ? { shots, trailingNarration: draftTail, expectedSpoken: spokenSnapshot(openDetail) }
         : { activeWriteupVersion: activeVersionNum, writeupMarkdown: draftWriteup.markdown, expectedMarkdown: currentVersion.markdown });
       if (!updated) throw new Error("Walkthrough not found.");
       setOpenDetail(updated);
@@ -247,6 +254,16 @@ export function WalkthroughReview({
   const selectedVersion = reviewMode === "spoken" ? 1 : activeVersionNum;
   const blocked = dirty || busy;
   const withSave = (action: string) => dirty ? `Save and ${action[0].toLowerCase()}${action.slice(1)}` : action;
+  const chooseCopy = async (value: string) => {
+    if (!value.startsWith("default:")) return handleCopy(value as WalkthroughCopyFormat);
+    const next = value.slice("default:".length) as WalkthroughCopyFormat;
+    try {
+      await updateSettings({walkthroughDefaultExport: next});
+      onNotify("success", "Default copy format changed to " + COPY_LABELS[next] + ".");
+    } catch (err) {
+      onNotify("error", "Could not save the default copy format. " + String(err));
+    }
+  };
   const handleCopy = async (format: WalkthroughCopyFormat) => {
     if (busy || (dirty && !await saveChanges())) return;
     setOverflowMenuOpen(false);
@@ -373,12 +390,16 @@ export function WalkthroughReview({
             <WalkthroughSend {...sendProps} />
             {onOpenLibrary && <button
               type="button"
-              disabled={blocked}
+              disabled={busy}
               className="ow-btn ow-btn--ghost ow-btn--icon"
               aria-label="Close walkthrough storyboard"
               title="Close storyboard"
-              onClick={() => {
-                setOpenDetail(null);
+              onClick={async () => {
+                if (dirty && !await ask({ title: "Discard unsaved changes?",
+                  message: "Closing this walkthrough loses the changes you haven’t saved.",
+                  action: "Discard changes", danger: true })) return;
+                if (onCloseStoryboard) onCloseStoryboard();
+                else setOpenDetail(null);
                 setDraftShots(null);
                 setDraftTail(undefined);
                 setDirty(false);
@@ -396,11 +417,19 @@ export function WalkthroughReview({
             <Copy size={13} />
             {withSave(exportFormat === "agent_task" ? "Copy for agent" : "Copy " + COPY_LABELS[exportFormat])}
           </button>
-          <select aria-label={withSave("Copy another format")} value="" disabled={busy} className="ow-wt-action-pill"
-            onChange={(e) => void handleCopy(e.target.value as WalkthroughCopyFormat)}>
+          <select aria-label={withSave("Copy another format")} value="" disabled={busy} className="ow-wt-action-pill ow-wt-copy-picker"
+            onChange={(e) => void chooseCopy(e.target.value)}>
             <option disabled value="">{withSave("Copy as...")}</option>
-            {Object.entries(COPY_LABELS).filter(([fmt]) => fmt !== exportFormat).map(([fmt, label]) =>
-              <option key={fmt} value={fmt}>{label}</option>)}
+            <optgroup label={withSave("Copy once")}>
+              {Object.entries(COPY_LABELS).filter(([fmt]) => fmt !== exportFormat).map(([fmt, label]) =>
+                <option key={fmt} value={fmt}>{label}</option>)}
+            </optgroup>
+            <optgroup label="Set default format">
+              {Object.entries(COPY_LABELS).map(([fmt, label]) =>
+                <option key={fmt} value={"default:" + fmt} disabled={fmt === exportFormat}>
+                  {fmt === exportFormat ? "✓ " : ""}{label}
+                </option>)}
+            </optgroup>
           </select>
           <button type="button" className="ow-wt-action-pill ow-wt-open-pdf" disabled={busy}
             title={dirty ? "Open the last saved PDF" : "Open PDF"} aria-label="Open PDF"
@@ -603,14 +632,19 @@ export function WalkthroughReview({
                         : undefined
                   }
                 >
+                  <button type="button" className="ow-wt-preview-zoom"
+                    title="View full-size screenshot"
+                    aria-label={`View screenshot for step ${shot.stepNumber}`}
+                    onClick={() => setZoom({id: shot.id, name: shot.title || "Screenshot", background: shot.aspectColor})}/>
                   <button
                     type="button"
-                    className="ow-wt-preview-markup"
+                    className="ow-wt-preview-markup ow-wt-preview-corner"
                     title="Annotate with Snap markup"
+                    disabled={busy || (!sampleBackdrop && !imageUrl)}
                     aria-label={`Annotate screenshot for step ${shot.stepNumber}`}
                     onClick={() => setAnnotatingShotId(shot.id)}
                   >
-                    <span className="ow-wt-preview-corner"><PenTool size={13} /></span>
+                    <PenTool size={13} />
                   </button>
                   <ScreenshotCopy id={openDetail.id} version={1} shotId={shot.id} disabled={busy} onNotify={onNotify} />
                   <span
@@ -674,6 +708,7 @@ export function WalkthroughReview({
                     <button
                       type="button"
                       className="ow-studio-link"
+                      disabled={busy || (!sampleBackdrop && !imageUrl)}
                       onClick={() => setAnnotatingShotId(shot.id)}
                     >
                       <PenTool size={11} />
@@ -817,7 +852,7 @@ export function WalkthroughReview({
         subtitle={annotatingShot?.windowTitle}
         onClose={() => setAnnotatingShotId(null)}
       >
-        {annotatingShot && openDetail && (
+        {annotatingShot && openDetail && (sampleBackdrop || annotatingShot.imageDataUrl || previews[annotatingShot.id]) && (
           <SnapCanvas
             title={annotatingShot.title}
             initialImageUrl={annotatingShot.imageDataUrl ?? previews[annotatingShot.id]}
@@ -851,7 +886,6 @@ export function WalkthroughReview({
       <Modal
         open={Boolean(deleteConfirmId)}
         title="Delete walkthrough?"
-        subtitle="This removes the walkthrough and its local screenshots from your computer."
         onClose={() => setDeleteConfirmId(null)}
         footer={
           <div className="ow-row" style={{ gap: "8px" }}>
@@ -872,10 +906,9 @@ export function WalkthroughReview({
           </div>
         }
       >
-        <p className="ow-muted" style={{ fontSize: "0.9rem" }}>
-          Are you sure you want to permanently delete this walkthrough?
-        </p>
+        <p>This permanently deletes the walkthrough and its screenshots from this computer.</p>
       </Modal>
+      {confirmation}
       {redo && <WalkthroughPrompt mode="redo" styles={styles} instructions={instructions}
         onClose={() => setRedo(false)} onSaved={onSaved}
         onRun={(style, prompt) => void handleRegenerateWriteup(style, prompt)}/>}

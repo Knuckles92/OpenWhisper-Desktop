@@ -7,7 +7,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { AccentPreset, FontScalePercent, ThemeMode } from "../lib/ipc";
+import { getDesktopPalette, isTauriRuntime, setTextZoom, type AccentPreset, type FontScalePercent, type ThemeMode } from "../lib/ipc";
+import { EMPTY_PALETTE, resolvePalette, watchPalette } from "./desktopPalette";
 import "./tokens.css";
 import "./global.css";
 
@@ -16,6 +17,8 @@ export type ResolvedTheme = "dark" | "light";
 export interface ThemeContextValue {
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
+  omarchyDesktop: boolean;
+  desktopAccent: boolean;
   accent: AccentPreset;
   fontScale: FontScalePercent;
   setThemeMode: (mode: ThemeMode) => void;
@@ -59,7 +62,11 @@ function getSystemTheme(): ResolvedTheme {
 export interface ThemeProviderProps {
   initialThemeMode?: ThemeMode;
   initialAccent?: AccentPreset;
+  initialAccentPinned?: boolean;
   initialFontScale?: FontScalePercent;
+  /** Apply the text size by zooming the page, so everything grows together. Leave it off
+   * for windows the app sizes to their content: those only scale their fonts. */
+  zoomWindow?: boolean;
   onThemeChange?: (patch: {
     themeMode?: ThemeMode;
     accentColor?: AccentPreset;
@@ -71,12 +78,16 @@ export interface ThemeProviderProps {
 export function ThemeProvider({
   initialThemeMode = "dark",
   initialAccent = "blue",
+  initialAccentPinned = false,
   initialFontScale = 100,
+  zoomWindow = false,
   onThemeChange,
   children,
 }: ThemeProviderProps) {
   const [themeMode, setThemeModeState] = useState<ThemeMode>(initialThemeMode);
   const [accent, setAccentState] = useState<AccentPreset>(initialAccent);
+  const [accentPinned, setAccentPinned] = useState(initialAccentPinned);
+  const [palette, setPalette] = useState(EMPTY_PALETTE);
   const [fontScale, setFontScaleState] = useState<FontScalePercent>(initialFontScale);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
 
@@ -87,7 +98,10 @@ export function ThemeProvider({
 
   useEffect(() => {
     setAccentState(initialAccent);
-  }, [initialAccent]);
+    setAccentPinned(initialAccentPinned);
+  }, [initialAccent, initialAccentPinned]);
+
+  useEffect(() => watchPalette(themeMode, getDesktopPalette, setPalette), [themeMode]);
 
   useEffect(() => {
     setFontScaleState(initialFontScale);
@@ -107,15 +121,38 @@ export function ThemeProvider({
     return () => mq.removeEventListener("change", listener);
   }, []);
 
-  const resolvedTheme: ResolvedTheme =
-    themeMode === "system" ? systemTheme : themeMode;
+  const { mode: resolvedTheme, styles } = useMemo(
+    () => resolvePalette(themeMode, systemTheme, palette, accentPinned),
+    [themeMode, systemTheme, palette, accentPinned]
+  );
+  const omarchyDesktop = palette.desktop;
+  const desktopAccent = Boolean(styles["--ow-accent"]);
 
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute("data-theme", resolvedTheme);
     root.setAttribute("data-accent", accent);
-    root.style.setProperty("--ow-font-scale", String(fontScale / 100));
-  }, [resolvedTheme, accent, fontScale]);
+    root.setAttribute("data-desktop", omarchyDesktop ? "omarchy" : "classic");
+    for (const [key, value] of Object.entries(styles)) root.style.setProperty(key, value);
+    return () => {
+      for (const key of Object.keys(styles)) root.style.removeProperty(key);
+    };
+  }, [resolvedTheme, accent, styles, omarchyDesktop]);
+
+  useEffect(() => {
+    const scaleFonts = (percent: number) =>
+      document.documentElement.style.setProperty("--ow-font-scale", String(percent / 100));
+    if (!zoomWindow || !isTauriRuntime()) {
+      scaleFonts(fontScale);
+      return;
+    }
+    let active = true;
+    setTextZoom(fontScale).then(() => scaleFonts(100), error => {
+      console.warn("Could not zoom the window to the text size", error);
+      if (active) scaleFonts(fontScale);
+    });
+    return () => { active = false; };
+  }, [fontScale, zoomWindow]);
 
   const setThemeMode = useCallback(
     (mode: ThemeMode) => {
@@ -128,6 +165,7 @@ export function ThemeProvider({
   const setAccent = useCallback(
     (next: AccentPreset) => {
       setAccentState(next);
+      setAccentPinned(true);
       onThemeChange?.({ accentColor: next });
     },
     [onThemeChange]
@@ -143,14 +181,17 @@ export function ThemeProvider({
 
   const cycleThemeMode = useCallback(() => {
     const order: ThemeMode[] = ["dark", "light", "system"];
+    if (omarchyDesktop || themeMode === "omarchy") order.push("omarchy");
     const next = order[(order.indexOf(themeMode) + 1) % order.length];
     setThemeMode(next);
-  }, [themeMode, setThemeMode]);
+  }, [themeMode, setThemeMode, omarchyDesktop]);
 
   const value = useMemo<ThemeContextValue>(
     () => ({
       themeMode,
       resolvedTheme,
+      omarchyDesktop,
+      desktopAccent,
       accent,
       fontScale,
       setThemeMode,
@@ -158,7 +199,7 @@ export function ThemeProvider({
       setFontScale,
       cycleThemeMode,
     }),
-    [themeMode, resolvedTheme, accent, fontScale, setThemeMode, setAccent, setFontScale, cycleThemeMode]
+    [themeMode, resolvedTheme, omarchyDesktop, desktopAccent, accent, fontScale, setThemeMode, setAccent, setFontScale, cycleThemeMode]
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

@@ -2583,6 +2583,7 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
             operation: s.wt_deep.local_writeup_op.clone().unwrap_or_default(),
             automatic: false,
             stopping: false,
+            section: None,
         };
         header = header.child(writing_status_banner(s, t, &fallback_job));
     }

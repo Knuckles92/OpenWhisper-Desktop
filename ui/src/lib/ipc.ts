@@ -1,10 +1,12 @@
 import { desktopZoom, IS_MAC } from "./platform";
-import { formatDurationSec, meetingNotesText, shortcutLabel } from "./format";
+import { formatDurationSec, meetingNotesText, meetingTranscriptText, shortcutLabel } from "./format";
 import { usesTranscribeCpp } from "./speechEngines";
 import { splitWriteup } from "./writeupRows";
+import { spokenSnapshot } from "./walkthroughReview";
 import { previewReaderEdit } from "./readerDraft";
-import { invoke as invokeCommand } from "@tauri-apps/api/core";
-import type { Commands, Value } from "./bindings";
+import type { ReaderPage } from "./meetingReader";
+import { Channel, invoke as invokeCommand } from "@tauri-apps/api/core";
+import type { Commands, RuleProgress as SentRuleProgress, Value } from "./bindings";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -54,6 +56,8 @@ export interface AppInfo {
   name: string;
   version: string;
   platform: string;
+  clientOnly?: boolean;
+  wayland?: boolean;
 }
 
 export type DictationState =
@@ -63,7 +67,13 @@ export type DictationState =
   | "cleaning_up"
   | "pasting";
 
-export type ThemeMode = "system" | "dark" | "light";
+export type ThemeMode = "system" | "dark" | "light" | "omarchy";
+export interface DesktopPalette {
+  desktop: boolean;
+  mode: "dark" | "light" | null;
+  colors: Partial<Record<"background" | "foreground" | "bright" | "surface" | "accent" |
+    "cyan" | "success" | "danger" | "warning" | "purple", string>>;
+}
 export type AccentPreset = "blue" | "indigo" | "violet" | "emerald" | "amber" | "rose";
 export type FontScalePercent = 90 | 100 | 115 | 130;
 
@@ -127,6 +137,8 @@ export interface WalkthroughStyle { id: string; name: string; instructions: stri
 
 export type MeetingModeNotice = "linux_preview" | "unsupported";
 export type AppSettingsPatch = Partial<AppSettings> & {
+  speechServer?: SpeechServerEdit;
+  cleanupAgentOfferAnswered?: boolean;
   addDictationLanguage?: string;
   acknowledgeMeetingMode?: MeetingModeNotice;
 };
@@ -144,6 +156,7 @@ export interface AppSettings {
 
   // Audio & Mic
   audioInputDeviceId: string | null;
+  /** Backup choices only. Selecting the system default clears this list. */
   audioInputPriority: string[];
   echoCancellation: boolean;
   noiseSuppression: boolean;
@@ -152,6 +165,10 @@ export interface AppSettings {
   // Speech Engine & Models
   selectedBackend: SpeechBackendId;
   selectedModelId: string;
+  speechEndpointId: string;
+  speechDestination: string;
+  speechServiceName: string;
+  speechServiceLocal: boolean;
   computeDevice: SpeechComputeDevice;
   /** Effective language for the next dictation, including the active choice. */
   language: string;
@@ -183,8 +200,20 @@ export interface AppSettings {
   // Overlays & Appearance
   themeMode: ThemeMode;
   accentColor: AccentPreset;
+  accentPinned: boolean;
   fontScale: FontScalePercent;
   lastTabIndex: 0 | 2 | 3;
+  desktopMode: "normal" | "host" | "compact";
+  hostView: "flow" | "deck" | "map" | null;
+  scratchpadAlwaysOnTop: boolean;
+  guidedSetupState: "pending" | "started" | "completed" | "skipped" | "existing";
+  whatsNewSeen: string;
+  macosAccessibilityIntroSeen: boolean;
+  macosAccessibilityGranted: boolean | null;
+  macosSigningNoticeSeen: boolean;
+  updateRestartPromptEnabled: boolean;
+  walkthroughIntroSeen: boolean;
+  walkthroughClosed: string;
   meetingModeNotice: MeetingModeNotice | null;
   overlayLook: RecordingOverlayLook;
   overlayVisibleLook?: RecordingOverlayLook;
@@ -199,19 +228,27 @@ export interface AppSettings {
   cleanupPreset: Exclude<CleanupLevel, "custom">;
   cleanupProvider: string;
   cleanupModel: string;
+  cleanupInstalledAgentId: string | null;
+  cleanupEndpointProvider: string;
+  cleanupModelMemory: Record<string, string>;
+  cleanupModelSort: string;
+  cleanupAgentOfferPending: boolean;
   cleanupCustomPrompt: string;
 
   // Meetings
   meetingSetupComplete: boolean;
   meetingModeIntroSeen: boolean;
   meetingSeparateEngine: boolean;
+  meetingResolvedModel?: string;
   meetingAutoNotes: boolean;
   meetingInsightsEnabled: boolean;
   meetingPastRecallEnabled: boolean;
   meetingDashboardBind: MeetingServerBind;
   meetingDashboardPort: number;
+  meetingBuiltinAvailable: boolean;
   meetingLlmProvider: string;
   meetingLlmModel: string;
+  meetingModelMemory: Record<string, string>;
 
   // Walkthroughs
   walkthroughDefaultExport: WalkthroughCopyFormat;
@@ -234,13 +271,15 @@ export interface AppSettings {
   developerMode: boolean;
 }
 
-export type HistorySourceKind = "failed_recording" | "dictation" | "upload" | "meeting" | "command";
+export type HistorySourceKind = "failed_recording" | "dictation" | "upload" | "meeting" | "command" | "action" | "walkthrough";
 
 export type PairedKind = "dictation" | "meeting";
 export interface PairedCopy {
   host: string;
   scope: string;
   hasAudio: boolean;
+  editableId?: string | null;
+  hasScreenshots?: boolean;
 }
 
 export interface RecordLocation {
@@ -275,11 +314,21 @@ export interface DictationStats {
 
 export type TranscriptVersion = "original" | "ai";
 
+export interface HistoryDetails {
+  transcriptionMs?: number;
+  fileSizeBytes?: number;
+  cleanupProvider?: string;
+  cleanupModel?: string;
+  cleanupLevel?: string;
+}
+
 export interface HistoryEntry extends RecordLocation {
+  agentBadge?: AnnotationBadge;
   sourceName?: string | null;
   version?: TranscriptVersion;
   aiText?: string;
   dictationStats?: DictationStats;
+  details?: HistoryDetails;
   originDeviceId?: string;
   originDeviceName?: string;
   id: string;
@@ -347,6 +396,12 @@ export interface MeetingInsight {
 }
 
 export interface MeetingSummary extends RecordLocation {
+  previewText?: string;
+  contentMatch?: boolean;
+  hasRecordingFolder?: boolean;
+  hasAudio?: boolean;
+  failedStart?: boolean;
+  agentBadge?: AnnotationBadge;
   originDeviceId?: string;
   originDeviceName?: string;
   id: string;
@@ -376,6 +431,18 @@ export interface MeetingFinalization {
   status: string;
   headline: string;
   detail: string;
+  can_skip?: boolean;
+  summary_stats?: {
+    segments: number;
+    words: number;
+    key_points: number;
+    decisions: number;
+    action_items: number;
+    risks: number;
+    open_questions: number;
+    questions: number;
+    duration_s: number;
+  };
   steps: MeetingStep[];
   updated_at: string;
 }
@@ -406,8 +473,6 @@ export interface MeetingDetail extends MeetingSummary {
   noteTakerMessage?: string;
   capture?: MeetingCaptureStatus;
   finalization?: MeetingFinalization;
-  hasAudio?: boolean;
-  hasRecordingFolder?: boolean;
   readerRevision?: string;
   speakers?: ReaderSpeaker[];
   agentAnnotation?: RecordAnnotation;
@@ -448,6 +513,7 @@ export interface WriteupScreenshot {
 }
 
 export interface WalkthroughSummary {
+  agentBadge?: AnnotationBadge;
   id: string;
   ref?: string;
   title: string;
@@ -478,6 +544,7 @@ export interface DictionaryEntry {
   id: string;
   starred: boolean;
   learned: boolean;
+  new: boolean;
   protected: boolean;
   phrase: string;
   replacement: string;
@@ -498,8 +565,8 @@ export interface SnippetEntry {
 export interface AppStyleRule {
   id: string;
   appName: string;
-  category: "chat" | "email" | "code" | "docs" | "general";
-  tone: "casual" | "professional" | "concise" | "verbatim" | "technical";
+  category: "work" | "personal" | "email" | "other" | "chat" | "code" | "docs" | "general";
+  tone: "inherit" | "formal" | "casual" | "very_casual" | "professional" | "concise" | "verbatim" | "technical";
   customInstruction: string;
   enabled: boolean;
 }
@@ -528,11 +595,13 @@ export interface SpeechModelInfo {
   backend: SpeechBackendId;
   family: string;
   sizeMb: number;
+  storageBytes?: number | null;
   languages: string;
   installed: boolean;
   active: boolean;
   description: string;
   streamingSupported: boolean;
+  meetingSupported?: boolean;
   englishOnly?: boolean;
 }
 
@@ -559,7 +628,7 @@ export interface UploadOptions {
   decodeOnHost?: boolean;
 }
 
-export type UploadJobStatus = "queued" | "transcribing" | "completed" | "failed";
+export type UploadJobStatus = "queued" | "transcribing" | "canceling" | "stopped" | "completed" | "failed";
 
 export interface UploadJob {
   id: string;
@@ -571,6 +640,8 @@ export interface UploadJob {
   modelId: string;
   transcript?: string;
   rawTranscript?: string;
+  sourcePart?: string;
+  cleanupApplied?: boolean;
   combined?: boolean;
   error?: string;
   createdAt: string;
@@ -580,14 +651,22 @@ export interface UploadJob {
 // Runtime detection
 // ---------------------------------------------------------------------------
 
+let displayZoom = 1;
+
 /** Run once before mounting. Reapplying on resize would use a ratio that
  * already includes our correction and can cause a zoom feedback loop. */
 export async function alignDesktopViewport(): Promise<void> {
   if (!isTauriRuntime() || !/^win/i.test(navigator.platform)) return;
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const current = getCurrentWebviewWindow();
-  const zoom = desktopZoom(await current.scaleFactor(), window.devicePixelRatio);
-  if (zoom !== 1) await current.setZoom(zoom);
+  displayZoom = desktopZoom(await current.scaleFactor(), window.devicePixelRatio);
+  if (displayZoom !== 1) await current.setZoom(displayZoom);
+}
+
+/** Zoom this window's page to the chosen text size, on top of the display correction. */
+export async function setTextZoom(percent: number): Promise<void> {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  await getCurrentWebviewWindow().setZoom(displayZoom * percent / 100);
 }
 
 export function isTauriRuntime(): boolean {
@@ -624,6 +703,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   selectedBackend: "parakeet_unified",
   selectedModelId: "parakeet-unified-en",
+  speechEndpointId: "openai",
+  speechDestination: "Audio is uploaded to OpenAI.",
+  speechServiceName: "OpenAI",
+  speechServiceLocal: false,
   computeDevice: "auto",
   language: "en",
   engineLanguage: "en",
@@ -651,9 +734,21 @@ export const DEFAULT_SETTINGS: AppSettings = {
   commandModeHotkey: "",
 
   themeMode: "dark",
+  accentPinned: false,
   accentColor: "blue",
   fontScale: 100,
   lastTabIndex: 0,
+  desktopMode: "normal",
+  hostView: null,
+  scratchpadAlwaysOnTop: true,
+  guidedSetupState: "existing",
+  whatsNewSeen: "",
+  macosAccessibilityIntroSeen: false,
+  macosAccessibilityGranted: null,
+  macosSigningNoticeSeen: false,
+  updateRestartPromptEnabled: true,
+  walkthroughIntroSeen: false,
+  walkthroughClosed: "",
   meetingModeNotice: null,
   overlayLook: "bars",
   overlayVisibleLook: "bars",
@@ -667,6 +762,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cleanupPreset: "medium",
   cleanupProvider: "local-llm",
   cleanupModel: "qwen2.5-7b-instruct",
+  cleanupInstalledAgentId: null,
+  cleanupEndpointProvider: "local-llm",
+  cleanupModelMemory: {},
+  cleanupModelSort: "alphabetical",
+  cleanupAgentOfferPending: false,
   cleanupCustomPrompt: "",
 
   meetingSetupComplete: false,
@@ -677,8 +777,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   meetingPastRecallEnabled: false,
   meetingDashboardBind: "localhost",
   meetingDashboardPort: 0,
+  meetingBuiltinAvailable: true,
   meetingLlmProvider: "local-llm",
   meetingLlmModel: "qwen2.5-7b-instruct",
+  meetingModelMemory: {},
 
   walkthroughDefaultExport: "pdf",
   walkthroughAiWriteup: true,
@@ -751,13 +853,30 @@ function savePersistedMockSettings(settings: AppSettings): void {
   }
 }
 
-let mockSettings: AppSettings = loadPersistedMockSettings();
+// Only the browser preview uses the query string. Installed editions always
+// come from the desktop's startup report, including on a settings reset.
+const previewClient = typeof window !== "undefined" && !isTauriRuntime() &&
+  new URLSearchParams(window.location?.search).get("edition") === "client";
+const previewFirstUse = typeof window !== "undefined" && !isTauriRuntime() &&
+  new URLSearchParams(window.location?.search).get("speechSetup");
+
+function previewSettings(settings: AppSettings): AppSettings {
+  if (!previewClient) return settings;
+  return {
+    ...settings,
+    selectedBackend: settings.selectedBackend === "openai_api" ? "openai_api" : "remote",
+    selectedModelId: settings.selectedBackend === "openai_api" ? settings.selectedModelId : "",
+  };
+}
+
+let mockSettings: AppSettings = previewSettings(loadPersistedMockSettings());
 let mockDictationState: DictationState = "idle";
 let mockRecordingProfile: RecordingProfile | null = null;
 
 let mockHistory: HistoryEntry[] = [
   {
     id: "hist-101",
+    ref: "R-101",
     title: "Tauri v2 IPC architecture review",
     text: "Let's keep the Tauri shell intentionally thin and push every domain invariant into ow-core so unit tests execute in under a second without touching OS hooks.",
     rawText: "uh let's keep the tauri shell intentionally thin and push every domain invariant into ow core so unit tests execute in under a second without touching OS hooks",
@@ -770,7 +889,6 @@ let mockHistory: HistoryEntry[] = [
     tags: ["architecture", "rust"],
     starred: true,
     cleanedUp: true,
-    annotations: "Key invariant for Wave 4 IPC bridge and fast crate checks.",
     audioPath: "recordings/hist-101.wav",
   },
   {
@@ -821,6 +939,7 @@ let mockHistory: HistoryEntry[] = [
   },
 ];
 
+let mockMeetingResumedAt = 0;
 let mockMeetings: MeetingDetail[] = [
   {
     id: "mtg-201",
@@ -932,6 +1051,7 @@ let mockMeetings: MeetingDetail[] = [
 let mockWalkthroughs: WalkthroughDetail[] = [
   {
     id: "wt-301",
+    ref: "W-301",
     title: "Configure Parakeet GPU Runtime & Hotkeys",
     createdAt: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(),
     shotCount: 3,
@@ -1041,10 +1161,12 @@ let mockWalkthroughs: WalkthroughDetail[] = [
 ];
 
 let mockDictionary: DictionaryEntry[] = [
-  { id: "dict-1", phrase: "open whisper", replacement: "OpenWhisper", caseSensitive: false, starred: false, protected: false, learned: false, notes: "Product name" },
-  { id: "dict-2", phrase: "nemo speech", replacement: "NeMo-Speech.cpp", caseSensitive: false, starred: false, protected: false, learned: false, notes: "Local ASR runtime" },
-  { id: "dict-3", phrase: "parakeet", replacement: "Parakeet TDT", caseSensitive: false, starred: false, protected: false, learned: false, notes: "Speech model family" },
-  { id: "dict-4", phrase: "tauri", replacement: "Tauri v2", caseSensitive: false, starred: false, protected: false, learned: false, notes: "Desktop framework" },
+  { id: "dict-1", phrase: "open whisper", replacement: "OpenWhisper", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Product name" },
+  { id: "dict-2", phrase: "nemo speech", replacement: "NeMo-Speech.cpp", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Local ASR runtime" },
+  { id: "dict-3", phrase: "parakeet", replacement: "Parakeet TDT", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Speech model family" },
+  { id: "dict-4", phrase: "tauri", replacement: "Tauri v2", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Desktop framework" },
+  { id: "dict-5", phrase: "ksenia", replacement: "Ksenia", caseSensitive: false, starred: false, protected: true, learned: true, new: true },
+  { id: "dict-6", phrase: "soren", replacement: "Soren", caseSensitive: false, starred: false, protected: false, learned: true, new: true },
 ];
 
 let mockSnippets: SnippetEntry[] = [
@@ -1261,11 +1383,17 @@ export async function getDesktopState(): Promise<DesktopState> {
   const [info, state, settings, runtime] = await Promise.all([
     getAppInfo(), getDictationState(), getSettings(), getRuntimeStatus(),
   ]);
-  return { info, state, settings, runtime, pendingUpdateError: null };
+  const key = "openwhisper.ui.mock.updateError";
+  const pendingUpdateError = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(key);
+  if (pendingUpdateError) sessionStorage.removeItem(key);
+  return { info, state, settings, runtime, pendingUpdateError };
 }
 
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
+    if (previewClient) {
+      return { name: "OpenWhisper Client", version: "0.1.0-dev", platform: "browser", clientOnly: true };
+    }
     return { name: "OpenWhisper", version: "0.1.0-dev", platform: "browser" };
   }
   return invoke("get_app_info");
@@ -1441,6 +1569,11 @@ export async function getSettings(): Promise<AppSettings> {
   return invoke("get_settings");
 }
 
+export async function getDesktopPalette(preference: ThemeMode): Promise<DesktopPalette> {
+  if (!isTauriRuntime()) return { desktop: false, mode: null, colors: {} };
+  return invoke("get_desktop_palette", { preference });
+}
+
 // Browser-only sample data. Desktop gets the selected model's presets from ow-core.
 function mockLanguageOptions(backend: SpeechBackendId): string[] {
   switch (backend) {
@@ -1454,7 +1587,28 @@ function mockLanguageOptions(backend: SpeechBackendId): string[] {
 
 export async function updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
   if (!isTauriRuntime()) {
-    const { addDictationLanguage: add, acknowledgeMeetingMode, ...changes } = patch;
+    const { addDictationLanguage: add, acknowledgeMeetingMode, cleanupAgentOfferAnswered, speechServer, ...changes } = patch;
+    if (changes.audioInputDeviceId !== undefined || changes.audioInputPriority !== undefined) {
+      const old = mockSettings.audioInputDeviceId;
+      const selected = changes.audioInputDeviceId === undefined ? old : changes.audioInputDeviceId;
+      const order = changes.audioInputPriority ?? [old, ...mockSettings.audioInputPriority];
+      changes.audioInputPriority = selected
+        ? Array.from(new Set(order.filter((id): id is string => !!id && id !== selected)))
+        : [];
+    }
+    if (cleanupAgentOfferAnswered || changes.cleanupProvider) changes.cleanupAgentOfferPending = false;
+    if (changes.meetingLlmProvider !== undefined || changes.meetingLlmModel !== undefined) {
+      const provider = changes.meetingLlmProvider ?? mockSettings.meetingLlmProvider;
+      const old = mockSettings.meetingLlmProvider;
+      const memory = { ...mockSettings.meetingModelMemory };
+      if (old && mockSettings.meetingLlmModel.trim()) memory[old] = mockSettings.meetingLlmModel;
+      if (provider !== old && changes.meetingLlmModel === undefined) {
+        changes.meetingLlmModel = memory[provider] ?? (provider === "openrouter" ? "openrouter/free"
+          : provider === "openai" ? "gpt-6-luna" : "");
+      }
+      if (provider) memory[provider] = changes.meetingLlmModel ?? mockSettings.meetingLlmModel;
+      changes.meetingModelMemory = memory;
+    }
     if (changes.cleanupLevel && changes.cleanupLevel !== "custom") {
       changes.cleanupPreset = changes.cleanupLevel;
       changes.cleanupCustomPrompt ??= "";
@@ -1465,17 +1619,46 @@ export async function updateSettings(patch: AppSettingsPatch): Promise<AppSettin
     }
     if (acknowledgeMeetingMode && mockSettings.meetingModeNotice === acknowledgeMeetingMode) {
       changes.meetingModeNotice = null;
+      if (acknowledgeMeetingMode === "linux_preview") changes.meetingModeIntroSeen = true;
     }
     const backend = changes.selectedBackend ?? mockSettings.selectedBackend;
+    if (backend === "openai_api" && (changes.selectedBackend || changes.speechEndpointId || changes.selectedModelId || speechServer)) {
+      const id = changes.speechEndpointId ?? mockSettings.speechEndpointId;
+      const choice = mockSpeechEndpoints.find(ep => ep.id === id);
+      if (!choice || (speechServer && (!choice.configurable || speechServer.id !== id))) throw new Error("Invalid speech service.");
+      if (speechServer) {
+        const url = new URL(speechServer.baseUrl);
+        if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Invalid server URL.");
+        if (!speechServer.model.trim()) throw new Error("Enter a model ID.");
+        if (speechServer.apiKeyEnv && !/^[A-Z_][A-Z0-9_]*$/.test(speechServer.apiKeyEnv)) throw new Error("Invalid environment variable name.");
+        Object.assign(choice, speechServer, {
+          destination: mockServerDestination(url),
+          credentialProvider: mockSpeechProvider(speechServer),
+        });
+      }
+      if (choice.configurable && !choice.baseUrl) throw new Error("Enter a transcription server URL.");
+      if (changes.selectedModelId) choice.model = changes.selectedModelId;
+      changes.speechEndpointId = id;
+      changes.selectedModelId = choice.model;
+      changes.speechDestination = choice.destination;
+      const url = choice.configurable ? new URL(choice.baseUrl) : null;
+      changes.speechServiceName = url?.host ?? choice.name;
+      changes.speechServiceLocal = !!url && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    }
     if (backend === "remote" && mockSettings.selectedBackend !== "remote") mockOwnBackend = mockSettings.selectedBackend;
     if (changes.selectedBackend && !changes.selectedModelId) {
       changes.selectedModelId = mockSpeechModels.find((m) => m.backend === backend)?.id ?? "";
     }
     const paired = backend === "remote" && previewHostModels ? await getPairedEngine() : undefined;
-    const options = paired ? paired.runtime.languages.filter(code => code !== "auto") : mockLanguageOptions(backend);
+    const custom = mockCustomSpeechModels.find(m => m.backend === backend &&
+      m.key === (changes.selectedModelId ?? mockSettings.selectedModelId));
+    const options = paired ? paired.runtime.languages.filter(code => code !== "auto")
+      : custom?.multilingual === false ? ["en"]
+      : custom?.multilingual && backend !== "local_whisper" ? ["en", "ru", "es", "fr", "pt", "zh"]
+      : mockLanguageOptions(backend);
     const chosen = [...(changes.dictationLanguages ?? mockSettings.dictationLanguages)];
     const own = changes.language ?? mockSettings.engineLanguage;
-    const engine = paired?.runtime.selected.language ?? (backend === "openai_api" || backend === "remote" ? "auto"
+    const engine = paired?.runtime.selected.language ?? (backend === "openai_api" || backend === "remote" || backend === "local_whisper" ? "auto"
       : options.length === 1 ? options[0] : options.includes(own) ? own : "auto");
     let active = changes.activeLanguage ?? (changes.language ? "" : mockSettings.activeLanguage);
     const extra = add ?? changes.activeLanguage;
@@ -1492,6 +1675,7 @@ export async function updateSettings(patch: AppSettingsPatch): Promise<AppSettin
     mockSettings = {
       ...mockSettings,
       ...changes,
+      accentPinned: changes.accentColor !== undefined || mockSettings.accentPinned,
       language: active || engine,
       engineLanguage: engine,
       activeLanguage: active,
@@ -1538,6 +1722,9 @@ export interface CoreSettings {
   mcp_manage_annotations: boolean;
   mcp_retitle_meetings: boolean;
   mcp_retitle_transcriptions: boolean;
+  mcp_writable_settings: Record<string, boolean>;
+  confirm_history_entry_delete: boolean;
+  confirm_meeting_delete: boolean;
   command_mode_insert_without_selection: boolean;
   app_context_enabled: boolean;
   app_context_read_text: boolean;
@@ -1556,6 +1743,7 @@ export interface CoreSettings {
   meeting_end_polish: boolean;
   meeting_end_report: boolean;
   meeting_insight_review: boolean;
+  meeting_insight_review_consent: string;
   meeting_insight_review_sensitivity: "normal" | "thorough";
   meeting_report_ribbon: boolean;
   meeting_report_brief: boolean;
@@ -1588,6 +1776,7 @@ export interface CoreSettings {
   meeting_final_thinking: CleanupThinking;
   meeting_agent_models: Record<string, string>;
   meeting_speech_separate: boolean;
+  meeting_language: string;
   meeting_asr_source: "local" | "remote";
   meeting_asr_model: string;
   meeting_speaker_id_backend: "off" | "local" | "openai" | "remote_host";
@@ -1598,6 +1787,7 @@ export interface CoreSettings {
   typesafe_voice_commands_enabled: boolean;
   transcript_style: "clean" | "verbatim";
   voice_routing_enabled: boolean;
+  voice_routing_confirm_on_dictation: boolean;
   walkthrough_title: string;
   walkthrough_page_size: "auto" | "letter" | "a4";
   walkthrough_show_details: boolean;
@@ -1608,6 +1798,7 @@ export interface CoreSettings {
   walkthrough_auto_mode: boolean;
   walkthrough_snap_mode: WalkthroughSnapMode;
   snap_to_edges: boolean;
+  snap_box_infill: boolean;
   snap_redact_style: SnapRedactStyle;
   walkthrough_capture_delay: number;
   walkthrough_minimize_to_tray: boolean;
@@ -1634,6 +1825,9 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   mcp_manage_annotations: false,
   mcp_retitle_meetings: false,
   mcp_retitle_transcriptions: false,
+  mcp_writable_settings: {},
+  confirm_history_entry_delete: true,
+  confirm_meeting_delete: true,
   command_mode_insert_without_selection: true,
   app_context_enabled: true,
   app_context_read_text: false,
@@ -1652,6 +1846,7 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   meeting_end_polish: true,
   meeting_end_report: true,
   meeting_insight_review: false,
+  meeting_insight_review_consent: "",
   meeting_insight_review_sensitivity: "normal",
   meeting_report_ribbon: true,
   meeting_report_brief: true,
@@ -1682,6 +1877,7 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   meeting_final_thinking: "medium",
   meeting_agent_models: {},
   meeting_speech_separate: false,
+  meeting_language: "auto",
   meeting_asr_source: "local",
   meeting_asr_model: "",
   meeting_speaker_id_backend: "local",
@@ -1692,6 +1888,7 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   typesafe_voice_commands_enabled: false,
   transcript_style: "clean",
   voice_routing_enabled: false,
+  voice_routing_confirm_on_dictation: false,
   walkthrough_title: "Walkthrough",
   walkthrough_page_size: "auto",
   walkthrough_show_details: true,
@@ -1702,13 +1899,16 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   walkthrough_auto_mode: false,
   walkthrough_snap_mode: "region",
   snap_to_edges: true,
+  snap_box_infill: false,
   snap_redact_style: "blackout",
   walkthrough_capture_delay: 0,
   walkthrough_minimize_to_tray: false,
   walkthrough_write_up_notes: false,
 };
 
-let mockCoreSettings: CoreSettings = { ...DEFAULT_CORE_SETTINGS };
+let mockCoreSettings: CoreSettings = previewClient
+  ? { ...DEFAULT_CORE_SETTINGS, meeting_speaker_id_backend: "off" }
+  : { ...DEFAULT_CORE_SETTINGS };
 
 export async function getCoreSettings(): Promise<CoreSettings> {
   if (!isTauriRuntime()) {
@@ -1720,7 +1920,12 @@ export async function getCoreSettings(): Promise<CoreSettings> {
 
 export async function patchCoreSettings(patch: Partial<CoreSettings>): Promise<CoreSettings> {
   if (!isTauriRuntime()) {
-    mockCoreSettings = { ...mockCoreSettings, ...patch };
+    const grants = { ...mockCoreSettings.mcp_writable_settings };
+    for (const [key, allow] of Object.entries(patch.mcp_writable_settings ?? {})) {
+      if (allow) grants[key] = true;
+      else delete grants[key];
+    }
+    mockCoreSettings = { ...mockCoreSettings, ...patch, mcp_writable_settings: grants };
     return getCoreSettings();
   }
   return invoke("patch_core_settings", { patch });
@@ -2046,7 +2251,7 @@ export async function playMeetingAudio(id: string): Promise<boolean> {
   return (await audioPlaybackPlay(item.audioPath ?? "preview.wav")).playing;
 }
 
-export async function openMeetingFolder(id: string): Promise<void> {
+export async function openMeetingFolder(id?: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_meeting_folder", { id });
 }
@@ -2058,10 +2263,12 @@ export async function openLogsFolder(): Promise<void> {
 
 export async function resetSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
-    mockSettings = {
+    mockSpeechEndpoints = defaultMockSpeechEndpoints();
+    mockTextEndpoints = structuredClone(mockTextServers);
+    mockSettings = previewSettings({
       ...DEFAULT_SETTINGS,
       overlayLabelParts: { ...DEFAULT_OVERLAY_LABEL_PARTS },
-    };
+    });
     savePersistedMockSettings(mockSettings);
     emitMockEvent("openwhisper://settings-updated", { ...mockSettings });
     return { ...mockSettings };
@@ -2070,6 +2277,7 @@ export async function resetSettings(): Promise<AppSettings> {
 }
 
 const removedPreviewCopies = new Set<string>();
+const previewEditableCopies = new Map<string, string>();
 
 export async function listPairedRecords(kind: PairedKind, limit: number, query = ""): Promise<PairedRecordList | null> {
   if (isTauriRuntime()) return invoke("list_paired_records", { kind, limit, query });
@@ -2096,15 +2304,37 @@ export async function listPairedRecords(kind: PairedKind, limit: number, query =
   };
 }
 
-export async function getPairedMeeting(scope: string, id: string): Promise<{detail: MeetingDetail; hasAudio: boolean}> {
+export async function getPairedMeeting(scope: string, id: string): Promise<{detail: MeetingDetail; hasAudio: boolean; hasScreenshots: boolean; editableId?: string | null}> {
   if (isTauriRuntime()) return invoke("get_paired_meeting", { scope, id });
-  const session = (await listPairedRecords("meeting", 1))?.meetings.find(m => m.id === id);
+  const list = await listPairedRecords("meeting", 1);
+  if (scope !== list?.scope) throw new Error("The paired computer changed. Refresh the list.");
+  const session = list.meetings.find(m => m.id === id);
   if (!session) throw new Error("Meeting unavailable");
-  return { hasAudio: true, detail: { ...session, speakerCount: 1, wordCount: 9,
+  const editableId = mockMeetings.find(m => m.id === previewEditableCopies.get(scope + ":" + id))?.id;
+  return { hasAudio: true, hasScreenshots: true, editableId, detail: { ...session, speakerCount: 1, wordCount: 9,
     summaryMarkdown: "Confirm the recording setup before the site visit.", insights: [],
     segments: [{ id: "preview-line", speaker: "Morgan", speakerColor: "var(--ow-accent)", startSec: 2, endSec: 6,
       text: "We can check the microphones on Friday before lunch." }],
   } };
+}
+
+export async function checkoutPairedMeeting(scope: string, id: string, includeAudio: boolean, includeScreenshots: boolean): Promise<MeetingDetail> {
+  if (isTauriRuntime()) return invoke("checkout_paired_meeting", { scope, id, includeAudio, includeScreenshots });
+  const { detail, editableId, hasAudio } = await getPairedMeeting(scope, id);
+  const existing = mockMeetings.find(m => m.id === editableId);
+  if (existing) return existing;
+  const copy: MeetingDetail = {
+    ...detail,
+    id: "copy-" + id,
+    hasAudio: includeAudio && hasAudio,
+    hasRecordingFolder: (includeAudio && hasAudio) || includeScreenshots,
+    readerRevision: new Date().toISOString(),
+  };
+  mockMeetings = [copy, ...mockMeetings];
+  if (includeScreenshots) previewMeetingShots.set(copy.id, [{ id: "sample-copy", seconds: 12 }]);
+  previewEditableCopies.set(scope + ":" + id, copy.id);
+  emitMockEvent("meeting:updated", { meetingId: copy.id, status: copy.status });
+  return copy;
 }
 
 export async function playPairedRecord(scope: string, kind: PairedKind, id: string): Promise<boolean> {
@@ -2121,8 +2351,11 @@ export async function deletePairedRecord(scope: string, kind: PairedKind, id: st
 export async function queryHistory(query: HistoryQuery = {}): Promise<HistoryEntry[]> {
   if (!isTauriRuntime()) {
     const q = (query.search ?? "").trim().toLowerCase();
+    const alias = q.match(/^#?(r(?:ec(?:ord)?)?|dict(?:ation)?|u(?:pload)?|file|w(?:alkthrough|t)?)[-_\s#]?0*([1-9]\d{0,8})$/);
+    const ref = alias && (/^(u|file)/.test(alias[1]) ? "U" : alias[1].startsWith("w") ? "W" : "R")
+      + "-" + alias[2].padStart(3, "0");
     const entries = mockHistory.filter((item) => {
-      if (query.localOnly && item.originDeviceName) return false;
+      if (query.localOnly && (item.originDeviceId || item.storedOn)) return false;
       if (query.source && query.source !== "all" && item.source !== query.source) {
         return false;
       }
@@ -2133,13 +2366,18 @@ export async function queryHistory(query: HistoryQuery = {}): Promise<HistoryEnt
         return false;
       }
       if (q) {
-        const hay = `${item.originDeviceName ?? ""} ${item.title} ${item.text} ${item.rawText} ${item.aiText ?? ""} ${item.tags.join(" ")} ${item.appContext ?? ""}`.toLowerCase();
+        const badge = mockHistoryAnnotations.get(item.id);
+        if (ref && item.ref === ref) return true;
+        const hay = [item.originDeviceName, item.title, item.text, item.rawText, item.aiText,
+          item.ref, badge?.summary, ...(badge?.tags ?? []),
+          ...item.tags, item.appContext, item.createdAt, item.sourceName, item.source].join(" ").toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
     const offset = query.offset ?? 0;
-    return entries.slice(offset, query.limit == null ? undefined : offset + query.limit);
+    return entries.slice(offset, query.limit == null ? undefined : offset + query.limit)
+      .map(item => ({...item, agentBadge: annotationBadge(mockHistoryAnnotations.get(item.id))}));
   }
   return invoke("query_history", { query });
 }
@@ -2212,6 +2450,69 @@ export interface RecordAnnotation {
   updated_at?: string;
 }
 
+export type AnnotationKind = "transcription" | "meeting" | "walkthrough";
+
+export interface AnnotationBadge {
+  summary: string | null;
+  tags: string[];
+  author?: string | null;
+  linkCount: number;
+}
+
+function annotationBadge(annotation?: RecordAnnotation): AnnotationBadge | undefined {
+  return annotation && {
+    summary: annotation.summary, tags: annotation.tags, author: annotation.author,
+    linkCount: (annotation.externalRefs ?? annotation.external_refs ?? []).length,
+  };
+}
+
+const mockHistoryAnnotations = new Map<string, RecordAnnotation>([["hist-101", {
+  recordKind: "transcription", recordId: "hist-101", summary: null, tags: [], externalRefs: [],
+  notes: "Key invariant for Wave 4 IPC bridge and fast crate checks.",
+}]]);
+
+/** Fetch, save or explicitly remove private metadata on a local record. */
+export async function recordAnnotation(
+  kind: AnnotationKind,
+  id: string,
+  edit?: RecordAnnotationEdit,
+): Promise<RecordAnnotation | null> {
+  if (isTauriRuntime()) return invoke("record_annotation", {kind, id, edit: edit ?? null});
+  if (kind === "walkthrough") return walkthroughAnnotation(id, edit);
+  if (kind === "meeting") {
+    if (edit) return annotateMeeting(id, edit);
+    const meeting = await getMeetingDetail(id);
+    if (!meeting || meeting.storedOn || meeting.originDeviceId || meeting.originDeviceName) {
+      throw new Error("Local meeting no longer available.");
+    }
+    return meeting.agentAnnotation ?? null;
+  }
+  const row = mockHistory.find(item => item.id === id && !item.storedOn && !item.originDeviceId && !item.originDeviceName);
+  if (!row) throw new Error("Local transcription no longer available.");
+  const previous = mockHistoryAnnotations.get(id);
+  if (!edit) return previous ?? (row.annotations ? {
+    recordKind: kind, recordId: id, summary: null, notes: row.annotations, tags: [], externalRefs: [],
+  } : null);
+  const externalRefs = previous?.externalRefs ?? [];
+  if (edit.action === "clear" || !(edit.summary.trim() || edit.notes.trim() || edit.tags.length || externalRefs.length)) {
+    mockHistoryAnnotations.delete(id);
+    await updateHistoryEntry(id, {annotations: undefined});
+    return null;
+  }
+  const saved = {
+    recordKind: kind, recordId: id, summary: edit.summary.trim() || null, notes: edit.notes.trim() || null,
+    tags: edit.tags, externalRefs, author: previous?.author ?? "User", updatedAt: new Date().toISOString(),
+  };
+  mockHistoryAnnotations.set(id, saved);
+  await updateHistoryEntry(id, {annotations: undefined});
+  return saved;
+}
+
+export async function openRecordReference(kind: AnnotationKind, id: string, url: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("Open saved links in the desktop app.");
+  return invoke("open_record_reference", {kind, id, url});
+}
+
 export async function annotateHistoryEntry(
   id: string,
   input: { summary?: string | null; notes?: string | null; tags?: string[] | null }
@@ -2219,22 +2520,9 @@ export async function annotateHistoryEntry(
   if (!isTauriRuntime()) {
     const existing = mockHistory.find((item) => item.id === id);
     if (!existing) return null;
-    const nextNotes = input.notes ?? input.summary ?? existing.annotations ?? "";
-    const nextTags = input.tags ?? existing.tags;
-    await updateHistoryEntry(id, {
-      annotations: nextNotes,
-      tags: nextTags,
+    return recordAnnotation("transcription", id, {
+      action: "save", summary: input.summary ?? "", notes: input.notes ?? "", tags: input.tags ?? [],
     });
-    return {
-      recordKind: "transcription",
-      recordId: id,
-      summary: input.summary ?? null,
-      notes: nextNotes || null,
-      tags: nextTags,
-      externalRefs: [],
-      author: null,
-      updatedAt: new Date().toISOString(),
-    };
   }
   return invoke("annotate_history_entry", {
     id,
@@ -2244,17 +2532,55 @@ export async function annotateHistoryEntry(
   });
 }
 
-export async function deleteHistoryEntry(id: string): Promise<boolean> {
+export async function deleteHistoryEntry(id: string, deleteAudio = false, failedOnly = false): Promise<boolean> {
   if (!isTauriRuntime()) {
+    if (failedOnly && mockHistory.find(entry => entry.id === id)?.source !== "failed_recording") return false;
     const prev = mockHistory.length;
     mockHistory = mockHistory.filter((item) => item.id !== id);
+    mockHistoryAnnotations.delete(id);
     const removed = mockHistory.length < prev;
     if (removed) {
       emitMockEvent("history:changed", { action: "deleted", entryId: id });
     }
     return removed;
   }
-  return invoke("delete_history_entry", { id });
+  return invoke("delete_history_entry", { id, ...(deleteAudio && {deleteAudio}), ...(failedOnly && {failedOnly}) });
+}
+
+export interface HistoryClearResult {
+  entries: number;
+  recordings: number;
+  failures: number;
+}
+
+export async function clearLocalHistory(deleteAudio: boolean): Promise<HistoryClearResult> {
+  if (isTauriRuntime()) return invoke("clear_local_history", { deleteAudio });
+  const local = mockHistory.filter(item => !item.originDeviceId && !item.storedOn);
+  mockHistory = mockHistory.filter(item => item.originDeviceId || item.storedOn);
+  mockHistoryAnnotations.clear();
+  emitMockEvent("history:changed", { action: "cleared" });
+  return { entries: local.length, recordings: deleteAudio ? local.filter(item => item.audioPath).length : 0, failures: 0 };
+}
+
+export async function openRecordingsFolder(id?: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("Open the desktop app to browse recordings.");
+  return invoke("open_recordings_folder", { id });
+}
+
+const keptRecordings = new Set<string>();
+
+export async function recordingRetryQueue(): Promise<HistoryEntry[]> {
+  if (isTauriRuntime()) return invoke("recording_retry_queue");
+  return mockHistory.filter(entry => entry.source === "failed_recording" &&
+    !entry.originDeviceId && !entry.storedOn && !keptRecordings.has(entry.id));
+}
+
+export async function keepFailedRecording(id: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("keep_failed_recording", { id });
+  if (!mockHistory.some(entry => entry.id === id && entry.source === "failed_recording")) return false;
+  keptRecordings.add(id);
+  emitMockEvent("history:changed", { action: "updated", entryId: id });
+  return true;
 }
 
 export async function getStatsSummary(): Promise<StatsSummary> {
@@ -2283,16 +2609,50 @@ export async function recordingMeetingId(): Promise<string | null> {
   return invoke("recording_meeting_id");
 }
 
-export async function listMeetings(options?: { localOnly?: boolean; limit?: number }): Promise<MeetingSummary[]> {
+export interface ModeRecording {
+  id: string;
+  paused: boolean;
+  elapsedSec: number;
+}
+
+export interface ModeRecordings {
+  meeting: ModeRecording | null;
+  walkthrough: ModeRecording | null;
+}
+
+export async function getModeRecordings(): Promise<ModeRecordings> {
+  if (isTauriRuntime()) return invoke("get_mode_recordings");
+  const meeting = mockMeetings.find(m => !m.originDeviceId && (m.status === "live" || m.status === "paused"));
+  const walkthrough = mockWalkthroughs.find(w => w.status === "capturing" || w.status === "paused");
+  const snapshot = (item?: MeetingSummary | WalkthroughSummary): ModeRecording | null => {
+    if (!item) return null;
+    const active = item.status === "live" ? (Date.now() - mockMeetingResumedAt) / 1000 : 0;
+    return { id: item.id, paused: item.status === "paused", elapsedSec: Math.floor(item.durationSec + active) };
+  };
+  return { meeting: snapshot(meeting), walkthrough: snapshot(walkthrough) };
+}
+
+export async function listMeetings(options?: { localOnly?: boolean; limit?: number; offset?: number; search?: string }): Promise<MeetingSummary[]> {
   if (!isTauriRuntime()) {
-    return mockMeetings.filter((m) => !options?.localOnly || !m.originDeviceId).slice(0, options?.limit ?? 100).map(({ summaryMarkdown: _s, notesMarkdown: _n, agentAnnotation: _agent, capturedNotesMarkdown: _c, segments: _seg, insights: _ins, ...summary }) => summary);
+    const start = options?.offset ?? 0;
+    const needle = options?.search?.trim().toLowerCase();
+    return mockMeetings.filter((m) => !options?.localOnly || !m.originDeviceId)
+      .slice(start, start + (options?.limit ?? 100))
+      .map(({ summaryMarkdown: _s, notesMarkdown: _n, agentAnnotation, capturedNotesMarkdown: _c,
+        segments: _seg, insights: _ins, ...summary }) =>
+        ({ ...summary, agentBadge: annotationBadge(agentAnnotation),
+          previewText: _seg.find(s => s.text.trim())?.text.slice(0, 100),
+          contentMatch: !!needle && [_s, _n, _c, ..._seg.map(s => s.text), ..._ins.map(i => i.text)]
+            .some(s => s?.toLowerCase().includes(needle)) }));
   }
   return options ? invoke("list_meetings", options) : invoke("list_meetings");
 }
 
-export type MeetingAnnotationEdit =
+export type RecordAnnotationEdit =
   | { action: "save"; summary: string; notes: string; tags: string[] }
   | { action: "clear" };
+
+export type MeetingAnnotationEdit = RecordAnnotationEdit;
 
 export async function annotateMeeting(id: string, edit: MeetingAnnotationEdit): Promise<RecordAnnotation | null> {
   if (isTauriRuntime()) return invoke("annotate_meeting", { id, edit });
@@ -2347,6 +2707,13 @@ export async function openMeetingSetup(): Promise<string> {
 
 export async function inspectMeetingSetup(id: string): Promise<MeetingSetupModels> {
   if (isTauriRuntime()) return invoke("inspect_meeting_setup", { id });
+  if (previewClient) {
+    const jobs = await getRemoteJobs();
+    const ready = !!mockRemoteStatus.pairedHostName && jobs.meetingOnHost;
+    return { speech: jobs.engine || "Paired computer", remote: true, ready,
+      speechError: ready ? null : "Choose a paired computer for meetings in Remote engine.",
+      missing: [], speakers: null, remoteSpeakers: jobs.meetingRouted.speakers ? jobs.meetingOffered.speakers : null };
+  }
   const speakers = mockCoreSettings.meeting_speaker_id_backend === "off" ? null : await getSpeakerSetup();
   return { speech: "Parakeet Unified EN 0.6B", remote: false, speechError: null,
     missing: [], speakers, remoteSpeakers: null, ready: !speakers || speakers.modelReady };
@@ -2378,9 +2745,17 @@ export async function startMeeting(
   withInsights: boolean,
   captureSystemAudio?: boolean,
   externalNotes?: boolean,
-  captureOnly = false
+  captureOnly = false,
+  demo = false
 ): Promise<MeetingDetail> {
   if (!isTauriRuntime()) {
+    if (demo && (!mockSettings.developerMode || captureOnly)) {
+      throw new Error("Demo meetings require Developer mode and a transcript.");
+    }
+    if (mockServerStatuses.meetingDashboard.running && !mockServerStatuses.meetingDashboard.autoStart) {
+      mockServerStatuses.meetingDashboard = { running: false, autoStart: false };
+      notifyDashboardAccess(false);
+    }
     const meeting: MeetingDetail = {
       id: `mtg-${Date.now()}`,
       title: title.trim() || "Live Meeting Session",
@@ -2417,6 +2792,28 @@ export async function startMeeting(
           ]
         : [],
     };
+    if (demo) {
+      const { default: turns } = await import("../../../crates/ow-meeting/src/engine/demo.json");
+      meeting.segments = turns.map(([key, start, end, text], i) => ({
+        id: `${meeting.id}-${i}`,
+        speakerKey: `p_${key}`,
+        speaker: key === "me" ? "Me" : key === "jordan" ? "Jordan" : "Sam",
+        speakerColor: key === "me" ? "var(--ow-accent)" : key === "jordan" ? "#9173dc" : "#398d89",
+        startSec: Number(start), endSec: Number(end), text: String(text),
+      }));
+      meeting.title = "Demo Planning Sync";
+      meeting.speakers = [{ key: "p_me", name: "Me" }, { key: "p_jordan", name: "Jordan" }, { key: "p_sam", name: "Sam" }];
+      meeting.durationSec = meeting.segments.at(-1)?.endSec ?? 0;
+      meeting.startedAt = new Date(Date.now() - meeting.durationSec * 1000).toISOString();
+      meeting.speakerCount = 3;
+      meeting.wordCount = meeting.segments.reduce((n, turn) => n + turn.text.trim().split(/\s+/).length, 0);
+      meeting.engineLabel = "Demo meeting";
+      meeting.hasAudio = false;
+      meeting.hasNotes = true;
+      meeting.summaryMarkdown = "The team is aligning on a June beta, FastAPI for the backend, and an RFC this week. A vendor license delay is the main risk.";
+      meeting.insights = [{ id: `${meeting.id}-topic`, kind: "topic", text: "Q3 roadmap and June beta", timestampSec: 26 }];
+    }
+    mockMeetingResumedAt = Date.now();
     mockMeetings = [meeting, ...mockMeetings];
     emitMockEvent("meeting:updated", { meetingId: meeting.id, status: "live" });
     return meeting;
@@ -2427,15 +2824,22 @@ export async function startMeeting(
     captureSystemAudio,
     externalNotes,
     ...(captureOnly ? { captureOnly } : {}),
+    ...(demo ? { demo } : {}),
   });
+}
+
+export async function skipMeetingFinalization(id: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("skip_meeting_finalization", { id });
+  return false;
 }
 
 export async function stopMeeting(id: string): Promise<MeetingDetail | null> {
   if (!isTauriRuntime()) {
     const live = mockMeetings.find(m => m.id === id);
     if (!live || (live.status !== "live" && live.status !== "paused")) return live ?? null;
+    const demo = live.engineLabel === "Demo meeting";
     const steps: MeetingStep[] = [
-      { key: "redecode", label: "Audio Re-transcription", status: "running", detail: "Transcribing saved audio on this computer…" },
+      { key: "redecode", label: "Audio Re-transcription", status: demo ? "skipped" : "running", detail: demo ? "Sample transcript loaded." : "Transcribing saved audio on this computer…" },
       { key: "speaker_id", label: "Speaker Identification", status: "skipped", detail: "Live speaker labels kept." },
       { key: "state_finalize", label: "State Finalization", status: "pending", detail: "Saving meeting notes…" },
       { key: "cleanup_report", label: "Final Cleanup & Report", status: live.hasInsights ? "pending" : "skipped", detail: "Preparing the report…" },
@@ -2451,8 +2855,8 @@ export async function stopMeeting(id: string): Promise<MeetingDetail | null> {
       const result: MeetingDetail = {
         ...live, status, backgroundAvailable, finalization, finalizationStatus: finalization.status,
         durationSec: Math.max(live.durationSec, 42), wordCount: Math.max(live.wordCount, 64),
-        hasNotes: live.hasInsights || Boolean(live.capturedNotesMarkdown),
-        summaryMarkdown: live.hasInsights ? "### Summary\nMeeting transcript and notes saved." : "",
+        hasNotes: demo || live.hasInsights || Boolean(live.capturedNotesMarkdown),
+        summaryMarkdown: demo ? live.summaryMarkdown : live.hasInsights ? "### Summary\nMeeting transcript and notes saved." : "",
       };
       mockMeetings = mockMeetings.map(m => m.id === id ? result : m);
       emitMockEvent("meeting:updated", { meetingId: id, status, backgroundAvailable });
@@ -2461,7 +2865,8 @@ export async function stopMeeting(id: string): Promise<MeetingDetail | null> {
     };
     publish("processing", false);
     await new Promise(resolve => setTimeout(resolve, 700));
-    steps[0].status = steps[2].status = "done";
+    if (!demo) steps[0].status = "done";
+    steps[2].status = "done";
     if (live.hasInsights) {
       steps[3].status = "running";
       publish("processing", true);
@@ -2474,11 +2879,47 @@ export async function stopMeeting(id: string): Promise<MeetingDetail | null> {
   return invoke("stop_meeting", { id });
 }
 
-export async function listWalkthroughs(): Promise<WalkthroughSummary[]> {
+export async function listWalkthroughs(query = ""): Promise<WalkthroughSummary[]> {
   if (!isTauriRuntime()) {
-    return mockWalkthroughs.map(({ writeupMarkdown: _w, shots: _shots, ...summary }) => summary);
+    const terms = query.toLowerCase().trim().split(/\s+/);
+    const match = query.trim().match(/^(?:#?w(?:alkthrough|t)?[-_\s#]?|#)?0*([1-9]\d{0,8})$/i);
+    const ref = match && "W-" + match[1].padStart(3, "0");
+    return mockWalkthroughs.filter(w => {
+      if (ref && w.ref === ref) return true;
+      const annotation = mockWalkthroughAnnotations.get(w.id);
+      const fields = [w.title, w.ref, w.createdAt, w.status, w.trailingNarration, ...w.shots.map(s => s.narration),
+        annotation?.summary, ...(annotation?.tags ?? [])];
+      return terms.every(term => fields.some(field => field?.toLowerCase().includes(term)));
+    }).map(({ writeupMarkdown: _w, shots: _shots, ...summary }) =>
+      ({ ...summary, agentBadge: annotationBadge(mockWalkthroughAnnotations.get(summary.id)) }));
   }
-  return invoke("list_walkthroughs");
+  return query ? invoke("list_walkthroughs", { query })
+    : invoke("list_walkthroughs");
+}
+
+const mockWalkthroughAnnotations = new Map<string, RecordAnnotation>();
+
+export async function openWalkthroughReference(id: string, url: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("Open saved links in the desktop app.");
+  return invoke("open_walkthrough_reference", {id, url});
+}
+
+export async function walkthroughAnnotation(id: string, edit?: RecordAnnotationEdit): Promise<RecordAnnotation | null> {
+  if (isTauriRuntime()) return invoke("walkthrough_annotation", {id, edit: edit ?? null});
+  if (!mockWalkthroughs.some(w => w.id === id)) throw new Error("Walkthrough no longer available.");
+  const previous = mockWalkthroughAnnotations.get(id);
+  if (!edit) return previous ?? null;
+  const externalRefs = previous?.externalRefs ?? [];
+  if (edit.action === "clear" || !(edit.summary.trim() || edit.notes.trim() || edit.tags.length || externalRefs.length)) {
+    mockWalkthroughAnnotations.delete(id);
+    return null;
+  }
+  const saved = {
+    recordKind: "walkthrough", recordId: id, summary: edit.summary.trim() || null, notes: edit.notes.trim() || null,
+    tags: edit.tags, author: previous?.author ?? "User", externalRefs, updatedAt: new Date().toISOString(),
+  };
+  mockWalkthroughAnnotations.set(id, saved);
+  return saved;
 }
 
 export async function getWalkthroughDetail(id: string): Promise<WalkthroughDetail | null> {
@@ -2597,17 +3038,45 @@ export async function listDictionary(): Promise<DictionaryEntry[]> {
   return invoke("list_dictionary");
 }
 
+export async function keepDictionaryCorrections(): Promise<number> {
+  if (isTauriRuntime()) return invoke("keep_dictionary_corrections");
+  const count = mockDictionary.filter(row => row.new).length;
+  mockDictionary = mockDictionary.map(row => ({ ...row, new: false }));
+  return count;
+}
+
+export async function undoDictionaryCorrection(id: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("undo_dictionary_correction", { id });
+  const before = mockDictionary.length;
+  mockDictionary = mockDictionary.filter(row => row.id !== id || !row.new || !row.learned);
+  return mockDictionary.length !== before;
+}
+
+export async function dictionarySpellingRules(apply: boolean): Promise<number> {
+  if (isTauriRuntime()) return invoke("dictionary_spelling_rules", { apply });
+  const candidates = mockCleanupRules.flatMap(rule => {
+    const match = rule.enabled && /^(?:always\s+)?spell\s+["“]([^"”]+)["”]\s+as\s+["“]([^"”]+)["”]\.?$/i.exec(rule.instruction.trim());
+    return match && match[1].toLowerCase() !== match[2].toLowerCase()
+      ? [{rule, phrase: match[1], replacement: match[2]}] : [];
+  });
+  if (apply) for (const {rule, phrase, replacement} of candidates) {
+    await upsertDictionaryEntry({phrase, replacement, caseSensitive: false});
+    await deleteCleanupRule(rule.id);
+  }
+  return candidates.length;
+}
+
 export async function upsertDictionaryEntry(
-  entry: Omit<DictionaryEntry, "id" | "starred" | "learned" | "protected"> & { id?: string }
+  entry: Omit<DictionaryEntry, "id" | "starred" | "learned" | "new" | "protected"> & { id?: string }
 ): Promise<DictionaryEntry> {
   if (!isTauriRuntime()) {
     if (entry.id) {
       const prior = mockDictionary.find((d) => d.id === entry.id);
-      const updated: DictionaryEntry = { starred: prior?.starred ?? false, protected: prior?.protected ?? false, learned: false, ...entry, id: entry.id };
+      const updated: DictionaryEntry = { starred: prior?.starred ?? false, protected: prior?.protected ?? false, learned: false, new: false, ...entry, id: entry.id };
       mockDictionary = mockDictionary.map((d) => (d.id === updated.id ? updated : d));
       return updated;
     }
-    const created: DictionaryEntry = { starred: false, protected: false, learned: false, ...entry, id: `dict-${Date.now()}` };
+    const created: DictionaryEntry = { starred: false, protected: false, learned: false, new: false, ...entry, id: `dict-${Date.now()}` };
     mockDictionary = [created, ...mockDictionary];
     return created;
   }
@@ -2619,6 +3088,7 @@ export async function setDictionaryStarred(id: string, starred: boolean): Promis
     const item = mockDictionary.find((d) => d.id === id);
     if (!item) throw new Error("Word not found");
     item.starred = starred;
+    item.new = false;
     mockDictionary.sort((a, b) => Number(b.starred) - Number(a.starred));
     return { ...item };
   }
@@ -2638,10 +3108,35 @@ export async function listSnippets(): Promise<SnippetEntry[]> {
   return invoke("list_snippets");
 }
 
+export interface SnippetHints {
+  note: string;
+  duplicate: boolean;
+  characters: number;
+}
+
+export async function snippetHints(draft: {
+  id: string; trigger: string; text: string; formatted: boolean;
+}): Promise<SnippetHints> {
+  if (isTauriRuntime()) return invoke("snippet_hints", { draft });
+  const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const key = normalize(draft.trigger);
+  const others = mockSnippets.filter(s => s.id !== draft.id);
+  const duplicate = !!key && others.some(s => normalize(s.trigger) === key);
+  const overlap = key && others.find(s => (" " + key + " ").includes(" " + normalize(s.trigger) + " ")
+    || (" " + normalize(s.trigger) + " ").includes(" " + key + " "));
+  const text = draft.formatted ? draft.text.replace(/[*_]/g, "") : draft.text;
+  return {
+    duplicate, characters: Array.from(text).length,
+    note: duplicate ? "Another snippet uses this trigger." : overlap ? "The longer phrase will match first." : "",
+  };
+}
+
 export async function upsertSnippetEntry(
   entry: Omit<SnippetEntry, "id" | "formatted" | "allowClipboard"> & { id?: string; formatted?: boolean; allowClipboard?: boolean }
 ): Promise<SnippetEntry> {
   if (!isTauriRuntime()) {
+    const hint = await snippetHints({id:entry.id ?? "", trigger:entry.trigger, text:entry.expansion, formatted:!!entry.formatted});
+    if (hint.duplicate) throw new Error(hint.note);
     if (entry.id) {
       const updated: SnippetEntry = { formatted: false, allowClipboard: false, ...entry, id: entry.id };
       mockSnippets = mockSnippets.map((s) => (s.id === updated.id ? updated : s));
@@ -2671,8 +3166,9 @@ export async function upsertAppStyle(
   rule: Omit<AppStyleRule, "id"> & { id?: string }
 ): Promise<AppStyleRule> {
   if (!isTauriRuntime()) {
-    if (rule.id) {
-      const updated: AppStyleRule = { ...rule, id: rule.id };
+    const previous = mockAppStyles.find(row => row.appName.toLowerCase() === rule.appName.trim().toLowerCase());
+    if (previous) {
+      const updated: AppStyleRule = { ...rule, id: previous.id };
       mockAppStyles = mockAppStyles.map((r) => (r.id === updated.id ? updated : r));
       return updated;
     }
@@ -2694,6 +3190,53 @@ export async function deleteAppStyle(id: string): Promise<boolean> {
 export async function listCleanupRules(): Promise<CleanupRule[]> {
   if (!isTauriRuntime()) return [...mockCleanupRules];
   return invoke("list_cleanup_rules");
+}
+
+export type RuleProgress =
+  | { phase: "listening"; mic: string; seconds: number; level: number }
+  | { phase: "transcribing" };
+
+let mockRuleTake: { id: string; stop: (discard: boolean) => void } | undefined;
+export async function dictateCleanupRule(
+  requestId: string, progress: (event: RuleProgress) => void,
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    const onProgress = new Channel<SentRuleProgress>();
+    onProgress.onmessage = progress as (event: SentRuleProgress) => void;
+    return invoke("dictate_cleanup_rule", { requestId, onProgress });
+  }
+  if (mockRuleTake) throw new Error("Finish dictating the cleanup rule first.");
+  return new Promise(resolve => {
+    const started = Date.now();
+    const tick = () => progress({
+      phase:"listening", mic:mockAudioDevices[0].name, seconds:Math.floor((Date.now() - started) / 1000),
+      level: 0.4 + Math.sin(Date.now() / 130) * 0.28,
+    });
+    const timer = setInterval(tick, 80);
+    const limit = setTimeout(() => void stopCleanupRule(requestId, false), 60_000);
+    mockRuleTake = { id: requestId, stop: discard => {
+      clearInterval(timer);
+      clearTimeout(limit);
+      mockRuleTake = undefined;
+      if (!discard) progress({ phase: "transcribing" });
+      resolve(discard ? null : "capitalize Kubernetes");
+    }};
+    tick();
+  });
+}
+
+export async function stopCleanupRule(requestId: string, discard: boolean): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("stop_cleanup_rule", { requestId, discard });
+  if (mockRuleTake?.id !== requestId) return false;
+  mockRuleTake.stop(discard);
+  return true;
+}
+
+export async function polishCleanupRule(instruction: string, provider: string, model: string): Promise<string | null> {
+  if (isTauriRuntime()) return invoke("polish_cleanup_rule", { instruction, provider, model });
+  if (!provider || /^installed[-_]agent$/i.test(provider)) return null;
+  const text = instruction.trim().replace(/^please\s+/i, "");
+  return text ? text[0].toUpperCase() + text.slice(1).replace(/[.]?$/, ".") : null;
 }
 
 export async function upsertCleanupRule(
@@ -2727,18 +3270,258 @@ export async function listAudioDevices(): Promise<AudioDevice[]> {
   return invoke("list_audio_devices");
 }
 
+/** Persisted fields shared with the Python settings file. */
+export interface CustomSpeechModel {
+  key: string;
+  path: string;
+  label: string;
+  backend: SpeechBackendId;
+  arch?: string;
+  streaming?: boolean;
+  meeting?: boolean;
+  multilingual?: boolean;
+  vad_gate?: boolean;
+}
+export interface ModelInspection {
+  path: string;
+  label: string;
+  architecture: string;
+  backend: SpeechBackendId | null;
+  sizeBytes: number;
+  builtin: string | null;
+}
+let mockCustomSpeechModels: CustomSpeechModel[] = [];
+const dismissedModels = new Set<string>();
+
+export interface HubFile {
+  repository: string;
+  revision: string;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+function previewHubAccess(consent: boolean) {
+  if (mockSettings.hfAccessPolicy === "offline") throw new Error("Hugging Face access is disabled by your offline policy.");
+  if (mockSettings.hfAccessPolicy === "ask" && !consent) throw new Error("Confirm access to Hugging Face first.");
+}
+
+export async function listHubSpeechModels(repository: string, subfolder: string, consent: boolean): Promise<HubFile[]> {
+  if (isTauriRuntime()) return invoke("list_hub_speech_models", { repository, subfolder, consent });
+  previewHubAccess(consent);
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Enter a repository as owner/model.");
+  return [{
+    repository, revision: "a".repeat(40), filename: [subfolder, "Whisper tiny.gguf"].filter(Boolean).join("/"),
+    sizeBytes: 77_000_000, sha256: "b".repeat(64),
+  }];
+}
+
+export async function downloadHubSpeechModel(file: HubFile, consent: boolean): Promise<ModelInspection> {
+  if (isTauriRuntime()) return invoke("download_hub_speech_model", { file, consent });
+  previewHubAccess(consent);
+  return {
+    path: "/models/custom-gguf/" + file.sha256 + ".gguf", label: "Whisper tiny", architecture: "whisper",
+    backend: "local_whisper", sizeBytes: file.sizeBytes, builtin: null,
+  };
+}
+
+export async function cancelHubSpeechDownload(): Promise<void> {
+  if (isTauriRuntime()) return invoke("cancel_hub_speech_download");
+}
+
+export async function discoverSpeechModels(folder: string | null, unseenOnly: boolean): Promise<ModelInspection[]> {
+  if (isTauriRuntime()) return invoke("discover_speech_models", { folder, unseenOnly });
+  const path = (folder ?? "/models") + "/Local Parakeet.gguf";
+  if ((unseenOnly && dismissedModels.has(path)) || mockCustomSpeechModels.some(model => model.path === path)) return [];
+  return [await inspectCustomSpeechModel(path)];
+}
+
+export async function dismissSpeechModels(paths: string[]): Promise<void> {
+  if (isTauriRuntime()) return invoke("dismiss_speech_models", { paths });
+  paths.forEach(path => dismissedModels.add(path));
+}
+
+export async function pickSpeechModelFile(): Promise<string | null> {
+  if (isTauriRuntime()) return invoke("pick_speech_model_file");
+  return "/models/Local Parakeet.gguf";
+}
+
+export async function inspectCustomSpeechModel(path: string): Promise<ModelInspection> {
+  if (isTauriRuntime()) return invoke("inspect_custom_speech_model", { path });
+  if (!path.toLowerCase().endsWith(".gguf")) throw new Error("Choose a .gguf file.");
+  const label = path.replaceAll("\\", "/").split("/").pop()!.slice(0, -5);
+  return { path, label, architecture: "asr", backend: "parakeet", sizeBytes: 655360000, builtin: null };
+}
+
+export async function listCustomSpeechModels(): Promise<CustomSpeechModel[]> {
+  if (isTauriRuntime()) return invoke("list_custom_speech_models");
+  return mockCustomSpeechModels.map(m => ({...m}));
+}
+
+export async function registerCustomSpeechModel(model: CustomSpeechModel): Promise<string> {
+  if (isTauriRuntime()) return invoke("register_custom_speech_model", { model });
+  const existing = mockCustomSpeechModels.find(m => m.backend === model.backend && m.path === model.path);
+  const key = existing?.key ?? `custom-${crypto.randomUUID()}`;
+  mockCustomSpeechModels = [...mockCustomSpeechModels.filter(m => m.key !== key), { ...model, key }];
+  return key;
+}
+
+export async function forgetCustomSpeechModel(key: string): Promise<void> {
+  if (isTauriRuntime()) return invoke("forget_custom_speech_model", { key });
+  if (mockSettings.selectedModelId === key || mockCoreSettings.meeting_asr_model === key) {
+    throw new Error("Choose another model first.");
+  }
+  mockCustomSpeechModels = mockCustomSpeechModels.filter(m => m.key !== key);
+}
+
+export async function openModelsFolder(id?: string): Promise<void> {
+  if (isTauriRuntime()) return invoke("open_models_folder", { id: id ?? null });
+}
+
 export async function listSpeechModels(): Promise<SpeechModelInfo[]> {
   if (!isTauriRuntime()) {
-    return mockSpeechModels.map((m) => ({
-      ...m,
-      active: m.id === mockSettings.selectedModelId,
+    const custom = mockCustomSpeechModels.map<SpeechModelInfo>(m => ({
+      id: m.key, name: m.label, backend: m.backend, installed: true, active: false,
+      family: mockSpeechModels.find(s => s.backend === m.backend)?.family ?? m.backend,
+      sizeMb: 625, languages: m.multilingual === false ? "English" : "Languages depend on the model",
+      englishOnly: m.multilingual === false, description: "A local file you added", streamingSupported: m.streaming ?? true,
+      meetingSupported: m.meeting ?? m.backend !== "qwen_asr",
     }));
+    return [...mockSpeechModels, ...custom].map((m) => {
+      const item = mockComponents.find(c => c.kind === "model" && c.id === m.id);
+      return { ...m, installed: item ? item.status === "installed" : m.installed,
+        meetingSupported: m.meetingSupported ?? (m.backend !== "openai_api" && m.backend !== "qwen_asr"),
+        active: m.id === mockSettings.selectedModelId };
+    });
   }
   return invoke("list_speech_models");
 }
 
-export async function retryRecording(id: string): Promise<HistoryEntry> {
-  return invoke("retry_recording", { id });
+export interface SpeechServerEdit {
+  id: string;
+  model: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+}
+
+export interface SpeechChoice extends SpeechServerEdit {
+  credentialProvider?: string | null;
+  name: string;
+  models: string[];
+  configurable: boolean;
+  destination: string;
+  discovery: boolean;
+}
+
+const mockSpeechAccounts = new Map<string, string>();
+
+function mockSpeechProvider({id, baseUrl, apiKeyEnv}: SpeechServerEdit): string | null {
+  if (!apiKeyEnv) return null;
+  const scope = JSON.stringify([id, baseUrl.replace(/\/+$/, ""), apiKeyEnv]);
+  if (!mockSpeechAccounts.has(scope)) mockSpeechAccounts.set(scope, "speech_server_" + mockSpeechAccounts.size);
+  return mockSpeechAccounts.get(scope)!;
+}
+
+function checkMockSpeechAccount(id: string) {
+  if (id.startsWith("speech_server_") && !mockSpeechEndpoints.some(ep => ep.credentialProvider === id)) {
+    throw new Error("The speech server settings changed. Reopen API keys.");
+  }
+}
+
+function mockServerDestination(url: URL): string {
+  return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+    ? `Audio stays on this computer and goes to ${url.host}.`
+    : `Audio is uploaded to ${url.host}.`;
+}
+
+function defaultMockSpeechEndpoints(): SpeechChoice[] {
+  const hosted = (id: string, name: string, models: string[]): SpeechChoice => ({
+    id, name, models, model: models[0], configurable: false, baseUrl: "",
+    apiKeyEnv: id.toUpperCase() + "_API_KEY", destination: `Audio is uploaded to ${name}.`, discovery: false,
+  });
+  const server = (id: string, name: string, port: number, model: string): SpeechChoice => {
+    const baseUrl = port ? `http://127.0.0.1:${port}/v1` : "";
+    return {
+      id, name, model, models: [], baseUrl, apiKeyEnv: "", configurable: true, discovery: id !== "whisper_cpp",
+      destination: baseUrl ? mockServerDestination(new URL(baseUrl)) : "Enter a transcription server URL.",
+    };
+  };
+  return [
+    hosted("openai", "OpenAI", ["gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1", "gpt-6.3-astra"]),
+    hosted("groq", "Groq", ["whisper-large-v3-turbo", "whisper-large-v3"]),
+    hosted("assemblyai", "AssemblyAI", ["cleaned", "verbatim"]),
+    hosted("cohere", "Cohere", ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"]),
+    hosted("gemini", "Google Gemini", ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-transcribe-1"]),
+    server("speaches", "Speaches", 8000, "Systran/faster-whisper-small"),
+    server("localai", "LocalAI", 8080, "whisper-1"),
+    server("vllm", "vLLM", 8000, "openai/whisper-large-v3-turbo"),
+    server("whisper_cpp", "whisper.cpp", 8080, "whisper-1"),
+    server("custom", "Custom server", 0, "whisper-1"),
+  ];
+}
+
+let mockSpeechEndpoints = defaultMockSpeechEndpoints();
+
+export async function speechEndpointChoices(): Promise<SpeechChoice[]> {
+  if (isTauriRuntime()) return invoke("speech_endpoint_choices");
+  return structuredClone(mockSpeechEndpoints);
+}
+
+export async function listSpeechServerModels(id: string): Promise<string[]> {
+  if (isTauriRuntime()) return invoke("list_speech_server_models", { id });
+  const service = mockSpeechEndpoints.find(ep => ep.id === id);
+  if (!service?.baseUrl || !service.discovery) throw new Error("This server cannot list models.");
+  if (service.credentialProvider && !mockApiKeys.has(service.credentialProvider)) {
+    throw new Error(`Set ${service.apiKeyEnv} before listing models.`);
+  }
+  return [...new Set([service.model, "whisper-large-v3", "whisper-1"])];
+}
+
+export interface RecordingDestination {
+  backend: string;
+  speechDestination: string | null;
+  model: string;
+  host: string | null;
+  cleanupProvider: string | null;
+  cleanupModel: string | null;
+}
+
+export async function recordingDestination(): Promise<RecordingDestination> {
+  const settings = await getSettings();
+  return {
+    backend: settings.selectedBackend,
+    model: settings.selectedModelId,
+    speechDestination: settings.selectedBackend === "openai_api" ? settings.speechDestination : null,
+    host: settings.remotePairedHost ?? null,
+    cleanupProvider: settings.cleanupEnabled ? settings.cleanupInstalledAgentId ?? settings.cleanupProvider : null,
+    cleanupModel: settings.cleanupEnabled ? settings.cleanupModel : null,
+  };
+}
+
+export async function retranscribeRecording(id: string, scope: string | null, destination: RecordingDestination): Promise<HistoryEntry> {
+  if (isTauriRuntime()) return invoke("retranscribe_recording", {id, scope, destination});
+  const entries = scope ? (await listPairedRecords("dictation", 100))?.dictations : mockHistory;
+  const original = entries?.find(item => item.id === id);
+  if (!original) throw new Error("Recording unavailable.");
+  const entry: HistoryEntry = {
+    ...original, id: crypto.randomUUID(), createdAt: new Date().toISOString(), modelId: destination.model,
+    audioPath: null, tags: [], starred: false, title: "New transcription", source: "dictation",
+  };
+  mockHistory.unshift(entry);
+  emitMockEvent("history:changed", {action:"created", entryId: entry.id});
+  return entry;
+}
+
+export async function retryRecording(id: string, destination: RecordingDestination, queued: boolean): Promise<HistoryEntry> {
+  if (isTauriRuntime()) return invoke("retry_recording", { id, destination, queued });
+  const entry = mockHistory.find(item => item.id === id && item.source === "failed_recording");
+  if (!entry || (queued && keptRecordings.has(id))) throw new Error("Recording no longer available for retry.");
+  entry.source = "dictation";
+  entry.modelId = destination.model;
+  entry.text = "Recovered recording";
+  keptRecordings.delete(id);
+  emitMockEvent("history:changed", { action: "updated", entryId: id });
+  return { ...entry };
 }
 
 export async function reloadRuntime(): Promise<RuntimeStatus> {
@@ -2755,9 +3538,12 @@ export async function reloadRuntime(): Promise<RuntimeStatus> {
 
 export async function getRuntimeStatus(): Promise<RuntimeStatus> {
   if (!isTauriRuntime()) {
-    const active = mockSpeechModels.find((m) => m.id === mockSettings.selectedModelId) ?? mockSpeechModels[0];
+    const active = (await listSpeechModels()).find((m) => m.id === mockSettings.selectedModelId) ?? mockSpeechModels[0];
     const paired = mockSettings.selectedBackend === "remote" ? previewHostModels?.engine : undefined;
     const offline = mockSettings.selectedBackend === "remote" && !mockSettings.remoteConnected;
+    const missing = previewFirstUse && mockSettings.selectedBackend === "parakeet" &&
+      (!mockComponents.some(c => c.id === active.id && c.status === "installed") ||
+        !mockComponents.some(c => c.kind === "runtime" && c.status === "installed"));
     return {
       backend: mockSettings.selectedBackend,
       runtimeName:
@@ -2769,11 +3555,11 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
             : "OpenAI Speech API",
       deviceActive: paired?.device.toUpperCase() ?? (mockSettings.computeDevice === "auto" ? "CPU" : mockSettings.computeDevice.toUpperCase()),
       livePreviewSupported: mockSettings.selectedBackend !== "openai_api" && active.streamingSupported,
-      loadedModelId: paired?.model ?? active.id,
+      loadedModelId: missing ? null : paired?.model ?? active.id,
       loadedModelName: paired?.label ?? active.name,
-      ready: !offline,
+      ready: !offline && !missing,
       vramMb: mockSettings.computeDevice === "cpu" ? undefined : 1120,
-      message: offline ? "Waiting for the paired computer." : "Ready to transcribe.",
+      message: offline ? "Waiting for the paired computer." : missing ? "Install the model and speech runtime." : "Ready to transcribe.",
     };
   }
   return invoke("get_runtime_status");
@@ -2871,7 +3657,9 @@ export async function enqueueUploadFiles(
     const text = group.map(sample).join("\n\n");
     job.transcript = text;
     job.rawTranscript = text;
+    job.cleanupApplied = Boolean(options?.profileId || mockSettings.cleanupEnabled);
     for (const item of group) {
+      if (combined) item.sourcePart = sample(item);
       item.status = "completed";
       item.progress = 100;
       publish(item);
@@ -2882,6 +3670,12 @@ export async function enqueueUploadFiles(
       wordCount: text.split(/\s+/).length, source: "upload", modelId, tags: [], starred: false, cleanedUp: false,
     });
     emitMockEvent("history:changed", { action: "created", entryId: job.id });
+  }
+  for (const job of created) {
+    if (!mockUploadJobs.includes(job) && job.status !== "completed") {
+      job.status = "stopped";
+      publish(job);
+    }
   }
   return created.filter((job) => mockUploadJobs.includes(job));
 }
@@ -2918,7 +3712,7 @@ export interface DictationPreviewEvent {
 }
 
 export interface HistoryChangedEvent {
-  action: "created" | "updated" | "deleted" | "imported";
+  action: "created" | "updated" | "deleted" | "imported" | "cleared";
   entryId?: string;
 }
 
@@ -2941,6 +3735,7 @@ export interface MeetingUpdatedEvent {
   backgroundAvailable?: boolean;
   hasInsights?: boolean;
   deleted?: boolean;
+  deletedIds?: string[];
 }
 
 export interface WalkthroughUpdatedEvent {
@@ -2997,6 +3792,7 @@ export interface OverlayStateEvent {
   };
   look?: string;
   processingStage?: "processing" | "transcribing";
+  largeFileSizeMb?: number;
   processingLabel?: string;
   cleaningLabel?: string;
   noticeText?: string;
@@ -3015,6 +3811,7 @@ export interface ToastEvent {
 
 export interface DownloadProgressEvent {
   id: string;
+  transactionId?: string;
   bytesDownloaded: number;
   totalBytes: number;
   percent: number;
@@ -3023,6 +3820,14 @@ export interface DownloadProgressEvent {
 }
 
 export interface ConsentRequestEvent {
+  systemAudio?: {
+    platform: "linux" | "macos";
+    title: string;
+    detail: string;
+    commands: string;
+    guide: string;
+    collapsed: boolean;
+  };
   requestId: string;
   kind: string;
   title: string;
@@ -3069,6 +3874,7 @@ export interface RecoverableMeeting {
   startedAt: string;
   spoolPath: string;
   audioBytes: number;
+  unavailable?: boolean;
 }
 
 export interface MeetingRecoverableEvent {
@@ -3086,7 +3892,13 @@ export interface UploadProgressEvent {
   progress: number;
   transcript?: string;
   rawTranscript?: string;
+  sourcePart?: string;
+  cleanupApplied?: boolean;
   combined?: boolean;
+  /** Size of audio being split for the speech service's upload limit. */
+  splitSizeMb?: number;
+  /** Null until the split points are known. */
+  splitChunks?: number | null;
   error?: string;
 }
 
@@ -3114,6 +3926,8 @@ export interface HotkeyActionEvent {
 }
 
 export interface AppEventMap {
+  "stats:reopen": boolean;
+  "stats:feature": StatsDestination | "toggle_host_mode";
   "backup:changed": BackupStatus;
   "openwhisper://history-added": HistoryEntry;
   "updates:checked": UpdateCheckResult;
@@ -3149,6 +3963,7 @@ export interface AppEventMap {
   "walkthrough:removed": { ids: string[] };
   "overlay:state": OverlayStateEvent;
   "download:progress": DownloadProgressEvent;
+  "speech:hub-progress": {sha256: string; percent: number; verifying: boolean};
   "speaker:progress": { bytesDownloaded: number; totalBytes: number; installing: boolean };
   "consent:request": ConsentRequestEvent;
   "consent:closed": { requestId: string };
@@ -3162,7 +3977,9 @@ export interface AppEventMap {
   "openwhisper://tray-action": TrayActionEvent;
   "openwhisper://hotkey-action": HotkeyActionEvent;
   "call:card": { card: CallCard | null };
-  "window:control": { action: string; text: string; tab: string };
+  "window:control": { action: string; text: string; tab: string; saved?: boolean };
+  "scratchpad:input": null;
+  "scratchpad:error": string;
   "openwhisper://settings-updated": Partial<AppSettings> | Record<string, unknown>;
   "openwhisper://window-maximized": WindowMaximizedEvent;
   toast: ToastEvent;
@@ -3258,6 +4075,8 @@ export interface UpdateCheckResult {
   checkedAt: string;
   downloadUrl: string | null;
   sha256: string | null;
+  packageKind?: "archive" | "setup" | "disk_image" | null;
+  setupFallback?: { downloadUrl: string; sha256: string } | null;
   stagedComponents: Array<{
     id: string;
     name: string;
@@ -3329,6 +4148,7 @@ export interface RemoteStatusInfo {
   pairedHostName: string | null;
   pairedHostAddress: string | null;
   pairedFingerprint?: string | null;
+  pairedScope?: string | null;
   linkEngine?: string;
   linkDevice?: string;
   linkComputeType?: string;
@@ -3416,10 +4236,19 @@ export interface HooksState {
   webhooks: WebhookHook[];
   programs: ProgramHook[];
   filters: TextFilterHook[];
+  leases: Array<{
+    id: string;
+    url: string;
+    stage: TextFilterHook["stage"];
+    timeout_ms: number;
+    modes: string[];
+    expires_at: number;
+    ttl_s: number;
+  }>;
   /** `[type, what happened]`. */
   event_types: Array<[string, string]>;
   /** Newest deliveries and runs by hook ID. */
-  recent: Record<string, Array<{ at: string; ok: boolean; message: string }>>;
+  recent: Record<string, Array<{ at: string; event_type?: string; ok: boolean; message: string }>>;
 }
 
 export interface DiagnosticsSummary {
@@ -3451,6 +4280,7 @@ export interface WalkthroughExportOutcome {
 }
 
 let mockRemoteStatus: RemoteStatusInfo = {
+  pairedScope: "demo",
   pairedHostName: mockSettings.remotePairedHost,
   pairedHostAddress: mockSettings.remotePairedHost ? mockSettings.remoteHostAddress : null,
   connected: mockSettings.remoteConnected,
@@ -3550,6 +4380,7 @@ const mockHooks: HooksState = {
   ],
   programs: [],
   filters: [],
+  leases: [],
   event_types: [
     ["transcription.completed", "A dictation finished."],
     ["meeting.ended", "A meeting ended."],
@@ -3677,16 +4508,54 @@ export async function exportHistory(
   format: HistoryExportFormat,
   entries: HistoryEntry[]
 ): Promise<{ content: string; mime: string; extension: string }> {
-  if (entries.some(e => e.storedOn || e.originDeviceId)) return serializeHistoryEntries(entries, format);
-  if (isTauriRuntime()) {
-    const content = await invoke("export_history", {
-      format,
-      entryIds: entries.map((e) => e.id),
-    });
-    const meta = serializeHistoryEntries(entries, format);
-    return { ...meta, content };
+  // Paired records can have the same ID as an unrelated local recording.
+  const isLocal = (e: HistoryEntry) => !e.storedOn && !e.originDeviceId && !e.originDeviceName;
+  const local = entries.filter(isLocal);
+  if (!isTauriRuntime() || !local.length) {
+    if (format !== "json") return serializeHistoryEntries(entries, format);
+    const envelope = {format_version:1, exported_at:new Date().toISOString(), entries};
+    return { ...serializeHistoryEntries([], format), content:JSON.stringify(envelope, null, 2) };
   }
-  return serializeHistoryEntries(entries, format);
+  if (format !== "json" && local.length !== entries.length) {
+    return serializeHistoryEntries(entries, format);
+  }
+  const content = await invoke("export_history", {
+    format,
+    entryIds: local.map((e) => e.id),
+  });
+  const meta = serializeHistoryEntries([], format);
+  if (format !== "json") return { ...meta, content };
+
+  const envelope: { entries: { id: string }[] } = JSON.parse(content);
+  const saved = new Map(envelope.entries.map(row => [row.id, row]));
+  if (local.some(e => !saved.has(e.id))) {
+    throw new Error("A saved recording changed. Refresh History and export again.");
+  }
+  if (local.length === entries.length) return { ...meta, content };
+  envelope.entries = entries.map(e => isLocal(e) ? saved.get(e.id)! : e);
+  return { ...meta, content: JSON.stringify(envelope, null, 2) };
+}
+
+export interface HistoryDocument { stem: string; content: string }
+
+/** Native destinations come directly from the save/folder picker. The browser preview uses downloads. */
+export async function saveHistoryExport(
+  format: HistoryExportFormat, separate: boolean, documents: HistoryDocument[]
+): Promise<string | null> {
+  if (isTauriRuntime()) return invoke("save_history_export", { format, separate, documents });
+  const { mime } = serializeHistoryEntries([], format);
+  const used = new Set<string>();
+  for (const {stem, content} of documents) {
+    let name = stem;
+    for (let n = 2; used.has(name); n++) name = stem + "-" + n;
+    used.add(name);
+    const anchor = document.createElement("a");
+    anchor.href = URL.createObjectURL(new Blob([content], {type:mime}));
+    anchor.download = name + "." + format;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+  }
+  return "Downloads";
 }
 
 export async function getAppBreakdownStats(): Promise<AppUsageBreakdown[]> {
@@ -3712,6 +4581,30 @@ export async function getAppBreakdownStats(): Promise<AppUsageBreakdown[]> {
       percentage: Math.round((stat.words / totalWords) * 100),
     }))
     .sort((a, b) => b.words - a.words);
+}
+
+export interface ScratchpadInput { text: string; insert: boolean }
+
+export function readScratchpad(): Promise<string | null> {
+  return invoke("read_scratchpad");
+}
+
+export function editScratchpad(text: string): Promise<void> {
+  return invoke("edit_scratchpad", { text });
+}
+
+export function takeScratchpadInput(text: string, start: number, end: number): Promise<ScratchpadInput[]> {
+  // Don't split a UTF-16 surrogate pair at a context boundary.
+  return invoke("take_scratchpad_input", {
+    before: text.slice(Math.max(0, start - 1000), start).replace(/^[\uDC00-\uDFFF]/, ""),
+    selected: text.slice(start, end),
+    after: text.slice(end, end + 200).replace(/[\uD800-\uDBFF]$/, ""),
+  });
+}
+
+export async function transformScratchpad(id: string, text: string): Promise<string> {
+  if (!isTauriRuntime()) return text.trim().replace(/\s+/g, " ");
+  return invoke("transform_scratchpad", { id, text });
 }
 
 export async function saveScratchpadToHistory(text: string, title?: string): Promise<HistoryEntry> {
@@ -3741,6 +4634,15 @@ export async function saveScratchpadToHistory(text: string, title?: string): Pro
   return entry;
 }
 
+// A discard followed immediately by a new edit must reach the Quit check in order.
+let reviewUpdate = Promise.resolve();
+export function setWalkthroughReviewDirty(dirty: boolean): Promise<void> {
+  if (!isTauriRuntime()) return Promise.resolve();
+  const update = () => invoke("set_walkthrough_review_dirty", { dirty });
+  reviewUpdate = reviewUpdate.then(update, update);
+  return reviewUpdate;
+}
+
 export async function updateWalkthrough(
   id: string,
   patch: Partial<
@@ -3748,7 +4650,7 @@ export async function updateWalkthrough(
       WalkthroughDetail,
       "title" | "shots" | "trailingNarration" | "writeupMarkdown" | "exportFormat" | "activeWriteupVersion" | "writeupVersions"
     >
-  > & { expectedMarkdown?: string }
+  > & { expectedMarkdown?: string; expectedSpoken?: ReturnType<typeof spokenSnapshot> }
 ): Promise<WalkthroughDetail | null> {
   if (isTauriRuntime()) {
     return invoke("update_walkthrough", { id, patch });
@@ -3756,6 +4658,10 @@ export async function updateWalkthrough(
   let result: WalkthroughDetail | null = null;
   mockWalkthroughs = mockWalkthroughs.map((w) => {
     if (w.id !== id) return w;
+    if (patch.expectedSpoken && JSON.stringify(patch.expectedSpoken) !== JSON.stringify(spokenSnapshot(w))) {
+      throw new Error("The spoken version changed. Reopen Review.");
+    }
+    const { expectedSpoken: _spoken, expectedMarkdown: _markdown, ...changes } = patch;
     const nextShots = patch.shots ?? w.shots;
     let versions = patch.writeupVersions ?? w.writeupVersions;
     const selected = versions?.find((v) => v.version === patch.activeWriteupVersion);
@@ -3775,7 +4681,7 @@ export async function updateWalkthrough(
     const includedCount = nextShots.filter((s) => s.included !== false).length;
     result = {
       ...w,
-      ...patch,
+      ...changes,
       shots: nextShots,
       trailingNarration,
       writeupVersions: versions,
@@ -3800,6 +4706,7 @@ export interface WalkthroughWriting {
   operation: string;
   automatic: boolean;
   stopping: boolean;
+  section?: { index: number; total: number; cleaning: boolean };
 }
 
 let previewWriteup: { job: WalkthroughWriting; cancel: () => void } | undefined;
@@ -4259,7 +5166,7 @@ export async function stageBackupRestore(
   }
   return {
     staged: true,
-    message: `Staged sanitized restore from "${fileNameOrPath}". Restart OpenWhisper to apply atomically.`,
+    message: "Restart OpenWhisper to restore this backup.",
   };
 }
 
@@ -4303,6 +5210,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
       ? "Beta 0.2.0-beta.1 adds Vulkan Parakeet runtime improvements, faster meeting diarization, and Snap canvas export."
       : "No release update feed configured for this build.",
     checkedAt: new Date().toISOString(),
+    packageKind: mockSettings.betaChannel ? "archive" : null,
     downloadUrl: mockSettings.betaChannel
       ? "https://releases.openwhisper.local/OpenWhisper-0.2.0-beta.1.zip"
       : null,
@@ -4316,6 +5224,11 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
 export async function openTailscaleDownload(): Promise<void> {
   if (isTauriRuntime()) return invoke("open_tailscale_download");
   window.open("https://tailscale.com/download", "_blank", "noopener,noreferrer");
+}
+
+export async function openFullEditionDownload(): Promise<void> {
+  if (isTauriRuntime()) return invoke("open_full_edition_download");
+  window.open("https://github.com/Knuckles92/OpenWhisper/releases", "_blank", "noopener,noreferrer");
 }
 
 export async function getRemoteTailnetStatus(): Promise<RemoteTailnetStatus> {
@@ -4618,7 +5531,20 @@ export interface ComputerFolder extends HostStorage {
 export interface HostFolderState {
   main: string;
   computers: ComputerFolder[];
+  locations: HostLocation[];
   moved: number;
+}
+
+export interface HostLocation {
+  kind: "dictation" | "meeting" | "walkthrough" | "temporary" | "database";
+  path: string;
+  count: number;
+  bytes: number;
+}
+
+export interface HostCleanupResult {
+  count: number;
+  bytes: number;
 }
 
 export interface HostFolderChange {
@@ -4629,6 +5555,13 @@ export interface HostFolderChange {
 
 const mockHostFolders: HostFolderState = {
   main: "", moved: 0,
+  locations: [
+    { kind: "dictation", path: "D:\\OpenWhisper\\recordings\\devices", count: 11, bytes: 2196426 },
+    { kind: "meeting", path: "D:\\OpenWhisper\\meetings\\devices", count: 3, bytes: 45300000 },
+    { kind: "walkthrough", path: "D:\\OpenWhisper\\captures\\devices", count: 1, bytes: 498382 },
+    { kind: "temporary", path: "D:\\OpenWhisper\\remote_records", count: 2, bytes: 5242880 },
+    { kind: "database", path: "D:\\OpenWhisper\\openwhisper.db", count: 1, bytes: 2097152 },
+  ],
   computers: [
     { deviceId: "laptop", name: "Studio laptop", paired: true, assignedTo: null,
       counts: {dictation: 10, meeting: 2}, records: 12, bytes: 47200185, folder: "", custom: false },
@@ -4639,7 +5572,32 @@ const mockHostFolders: HostFolderState = {
 
 export async function getHostFolders(): Promise<HostFolderState> {
   if (isTauriRuntime()) return invoke("get_host_folders");
-  return structuredClone(mockHostFolders);
+  const result = structuredClone(mockHostFolders);
+  for (const location of result.locations) {
+    const kind = location.kind;
+    if (kind === "temporary" || kind === "database") continue;
+    location.path = result.main || location.path;
+    location.count = result.computers.reduce((total, computer) => total + (computer.counts[kind] ?? 0), 0);
+    if (!location.count) location.bytes = 0;
+  }
+  return result;
+}
+
+export async function openHostFolder(path: string): Promise<void> {
+  if (isTauriRuntime()) return invoke("open_host_folder", {path});
+  const state = await getHostFolders();
+  if (!path || ![state.main, ...state.locations.map(s => s.path), ...state.computers.map(c => c.folder)].includes(path)) {
+    throw new Error("This host folder is no longer configured.");
+  }
+}
+
+export async function cleanHostTemporaryFiles(confirmed: boolean): Promise<HostCleanupResult> {
+  if (!confirmed) throw new Error("Confirm cleanup on the host first.");
+  if (isTauriRuntime()) return invoke("clean_host_temporary_files", {confirmed});
+  const temporary = mockHostFolders.locations.find(row => row.kind === "temporary")!;
+  const result = { count: temporary.count, bytes: temporary.bytes };
+  temporary.count = temporary.bytes = 0;
+  return result;
 }
 
 export async function recoverHostRecords(ownerId: string, deviceId: string): Promise<HostFolderState> {
@@ -4665,7 +5623,7 @@ export async function setHostFolder(change: HostFolderChange): Promise<HostFolde
     computer.folder = computer.custom ? path : main ? `${main}\\${computer.deviceId}` : "";
     if (moveExisting) moved += computer.records;
   }
-  return { ...structuredClone(mockHostFolders), moved };
+  return { ...await getHostFolders(), moved };
 }
 
 export async function getHostStorage(): Promise<HostStorage[]> {
@@ -4686,6 +5644,18 @@ export async function deleteHostStorage(deviceId: string): Promise<HostStorage[]
 export async function getHooks(): Promise<HooksState> {
   if (isTauriRuntime()) return invoke("get_hooks");
   return structuredClone(mockHooks);
+}
+
+/** Check the typed address locally. No request goes to the hook. */
+export async function hookNeedsHttps(url: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("hook_needs_https", { url });
+  try {
+    const address = new URL(url);
+    const local = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])|\.(localhost|local|lan|home\.arpa)$/i;
+    return address.protocol === "http:" && !local.test(address.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function mockHookList(kind: HookKind): Array<{ id: string }> {
@@ -4714,7 +5684,11 @@ export async function deleteHook(kind: HookKind, id: string): Promise<HooksState
 /** Send a test event to a webhook, or run a program with one. */
 export async function testHook(kind: HookKind, id: string): Promise<HooksState> {
   if (isTauriRuntime()) return invoke("test_hook", { kind, id });
-  mockHooks.recent[id] = [{ at: new Date().toISOString(), ok: true, message: "200 · 12 ms" }];
+  mockHooks.recent[id] = [{
+    at: new Date().toISOString(), ok: true,
+    event_type: kind === "webhook" ? "webhook.test" : undefined,
+    message: kind === "webhook" ? "200 · 12 ms" : "Exit 0 · 12 ms",
+  }, ...(mockHooks.recent[id] ?? [])].slice(0, 5);
   return getHooks();
 }
 
@@ -4777,6 +5751,27 @@ export interface ComponentInfo {
   sizeBytes: number;
   restartRequired: boolean;
   detail: string;
+  downloading?: boolean;
+  modelsDir?: string;
+  hfOffline?: boolean;
+  runtimeId?: string;
+  gpuRuntime?: string;
+  gpuName?: string;
+}
+
+export type DownloadLinkKind = "repository" | "origin" | "license";
+
+export interface DownloadProfile {
+  id: string;
+  tags: string;
+  usage: string;
+  description: string;
+  notice: string;
+  facts: [string, string][];
+  bestFor: string;
+  tradeoffs: string[];
+  sourceNote: string;
+  links: {kind: DownloadLinkKind; label: string; url: string}[];
 }
 
 export interface DownloadComponentResult {
@@ -4846,6 +5841,7 @@ export interface RemoteHostEndpointStatus {
 
 export interface MeetingDashboardEndpointStatus {
   running: boolean;
+  autoStart: boolean;
   hostUrl?: string;
   guestUrl?: string;
 }
@@ -4881,7 +5877,11 @@ const API_KEY_PROVIDERS = [
   "anthropic",
   "google",
   "groq",
+  "assemblyai",
+  "cohere",
   "typesafe",
+  "opencode_go",
+  "opencode_zen",
 ] as const;
 
 const mockApiKeys = new Map<string, { value: string; source: string }>();
@@ -4908,8 +5908,8 @@ let mockComponents: ComponentInfo[] = [
     detail: "GPU-accelerated NVIDIA CUDA runtime staged on disk; restart to activate safely.",
   },
   {
-    id: "parakeet-tdt-0.6b-v2",
-    name: "Parakeet TDT 0.6B v2 (English)",
+    id: "parakeet-unified-en",
+    name: "Parakeet Unified EN 0.6B",
     kind: "model",
     status: "installed",
     version: "2.0.0",
@@ -4918,8 +5918,8 @@ let mockComponents: ComponentInfo[] = [
     detail: "Fast high-accuracy local English speech model with live streaming.",
   },
   {
-    id: "parakeet-tdt-0.6b-v3",
-    name: "Parakeet TDT 0.6B v3 (Multilingual)",
+    id: "parakeet-v3",
+    name: "Parakeet V3",
     kind: "model",
     status: "installed",
     version: "3.0.0",
@@ -4949,6 +5949,16 @@ let mockComponents: ComponentInfo[] = [
   },
 ];
 
+if (previewFirstUse) {
+  mockComponents = mockComponents.map(c => {
+    if (c.kind === "runtime") return {...c, id:c.id.replace("nemo-speech-", "asr-nvidia-"),
+      status:"available", restartRequired:false};
+    if (c.kind !== "model") return c;
+    return {...c, hfOffline:previewFirstUse === "offline", runtimeId:"asr-nvidia-cpu",
+      ...(previewFirstUse === "gpu" ? {gpuName:"RTX 2060", gpuRuntime:"asr-nvidia-cuda"} : {})};
+  });
+}
+
 let mockPlaybackState: AudioPlaybackState = {
   playing: false,
   path: null,
@@ -4972,6 +5982,7 @@ let mockServerStatuses: ServerStatuses = {
   },
   meetingDashboard: {
     running: false,
+    autoStart: false,
     hostUrl: undefined,
     guestUrl: undefined,
   },
@@ -4994,8 +6005,10 @@ export async function listApiKeyStatus(): Promise<ApiKeyStatus[]> {
     return invoke("list_api_key_status");
   }
   const seen = new Set<string>(API_KEY_PROVIDERS);
+  for (const ep of mockTextEndpoints) if (ep.apiKeyEnv) seen.add(ep.id);
+  for (const ep of mockSpeechEndpoints) if (ep.credentialProvider) seen.add(ep.credentialProvider);
   for (const key of mockApiKeys.keys()) {
-    seen.add(key);
+    if (!key.startsWith("speech_server_")) seen.add(key);
   }
   return Array.from(seen).map((provider) => {
     const stored = mockApiKeys.get(provider);
@@ -5019,6 +6032,7 @@ export async function setApiKey(
   if (!normalized || !trimmed) {
     return { ok: false };
   }
+  checkMockSpeechAccount(normalized);
   mockApiKeys.set(normalized, { value: trimmed, source: "keyring" });
   return { ok: true };
 }
@@ -5028,8 +6042,38 @@ export async function deleteApiKey(provider: string): Promise<ApiKeyMutationResu
     return invoke("delete_api_key", { provider });
   }
   const normalized = provider.trim().toLowerCase();
+  checkMockSpeechAccount(normalized);
   mockApiKeys.delete(normalized);
   return { ok: true };
+}
+
+export interface JudgeDestination {
+  id: string;
+  name: string;
+  host: string;
+  model: string;
+  local: boolean;
+}
+
+export interface JudgeOptions {
+  selected: JudgeDestination;
+  meeting: JudgeDestination;
+  cleanup: JudgeDestination;
+}
+
+export async function fastJudgeOptions(): Promise<JudgeOptions> {
+  if (isTauriRuntime()) return invoke("fast_judge_options");
+  const meeting = { id: "text_model:ollama", name: "Ollama", host: "localhost", model: "qwen3:8b", local: true };
+  const cleanup = { id: "text_model:openrouter", name: "OpenRouter", host: "openrouter.ai", model: "Cleanup", local: false };
+  const id = mockCoreSettings.typesafe_provider;
+  const selected = id === "text_model" ? { meeting, cleanup }[mockCoreSettings.typesafe_text_model]
+    : { id, name: id, host: id === "remote_host" ? "" : "preview", model: "Preview", local: false };
+  return { selected, meeting, cleanup };
+}
+
+export async function verifyFastJudge(expected: JudgeDestination): Promise<{ ok: boolean; message: string }> {
+  if (isTauriRuntime()) return invoke("verify_fast_judge", { expected });
+  return { ok: false, message: "Run the desktop app to test this judge. Preview sends no requests." };
 }
 
 export async function verifyApiKey(
@@ -5043,6 +6087,7 @@ export async function verifyApiKey(
     });
   }
   const normalized = provider.trim().toLowerCase();
+  checkMockSpeechAccount(normalized);
   const stored = mockApiKeys.get(normalized);
   if (!stored || stored.value.length < 8) {
     return {
@@ -5109,17 +6154,35 @@ export async function listComponents(): Promise<ComponentInfo[]> {
   if (isTauriRuntime()) {
     return invoke("list_components");
   }
-  return mockComponents.map((c) => ({ ...c }));
+  return mockComponents.map((c) => ({
+    ...c, modelsDir: c.kind === "model" ? "C:\\OpenWhisper\\speech-models" : undefined,
+  }));
+}
+
+export async function downloadProfiles(): Promise<DownloadProfile[]> {
+  if (isTauriRuntime()) return invoke("download_profiles");
+  const { previewProfiles } = await import("./downloadPreview");
+  return previewProfiles(await listSpeechModels(), mockComponents, mockSettings, mockCoreSettings);
+}
+
+export async function openDownloadLink(id: string, kind: DownloadLinkKind): Promise<void> {
+  if (isTauriRuntime()) return invoke("open_download_link", { id, kind });
+  const profile = (await downloadProfiles()).find(p => p.id === id);
+  const link = profile?.links.find(l => l.kind === kind);
+  if (!link) throw new Error("This catalog link is unavailable.");
+  window.open(link.url, "_blank", "noopener,noreferrer");
 }
 
 export async function downloadComponent(
   componentId: string,
-  hfConsentAccepted: boolean
+  hfConsentAccepted: boolean,
+  onceOfflineModel?: string
 ): Promise<DownloadComponentResult> {
   if (isTauriRuntime()) {
     return invoke("download_component", {
       componentId,
       hfConsentAccepted,
+      onceOfflineModel,
     });
   }
   const target = mockComponents.find((c) => c.id === componentId);
@@ -5130,7 +6193,11 @@ export async function downloadComponent(
       message: `Unknown component: ${componentId}`,
     };
   }
-  if (!hfConsentAccepted && mockSettings.hfAccessPolicy === "ask") {
+  if (target.kind === "model" && (target.hfOffline || (mockSettings.hfAccessPolicy === "offline" &&
+      (!hfConsentAccepted || onceOfflineModel !== target.id)))) {
+    return { started:false, status:"offline", message:"Model downloads are disabled." };
+  }
+  if (target.kind === "model" && !hfConsentAccepted && mockSettings.hfAccessPolicy === "ask") {
     return {
       started: false,
       status: "consent_required",
@@ -5173,6 +6240,10 @@ export async function downloadComponent(
       ? `${target.name} staged on disk — restart required to switch runtime safely.`
       : `${target.name} is installed and ready.`,
   };
+}
+
+export async function cancelComponentDownload(componentId: string): Promise<boolean> {
+  return isTauriRuntime() ? invoke("cancel_component_download", { componentId }) : false;
 }
 
 export async function removeComponent(componentId: string): Promise<RemoveComponentResult> {
@@ -5332,12 +6403,14 @@ export async function audioPlaybackState(): Promise<AudioPlaybackState> {
 
 export async function respondConsent(
   requestId: string,
-  approved: boolean
+  approved: boolean,
+  retryAudio = false,
 ): Promise<RespondConsentResult> {
   if (isTauriRuntime()) {
     return invoke("respond_consent", {
       requestId,
       approved,
+      ...(retryAudio ? { retryAudio } : {}),
     });
   }
   mockConsentResponses.set(requestId, approved);
@@ -5346,7 +6419,31 @@ export async function respondConsent(
 
 // --- Background Servers & Meeting Dashboard ---
 
-export type McpSetupKind = "prompt" | "claude" | "cursor" | "chatgpt" | "token";
+export type McpSetupKind = "prompt" | "claude" | "cursor" | "chatgpt" | "curl" | "token";
+
+export interface McpConnections {
+  programs: number;
+  channels: number;
+  subscriptions: number;
+  channelConfig: string;
+  channelCommand: string;
+}
+
+export async function mcpConnections(): Promise<McpConnections> {
+  if (isTauriRuntime()) return invoke("mcp_connections");
+  return {
+    programs: 0, channels: 0, subscriptions: 0,
+    channelConfig: JSON.stringify({
+      mcpServers: { openwhisper: { command: "openwhisper", args: ["--channel"] } },
+    }, null, 2),
+    channelCommand: "claude --dangerously-load-development-channels server:openwhisper",
+  };
+}
+
+export async function clearMcpSubscriptions(): Promise<number> {
+  if (isTauriRuntime()) return invoke("clear_mcp_subscriptions");
+  return 0;
+}
 
 function mockMcpSetup(kind: McpSetupKind, url: string, token: string): string {
   const header = `Bearer ${token}`;
@@ -5357,6 +6454,7 @@ function mockMcpSetup(kind: McpSetupKind, url: string, token: string): string {
       mcpServers: { openwhisper: { url, headers: { Authorization: header } } },
     }, null, 2);
     case "chatgpt": return `[mcp_servers.openwhisper]\nurl = "${url}"\nhttp_headers = { Authorization = "${header}" }`;
+    case "curl": return `curl -N -H "Authorization: ${header}" ${url.replace(/\/mcp$/, "")}/v1/events`;
     case "token": return token;
   }
 }
@@ -5496,10 +6594,11 @@ export async function setServerEnabled(
     mockServerStatuses.meetingDashboard = enabled
       ? {
           running: true,
+          autoStart: true,
           hostUrl: "http://127.0.0.1:8768",
           guestUrl: "http://192.168.1.42:8768?guest=1",
         }
-      : { running: false, hostUrl: undefined, guestUrl: undefined };
+      : { running: false, autoStart: false, hostUrl: undefined, guestUrl: undefined };
     notifyDashboardAccess(enabled);
     return {
       running: enabled,
@@ -5531,6 +6630,7 @@ export async function openMeetingDashboard(
   const guestUrl = `http://192.168.1.42:${port}/meetings/${safeId}?guest=1`;
   mockServerStatuses.meetingDashboard = {
     running: true,
+    autoStart: mockServerStatuses.meetingDashboard.autoStart,
     hostUrl,
     guestUrl,
   };
@@ -5639,6 +6739,59 @@ export type MeetingExportFormat = "md" | "txt" | "json" | "zip";
 
 export type ReaderFormat = "md" | "txt" | "html" | "pdf";
 
+export interface ReaderDocument {
+  title: string;
+  text: string;
+  refCode?: string;
+  rawText?: string | null;
+  transcriptionId?: string;
+  pages?: ReaderPage[];
+  meetingId?: string;
+  pageId?: string;
+  raw?: boolean;
+}
+
+export function openReaderWindow(document: ReaderDocument): Promise<void> {
+  return invoke("open_reader_window", { document });
+}
+
+export type StatsDestination = "meeting" | "quick_record" | "walkthrough" | "actions" | "commands" |
+  "snippets" | "dictionary" | "host_dashboard" | "host_mode" | "remote_engine";
+
+export function openStatsWindow(host: boolean): Promise<void> {
+  return invoke("open_stats_window", { host });
+}
+
+export async function navigateFromStats(destination: AppEventMap["stats:feature"]): Promise<void> {
+  if (!isTauriRuntime()) return emitMockEvent("stats:feature", destination);
+  await invoke("navigate_from_stats", { destination });
+}
+
+export async function closeStatsWindow(): Promise<void> {
+  if (!isTauriRuntime()) return window.close();
+  return getCurrentWindow().close();
+}
+
+export async function readReaderWindow(): Promise<ReaderDocument> {
+  if (!isTauriRuntime()) return { title: mockMeetings[0].title, text: "", meetingId: mockMeetings[0].id };
+  return invoke("read_reader_window");
+}
+
+export async function closeReaderWindow(): Promise<void> {
+  if (!isTauriRuntime()) return window.close();
+  return getCurrentWindow().close();
+}
+
+/** Installed only while a modal editor owns the native reader. Let its
+ * normal cancel handler decide whether a discard confirmation is needed. */
+export async function interceptReaderClose(cancel: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return getCurrentWindow().onCloseRequested(event => {
+    event.preventDefault();
+    cancel();
+  });
+}
+
 /** PDF is base64, other formats are UTF-8 text. The native picker owns the destination. */
 export async function saveReaderDocument(title: string, format: ReaderFormat, content: string): Promise<string | null> {
   if (isTauriRuntime()) return invoke("save_reader_document", { title, format, content });
@@ -5692,6 +6845,7 @@ export interface InstalledAgentInfo {
   id: string;
   name: string;
   available: boolean;
+  signedIn: boolean | null;
   version?: string;
   models: string[];
 }
@@ -5716,6 +6870,7 @@ const mockInstalledAgents: InstalledAgentInfo[] = [
     id: "claude_code",
     name: "Claude Code CLI",
     available: true,
+    signedIn: true,
     version: "1.0.24",
     models: ["claude-sonnet-4-5", "claude-haiku-4-5"],
   },
@@ -5723,6 +6878,7 @@ const mockInstalledAgents: InstalledAgentInfo[] = [
     id: "codex",
     name: "OpenAI Codex CLI",
     available: true,
+    signedIn: true,
     version: "0.42.0",
     models: ["gpt-5-mini", "gpt-5"],
   },
@@ -5730,6 +6886,7 @@ const mockInstalledAgents: InstalledAgentInfo[] = [
     id: "opencode_cli",
     name: "OpenCode",
     available: false,
+    signedIn: null,
     models: [],
   },
 ];
@@ -5985,13 +7142,15 @@ export async function listPeerHistory(limit?: number): Promise<HistoryEntry[]> {
 export async function transferRemoteRecords(
   recordIds: string[],
   kind: "dictation" | "meeting" | "walkthrough",
-  includeAudio: boolean
+  includeAudio: boolean,
+  scope: string
 ): Promise<TransferRemoteRecordsResult> {
   if (isTauriRuntime()) {
     return invoke("transfer_remote_records", {
       recordIds,
       kind,
       includeAudio,
+      scope,
     });
   }
   return {
@@ -6001,9 +7160,9 @@ export async function transferRemoteRecords(
   };
 }
 
-export async function bringBackRemoteDictations(): Promise<BringBackRemoteDictationsResult> {
+export async function bringBackRemoteDictations(scope: string): Promise<BringBackRemoteDictationsResult> {
   if (isTauriRuntime()) {
-    return invoke("bring_back_remote_dictations");
+    return invoke("bring_back_remote_dictations", { scope });
   }
   return {
     returned: 2,
@@ -6356,6 +7515,7 @@ export async function cancelWalkthrough(id: string): Promise<boolean> {
   }
   const prev = mockWalkthroughs.length;
   mockWalkthroughs = mockWalkthroughs.filter((w) => w.id !== id);
+  mockWalkthroughAnnotations.delete(id);
   return mockWalkthroughs.length < prev;
 }
 
@@ -6377,8 +7537,8 @@ export async function pauseMeeting(id: string): Promise<MeetingDetail | null> {
   }
   let result: MeetingDetail | null = null;
   mockMeetings = mockMeetings.map((m) => {
-    if (m.id !== id) return m;
-    result = { ...m, status: "paused" };
+    if (m.id !== id || m.status !== "live") return m;
+    result = { ...m, status: "paused", durationSec: m.durationSec + (Date.now() - mockMeetingResumedAt) / 1000 };
     return result;
   });
   if (result) {
@@ -6393,7 +7553,8 @@ export async function resumeMeeting(id: string): Promise<MeetingDetail | null> {
   }
   let result: MeetingDetail | null = null;
   mockMeetings = mockMeetings.map((m) => {
-    if (m.id !== id) return m;
+    if (m.id !== id || m.status !== "paused") return m;
+    mockMeetingResumedAt = Date.now();
     result = { ...m, status: "live" };
     return result;
   });
@@ -6474,9 +7635,17 @@ export async function updateMeeting(
   return result;
 }
 
-export async function deleteMeeting(id: string): Promise<boolean> {
+export async function clearPastMeetings(recordings: boolean): Promise<{deleted: string[]; skipped: number}> {
+  if (isTauriRuntime()) return invoke("clear_past_meetings", { recordings });
+  const deleted = mockMeetings.filter(m => !m.originDeviceId && !m.storedOn && m.status === "completed").map(m => m.id);
+  for (const id of deleted) await deleteMeeting(id, recordings);
+  emitMockEvent("meeting:updated", {meetingId: "", deletedIds: deleted});
+  return {deleted, skipped: 0};
+}
+
+export async function deleteMeeting(id: string, recordings = false): Promise<boolean> {
   if (isTauriRuntime()) {
-    return invoke("delete_meeting", { id });
+    return invoke("delete_meeting", { id, recordings });
   }
   const prev = mockMeetings.length;
   previewMeetingShots.delete(id);
@@ -6485,6 +7654,36 @@ export async function deleteMeeting(id: string): Promise<boolean> {
 }
 
 export type ArchiveFormat = Exclude<MeetingExportFormat, "zip">;
+
+export type MeetingCollectionMode = "combined" | "separate" | "zip";
+export interface MeetingCollectionOptions {
+  ids: string[];
+  format: ArchiveFormat;
+  mode: MeetingCollectionMode;
+  includeTranscript: boolean;
+  includeIntelligence: boolean;
+  requestId: string;
+}
+export interface MeetingCollectionProgress { done: number; total: number; title: string }
+export interface MeetingCollectionResult { path: string; exported: number; skipped: number }
+
+export async function exportMeetingCollection(
+  options: MeetingCollectionOptions, progress: (update: MeetingCollectionProgress) => void,
+): Promise<MeetingCollectionResult | null> {
+  if (isTauriRuntime()) {
+    const onProgress = new Channel<MeetingCollectionProgress>();
+    onProgress.onmessage = progress;
+    return invoke("export_meeting_collection", { ...options, onProgress });
+  }
+  const { ids, mode, format } = options;
+  const filename = mode === "separate" ? "meetings_export" : "openwhisper_meetings." + (mode === "zip" ? "zip" : format);
+  progress({ done: ids.length, total: ids.length, title: "" });
+  return { path: "Preview / Meetings / exports / " + filename, exported: ids.length, skipped: 0 };
+}
+
+export async function cancelMeetingExport(requestId: string): Promise<void> {
+  if (isTauriRuntime()) await invoke("cancel_meeting_export", { requestId });
+}
 
 export async function exportPastMeetings(ids: string[], format: ArchiveFormat): Promise<string> {
   if (isTauriRuntime()) return invoke("export_past_meetings", { ids, format });
@@ -6511,7 +7710,7 @@ export async function exportMeeting(
     if (format === "json") {
       content = JSON.stringify(detail, null, 2);
     } else if (format === "txt") {
-      content = detail.segments.map((s) => `${s.speaker}: ${s.text}`).join("\n");
+      content = meetingTranscriptText(detail, "(no transcript)");
     } else {
       content = `# ${detail.title}\n\n${meetingNotesText(detail)}\n\n## Transcript\n\n${detail.segments
         .map((s) => `- **${s.speaker}:** ${s.text}`)
@@ -6632,14 +7831,131 @@ export async function resolveRecoverableMeeting(
 
 export async function meetingAgentLevels(agentId: string, model: string): Promise<CleanupThinking[]> {
   if (isTauriRuntime()) return invoke("meeting_agent_levels", { agentId, model });
-  if (agentId === "claude_code") return ["off", "low", "medium", "high", "max"];
-  if (agentId === "codex" && !/mini/i.test(model)) return ["low", "medium", "high", "xhigh"];
-  return ["low", "medium", "high"];
+  if (agentId === "claude_code") return ["low", "medium", "high", "xhigh", "max"];
+  return ["codex", "opencode_cli"].includes(agentId) ? ["low", "medium", "high"] : [];
 }
 
-export async function listInstalledAgents(): Promise<InstalledAgentInfo[]> {
+export async function cleanupThinkingLevels(provider: string, model: string): Promise<CleanupThinking[]> {
+  if (isTauriRuntime()) return invoke("cleanup_thinking_levels", { provider, model });
+  if (["claude_code", "codex", "opencode_cli"].includes(provider)) return meetingAgentLevels(provider, model);
+  const responses = mockTextEndpoints.find(p => p.id === provider)?.protocol === "responses";
+  const deepseek = /^deepseek-v4-(flash|pro)$/.test(model);
+  if (provider === "opencode_go" || provider === "opencode_zen") {
+    if (deepseek) return ["off", "high", "max"];
+  }
+  if (provider === "openrouter" || (provider === "openai" && !model.trim())
+      || ((provider === "openai" || responses) && /^(ft:)?(o1|o3|o4|gpt-5|gpt-6)/i.test(model.trim())))
+    return ["off", "low", "medium", "high"];
+  return [];
+}
+
+const thinkingOrder: CleanupThinking[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+export function nearestThinkingLevel(saved: CleanupThinking, offered: CleanupThinking[]): CleanupThinking | undefined {
+  const target = Math.max(0, thinkingOrder.indexOf(saved));
+  let closest: CleanupThinking | undefined;
+  let distance = Infinity;
+  for (const [index, level] of thinkingOrder.entries()) {
+    const delta = Math.abs(index - target);
+    if (offered.includes(level) && delta < distance) {
+      closest = level;
+      distance = delta;
+    }
+  }
+  return closest;
+}
+
+export interface TextEndpointEdit {
+  id?: string;
+  name: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+  protocol: "chat" | "responses";
+}
+
+export interface TextEndpoint extends TextEndpointEdit {
+  id: string;
+  builtin: boolean;
+  inUse: boolean;
+}
+
+const mockTextServers: TextEndpoint[] = [
+  ["ollama","Ollama","http://localhost:11434/v1"], ["lm_studio","LM Studio","http://127.0.0.1:1234/v1"],
+  ["vllm","vLLM","http://127.0.0.1:8000/v1"], ["llama_cpp","llama.cpp","http://127.0.0.1:9931/v1"],
+  ["localai","LocalAI","http://127.0.0.1:8080/v1"],
+].map(([id, name, baseUrl]) => ({id, name, baseUrl, apiKeyEnv:"", protocol:"chat", builtin:true, inUse:false}));
+let mockTextEndpoints = structuredClone(mockTextServers);
+
+export async function listTextEndpoints(): Promise<TextEndpoint[]> {
+  if (isTauriRuntime()) return invoke("list_text_endpoints");
+  return mockTextEndpoints.map(ep => ({...ep,
+    inUse: mockSettings.cleanupProvider === ep.id || mockSettings.meetingLlmProvider === ep.id}));
+}
+
+export async function saveTextEndpoint(edit: TextEndpointEdit): Promise<TextEndpoint> {
+  if (isTauriRuntime()) return invoke("save_text_endpoint", {edit});
+  const current = mockTextEndpoints.find(p => p.id === edit.id);
+  if (edit.id !== undefined && !current) throw new Error("Unknown text endpoint.");
+  const name = current?.builtin ? current.name : edit.name.trim();
+  if (!name || Array.from(name).length > 80) throw new Error("Use an endpoint name of 1 to 80 characters.");
+  const url = new URL(edit.baseUrl);
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new Error("Use an HTTP or HTTPS URL without credentials, query parameters or fragments.");
+  if (current?.builtin && url.pathname === "/") url.pathname = "/v1";
+  const apiKeyEnv = edit.apiKeyEnv.trim();
+  if (apiKeyEnv && !/^[A-Z_][A-Z0-9_]*$/.test(apiKeyEnv)) throw new Error("Use an uppercase API key variable.");
+  const id = current?.id ?? "custom_" + crypto.randomUUID().slice(0, 8);
+  const entry: TextEndpoint = {id, name, baseUrl:url.toString().replace(/\/+$/, ""), apiKeyEnv,
+    protocol: current?.builtin ? "chat" : edit.protocol, builtin:current?.builtin ?? false, inUse:false};
+  if (current) {
+    if (entry.baseUrl !== current.baseUrl || entry.apiKeyEnv !== current.apiKeyEnv || entry.protocol !== current.protocol) mockApiKeys.delete(id);
+    Object.assign(current, entry);
+  } else mockTextEndpoints.push(entry);
+  return (await listTextEndpoints()).find(p => p.id === id)!;
+}
+
+export async function deleteTextEndpoint(id: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("delete_text_endpoint", {id});
+  const endpoint = (await listTextEndpoints()).find(p => p.id === id);
+  if (!endpoint) return false;
+  if (endpoint.builtin || endpoint.inUse) throw new Error("Built-in or assigned endpoints cannot be deleted.");
+  mockTextEndpoints = mockTextEndpoints.filter(p => p.id !== id);
+  mockApiKeys.delete(id);
+  return true;
+}
+
+export async function detectLocalTextServers(): Promise<Record<string,string>> {
+  if (isTauriRuntime()) return invoke("detect_local_text_servers");
+  return {ollama:"http://localhost:11434/v1"};
+}
+
+export async function listCleanupProviders(): Promise<Record<string, string>> {
+  if (isTauriRuntime()) return invoke("list_cleanup_providers");
+  return { "local-llm": "Local LLM", openrouter: "OpenRouter", openai: "OpenAI", google: "Google Gemini",
+    anthropic: "Anthropic", groq: "Groq", opencode_go: "OpenCode Go", opencode_zen: "OpenCode Zen",
+    ...Object.fromEntries(mockTextEndpoints.map(p => [p.id, p.name])) };
+}
+
+export async function listCleanupModels(provider: string, sort: string): Promise<string[]> {
+  if (isTauriRuntime()) return invoke("list_cleanup_models", {provider, sort});
+  if (provider === "openrouter") {
+    const models = ["openrouter/free", "openai/gpt-4o-mini"];
+    return sort === "alphabetical" ? models.sort() : models;
+  }
+  return provider === "openai" ? ["gpt-4o-mini"] : [];
+}
+
+const AGENT_SCAN_MS = 60_000;
+let agentScan: { at: number; list: Promise<InstalledAgentInfo[]> } | null = null;
+
+/** Each scan starts several programs, so visits within a minute share one unless `again` is set. */
+export async function listInstalledAgents(again = false): Promise<InstalledAgentInfo[]> {
   if (isTauriRuntime()) {
-    return invoke("list_installed_agents");
+    if (again || !agentScan || Date.now() - agentScan.at > AGENT_SCAN_MS) {
+      const scan = { at: Date.now(), list: invoke("list_installed_agents") as Promise<InstalledAgentInfo[]> };
+      agentScan = scan;
+      scan.list.catch(() => { if (agentScan === scan) agentScan = null; });
+    }
+    return agentScan.list;
   }
   return mockInstalledAgents.map((a) => ({ ...a, models: [...a.models] }));
 }
@@ -6672,9 +7988,17 @@ export async function applyCleanupRunner(
       settings: { ...mockSettings },
     };
   }
+  const oldKey = mockSettings.cleanupInstalledAgentId || mockSettings.cleanupProvider;
   const nextSettings = await updateSettings({
-    cleanupProvider: isAgent && agentId ? `installed-agent:${agentId}` : provider,
+    cleanupProvider: provider,
     cleanupModel: model,
+    cleanupInstalledAgentId: isAgent ? agentId : null,
+    cleanupEndpointProvider: isAgent ? mockSettings.cleanupEndpointProvider : provider,
+    cleanupModelMemory: {
+      ...mockSettings.cleanupModelMemory,
+      [oldKey]: mockSettings.cleanupModel,
+      [agentId || provider]: model,
+    },
   });
   return {
     applied: true,
@@ -6682,6 +8006,42 @@ export async function applyCleanupRunner(
     destinationLabel,
     settings: nextSettings,
   };
+}
+
+export interface AppUpdateProgress extends DownloadProgressEvent {
+  transactionId: string;
+}
+
+let previewUpdate: AppUpdateProgress | null = null;
+function previewUpdateProgress(progress: AppUpdateProgress) {
+  previewUpdate = progress;
+  emitMockEvent("download:progress", progress);
+}
+
+export async function appUpdateProgress(): Promise<AppUpdateProgress | null> {
+  return isTauriRuntime() ? invoke("app_update_progress") : previewUpdate;
+}
+
+export async function updateReleasePage(open: boolean): Promise<boolean> {
+  return isTauriRuntime() && invoke("update_release_page", { open });
+}
+
+/** Recheck the native handoff before invoking the ordinary busy-work and dirty-edit quit path. */
+export async function updateReadyToQuit(
+  event: DownloadProgressEvent,
+  current: () => Promise<AppUpdateProgress | null> = appUpdateProgress,
+): Promise<boolean> {
+  if (event.id !== "app-update" || !event.transactionId ||
+      (event.status !== "applying" && event.status !== "opened")) return false;
+  const verified = await current();
+  return verified?.transactionId === event.transactionId && verified.status === event.status;
+}
+
+export async function cancelAppUpdate(transactionId: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke("cancel_app_update", { transactionId });
+  if (!previewUpdate || previewUpdate.transactionId !== transactionId || previewUpdate.status !== "downloading") return false;
+  previewUpdateProgress({ ...previewUpdate, status: "canceled", message: "Update canceled." });
+  return true;
 }
 
 export async function downloadAndApplyUpdate(
@@ -6696,19 +8056,19 @@ export async function downloadAndApplyUpdate(
       targetVersion,
     });
   }
-  const transactionId = `tx-${Date.now()}`;
-  emitMockEvent("download:progress", {
-    id: "app-update",
-    bytesDownloaded: 24_000_000,
-    totalBytes: 24_000_000,
-    percent: 100,
-    status: "staged",
-    message: `Update v${targetVersion} staged (${transactionId}).`,
-  });
+  const transactionId = "tx-" + crypto.randomUUID();
+  previewUpdateProgress({ id: "app-update", transactionId, bytesDownloaded: 0, totalBytes: 24_000_000,
+    percent: 0, status: "downloading", message: "Downloading preview update…" });
+  for (const percent of [20, 60, 100]) setTimeout(() => {
+    if (previewUpdate?.transactionId !== transactionId || previewUpdate.status !== "downloading") return;
+    previewUpdateProgress({ ...previewUpdate, bytesDownloaded: 240_000 * percent, percent,
+      status: percent === 100 ? "staged" : "downloading",
+      message: percent === 100 ? "Preview update staged." : "Downloading preview update…" });
+  }, percent * 15);
   return {
     started: true,
     transactionId,
-    message: `Staged OpenWhisper v${targetVersion} (${transactionId}) and handed off to updater.`,
+    message: `Downloading preview update v${targetVersion}…`,
   };
 }
 
@@ -6738,9 +8098,39 @@ export async function windowIsMaximized(): Promise<boolean> {
   return mockWindowMaximized;
 }
 
+export async function syncTray(host: boolean, version: string | null): Promise<void> {
+  if (isTauriRuntime()) await invoke("sync_tray", { host, version });
+}
+
+export interface MacAccessStatus {
+  trusted: boolean;
+  path: string;
+  bundle: boolean;
+  developerId: boolean;
+}
+
+export function macAccess(action: "inspect" | "open_settings" | "open_microphone" | "open_keychain" | "open_screen_recording" | "reveal" | "repair"): Promise<MacAccessStatus> {
+  return invoke("mac_access", { action });
+}
+
+export function macAccessTrusted(): Promise<boolean> {
+  return invoke("mac_access_trusted");
+}
+
+export async function updatedAppNeedsRestart(): Promise<boolean> {
+  return isTauriRuntime() && invoke("updated_app_needs_restart");
+}
+
+export async function restartUpdatedApp(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await reviewUpdate;
+  await invoke("restart_updated_app");
+}
+
 /** Explicit Quit skips close-to-tray. Rust still prompts before interrupting active work. */
 export async function windowClose(quit = false): Promise<void> {
   if (isTauriRuntime()) {
+    if (quit) await reviewUpdate;
     await invoke("window_close", { force: quit });
   }
 }
@@ -6759,11 +8149,10 @@ export async function windowStartDragging(): Promise<void> {
 
 export async function windowSetLayoutMode(
   mode: MainWindowLayoutMode,
-  sidebarOpen = false,
   fontScale: FontScalePercent = 100
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke("window_set_layout_mode", { mode, sidebarOpen, fontScale });
+    await invoke("window_set_layout_mode", { mode, fontScale });
     return;
   }
   if ((mode === "compact" || mode === "host") && mockWindowMaximized) {
@@ -6850,6 +8239,7 @@ export async function moveRemoteRoutes(change: RouteChange): Promise<RemoteJobs>
     throw new Error("The paired computer changed.");
   }
   if (change.meetings) {
+    if (previewClient && !change.toHost) throw new Error("Client meetings need a paired speech engine.");
     await patchCoreSettings({meeting_speech_separate: true, meeting_asr_source: change.toHost ? "remote" : "local"});
   }
   for (const item of mockRemoteJobs.jobs) {
@@ -6858,9 +8248,12 @@ export async function moveRemoteRoutes(change: RouteChange): Promise<RemoteJobs>
     if (item.id === "meeting_ai") {
       mockRemoteJobs.meetingRouted = change.toHost
         ? change.meetingServices ?? mockRemoteJobs.meetingOffered : { notes: false, speakers: false };
+      if (previewClient) {
+        await patchCoreSettings({meeting_speaker_id_backend: mockRemoteJobs.meetingRouted.speakers ? "remote_host" : "off"});
+      }
     }
   }
-  await updateSettings(change.dictation ? {selectedBackend: change.toHost ? "remote" : mockOwnBackend} : {});
+  await updateSettings(change.dictation ? {selectedBackend: change.toHost ? "remote" : previewClient ? "openai_api" : mockOwnBackend} : {});
   return { ...await getRemoteJobs(), offersChecked: change.toHost && change.ai.length > 0 };
 }
 
@@ -6886,6 +8279,7 @@ export async function cancelRemotePairCode(): Promise<RemoteStatusInfo> {
 export async function getRemoteJobs(): Promise<RemoteJobs> {
   if (isTauriRuntime()) return invoke("get_remote_jobs");
   const result = structuredClone(mockRemoteJobs);
+  result.clientOnly = previewClient;
   result.meetingOnHost = mockCoreSettings.meeting_speech_separate && mockCoreSettings.meeting_asr_source === "remote";
   // The second preview host shares only speaker ID and has two services still loading.
   if (mockRemoteStatus.pairedHostAddress === mockDiscoveredHosts.find(h => h.id === "host-tailscale-dev")?.address) {
@@ -7020,11 +8414,12 @@ export type Bar = [day: string, value: number];
 export type PeriodKey = "week" | "month" | "all";
 
 export interface UsageFeature {
-  key: "meetings" | "files" | "walkthroughs" | "commands";
+  key: "meetings" | "files" | "walkthroughs" | "actions" | "commands" | "snippets" | "dictionary";
   count: number;
   seconds: number;
   words: number;
   shots: number;
+  top?: [string, number][];
   /** `count` per bar of the period's chart, oldest first. */
   trend: number[];
 }
@@ -7035,6 +8430,7 @@ export interface UsagePeriod {
   words: number;
   previous_words: number | null;
   dictations: number;
+  rewrites: number;
   average_wpm: number;
   minutes_saved: number;
   words_cleaned_up: number;
@@ -7043,6 +8439,8 @@ export interface UsagePeriod {
   /** By weekday (Monday first), then hour. */
   grid: number[][];
   languages: Array<[string, number]>;
+  categories: Array<[string, number]>;
+  cleanup_levels: Array<[string, number]>;
   features: UsageFeature[];
 }
 
@@ -7062,6 +8460,11 @@ export interface UsageSummary {
 
 export interface HostClientUsage {
   name: string;
+  device_id?: string;
+  last_active?: string | null;
+  decode_audio_seconds?: number;
+  decode_host_seconds?: number;
+  decode_count?: number;
   words: number;
   requests: number;
   failed_requests: number;
@@ -7098,7 +8501,9 @@ export interface HostPeriod {
   bars: Bar[];
   grid: number[][];
   top_clients: HostClientUsage[];
+  service_shares: Array<[string, number]>;
   engine_shares: Array<[string, number]>;
+  language_shares: Array<[string, number]>;
   services: HostServiceUsage[];
 }
 
@@ -7107,8 +8512,12 @@ export interface HostStatsSummary {
   words_all_time: number;
   requests_all_time: number;
   audio_seconds_all_time: number;
+  host_seconds_all_time: number;
+  entries: number;
   client_count: number;
   day_streak: number;
+  longest_streak: number;
+  served_today: boolean;
   first_day: string | null;
   activity_unit: "words" | "requests";
   activity: Bar[];
@@ -7124,10 +8533,54 @@ export interface HostWork {
   success: boolean;
 }
 
+/** Daily transcription counts stay on the computer that served them. */
+export interface HostDay {
+  day: string;
+  transcriptions: number;
+  failed: number;
+  audio_seconds: number;
+  host_seconds: number;
+  bars: number[];
+  speeds: number[];
+  computers: Record<string, { transcriptions: number; audio_seconds: number; last_at: string }>;
+}
+
 export interface HostStats {
   summary: HostStatsSummary;
+  today: HostDay;
   /** The latest work, newest first. */
   recent: HostWork[];
+}
+
+/** This computer only. The connected host shares historical totals, never its live session. */
+export interface HostTelemetry {
+  sharingRunning: boolean;
+  sharingError: boolean;
+  engineLabel: string;
+  engineDevice: string;
+  uptimeSeconds: number;
+  sessionTranscriptions: number;
+  sessionErrors: number;
+  busyCount: number;
+  connected: [string, string][];
+  pairedCount: number;
+  hostQuotaBytes: number;
+  usableFreeBytes: number | null;
+  storage?: HostStorage[];
+}
+
+export async function getHostTelemetry(includeStorage: boolean): Promise<HostTelemetry> {
+  if (isTauriRuntime()) return invoke("get_host_telemetry", { includeStorage });
+  const running = mockRemoteStatus.hostModeEnabled;
+  const clients = mockRemoteStatus.connectedClients;
+  return {
+    sharingRunning: running, sharingError: false,
+    engineLabel: mockRemoteStatus.sharedEngine || "Speech engine", engineDevice: "",
+    uptimeSeconds: 0, sessionTranscriptions: 0, sessionErrors: 0, busyCount: 0,
+    connected: running ? clients.filter(client => client.online).map(client => [client.id, client.name]) : [],
+    pairedCount: clients.length, hostQuotaBytes: 0, usableFreeBytes: null,
+    storage: includeStorage ? await getHostStorage() : undefined,
+  };
 }
 
 function mockBars(days: number, scale: number): Bar[] {
@@ -7160,6 +8613,7 @@ function mockUsage(): UsageSummary {
       words,
       previous_words: days ? sumBars(activity.slice(-2 * days, -days)) : null,
       dictations: Math.round(words / 42),
+      rewrites: 3,
       average_wpm: 148,
       minutes_saved: words / 40 - words / 148,
       words_cleaned_up: Math.round(words / 9),
@@ -7170,6 +8624,8 @@ function mockUsage(): UsageSummary {
       bars,
       grid: mockGrid(20),
       languages: [["en", words]],
+      categories: [["work", Math.round(words * 0.7)], ["personal", words - Math.round(words * 0.7)]],
+      cleanup_levels: [["medium", words]],
       features: [
         { key: "meetings", count: 3, seconds: 7260, words: 9120, shots: 0, trend: bars.map((_, i) => i % 3) },
         { key: "files", count: 1, seconds: 340, words: 610, shots: 0, trend: bars.map((_, i) => Number(i === 2)) },
@@ -7201,6 +8657,12 @@ export async function resetUsage(): Promise<UsageSummary> {
 
 function mockHostStats(): HostStats {
   const activity = mockBars(371, 40);
+  const now = new Date();
+  const bars = [1, 0, 1, 0, 0, 2, 2, 1, 0, 0, 1, 2, 1, 0, 1, 1]
+    .slice(-1 - Math.floor((now.getHours() * 60 + now.getMinutes()) / 15));
+  const count = bars.reduce((total, value) => total + value, 0);
+  const speeds = [12, 14, 22, 15, 9, 26, 23, 8, 10, 20, 18, 23, 31].slice(-count);
+  const audio = speeds.reduce((total, speed) => total + speed * 0.4, 0);
   const period = (key: PeriodKey, days: number | null): HostPeriod => {
     const bars = days ? activity.slice(-days) : mockBars(12, 900);
     const words = sumBars(bars);
@@ -7230,9 +8692,14 @@ function mockHostStats(): HostStats {
           failed_requests: 1,
           audio_seconds: words / 2.4,
           host_seconds: words / 90,
+          decode_audio_seconds: words / 2.4,
+          decode_host_seconds: words / 90,
+          decode_count: Math.round(words / 36),
         },
       ],
-      engine_shares: [["Parakeet TDT 0.6B v3", 20]],
+      service_shares: [["transcribe", 24], ["text_cleanup", 6]],
+      engine_shares: [["Parakeet TDT 0.6B v3", 24]],
+      language_shares: [["en", 20], ["de", 4]],
       services: [
         { key: "transcribe", count: 24, words, audio_seconds: words / 2.4, host_seconds: 9, failed: 1, trend: bars.map((_, i) => i % 5) },
         { key: "text_cleanup", count: 6, words: 210, audio_seconds: 0, host_seconds: 14, failed: 0, trend: bars.map((_, i) => i % 2) },
@@ -7240,12 +8707,24 @@ function mockHostStats(): HostStats {
     };
   };
   return {
+    today: {
+      day: new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10),
+      transcriptions: count, failed: 1, audio_seconds: audio, host_seconds: 0.4 * count,
+      bars, speeds,
+      computers: { "client-macbook": {
+        transcriptions: count, audio_seconds: audio, last_at: new Date(Date.now() - 90_000).toISOString(),
+      } },
+    },
     summary: {
       words_all_time: sumBars(activity),
       requests_all_time: 940,
       audio_seconds_all_time: 41_000,
+      host_seconds_all_time: 700,
+      entries: 942,
       client_count: 1,
       day_streak: 3,
+      longest_streak: 6,
+      served_today: true,
       first_day: activity[0][0],
       activity_unit: "words",
       activity,
@@ -7437,6 +8916,9 @@ export async function voiceRoutingStatus(): Promise<VoiceRoutingStatus> {
   if (!enabled) return unavailable("Route by voice is off.", null);
   if (!mockCoreSettings.typesafe_enabled) return unavailable("Set up Fast judgments to use Route by voice.", "fast_judgments");
   if (!mockAutomationActions.some((a) => a.enabled)) return unavailable("Turn on or add an action to route to.", "actions");
+  if (mockCoreSettings.voice_routing_confirm_on_dictation) return {
+    enabled, ready: true, message: "Say an action’s name first. You’ll review each match before sending it to the judge.", fix: null,
+  };
   if (!mockSettings.routeByVoiceHotkey.trim()) return unavailable("Set a Route by voice shortcut.", "trigger");
   return { enabled, ready: true, message: "Only the Route by voice shortcut sends words to the judge.", fix: null };
 }
@@ -7642,6 +9124,17 @@ async function refreshPreviewEngine() {
   await updateSettings({});
   emitMockEvent("remote:status_changed", await getRemoteStatus());
   emitMockEvent("speech:status", await getRuntimeStatus());
+}
+
+/** Probe only the selected meeting host. No dictation switch or audio transfer. */
+export async function testMeetingConnection(): Promise<string> {
+  if (isTauriRuntime()) return invoke("test_meeting_connection");
+  const jobs = await getRemoteJobs();
+  if (!mockRemoteStatus.pairedHostName || !jobs.meetingOnHost) {
+    throw new Error("Choose the paired computer for meetings in Remote engine.");
+  }
+  if (!jobs.engineAvailable) throw new Error("The paired computer's speech engine is not ready.");
+  return `${jobs.engine} on ${mockRemoteStatus.pairedHostName} · ${jobs.device}`;
 }
 
 export async function getPairedEngine(): Promise<PairedEngine> {

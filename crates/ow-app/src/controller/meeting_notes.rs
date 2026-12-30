@@ -2,7 +2,6 @@
 
 use super::*;
 
-use ow_ai::error::CancelToken as AiCancelToken;
 use ow_ai::judge::FastJudge;
 use ow_core::host_jobs::REMOTE_HOST;
 use ow_meeting::agent::tools::ReadSourceProvider;
@@ -70,15 +69,6 @@ impl ow_meeting::agent::tools::ReadSourceProvider for DynamicMeetingReadSources 
     }
 }
 
-/// Bundled intelligence dependencies wired into `ow_meeting::web::routes::DashboardState`.
-pub struct DashboardIntelligenceWiring {
-    pub insights_destination: Option<ConsentDestination>,
-    pub fast_judge: Option<Arc<dyn FastJudge>>,
-    pub report_runner: Option<Arc<CustomReportRunner>>,
-    pub rerun_core_factory: Option<RerunCoreFactory>,
-    pub read_sources: Option<Arc<dyn ReadSourceProvider>>,
-}
-
 impl AppController {
     /// Resolve the currently configured Meeting AI insights destination from settings.
     #[must_use]
@@ -86,17 +76,30 @@ impl AppController {
         crate::meeting_runtime::notes_destination(&self.core_settings_snapshot())
     }
 
-    /// Build a strictly device-local [`FastJudge`] (`a29-local-meeting-judgments`) when a local
-    /// loopback LLM endpoint is configured. Never returns a cloud judge for meeting features.
-    #[must_use]
-    pub fn build_local_fast_judge(&self) -> Option<Arc<dyn FastJudge>> {
-        let s = self.core_settings_snapshot();
-        build_local_fast_judge_from(
-            self.llm_client.as_ref(),
-            self.credential_store.as_ref(),
-            &self.remote_ai,
-            &s,
-        )
+    /// A listener can serve several meetings. Recheck permission and destination
+    /// together before each batch, even if preferences change mid-search.
+    pub(crate) fn build_archive_judge(&self, review: bool) -> Option<Arc<dyn FastJudge>> {
+        let (llm, settings) = (self.llm_client.clone(), Arc::clone(&self.settings));
+        let credentials = Arc::clone(&self.credential_store);
+        let remote = Arc::clone(&self.remote_ai);
+        let judge = ow_ai::judge::FollowingJudge::new(Arc::new(move || {
+            let live = settings
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let enabled = if review {
+                live.meetings.review_enabled()
+            } else {
+                live.meetings.typesafe_semantic_search_enabled
+            };
+            if !enabled {
+                return None;
+            }
+            build_local_fast_judge_from(llm.as_ref(), credentials.as_ref(), &remote, &live)
+        }));
+        judge
+            .is_local()
+            .then(|| Arc::new(judge) as Arc<dyn FastJudge>)
     }
 
     /// Build a [`ReadSourceProvider`] for past-meeting recall and optional context folder.
@@ -134,26 +137,12 @@ impl AppController {
         ))
     }
 
-    /// Build all intelligence hooks injected into `ow_meeting::web::routes::DashboardState`.
+    /// Create new cores on demand using the saved meeting's destination.
+    /// The desktop controls resolve all other intelligence hooks per request.
     #[must_use]
-    pub fn build_dashboard_intelligence_wiring(&self) -> DashboardIntelligenceWiring {
-        let insights_destination = Some(self.configured_meeting_insights_destination());
-        let fast_judge = self.build_local_fast_judge();
-        let read_sources = Some(self.build_meeting_read_sources(""));
-        // Desktop dashboard requests resolve their writer after the meeting and destination are known.
-        let report_runner = None;
-        let rerun_core_factory: Option<RerunCoreFactory> =
-            self.build_meeting_core_factory().map(|f| {
-                let wrapped: RerunCoreFactory = Arc::new(move |dest| f(dest).ok());
-                wrapped
-            });
-        DashboardIntelligenceWiring {
-            insights_destination,
-            fast_judge,
-            report_runner,
-            rerun_core_factory,
-            read_sources,
-        }
+    pub(crate) fn build_dashboard_rerun_factory(&self) -> Option<RerunCoreFactory> {
+        let factory = self.build_meeting_core_factory()?;
+        Some(Arc::new(move |dest| factory(dest).ok()))
     }
 
     pub(crate) fn report_runner(
@@ -413,7 +402,15 @@ impl AppController {
                     .as_deref()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.save_folders().meetings.join(&m.id));
-                let asr = self.saved_meeting_worker();
+                let Some(asr) = self.saved_meeting_worker() else {
+                    return Ok(RerunMeetingStepResult {
+                        ok: false,
+                        message:
+                            "Transcribing a saved meeting requires the full edition of OpenWhisper."
+                                .into(),
+                        detail: self.get_meeting_detail(id)?,
+                    });
+                };
                 let cancel = self.root_speech_cancel.token();
                 let repo = Arc::clone(&self.meetings.repo);
                 let meeting_id = m.id.clone();
@@ -533,73 +530,53 @@ impl AppController {
             .get(id)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
 
-        let segments = self.meetings.repo.list_segments(id)?;
         let recall = MeetingRecallService::new(Arc::clone(&self.meetings.repo));
-        let local_judge = self
-            .core_settings_snapshot()
-            .meetings
-            .typesafe_semantic_search_enabled
-            .then(|| self.build_local_fast_judge())
-            .flatten();
-
-        // 1. Try MeetingRecallService semantic/keyword search filtered to this meeting first.
+        let local_judge = self.build_archive_judge(false);
         let mut ranked_excerpts: Vec<(f64, String, String)> = Vec::new();
-        if let Ok(sem) = recall.semantic_search(&q, local_judge.clone(), 12).await {
-            for (idx, hit) in sem
-                .hits
-                .into_iter()
-                .filter(|h| h.meeting_id == id)
-                .enumerate()
-            {
+        let mut used_semantic = false;
+        if let Ok(result) = recall
+            .semantic_search_in(&q, local_judge, 12, Some(id))
+            .await
+        {
+            used_semantic = result.used_semantic;
+            for (idx, hit) in result.hits.into_iter().enumerate() {
                 let score = 10.0 - (idx as f64 * 0.5);
-                let citation_id = if !hit.item_id.trim().is_empty() {
-                    hit.item_id.clone()
-                } else {
+                let citation = if hit.item_id.trim().is_empty() {
                     format!("note:{}", hit.meeting_id)
+                } else {
+                    hit.item_id
                 };
-                ranked_excerpts.push((score, citation_id, hit.snippet));
+                ranked_excerpts.push((score, citation, hit.snippet));
             }
         }
 
-        // 2. Complement with direct segment matching & optional local FastJudge relevance scoring.
-        let terms: Vec<String> = q
-            .to_ascii_lowercase()
-            .split_whitespace()
-            .filter(|w| w.len() >= 3)
-            .map(ToOwned::to_owned)
-            .collect();
-        let mut seen_ids: std::collections::HashSet<String> = ranked_excerpts
-            .iter()
-            .map(|(_, cid, _)| cid.clone())
-            .collect();
-        for seg in &segments {
-            if seen_ids.contains(&seg.id) {
-                continue;
-            }
-            let lower = seg.text.to_ascii_lowercase();
-            let lex_hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
-            if lex_hits > 0 {
-                let mut score = lex_hits as f64;
-                if let Some(ref judge) = local_judge {
-                    let rel = judge
-                        .noul(
-                            &json!({
-                                "question": q,
-                                "meeting_title": m.title,
-                                "segment": seg.text,
-                            }),
-                            "How relevant is this transcript segment to answering the user's question?",
-                            None,
-                            Some(4.0),
-                            &AiCancelToken::new(),
-                        )
-                        .await
-                        .unwrap_or(0.5);
-                    score += rel * 4.0;
+        // Supplement keyword matches with literal terms. Once semantic ranking
+        // succeeds, don't ask a second time about rejected passages.
+        if !used_semantic {
+            let terms: Vec<String> = q
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .filter(|w| w.len() >= 3)
+                .map(ToOwned::to_owned)
+                .collect();
+            let seen_ids: std::collections::HashSet<String> = ranked_excerpts
+                .iter()
+                .map(|(_, cid, _)| cid.clone())
+                .collect();
+            for seg in self.meetings.repo.displayed_segments(id)? {
+                if seen_ids.contains(&seg.id) {
+                    continue;
                 }
-                let speaker = seg.speaker_label.as_deref().unwrap_or("Speaker");
-                seen_ids.insert(seg.id.clone());
-                ranked_excerpts.push((score, seg.id.clone(), format!("[{speaker}] {}", seg.text)));
+                let lower = seg.text.to_ascii_lowercase();
+                let lex_hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
+                if lex_hits > 0 {
+                    let speaker = seg.speaker_label.as_deref().unwrap_or("Speaker");
+                    ranked_excerpts.push((
+                        lex_hits as f64,
+                        seg.id,
+                        format!("[{speaker}] {}", seg.text),
+                    ));
+                }
             }
         }
 

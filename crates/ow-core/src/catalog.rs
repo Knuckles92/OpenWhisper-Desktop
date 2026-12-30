@@ -459,6 +459,7 @@ pub const CLOUD_SPEECH_ENDPOINTS: &[CloudSpeechEndpoint] = &[
             "gpt-4o-transcribe",
             "gpt-4o-mini-transcribe",
             "whisper-1",
+            "gpt-6.3-astra",
         ],
         hosted: true,
         protocol: "openai",
@@ -502,8 +503,14 @@ pub const CLOUD_SPEECH_ENDPOINTS: &[CloudSpeechEndpoint] = &[
         name: "Google Gemini",
         base_url: Some("https://generativelanguage.googleapis.com/v1beta"),
         api_key_env: "GEMINI_API_KEY",
-        default_model: "gemini-transcribe-1",
-        known_models: &["gemini-transcribe-1"],
+        default_model: "gemini-4-hydrogen",
+        known_models: &[
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+            "gemini-transcribe-1",
+        ],
         hosted: true,
         protocol: "gemini",
         description: "Google Gemini speech transcription models.",
@@ -603,10 +610,10 @@ pub fn backend_of_model(model_key: &str) -> &'static str {
 /// Selected model for `backend` from settings, never crossing model families.
 pub fn selected_model_for_backend(settings: &AppSettings, backend: &str) -> CoreResult<String> {
     if let Some(saved) = settings.speech.local_asr_models.get(backend)
-        && let Some(model) = find_speech_model(saved)
+        && let Some(model) = crate::custom_speech::descriptor(settings, saved)
         && model.backend == backend
     {
-        return Ok(model.key.to_owned());
+        return Ok(saved.clone());
     }
     // Whisper's choice has a setting of its own, from before there were other local models.
     if backend == "local_whisper"
@@ -1543,6 +1550,59 @@ pub fn missing_runtime(
     Some(entry.component_id)
 }
 
+/// Match the speech worker's explicit hardware choices and installed-runtime
+/// priority. Auto can reuse a working runtime from outside the component store.
+#[must_use]
+pub fn runtime_for_download(
+    backend: &str,
+    settings: &AppSettings,
+    host: &HostCapabilities,
+) -> &'static str {
+    use component_id::*;
+    if uses_transcribe_cpp(backend) {
+        return ASR_TRANSCRIBE;
+    }
+    match selected_device_for_backend(settings, backend).as_str() {
+        "cpu" => ASR_NVIDIA_CPU,
+        "cuda" => ASR_NVIDIA_CUDA,
+        "vulkan" => ASR_NVIDIA_VULKAN,
+        "metal" => ASR_NVIDIA_METAL,
+        _ => [
+            ASR_NVIDIA_CUDA,
+            ASR_NVIDIA_VULKAN,
+            ASR_NVIDIA_METAL,
+            ASR_NVIDIA_CPU,
+        ]
+        .into_iter()
+        .find(|id| host.is_installed(id))
+        .unwrap_or_else(|| runtime_id_for(backend, "auto", host)),
+    }
+}
+
+/// An install can complete after the user selects another engine. Fetch-only
+/// downloads must never replace that selection or reconnect a remote engine.
+#[must_use]
+pub fn serves_selected_speech(settings: &AppSettings, component: &str) -> bool {
+    use component_id::*;
+    let backend = &settings.speech.selected_model;
+    if !is_local_backend(backend) {
+        return false;
+    }
+    if selected_model_for_backend(settings, backend).is_ok_and(|key| key == component) {
+        return true;
+    }
+    if uses_transcribe_cpp(backend) {
+        return component == ASR_TRANSCRIBE;
+    }
+    if selected_device_for_backend(settings, backend) == "auto" {
+        return matches!(
+            component,
+            ASR_NVIDIA_CPU | ASR_NVIDIA_CUDA | ASR_NVIDIA_VULKAN | ASR_NVIDIA_METAL
+        );
+    }
+    runtime_for_download(backend, settings, &HostCapabilities::default()) == component
+}
+
 /// First-use GPU runtime offer for `model_key` (`services/local_asr/catalog.py::gpu_runtime_offer`,
 /// A14-26).
 ///
@@ -1783,6 +1843,7 @@ pub fn resolve_local_engine(
     let model_key = selected_model_for_backend(settings, backend)?;
     let model_label = find_speech_model(&model_key)
         .map(|m| m.label.to_owned())
+        .or_else(|| crate::custom_speech::find(settings, &model_key).map(|m| m.label))
         .unwrap_or_else(|| model_key.clone());
     let requested_device = selected_device_for_backend(settings, backend);
 
@@ -1969,7 +2030,16 @@ pub fn resolve_meeting_speech(settings: &AppSettings) -> ResolvedMeetingSpeech {
         let backend = local
             .filter(|key| is_local_backend(key))
             .unwrap_or("parakeet");
-        selected_model_for_backend(settings, backend).unwrap_or_else(|_| "parakeet-v3".to_owned())
+        let selected = selected_model_for_backend(settings, backend)
+            .unwrap_or_else(|_| "parakeet-v3".to_owned());
+        if meeting_capable(settings, &selected) {
+            selected
+        } else {
+            // Python's automatic local meeting model when dictation cannot handle meetings.
+            default_model_for_backend("local_whisper")
+                .unwrap_or("parakeet-v3")
+                .to_owned()
+        }
     };
 
     ResolvedMeetingSpeech {
@@ -1979,6 +2049,13 @@ pub fn resolve_meeting_speech(settings: &AppSettings) -> ResolvedMeetingSpeech {
     }
 }
 
+fn meeting_capable(settings: &AppSettings, key: &str) -> bool {
+    if let Some(custom) = crate::custom_speech::find(settings, key) {
+        return custom.supports_meetings();
+    }
+    find_speech_model(key).is_some_and(|m| m.meeting_supported)
+}
+
 /// Which engine setup must check. A stale host choice must not silently
 /// select a different computer or enable an audio-only fallback.
 #[derive(Debug, PartialEq, Eq)]
@@ -1986,7 +2063,7 @@ pub enum MeetingSpeechPlan {
     Paired,
     Loaded,
     Local {
-        model: &'static str,
+        model: String,
         runtime: &'static str,
     },
 }
@@ -2008,14 +2085,17 @@ pub fn meeting_speech_plan(
         };
     }
     let chosen = resolve_meeting_speech(settings);
+    if !meeting_capable(settings, &chosen.model_key) {
+        return Err("The saved model is unavailable for meetings. Choose a meeting model.".into());
+    }
     if loaded.is_some_and(|key| {
-        !m.meeting_speech_separate
-            || m.meeting_asr_model.trim().is_empty()
-            || key == chosen.model_key
+        key == chosen.model_key
+            || ((!m.meeting_speech_separate || m.meeting_asr_model.trim().is_empty())
+                && meeting_capable(settings, key))
     }) {
         return Ok(MeetingSpeechPlan::Loaded);
     }
-    let model = find_speech_model(&chosen.model_key)
+    let model = crate::custom_speech::descriptor(settings, &chosen.model_key)
         .ok_or_else(|| "Choose an available speech model in Meeting settings.".to_owned())?;
     let runtime = if uses_transcribe_cpp(model.backend) {
         ASR_TRANSCRIBE
@@ -2028,7 +2108,7 @@ pub fn meeting_speech_plan(
         }
     };
     Ok(MeetingSpeechPlan::Local {
-        model: model.key,
+        model: chosen.model_key,
         runtime,
     })
 }
@@ -2166,10 +2246,40 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_dictation_models_use_a_local_fallback_for_meetings_only() {
+        let mut settings = AppSettings::default();
+        let dictation = SPEECH_MODELS.iter().find(|m| !m.meeting_supported).unwrap();
+        settings.speech.selected_model = dictation.backend.into();
+        settings
+            .speech
+            .local_asr_models
+            .insert(dictation.backend.into(), dictation.key.into());
+        let fallback = resolve_meeting_speech(&settings).model_key;
+        assert_eq!(
+            fallback,
+            default_model_for_backend("local_whisper").unwrap()
+        );
+        assert_eq!(
+            meeting_speech_plan(&settings, Some(dictation.key)),
+            Ok(MeetingSpeechPlan::Local {
+                model: fallback,
+                runtime: component_id::ASR_TRANSCRIBE
+            })
+        );
+        assert_eq!(
+            selected_model_for_backend(&settings, dictation.backend).unwrap(),
+            dictation.key
+        );
+        settings.meetings.meeting_speech_separate = true;
+        settings.meetings.meeting_asr_model = dictation.key.into();
+        assert!(meeting_speech_plan(&settings, Some(dictation.key)).is_err());
+    }
+
+    #[test]
     fn setup_checks_the_actual_meeting_route_and_its_runtime() {
         use MeetingSpeechPlan::*;
         let mut s = AppSettings::default();
-        assert_eq!(meeting_speech_plan(&s, Some("loaded")), Ok(Loaded));
+        assert_eq!(meeting_speech_plan(&s, Some("parakeet-v3")), Ok(Loaded));
         s.meetings.meeting_speech_separate = true;
         s.meetings.meeting_asr_model = "parakeet-v3".into();
         s.speech
@@ -2178,7 +2288,7 @@ mod tests {
         assert_eq!(
             meeting_speech_plan(&s, Some("loaded")),
             Ok(Local {
-                model: "parakeet-v3",
+                model: "parakeet-v3".into(),
                 runtime: component_id::ASR_NVIDIA_CPU
             })
         );
@@ -2190,7 +2300,7 @@ mod tests {
         assert_eq!(
             meeting_speech_plan(&s, None),
             Ok(Local {
-                model: transcribe.key,
+                model: transcribe.key.into(),
                 runtime: component_id::ASR_TRANSCRIBE
             })
         );

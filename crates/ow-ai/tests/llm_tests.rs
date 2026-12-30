@@ -167,7 +167,8 @@ fn thinking_levels_model_catalog_and_local_describers() {
     );
     let ollama_chat = describe_ollama_model(&json!({
         "capabilities": ["completion", "tools", "thinking"],
-        "model_info": { "qwen3.context_length": 65536 }
+        "parameters": "num_ctx 65536",
+        "model_info": { "qwen3.context_length": 131072 }
     }))
     .expect("ollama chat spec");
     assert!(ollama_chat.tools);
@@ -529,7 +530,8 @@ async fn stream_errors_length_settle_key_verify_and_local_discovery() {
         panic!("expected Stream error");
     }
 
-    // Settle length stop returns partial text with finish_reason="length"
+    // Chat Completions settles a length stop with partial text. GPT-4o now
+    // uses Responses, so this legacy chat fixture uses GPT-4.
     let openai = builtin_profile("openai").unwrap();
     transport.push_sse(
         200,
@@ -542,7 +544,7 @@ async fn stream_errors_length_settle_key_verify_and_local_discovery() {
         .stream_with_tools(
             &openai,
             "k",
-            GenerateRequest::simple("gpt-4o", "", "hi"),
+            GenerateRequest::simple("gpt-4", "", "hi"),
             StreamOptions {
                 settle_length_stop: true,
             },
@@ -581,7 +583,7 @@ async fn stream_errors_length_settle_key_verify_and_local_discovery() {
     );
     transport.push_json(
         200,
-        json!({ "capabilities": ["completion", "tools"], "model_info": { "qwen3.context_length": 40960 } }),
+        json!({ "capabilities": ["completion", "tools"], "parameters":"num_ctx 40960" }),
     );
     transport.push_json(200, json!({ "capabilities": ["embedding"] }));
     let discovered = client

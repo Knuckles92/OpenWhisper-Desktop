@@ -52,7 +52,7 @@ export function useWalkthroughWriting(): WritingState {
     setError(undefined);
     void cancelWalkthroughWriteup(id, operation).then(accepted => {
       if (!accepted && current.current?.operation === operation) {
-        setError("The writer is already finishing this version.");
+        setError(job.section ? "The transcript is already being saved." : "The writer is already finishing this version.");
       }
     }).catch(reason => {
       if (current.current?.operation !== operation) return;

@@ -42,10 +42,10 @@ const CHANNEL_USAGE: &str = "\
 Usage: openwhisper-cli --channel
 
 Run OpenWhisper's stdio Claude Code channel bridge (MCP over stdio + Live SSE).
-Auto-discovers live_api_port / mcp_port from <data_root>/openwhisper_settings.json
-and bearer token from the OS credential store (OPENWHISPER_MCP_TOKEN / OPENWHISPER_API_TOKEN),
-with overrides via OPENWHISPER_LIVE_API_URL / OPENWHISPER_CHANNEL_URL and
-OPENWHISPER_CHANNEL_TOKEN / OPENWHISPER_API_TOKEN / OPENWHISPER_MCP_TOKEN.
+Set OPENWHISPER_URL and OPENWHISPER_TOKEN to override the local address and token.
+Another computer requires HTTPS and an explicit OPENWHISPER_TOKEN or OPENWHISPER_CHANNEL_TOKEN.
+Also accepts OPENWHISPER_LIVE_API_URL and OPENWHISPER_CHANNEL_URL. Local connections
+can use OPENWHISPER_API_TOKEN, OPENWHISPER_MCP_TOKEN or the OS credential store.
 ";
 
 /// Parsed arguments for `--api`.
@@ -62,21 +62,21 @@ pub fn parse_api_args(args: &[String]) -> Result<Option<ApiArgs>, String> {
     let mut port = DEFAULT_HISTORY_API_PORT;
     let mut database: Option<PathBuf> = None;
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => return Ok(None),
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg, None),
+        };
+        let mut value = || inline.or_else(|| args.next().filter(|s| !s.starts_with("--")));
+        match flag {
+            "-h" | "--help" if inline.is_none() => return Ok(None),
             "--host" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--host requires an IP address".to_owned())?;
+                let val = value().ok_or("--host requires an IP address")?;
                 host = parse_loopback_host(val)?;
-                i += 2;
             }
             "--port" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--port requires a port number".to_owned())?;
+                let val = value().ok_or("--port requires a port number")?;
                 let parsed: u16 = val
                     .parse()
                     .map_err(|_| format!("invalid --port value '{val}'"))?;
@@ -84,16 +84,12 @@ pub fn parse_api_args(args: &[String]) -> Result<Option<ApiArgs>, String> {
                     return Err("--port must be between 1 and 65535".to_owned());
                 }
                 port = parsed;
-                i += 2;
             }
             "--database" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--database requires a file path".to_owned())?;
+                let val = value().ok_or("--database requires a file path")?;
                 if !val.trim().is_empty() {
                     database = Some(PathBuf::from(val));
                 }
-                i += 2;
             }
             other => {
                 return Err(format!("unrecognized argument: {other}"));
@@ -122,6 +118,41 @@ fn parse_loopback_host(raw: &str) -> Result<IpAddr, String> {
         ));
     }
     Ok(ip)
+}
+
+fn open_history_database(
+    paths: &AppPaths,
+    requested: Option<PathBuf>,
+) -> Result<(Database, Option<DataLease>), &'static str> {
+    let primary = paths.database_file();
+    let path = requested.unwrap_or_else(|| primary.clone());
+    let path = match (path.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(relative), Some(home)) => home.join(relative),
+        _ => path,
+    };
+    let missing = "Database does not exist. Open OpenWhisper first or select --database.";
+    let resolved = fs::canonicalize(path).map_err(|_| missing)?;
+    if !resolved.is_file() {
+        return Err(missing);
+    }
+    // Resolve both paths before comparing so a relative path or symlink
+    // cannot let a startup restore replace a profile while the API serves it.
+    let lease = if fs::canonicalize(primary).is_ok_and(|db| db == resolved) {
+        Some(
+            DataLease::acquire(
+                &paths.data_dir,
+                AppIdentity::openwhisper(),
+                LeaseMode::Shared,
+            )
+            .map_err(|_| "Could not safely open application data. Try again after restore.")?,
+        )
+    } else {
+        None
+    };
+    let db = Database::open_read_only(&resolved).map_err(|_| {
+        "Could not read an existing compatible database. Open OpenWhisper first and verify --database."
+    })?;
+    Ok((db, lease))
 }
 
 /// Run the `--api` standalone loopback History REST API command.
@@ -161,32 +192,10 @@ pub fn run_api_command(args: &[String]) -> i32 {
     };
 
     let paths = AppPaths::resolve_current();
-    let db_path = parsed.database.unwrap_or_else(|| paths.database_file());
-    let using_primary = db_path == paths.database_file();
-
-    let _lease = if using_primary {
-        match DataLease::acquire(
-            &paths.data_dir,
-            AppIdentity::openwhisper(),
-            LeaseMode::Shared,
-        ) {
-            Ok(lease) => Some(lease),
-            Err(err) => {
-                eprintln!("openwhisper-cli --api: could not safely open application data: {err}");
-                return 1;
-            }
-        }
-    } else {
-        None
-    };
-
-    let db = match Database::open(&db_path) {
-        Ok(db) => db,
+    let (db, _lease) = match open_history_database(&paths, parsed.database) {
+        Ok(pair) => pair,
         Err(err) => {
-            eprintln!(
-                "openwhisper-cli --api: failed to open database {}: {err}",
-                db_path.display()
-            );
+            eprintln!("openwhisper-cli --api: {err}");
             return 1;
         }
     };
@@ -300,14 +309,18 @@ pub fn run_mcp_command(args: &[String]) -> i32 {
     };
 
     let paths = AppPaths::resolve_current();
-    let db_path = parsed.database.unwrap_or_else(|| paths.database_file());
-    let db = match Database::open(&db_path) {
-        Ok(db) => db,
+    let opened = if parsed.read_only {
+        open_history_database(&paths, parsed.database)
+    } else {
+        let db_path = parsed.database.unwrap_or_else(|| paths.database_file());
+        Database::open(db_path)
+            .map(|db| (db, None))
+            .map_err(|_| "Could not open the database. Verify --database.")
+    };
+    let (db, _lease) = match opened {
+        Ok(pair) => pair,
         Err(err) => {
-            eprintln!(
-                "openwhisper-cli --mcp: failed to open database {}: {err}",
-                db_path.display()
-            );
+            eprintln!("openwhisper-cli --mcp: {err}");
             return 1;
         }
     };
@@ -373,26 +386,40 @@ pub struct ChannelBridgeConfig {
     pub token: Option<String>,
 }
 
-/// Resolve `--channel` connection config using an injectable environment lookup and credential
-/// store (for deterministic testing).
-///
-/// Base URL precedence:
-/// 1. `OPENWHISPER_LIVE_API_URL`
-/// 2. `OPENWHISPER_CHANNEL_URL`
-/// 3. `<data_root>/openwhisper_settings.json` (`live_api_port`, then `mcp_port`)
-/// 4. `http://127.0.0.1:8767` (`DEFAULT_MCP_PORT`)
-///
-/// Bearer token precedence:
-/// 1. `OPENWHISPER_CHANNEL_TOKEN`
-/// 2. `OPENWHISPER_API_TOKEN`
-/// 3. `OPENWHISPER_MCP_TOKEN`
-/// 4. OS keyring (`CredentialStore`) under service `"OpenWhisper"` for
-///    `OPENWHISPER_MCP_TOKEN`, `OPENWHISPER_API_TOKEN`, or `OPENWHISPER_CHANNEL_TOKEN`.
+/// Classify the URL using the same parser as the actual HTTP client. Never
+/// echo a user-supplied URL in diagnostics, since it may contain credentials.
+fn local_channel_target(raw: &str) -> Result<bool, &'static str> {
+    let invalid =
+        "Set OPENWHISPER_URL to an HTTP or HTTPS address without credentials, query or fragment.";
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+    {
+        return Err(invalid);
+    }
+    let host = url.host_str().ok_or(invalid)?;
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|addr| addr.to_canonical().is_loopback());
+    if !local && url.scheme() != "https" {
+        return Err("OPENWHISPER_URL must use HTTPS to reach another computer.");
+    }
+    Ok(local)
+}
+
+/// Resolve the destination before reading local secrets. Only tokens
+/// explicitly supplied for the channel may be sent to another computer.
 pub fn resolve_channel_config_with<F>(
     data_root: &Path,
     credential_store: &dyn CredentialStore,
     env_lookup: F,
-) -> ChannelBridgeConfig
+) -> Result<ChannelBridgeConfig, &'static str>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -404,17 +431,24 @@ where
 
     let base_url = non_empty_env("OPENWHISPER_LIVE_API_URL")
         .or_else(|| non_empty_env("OPENWHISPER_CHANNEL_URL"))
+        .or_else(|| non_empty_env("OPENWHISPER_URL"))
         .unwrap_or_else(|| {
             let port = discover_channel_port(data_root).unwrap_or(DEFAULT_MCP_PORT);
             format!("http://127.0.0.1:{port}")
         });
 
-    let token = non_empty_env("OPENWHISPER_CHANNEL_TOKEN")
-        .or_else(|| non_empty_env("OPENWHISPER_API_TOKEN"))
-        .or_else(|| non_empty_env("OPENWHISPER_MCP_TOKEN"))
-        .or_else(|| lookup_channel_token_in_keyring(credential_store));
-
-    ChannelBridgeConfig { base_url, token }
+    let local = local_channel_target(&base_url)?;
+    let mut token =
+        non_empty_env("OPENWHISPER_CHANNEL_TOKEN").or_else(|| non_empty_env("OPENWHISPER_TOKEN"));
+    if local {
+        token = token
+            .or_else(|| non_empty_env("OPENWHISPER_API_TOKEN"))
+            .or_else(|| non_empty_env("OPENWHISPER_MCP_TOKEN"))
+            .or_else(|| lookup_channel_token_in_keyring(credential_store));
+    } else if token.is_none() {
+        return Err("Set OPENWHISPER_TOKEN to reach OpenWhisper on another computer.");
+    }
+    Ok(ChannelBridgeConfig { base_url, token })
 }
 
 /// Resolve `--channel` connection config from the current process environment, `<data_root>`,
@@ -422,7 +456,7 @@ where
 pub fn resolve_channel_config(
     data_root: &Path,
     credential_store: &dyn CredentialStore,
-) -> ChannelBridgeConfig {
+) -> Result<ChannelBridgeConfig, &'static str> {
     resolve_channel_config_with(data_root, credential_store, |key| std::env::var(key).ok())
 }
 
@@ -458,8 +492,9 @@ fn discover_channel_port(data_root: &Path) -> Option<u16> {
 fn lookup_channel_token_in_keyring(store: &dyn CredentialStore) -> Option<String> {
     let service = AppIdentity::openwhisper().credential_service;
     for key in [
-        "OPENWHISPER_MCP_TOKEN",
+        "OPENWHISPER_RUST_MCP_TOKEN",
         "OPENWHISPER_API_TOKEN",
+        "OPENWHISPER_MCP_TOKEN",
         "OPENWHISPER_CHANNEL_TOKEN",
     ] {
         if let Ok(Some(secret)) = store.get(service, key) {
@@ -475,12 +510,15 @@ fn lookup_channel_token_in_keyring(store: &dyn CredentialStore) -> Option<String
 /// Build a [`ChannelBridgeServer`] wired with both HTTP reply notices and live SSE forwarding
 /// (`GET /v1/events?types=channel.message` with `Last-Event-ID` reconnect) when a bearer token
 /// is configured.
-#[must_use]
-pub fn build_channel_bridge_server(config: &ChannelBridgeConfig) -> ChannelBridgeServer {
+pub fn build_channel_bridge_server(
+    config: &ChannelBridgeConfig,
+) -> std::io::Result<ChannelBridgeServer> {
+    local_channel_target(&config.base_url)
+        .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
     let link = Arc::new(HttpChannelLink::new(
         config.base_url.clone(),
         config.token.clone(),
-    ));
+    )?);
     let mut server = ChannelBridgeServer::new(link);
     if let Some(ref token) = config.token {
         server = server.with_live_sse(ChannelSseConfig::new(
@@ -488,7 +526,7 @@ pub fn build_channel_bridge_server(config: &ChannelBridgeConfig) -> ChannelBridg
             token.clone(),
         ));
     }
-    server
+    Ok(server)
 }
 
 /// Run the OpenWhisper Claude Code channel bridge over arbitrary async stdio streams,
@@ -502,7 +540,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let server = build_channel_bridge_server(config);
+    let server = build_channel_bridge_server(config)?;
     server.serve_stdio(reader, writer).await
 }
 
@@ -521,7 +559,13 @@ pub fn run_channel_command(args: &[String]) -> i32 {
 
     let paths = AppPaths::resolve_current();
     let cred_store = default_credential_store();
-    let config = resolve_channel_config(&paths.data_dir, cred_store.as_ref());
+    let config = match resolve_channel_config(&paths.data_dir, cred_store.as_ref()) {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("openwhisper-cli --channel: {message}");
+            return 2;
+        }
+    };
 
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -556,16 +600,18 @@ struct HttpChannelLink {
 }
 
 impl HttpChannelLink {
-    fn new(base_url: String, token: Option<String>) -> Self {
+    fn new(base_url: String, token: Option<String>) -> std::io::Result<Self> {
         let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
-            .unwrap_or_default();
-        Self {
+            .map_err(std::io::Error::other)?;
+        Ok(Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
             token,
             client,
-        }
+        })
     }
 }
 
@@ -616,4 +662,76 @@ fn load_settings_or_default(path: &Path) -> AppSettings {
         .ok()
         .and_then(|raw| AppSettings::from_json_str(&raw).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ow_core::{MapEnv, TargetOs};
+
+    #[test]
+    fn history_api_supports_inline_and_separate_option_values() {
+        let inline = parse_api_args(&["--port=9091".into(), "--database=path=example.db".into()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(inline.port, 9091);
+        assert_eq!(inline.database, Some(PathBuf::from("path=example.db")));
+        let separate = parse_api_args(&[
+            "--port".into(),
+            "9091".into(),
+            "--database".into(),
+            "path=example.db".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(inline.database, separate.database);
+        assert_eq!(inline.port, separate.port);
+        assert!(parse_api_args(&["--port=0".into()]).is_err());
+        assert!(parse_api_args(&["--database".into(), "--port".into()]).is_err());
+    }
+
+    #[test]
+    fn history_api_opens_only_existing_current_databases_and_leases_primary_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = AppIdentity::openwhisper();
+        let env = MapEnv::new().with_var("OPENWHISPER_DATA_DIR", root.to_string_lossy());
+        let paths = AppPaths::resolve(id, &env, TargetOs::current());
+        let primary = paths.database_file();
+        assert!(open_history_database(&paths, None).is_err());
+        assert!(!primary.exists());
+        let writable = Database::open(&primary).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        let alias = nested.join("..").join(primary.file_name().unwrap());
+        let (reader, lease) = open_history_database(&paths, Some(alias)).unwrap();
+        assert!(lease.is_some());
+        assert!(DataLease::acquire(root, id, LeaseMode::Exclusive).is_err());
+        assert_eq!(
+            reader.schema_version().unwrap(),
+            ow_db::LATEST_SCHEMA_VERSION
+        );
+        let query_only: bool = reader
+            .with_conn(|c| Ok(c.query_row("PRAGMA query_only", [], |row| row.get(0))?))
+            .unwrap();
+        assert!(query_only);
+        assert!(
+            reader
+                .with_conn(|c| Ok(c.execute_batch("CREATE TABLE unwanted (id INTEGER)")?))
+                .is_err()
+        );
+        drop((reader, lease));
+        let exclusive = DataLease::acquire(root, id, LeaseMode::Exclusive).unwrap();
+        assert!(open_history_database(&paths, None).is_err());
+        let external = nested.join("other.db");
+        let other = Database::open(&external).unwrap();
+        let (_, lease) = open_history_database(&paths, Some(external)).unwrap();
+        assert!(lease.is_none());
+        drop((other, exclusive));
+        writable
+            .with_conn(|c| Ok(c.execute_batch("DELETE FROM schema_migrations WHERE version > 1")?))
+            .unwrap();
+        assert!(open_history_database(&paths, None).is_err());
+        assert_eq!(writable.schema_version().unwrap(), 1);
+    }
 }

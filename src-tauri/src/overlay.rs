@@ -389,7 +389,9 @@ mod native {
                     .and_then(Value::as_str)
                     .unwrap_or("blue");
                 let settings = core.appearance;
-                let light = match settings.ui_theme {
+                let preference = ow_platform::desktop_theme::effective(&settings);
+                let mode = ow_platform::desktop_theme::palette(preference).mode;
+                let light = match mode.unwrap_or(preference) {
                     UiTheme::Light => true,
                     UiTheme::System => window.theme().ok() == Some(tauri::Theme::Light),
                     _ => false,

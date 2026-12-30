@@ -1166,20 +1166,30 @@ pub trait ProcessProbe: Send + Sync {
     async fn run(&self, program: &Path, args: &[String], timeout: Duration) -> ProbeOutput;
 }
 
-/// Real OS process probe runner (scrubs internal `OPENWHISPER_*` tokens from child env).
+/// Command for an installed agent. Every launch goes through here: agents are console programs,
+/// so without the flag Windows opens a terminal window for each one started from the desktop app.
+/// The child never sees OpenWhisper's internal `OPENWHISPER_*` tokens.
+fn agent_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    for (k, _) in std::env::vars() {
+        if k.starts_with("OPENWHISPER_") {
+            cmd.env_remove(k);
+        }
+    }
+    cmd
+}
+
+/// Real OS process probe runner (see [`agent_command`]).
 #[derive(Debug, Default)]
 pub struct OsProcessProbe;
 
 #[async_trait]
 impl ProcessProbe for OsProcessProbe {
     async fn run(&self, program: &Path, args: &[String], timeout: Duration) -> ProbeOutput {
-        let mut cmd = Command::new(program);
+        let mut cmd = agent_command(program);
         cmd.args(args).kill_on_drop(true);
-        for (k, _) in std::env::vars() {
-            if k.starts_with("OPENWHISPER_") {
-                cmd.env_remove(k);
-            }
-        }
         let res = tokio::time::timeout(timeout, cmd.output()).await;
         match res {
             Ok(Ok(output)) => ProbeOutput {
@@ -2206,6 +2216,11 @@ pub async fn quick_answer(
 /// Async trait for probing and running passes through installed coding agents.
 #[async_trait]
 pub trait InstalledAgentRunner: Send + Sync {
+    /// Supported efforts for a selected model, shared by Settings and execution.
+    fn thinking_levels(&self, agent_id: &str, model: &str) -> Vec<ow_core::ReasoningEffort> {
+        crate::llm::catalog::agent_levels(agent_id, model)
+    }
+
     /// Probe whether `agent_id` is installed and usable.
     async fn probe(&self, agent_id: &str) -> Option<InstalledAgent>;
 
@@ -2282,17 +2297,12 @@ impl CliAgentRunner {
     }
 
     async fn probe_opencode_acp_models(&self, binary: &Path) -> Vec<AgentModel> {
-        let mut cmd = Command::new(binary);
+        let mut cmd = agent_command(binary);
         cmd.arg("acp")
             .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        for (k, _) in std::env::vars() {
-            if k.starts_with("OPENWHISPER_") {
-                cmd.env_remove(k);
-            }
-        }
         let Ok(mut child) = cmd.spawn() else {
             return Vec::new();
         };
@@ -2382,7 +2392,7 @@ impl CliAgentRunner {
         mcp: Option<&McpServerConfig>,
         document: Option<(&Path, &[PathBuf])>,
     ) -> PassOutcome {
-        let mut cmd = Command::new(binary);
+        let mut cmd = agent_command(binary);
         if let Some((dir, _)) = document {
             cmd.current_dir(dir)
                 .env("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"deny"}}"#);
@@ -2392,11 +2402,6 @@ impl CliAgentRunner {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        for (k, _) in std::env::vars() {
-            if k.starts_with("OPENWHISPER_") {
-                cmd.env_remove(k);
-            }
-        }
         let Ok(mut child) = cmd.spawn() else {
             return PassOutcome {
                 ok: false,
@@ -2758,6 +2763,15 @@ impl CliAgentRunner {
 
 #[async_trait]
 impl InstalledAgentRunner for CliAgentRunner {
+    fn thinking_levels(&self, agent_id: &str, model: &str) -> Vec<ow_core::ReasoningEffort> {
+        if agent_id == "codex"
+            && let Some(dir) = self.resolved_codex_dir()
+        {
+            return crate::llm::catalog::codex_levels(model, &dir);
+        }
+        crate::llm::catalog::agent_levels(agent_id, model)
+    }
+
     async fn probe(&self, agent_id: &str) -> Option<InstalledAgent> {
         self.discovery.probe_agent(agent_id).await
     }
@@ -2901,7 +2915,7 @@ impl CliAgentRunner {
             build_codex_headless_argv_with_mcp(&request, mcp.as_ref())
         };
 
-        let mut cmd = Command::new(&agent.path);
+        let mut cmd = agent_command(&agent.path);
         let stdin = if let Some((dir, images)) = document {
             cmd.current_dir(dir).stdin(std::process::Stdio::piped());
             match document_input(&mut argv, &request.agent_id, images) {
@@ -2912,11 +2926,6 @@ impl CliAgentRunner {
             None
         };
         cmd.args(&argv).kill_on_drop(true);
-        for (k, _) in std::env::vars() {
-            if k.starts_with("OPENWHISPER_") {
-                cmd.env_remove(k);
-            }
-        }
         let timeout = Duration::from_secs_f64(request.timeout_s.max(1.0));
         let output = tokio::select! {
             _ = request.cancel.cancelled() => {
@@ -3231,6 +3240,17 @@ pub fn evaluate_agent_cleanup_scope(
 #[cfg(test)]
 mod document_tests {
     use super::*;
+
+    #[test]
+    fn every_agent_launch_hides_its_console() {
+        let source = include_str!("mod.rs");
+        let shipped = source.split("mod document_tests").next().unwrap();
+        assert_eq!(
+            shipped.matches("Command::new(").count(),
+            1,
+            "start agents with agent_command, or Windows flashes a terminal"
+        );
+    }
 
     #[test]
     fn quick_answers_keep_private_words_off_the_command_line_without_attachments() {

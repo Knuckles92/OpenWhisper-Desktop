@@ -78,8 +78,9 @@ class CpuBackend:
             from services.local_asr.transcribe_engine import TranscribeRecognizer
             self.backend_id = "parakeet_unified"
             # The Python runtime ships its binding alongside transcribe-native.
-            sys.path.append(str(runtime.parent))
-            self.model = TranscribeRecognizer(str(runtime.parent), model, "cpu")
+            component = runtime.parent if runtime.name == "transcribe-native" else runtime
+            sys.path.append(str(component))
+            self.model = TranscribeRecognizer(str(component), model, "cpu")
         else:
             self.backend_id = "nemotron"
             self.model = NvidiaRecognizer(str(runtime), model, "cpu")

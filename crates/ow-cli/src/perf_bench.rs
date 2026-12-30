@@ -900,6 +900,7 @@ fn bench_api_upload(iterations: usize) -> Result<(Vec<f64>, Vec<f64>), String> {
         timeout_s: 5.0,
         response_format: CloudResponseFormat::Json,
         auto_language: None,
+        clean_transcript: true,
     };
 
     // 2 s of 16 kHz PCM (~64 KB WAV upload)
@@ -1102,7 +1103,9 @@ async fn bench_agent_loopback_sse(iterations: usize) -> Result<(Vec<f64>, Vec<f6
         NativeAgentConfig {
             profile,
             api_key: "sk-loopback-perf".to_owned(),
-            model: "gpt-4o-mini".to_owned(),
+            // The synthetic server above implements Chat Completions SSE.
+            // GPT-4o and newer models use the Responses protocol.
+            model: "gpt-4".to_owned(),
             reasoning_level: None,
             budgets: PassBudgets::default(),
         },
@@ -1155,6 +1158,7 @@ async fn bench_agent_loopback_sse(iterations: usize) -> Result<(Vec<f64>, Vec<f6
                 CheckpointPayload {
                     request_id: format!("perf_{iter}"),
                     state_snapshot: store.snapshot(),
+                    recent_segments: Vec::new(),
                     new_segments: store.segments(),
                     is_polish: false,
                     is_consolidation: false,

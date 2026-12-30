@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import {
   deleteWalkthrough, getCoreSettings, getWalkthroughDetail, listWalkthroughs, subscribeEvent,
@@ -7,6 +7,7 @@ import {
   type WalkthroughRetention, type WalkthroughSummary,
 } from "../lib/ipc";
 import { formatDurationSec, formatRelativeTime } from "../lib/format";
+import { Dialog } from "./Dialog";
 import { Modal } from "./Modal";
 import { RefChip } from "./RefChip";
 import { WalkthroughDraft } from "./WalkthroughDraft";
@@ -20,6 +21,7 @@ export interface WalkthroughLibraryModalProps {
   initialWalkthroughId?: string | null;
   onClose: () => void;
   onResume: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onNotify: (kind: "info" | "success" | "warning" | "error", message: string) => void;
 }
 
@@ -38,7 +40,7 @@ export function WalkthroughLibraryModal(props: WalkthroughLibraryModalProps) {
   return props.open ? <Library {...props}/> : null;
 }
 
-function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }: WalkthroughLibraryModalProps) {
+function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyChange, onNotify }: WalkthroughLibraryModalProps) {
   const [items, setItems] = useState<WalkthroughSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<WalkthroughDetail | null>(null);
@@ -47,6 +49,10 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
   const [retention, setRetention] = useState<WalkthroughRetention>();
   const [pending, setPending] = useState<Request>();
   const [review, setReview] = useState(idleReview);
+  useLayoutEffect(() => {
+    onDirtyChange?.(review.dirty);
+    return () => onDirtyChange?.(false);
+  }, [review.dirty, onDirtyChange]);
   const writing = useWalkthroughWriting();
   const [running, setRunning] = useState(false);
   const busy = running || review.busy || review.modal;
@@ -98,10 +104,11 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
     const stop = subscribeEvent("walkthrough:removed", ({ ids }) => {
       if (!active) return;
       setItems((prev) => prev.filter((w) => !ids.includes(w.id)));
-      setSelectedId((prev) => prev && ids.includes(prev) ? null : prev);
+      // Keep an open edit on screen so its words can still be copied.
+      if (!review.dirty && !review.busy) setSelectedId((prev) => prev && ids.includes(prev) ? null : prev);
     });
     return () => { active = false; void stop.then((unlisten) => unlisten()); };
-  }, []);
+  }, [review.dirty, review.busy]);
 
   const apply = async (request: Request) => {
     setPending(undefined);
@@ -140,24 +147,18 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
     else void apply(action);
   };
 
-  useLayoutEffect(() => {
-    if ((busy && !review.cancelWriteup) || pending) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        if (review.cancelWriteup) review.cancelWriteup();
-        else if (review.dirty) setPending({ kind: "close" });
-        else onClose();
-      }
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [busy, pending, review.dirty, review.cancelWriteup, onClose]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((w) => [w.title, w.ref, w.createdAt, w.status].some((v) => v?.toLowerCase().includes(q)));
-  }, [items, query]);
+  const [matching, setMatching] = useState<Set<string>>();
+  useEffect(() => {
+    if (!query.trim()) { setMatching(undefined); return; }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void listWalkthroughs(query).then(rows => {
+        if (active) setMatching(new Set(rows.map(w => w.id)));
+      }).catch(err => { if (active) onNotify("error", String(err)); });
+    }, 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [items, query, onNotify]);
+  const filtered = matching ? items.filter(w => matching.has(w.id)) : items;
   const choices = retention && !RETENTION_OPTIONS.some((r) => r.days === retention.days)
     ? [...RETENTION_OPTIONS, { days: retention.days, label: `${retention.days} days` }] : RETENTION_OPTIONS;
 
@@ -178,14 +179,13 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
   const enabling = pending?.kind === "retention" && pending.days > 0;
 
   return <>
-    <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label="Walkthrough Library"
-      onClick={() => request({ kind: "close" })}>
-      <div className="ow-wt-lib-dialog" onClick={(e) => e.stopPropagation()} inert={!!pending}>
+    <Dialog label="Walkthrough Library" onClose={() => request({ kind: "close" })}>
+      <div className="ow-wt-lib-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="ow-wt-lib-dialog__body">
           <aside className="ow-wt-lib-rail">
             <div className="ow-wt-lib-rail__head">
               <h3>Walkthroughs</h3>
-              <span className="ow-wt-lib-rail__count">{items.length}</span>
+              <span className="ow-wt-lib-rail__count">{filtered.length}</span>
               <button type="button" className="ow-sidebar__icon-btn" disabled={busy}
                 onClick={() => request({ kind: "refresh" })} aria-label="Refresh walkthroughs" title="Refresh walkthroughs">
                 <RefreshCw size={14}/>
@@ -252,7 +252,7 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onNotify }
             onClick={() => request({ kind: "close" })}>Close</button>
         </div>
       </div>
-    </div>
+    </Dialog>
     {pending && <Modal open title={enabling ? "Keep walkthroughs" : "Discard unsaved changes?"}
       onClose={() => setPending(undefined)}
       footer={<div className="ow-row" style={{ gap: 8 }}>

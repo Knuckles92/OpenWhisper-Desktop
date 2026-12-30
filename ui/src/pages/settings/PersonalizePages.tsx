@@ -31,17 +31,23 @@ import {
   deleteDictionaryEntry,
   deleteSnippetEntry,
   deleteTransform,
+  dictionarySpellingRules,
+  getAppBreakdownStats,
+  keepDictionaryCorrections,
   listAppStyles,
   listCleanupProfiles,
   listCleanupRules,
   listDictionary,
   listSnippets,
+  snippetHints,
+  type SnippetHints,
   listTransforms,
   saveCleanupProfile,
   saveTransform,
   selectCleanupProfile,
   STANDARD_CLEANUP,
   setDictionaryStarred,
+  undoDictionaryCorrection,
   type StyleToneChoice,
   upsertAppStyle,
   upsertCleanupRule,
@@ -57,8 +63,10 @@ import {
 } from "../../lib/ipc";
 import type { SettingsSharedContext } from "./destinations";
 import { ProfileAppearance, ProfileLibrary, ProfileTargets, ProfileTrial } from "./ProfileFields";
+import { useKept } from "../../lib/useKept";
+import { RuleComposer } from "./RuleComposer";
 import {
-  blankProfile, dirtyProfile, duplicateProfile, openProfile, PROFILE_IDEAS, profileToSave,
+  blankProfile, dirtyProfile, duplicateProfile, openProfile, PROFILE_APPS, PROFILE_IDEAS, profileToSave,
   refreshProfile, type ProfileEditor,
 } from "./profileEditor";
 
@@ -72,13 +80,16 @@ function supportsCursorText(ctx: SettingsSharedContext) {
 
 export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onNavigate, onNotify } = ctx;
-  const [entries, setEntries] = useState<DictionaryEntry[]>([]);
+  const [entries, setEntries, entriesKnown] = useKept<DictionaryEntry[]>("dictionary", []);
+  const [spellings, setSpellings] = useState(0);
+  const [moving, setMoving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [word, setWord] = useState("");
   const [soundsLike, setSoundsLike] = useState("");
   const [notes, setNotes] = useState("");
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
+  const fresh = entries.filter(entry => entry.learned && entry.new).length;
   const matches = entries.filter((item) =>
     [item.phrase, item.replacement, item.notes].some((s) => s?.toLowerCase().includes(query))
   );
@@ -88,6 +99,7 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
   const reload = async () => {
     try {
       setEntries(await listDictionary());
+      setSpellings(await dictionarySpellingRules(false));
     } catch (err) {
       onNotify("error", `Could not load dictionary: ${String(err)}`);
     }
@@ -199,7 +211,8 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
             <button
               type="button"
               className="ow-btn ow-btn--primary ow-btn--sm"
-              disabled={!word.trim() || (!editingId && entries.length >= 500)}
+              disabled={!word.trim() || (!editingId && entries.length >= 500 &&
+                !entries.some(entry => entry.replacement.toLowerCase() === word.trim().toLowerCase()))}
               onClick={() => void handleSave()}
             >
               <Plus size={13} />
@@ -209,13 +222,52 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
         </div>
       </SettingTile>
 
+      {fresh > 0 && <SettingTile
+        icon={<BookOpen size={17} className="ow-ic-green" />}
+        title="New from your corrections"
+        description={`${fresh} new ${fresh === 1 ? "word" : "words"}. Undo any you don’t want.`}
+      >
+        <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+          title="Keep every new word and clear the New badges"
+          onClick={async () => {
+            try {
+              await keepDictionaryCorrections();
+              await reload();
+            } catch (err) {
+              onNotify("error", `Could not keep these words: ${String(err)}`);
+            }
+          }}>Keep all</button>
+      </SettingTile>}
+
+      {spellings > 0 && <SettingTile
+        icon={<BookOpen size={17} className="ow-ic-blue" />}
+        title="Spellings in Learned rules"
+        description={spellings === 1
+          ? "One rule only teaches a spelling. Move it here to use it in your dictionary."
+          : `${spellings} rules only teach spellings. Move them here to use them in your dictionary.`}
+      >
+        <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+          disabled={moving || !!editingId} onClick={async () => {
+            setMoving(true);
+            try {
+              const count = await dictionarySpellingRules(true);
+              await reload();
+              onNotify("success", `Moved ${count} spelling ${count === 1 ? "rule" : "rules"} to Dictionary`);
+            } catch (err) {
+              onNotify("error", String(err));
+            } finally { setMoving(false); }
+          }}>Move to dictionary</button>
+        {(!supportsHints || !ctx.core.dictionary_steer_recognition) &&
+          <span className="ow-muted">Without speech hints, words with no Sounds like spelling need AI cleanup.</span>}
+      </SettingTile>}
+
       <SettingTile
         icon={<BookOpen size={17} className="ow-ic-slate" />}
         title="Your words"
         description="Star words to prioritize them in speech and cleanup hints."
         trailing={
           <Badge size="sm" tone="neutral">
-            {entries.length} / 500
+            {entriesKnown ? entries.length : "…"} / 500
           </Badge>
         }
         fullWidthBody
@@ -224,8 +276,7 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
           <input type="search" className="ow-input" placeholder="Find a word or spelling"
             value={search} onChange={(e) => setSearch(e.target.value)} />
         )}
-        {matches.length > 100 && <span className="ow-muted">Showing 100 of {matches.length}. Search to narrow the list.</span>}
-        {entries.length === 0 ? (
+        {!entriesKnown ? null : entries.length === 0 ? (
           <EmptyState
             icon={<BookOpen size={20} />}
             title="No words yet"
@@ -234,7 +285,7 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
         ) : (
           <div className="ow-list">
             {!matches.length && <span className="ow-muted">No matching words</span>}
-            {matches.slice(0, 100).map((entry) => (
+            {matches.map((entry) => (
               <div key={entry.id} className="ow-sd-word ow-sd-subcard">
                 <div className="ow-row ow-row--wrap" style={{ gap: "8px" }}>
                   <strong style={{ color: "var(--ow-text-heading)", fontSize: "13px" }}>
@@ -244,6 +295,7 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
                     <span className="ow-sd-word__variants ow-muted">{entry.phrase}</span>
                   )}
                   {entry.learned && <Badge size="sm" tone="neutral">Learned</Badge>}
+                  {entry.new && <Badge size="sm" tone="purple">New</Badge>}
                   {entry.protected && <Badge size="sm" tone="neutral">Protected</Badge>}
                   {entry.notes && (
                     <span className="ow-muted" style={{ fontSize: "12px" }}>
@@ -284,19 +336,30 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
                   </button>
                   <button
                     type="button"
-                    className="ow-btn ow-btn--ghost ow-btn--icon"
-                    aria-label={`Delete ${entry.replacement}`}
+                    className={entry.new ? "ow-btn ow-btn--ghost ow-btn--sm" : "ow-btn ow-btn--ghost ow-btn--icon"}
+                    aria-label={`${entry.new ? "Undo" : "Delete"} ${entry.replacement}`}
+                    title={entry.new ? "Forget this learned word" : "Remove this word from your dictionary"}
                     onClick={async () => {
                       try {
-                        await deleteDictionaryEntry(entry.id);
+                        const removed = entry.new
+                          ? await undoDictionaryCorrection(entry.id)
+                          : await deleteDictionaryEntry(entry.id);
                         await reload();
-                        onNotify("info", `Removed "${entry.replacement}"`);
+                        if (removed && editingId === entry.id) {
+                          setEditingId(null);
+                          setWord("");
+                          setSoundsLike("");
+                          setNotes("");
+                        }
+                        onNotify("info", removed
+                          ? `${entry.new ? "Forgot" : "Removed"} "${entry.replacement}"`
+                          : "This word has already changed. Review the updated dictionary.");
                       } catch (err) {
                         onNotify("error", `Failed to remove word: ${String(err)}`);
                       }
                     }}
                   >
-                    <Trash2 size={13} />
+                    {entry.new ? "Undo" : <Trash2 size={13} />}
                   </button>
                 </div>
               </div>
@@ -338,9 +401,12 @@ export function DictionaryPage({ ctx }: { ctx: SettingsSharedContext }) {
 // 7. Snippets (`snippets`)
 // ---------------------------------------------------------------------------
 
-export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
+export function SnippetsPage({ ctx, leave }: {
+  ctx: SettingsSharedContext;
+  leave?: React.MutableRefObject<null | ((next: () => void) => void)>;
+}) {
   const { onNotify } = ctx;
-  const [snippets, setSnippets] = useState<SnippetEntry[]>([]);
+  const [snippets, setSnippets, snippetsKnown] = useKept<SnippetEntry[]>("snippets", []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [trigger, setTrigger] = useState("");
   const [category, setCategory] = useState("General");
@@ -358,6 +424,25 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
   const [allowClipboard, setAllowClipboard] = useState(false);
   const [formatted, setFormatted] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [hints, setHints] = useState<SnippetHints | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [prompt, setPrompt] = useState<{ proceed: () => void; reason: string } | null>(null);
+  const current = snippets.find(row => row.id === selectedId);
+  const dirty = trigger.trim() !== (current?.trigger ?? "") || expansion !== (current?.expansion ?? "")
+    || (category.trim() || "General") !== (current?.category ?? "General")
+    || enabled !== (current?.enabled ?? true) || formatted !== (current?.formatted ?? false)
+    || allowClipboard !== (current?.allowClipboard ?? false);
+
+  useEffect(() => {
+    let active = true;
+    setHints(null);
+    const timer = setTimeout(() => {
+      void snippetHints({id: selectedId ?? "", trigger, text: expansion, formatted})
+        .then(value => { if (active) setHints(value); })
+        .catch(() => { /* The save command still validates the whole draft. */ });
+    }, 120);
+    return () => { active = false; clearTimeout(timer); };
+  }, [selectedId, trigger, expansion, formatted, snippets]);
 
   const reload = async () => {
     try {
@@ -427,9 +512,12 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
     setExpansion(value);
   };
 
-  const handleSave = async () => {
-    if (!trigger.trim() || !expansion.trim()) return;
+  const handleSave = async (next?: () => void) => {
+    if (busy || prompt) return;
+    if (next && !dirty) { next(); return; }
+    setBusy(true);
     try {
+      if (!trigger.trim() || !expansion.trim()) throw new Error("Enter both a trigger and text.");
       const saved = await upsertSnippetEntry({
         id: selectedId ?? undefined,
         trigger: trigger.trim(),
@@ -442,11 +530,21 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
       const list = await listSnippets();
       setSnippets(list);
       selectItem(saved);
-      onNotify("success", selectedId ? "Snippet updated" : "Snippet added");
+      if (next) next();
+      else onNotify("success", selectedId ? "Snippet updated" : "Snippet added");
     } catch (err) {
-      onNotify("error", `Could not save snippet: ${String(err)}`);
+      if (next) setPrompt({ proceed: next, reason: String(err) });
+      else onNotify("error", `Could not save snippet: ${String(err)}`);
+    } finally {
+      setBusy(false);
     }
   };
+
+  useLayoutEffect(() => {
+    if (!leave) return;
+    leave.current = next => { void handleSave(next); };
+    return () => { leave.current = null; };
+  });
 
   return (
     <>
@@ -462,10 +560,10 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
         icon={<FileCode size={17} className="ow-ic-blue" />}
         title="Your snippets"
         description="Pick a snippet to edit, or create a new voice trigger."
-        trailing={<Badge size="sm">{snippets.length} / 200</Badge>}
+        trailing={<Badge size="sm">{snippetsKnown ? snippets.length : "…"} / 200</Badge>}
         fullWidthBody
       >
-        <div className="ow-sd-master-detail">
+        <div className="ow-sd-master-detail" inert={busy || !!prompt}>
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             <div className="ow-list" style={{ maxHeight: "260px", overflowY: "auto" }}>
               {snippets.map((s) => (
@@ -475,7 +573,7 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
                   className={`ow-sd-downloads-rail__btn ${
                     selectedId === s.id ? "ow-sd-downloads-rail__btn--active" : ""
                   }`}
-                  onClick={() => selectItem(s)}
+                  onClick={() => { if (s.id !== selectedId) void handleSave(() => selectItem(s)); }}
                 >
                   <div style={{ minWidth: 0, overflow: "hidden" }}>
                     <div
@@ -498,7 +596,7 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
             <button
               type="button"
               className="ow-btn ow-btn--primary ow-btn--sm"
-              onClick={startNew}
+              onClick={() => void handleSave(startNew)}
               disabled={snippets.length >= 200}
             >
               <Plus size={13} />
@@ -506,7 +604,7 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
             </button>
             {selectedId && (
               <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
-                disabled={snippets.length >= 200 || !trigger.trim()} onClick={duplicate}>
+                disabled={snippets.length >= 200 || !trigger.trim()} onClick={() => void handleSave(duplicate)}>
                 <Copy size={13} /> Duplicate
               </button>
             )}
@@ -535,6 +633,8 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
                 />
               </label>
             </div>
+            {hints?.note && <span className="ow-muted" role="status"
+              style={hints.duplicate ? {color:"var(--ow-danger-text)"} : undefined}>{hints.note}</span>}
             <div className="ow-field">
               <div className="ow-row ow-row--between ow-row--wrap">
                 <label htmlFor="snippet-content" className="ow-field__label">Text to insert</label>
@@ -576,6 +676,12 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
               <span>Paste with formatting</span>
             </label>
             {formatted && <span className="ow-muted">Use Markdown for bold, italics, lists and links. Plain text apps receive the text without markup.</span>}
+            <span className="ow-muted" role="status">
+              {!trigger.trim() ? "Say the trigger on its own or inside a sentence."
+                : !expansion.trim() ? `Add the text to insert when you say “${trigger.trim()}”.`
+                : expansion.includes("{{") ? `Say “${trigger.trim()}” to fill in variables when you dictate.`
+                : hints && `Say “${trigger.trim()}” to insert ${hints.characters.toLocaleString()} ${hints.characters === 1 ? "character" : "characters"}${formatted ? " with formatting" : ""}.`}
+            </span>
             <div className="ow-row ow-row--between ow-row--wrap">
               <label className="ow-row" style={{ gap: "8px", fontSize: "13px", cursor: "pointer" }}>
                 <Switch checked={enabled} onChange={setEnabled} label="Snippet enabled" />
@@ -606,7 +712,7 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
                 <button
                   type="button"
                   className="ow-btn ow-btn--primary ow-btn--sm"
-                  disabled={!trigger.trim() || !expansion.trim()}
+                  disabled={!trigger.trim() || !expansion.trim() || !!hints?.duplicate || busy}
                   onClick={() => void handleSave()}
                 >
                   Save snippet
@@ -616,6 +722,18 @@ export function SnippetsPage({ ctx }: { ctx: SettingsSharedContext }) {
           </div>
         </div>
       </SettingTile>
+      <Modal open={!!prompt} title="Unsaved snippet" onClose={() => setPrompt(null)}
+        footer={<>
+          <button type="button" className="ow-btn ow-btn--neutral" autoFocus onClick={() => setPrompt(null)}>Keep editing</button>
+          <button type="button" className="ow-btn ow-btn--danger" onClick={() => {
+            const proceed = prompt?.proceed;
+            setPrompt(null);
+            proceed?.();
+          }}>Discard changes</button>
+        </>}>
+        <p>{prompt?.reason}</p>
+        <p>Discard this draft and continue?</p>
+      </Modal>
     </>
   );
 }
@@ -650,7 +768,7 @@ const STYLE_EXAMPLES: Record<string, Record<StyleToneChoice, string>> = {
 
 export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onNavigate, onNotify } = ctx;
-  const [styles, setStyles] = useState<AppStyleRule[]>([]);
+  const [styles, setStyles] = useKept<AppStyleRule[]>("app_styles", []);
   const { core, onPatchCore } = ctx;
   const appAware = core.app_context_enabled;
   const neverReadApps = core.app_context_excluded_apps;
@@ -666,9 +784,28 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
   };
 
   const [newAppName, setNewAppName] = useState("");
-  const [newAppCategory, setNewAppCategory] = useState<AppStyleRule["category"]>("chat");
-  const [newAppTone, setNewAppTone] = useState<AppStyleRule["tone"]>("casual");
+  const [newAppCategory, setNewAppCategory] = useState<AppStyleRule["category"]>("work");
+  const [newAppTone, setNewAppTone] = useState<AppStyleRule["tone"]>("inherit");
   const [newAppInstruction, setNewAppInstruction] = useState("");
+  const [usedApps, setUsedApps] = useState<string[]>([]);
+  const choices = [...new Set([...usedApps, ...PROFILE_APPS])];
+  const existing = styles.find(rule => rule.appName.toLowerCase() === newAppName.trim().toLowerCase());
+  const editRule = (rule: AppStyleRule) => {
+    setNewAppName(rule.appName);
+    setNewAppCategory(rule.category === "chat" ? "work" : rule.category === "general" ? "other" : rule.category);
+    setNewAppTone(rule.tone === "professional" ? "formal" : rule.tone);
+    setNewAppInstruction(rule.customInstruction);
+    document.getElementById("app-style-name")?.focus();
+  };
+
+  useEffect(() => {
+    if (!appAware) { setUsedApps([]); return; }
+    let active = true;
+    void getAppBreakdownStats().then(rows => {
+      if (active) setUsedApps(rows.map(row => row.appName.trim()).filter(Boolean));
+    }).catch(() => { /* The catalog works with or without local stats. */ });
+    return () => { active = false; };
+  }, [appAware]);
 
   const reload = async () => {
     try {
@@ -690,7 +827,7 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
         category: newAppCategory,
         tone: newAppTone,
         customInstruction: newAppInstruction.trim(),
-        enabled: true,
+        enabled: existing?.enabled ?? true,
       });
       setNewAppName("");
       setNewAppInstruction("");
@@ -732,6 +869,9 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
             ? "All 100 exclusions are in use. Remove one before adding another."
             : "Skip cursor text and selection capture in these apps, even when enabled."}
         >
+          <datalist id="style-app-choices">
+            {choices.map(app => <option value={app} key={app} />)}
+          </datalist>
           <div className="ow-row ow-row--wrap" style={{ gap: "6px" }}>
             {neverReadApps.map((app) => (
               <Badge key={app} size="sm" tone="neutral">
@@ -757,6 +897,7 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
             <input
               className="ow-input"
               placeholder="App name (e.g. KeePassXC, Signal)"
+              list="style-app-choices"
               maxLength={120}
               disabled={neverReadApps.length >= 100}
               onKeyDown={(e) => { if (e.key === "Enter") addExclusion(); }}
@@ -843,7 +984,7 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<AppWindow size={17} className="ow-ic-blue" />}
           title="Choose apps for each style"
-          description="Override tone and instructions for specific desktop applications."
+          description="Choose a style for an app or website. Follow style uses that category’s tone. A recognized website takes priority over its browser."
           fullWidthBody
         >
           <div className="ow-list" style={{ marginBottom: "8px" }}>
@@ -853,10 +994,10 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
                   <div className="ow-row" style={{ gap: "6px" }}>
                     <strong style={{ fontSize: "13px" }}>{rule.appName}</strong>
                     <Badge size="sm" tone="accent">
-                      {rule.tone}
+                      {rule.tone === "inherit" ? "Follow style" : rule.tone.replace("_", " ")}
                     </Badge>
                     <Badge size="sm" tone="neutral">
-                      {rule.category}
+                      {rule.category === "chat" ? "work" : rule.category}
                     </Badge>
                   </div>
                   {rule.customInstruction && (
@@ -874,6 +1015,10 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
                       await reload();
                     }}
                   />
+                  <button type="button" className="ow-btn ow-btn--ghost ow-btn--icon"
+                    aria-label={`Edit style for ${rule.appName}`} onClick={() => editRule(rule)}>
+                    <Edit3 size={13} />
+                  </button>
                   <button
                     type="button"
                     className="ow-btn ow-btn--ghost ow-btn--icon"
@@ -894,29 +1039,38 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
           <div className="ow-sd-grid-2">
             <input
               className="ow-input"
-              placeholder="App name (e.g. Linear, Slack, Outlook)"
+              id="app-style-name"
+              aria-label="App or website"
+              list="style-app-choices"
+              maxLength={80}
+              placeholder="App or site (e.g. Linear, Slack, Gmail)"
               value={newAppName}
               onChange={(e) => setNewAppName(e.target.value)}
             />
             <div className="ow-row" style={{ gap: "6px" }}>
               <select
                 className="ow-select"
+                aria-label="Writing style"
                 value={newAppCategory}
                 onChange={(e) => setNewAppCategory(e.target.value as AppStyleRule["category"])}
               >
-                <option value="chat">Work messages</option>
+                <option value="work">Work messages</option>
+                <option value="personal">Personal messages</option>
                 <option value="email">Email</option>
                 <option value="code">Code</option>
                 <option value="docs">Docs</option>
-                <option value="general">Other</option>
+                <option value="other">Other</option>
               </select>
               <select
                 className="ow-select"
+                aria-label="Tone for this app"
                 value={newAppTone}
                 onChange={(e) => setNewAppTone(e.target.value as AppStyleRule["tone"])}
               >
+                <option value="inherit">Follow style</option>
+                <option value="formal">Formal</option>
                 <option value="casual">Casual</option>
-                <option value="professional">Formal</option>
+                <option value="very_casual">Very casual</option>
                 <option value="concise">Concise</option>
                 <option value="technical">Technical</option>
                 <option value="verbatim">Verbatim</option>
@@ -937,7 +1091,7 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
               onClick={() => void handleAddOverride()}
             >
               <Plus size={13} />
-              Add
+              {existing ? "Update" : "Add"}
             </button>
           </div>
         </SettingTile>
@@ -952,8 +1106,8 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
 
 export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNotify } = ctx;
-  const [rules, setRules] = useState<CleanupRule[]>([]);
-  const [draft, setDraft] = useState("");
+  const [rules, setRules, rulesKnown] = useKept<CleanupRule[]>("cleanup_rules", []);
+  const [addedId, setAddedId] = useState("");
   const [editingRule, setEditingRule] = useState<CleanupRule | null>(null);
   const [editName, setEditName] = useState("");
   const [editInstruction, setEditInstruction] = useState("");
@@ -970,23 +1124,11 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
     void reload();
   }, []);
 
-  const handleAddRule = async () => {
-    const text = draft.trim();
-    if (!text) return;
-    try {
-      await upsertCleanupRule({
-        name: text.length > 48 ? `${text.slice(0, 48)}…` : text,
-        instruction: text,
-        source: "user",
-        enabled: true,
-      });
-      setDraft("");
-      await reload();
-      onNotify("success", "Learned rule added");
-    } catch (err) {
-      onNotify("error", `Failed to add rule: ${String(err)}`);
-    }
-  };
+  useEffect(() => {
+    if (!addedId) return;
+    const timer = setTimeout(() => setAddedId(""), 1800);
+    return () => clearTimeout(timer);
+  }, [addedId]);
 
   return (
     <>
@@ -1008,33 +1150,11 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
         </div>
       )}
 
-      <SettingTile
-        icon={<ListChecks size={17} className="ow-ic-blue" />}
-        title="Teach a new rule"
-        description="Write a plain-English instruction OpenWhisper should always follow when cleaning up dictation."
-      >
-        <div className="ow-row ow-row--wrap" style={{ gap: "8px" }}>
-          <input
-            className="ow-input"
-            style={{ flex: "1 1 280px" }}
-            placeholder='Try: Always spell my name "Alex Rivera" or format dates as YYYY-MM-DD'
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleAddRule();
-            }}
-          />
-          <button
-            type="button"
-            className="ow-btn ow-btn--primary ow-btn--sm"
-            disabled={!draft.trim()}
-            onClick={() => void handleAddRule()}
-          >
-            <Plus size={13} />
-            Add rule
-          </button>
-        </div>
-      </SettingTile>
+      <RuleComposer ctx={ctx} rules={rules} onSaved={async id => {
+        await reload();
+        setAddedId(id);
+        onNotify("success", "Learned rule added");
+      }} />
 
       <SettingTile
         icon={<ListChecks size={17} className="ow-ic-slate" />}
@@ -1042,12 +1162,12 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
         description="Active instructions combined with your chosen cleanup level."
         trailing={
           <Badge size="sm" tone="neutral">
-            {rules.length} / 100
+            {rulesKnown ? rules.length : "…"} / 50
           </Badge>
         }
         fullWidthBody
       >
-        {rules.length === 0 ? (
+        {!rulesKnown ? null : rules.length === 0 ? (
           <EmptyState
             icon={<ListChecks size={20} />}
             title="No rules yet"
@@ -1056,7 +1176,8 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
         ) : (
           <div className="ow-list">
             {rules.map((rule) => (
-              <div key={rule.id} className="ow-row ow-row--between ow-row--wrap ow-sd-subcard">
+              <div key={rule.id} className="ow-row ow-row--between ow-row--wrap ow-sd-subcard"
+                style={{ transition: "box-shadow 650ms", boxShadow: addedId === rule.id ? "inset 0 0 0 2px var(--ow-accent)" : "none" }}>
                 <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                   <div className="ow-row" style={{ gap: "6px" }}>
                     <strong style={{ fontSize: "13px" }}>{rule.name}</strong>
@@ -1073,7 +1194,8 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
                     checked={rule.enabled}
                     label={`Toggle rule ${rule.name}`}
                     onChange={async (checked) => {
-                      await upsertCleanupRule({ ...rule, enabled: checked });
+                      try { await upsertCleanupRule({ ...rule, enabled: checked }); }
+                      catch (err) { onNotify("error", String(err)); }
                       await reload();
                     }}
                   />
@@ -1110,7 +1232,6 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
       <Modal
         open={Boolean(editingRule)}
         title="Edit learned rule"
-        subtitle="Update the name or exact instruction for this cleanup rule."
         onClose={() => setEditingRule(null)}
         footer={
           <>
@@ -1127,11 +1248,13 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
               disabled={!editInstruction.trim()}
               onClick={async () => {
                 if (!editingRule) return;
-                await upsertCleanupRule({
-                  ...editingRule,
-                  name: editName.trim() || editInstruction.trim().slice(0, 48),
-                  instruction: editInstruction.trim(),
-                });
+                try {
+                  await upsertCleanupRule({
+                    ...editingRule,
+                    name: editName.trim() || editInstruction.trim().slice(0, 48),
+                    instruction: editInstruction.trim(),
+                  });
+                } catch (err) { onNotify("error", String(err)); return; }
                 setEditingRule(null);
                 await reload();
                 onNotify("success", "Saved rule");
@@ -1456,7 +1579,7 @@ export function CleanupProfilesPage({ ctx, active, leave, startNew, initialId }:
 
 export function CommandsPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, core, onPatchCore, onNavigate, onNotify } = ctx;
-  const [transforms, setTransforms] = useState<TextTransform[]>([]);
+  const [transforms, setTransforms] = useKept<TextTransform[]>("transforms", []);
   useEffect(() => {
     listTransforms()
       .then(setTransforms)

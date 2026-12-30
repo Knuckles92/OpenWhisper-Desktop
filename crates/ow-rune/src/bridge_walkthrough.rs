@@ -151,6 +151,7 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     operation: op.to_owned(),
                     automatic,
                     stopping,
+                    section: None,
                 });
                 s.walkthrough_writing = true;
                 s.walkthrough_ui.writing_label = Some(if stopping {

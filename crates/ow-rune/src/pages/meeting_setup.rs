@@ -17,10 +17,11 @@ use crate::widgets::{
     badge, card, danger_button, divider, fmt_clock, icon_button, markdown_view, modal_shell,
     pill_button, ref_chip, scroll_area, section_label, short_timestamp, single_line_input, switch,
 };
-use ow_app::controller::{MeetingAnnotationEdit, UiMeetingDetail};
+use ow_app::controller::UiMeetingDetail;
 use ow_audio::meeting::setup::{CheckResult, Signal};
 use ow_automation::mcp::setup::{MeetingAgentAccess, MeetingAgentAction};
 use ow_core::ReasoningEffort;
+use ow_db::history::RecordAnnotationEdit;
 use ow_meeting::export::{ReaderFormat, format_elapsed};
 use ow_meeting::state::FinalizationStepState;
 use ow_meeting::state::reader::{ReaderLine, ReaderSpeaker};
@@ -2998,7 +2999,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     if let Some(ed) = &mut s.mtg_deep.reader_editor {
                         ed.saving = true;
                     }
-                    b.annotate_meeting(mid_clear.clone(), MeetingAnnotationEdit::Clear);
+                    b.annotate_meeting(mid_clear.clone(), RecordAnnotationEdit::Clear);
                 } else {
                     if let Some(sel) = &mut s.selected_meeting {
                         sel.agent_annotation = None;
@@ -3042,7 +3043,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         ed.saving = true;
                         b.annotate_meeting(
                             mid.clone(),
-                            MeetingAnnotationEdit::Save {
+                            RecordAnnotationEdit::Save {
                                 summary,
                                 notes,
                                 tags,

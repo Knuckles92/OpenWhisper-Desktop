@@ -20,8 +20,11 @@ pub mod log_review;
 #[cfg(target_os = "linux")]
 mod omarchy;
 pub mod overlay;
+mod reader_window;
+mod scratchpad;
 pub mod snap_windows;
 pub mod startup;
+mod stats_window;
 pub mod tray;
 pub mod windows;
 
@@ -29,7 +32,7 @@ pub use ow_app::{
     adapters, bootstrap, call_watch, consent, controller, controller_hooks, controller_host,
     controller_paired_records, controller_plugins, controller_storage, logging, mcp_app_tools,
     meeting_runtime, meeting_setup, phase8_dtos, remote_ai, runtime_discovery, servers,
-    speech_router,
+    speech_router, text_endpoints,
 };
 
 use std::path::Path;
@@ -136,6 +139,35 @@ fn enqueue_invite(handle: &tauri::AppHandle, invite: InviteLink) {
     }
 }
 
+fn bundled_ui_ready(index: Option<&[u8]>, has_asset: impl Fn(&str) -> bool) -> bool {
+    let Some(html) = index.and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+        return false;
+    };
+    let mut script = false;
+    let mut style = false;
+    for key in html
+        .split('"')
+        .filter(|value| value.starts_with("/assets/"))
+    {
+        if !has_asset(key) {
+            return false;
+        }
+        script |= key.ends_with(".js");
+        style |= key.ends_with(".css");
+    }
+    script && style && html.contains("id=\"root\"")
+}
+
+/// The builder for every desktop window.
+///
+/// Tao otherwise registers the process for raw keyboard input while one of its windows is
+/// focused, and Windows can then skip the process's own low-level keyboard hook. Shortcuts
+/// would go unheard while OpenWhisper is in front. Nothing here reads raw device events.
+#[must_use]
+pub fn desktop_builder() -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut startup = StartupProfiler::default();
@@ -143,28 +175,21 @@ pub fn run() {
     // Native release check must finish before any bootstrap, profile access,
     // hotkey registration or window construction.
     let context = tauri::generate_context!();
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-bundled-ui")) {
+    let args: Vec<String> = std::env::args().collect();
+    let verify_only = args.get(1).is_some_and(|arg| arg == "--verify-bundled-ui");
+    // Both Setup and the update helper must reject a desktop without its
+    // embedded UI before opening the profile or writing a health token.
+    if verify_only || args.iter().any(|arg| arg == "--update-health") {
         let assets = context.assets();
-        let valid = assets.get(&"index.html".into()).is_some_and(|html| {
-            let html = String::from_utf8_lossy(&html);
-            let mut script = false;
-            let mut style = false;
-            for key in html
-                .split('"')
-                .filter(|value| value.starts_with("/assets/"))
-            {
-                if !assets
-                    .get(&key.into())
-                    .is_some_and(|bytes| !bytes.is_empty())
-                {
-                    return false;
-                }
-                script |= key.ends_with(".js");
-                style |= key.ends_with(".css");
-            }
-            script && style && html.contains("id=\"root\"")
+        let index = assets.get(&"index.html".into());
+        let valid = bundled_ui_ready(index.as_deref(), |key| {
+            assets
+                .get(&key.into())
+                .is_some_and(|bytes| !bytes.is_empty())
         });
-        std::process::exit(i32::from(!valid));
+        if verify_only || !valid {
+            std::process::exit(i32::from(!valid));
+        }
     }
     startup.mark("assets_ready");
     install_tauri_spawner();
@@ -173,7 +198,6 @@ pub fn run() {
 
     // Handle `--update-health --transaction-id <id> --health-token <token>` before GUI bootstrap
     // (`a16-health-database`).
-    let args: Vec<String> = std::env::args().collect();
     if let Some(exit_code) = maybe_run_update_health(&args, None, None, None) {
         std::process::exit(exit_code);
     }
@@ -186,6 +210,32 @@ pub fn run() {
         eprintln!("OpenWhisper could not open this invite. {err}");
         std::process::exit(2);
     });
+    // The updater's headless health probe above is allowed during an install.
+    // Normal launches keep Inno's application marker for the desktop lifetime.
+    #[cfg(windows)]
+    let _installation = if bootstrap::is_packaged_install(None) {
+        match bootstrap::dispatch_windows_recovery(initial.as_ref()) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => {
+                let message = format!("OpenWhisper could not start update recovery. {err}");
+                warn!("{message}");
+                ow_platform::updater::windows_reporter::show_update_error(&message);
+                return;
+            }
+        }
+        match ow_platform::updater::windows_gate::desktop() {
+            Ok(handles) => Some(handles),
+            Err(err) => {
+                let message = format!("OpenWhisper cannot start during installation. {err}");
+                warn!("{message}");
+                ow_platform::updater::windows_reporter::show_update_error(&message);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let bootstrap_ctx = match run_bootstrap_with_invite(
         BootstrapOptions::default(),
         initial.as_ref(),
@@ -212,6 +262,10 @@ pub fn run() {
     let mut context = context;
     let launch = startup::Startup::begin(&mut context, &bootstrap_ctx.settings);
     // Secondary launches and standalone checks never open a second writer.
+    let installed = ow_platform::updater::CodeIdentityTracker::new();
+    if let Ok(exe) = std::env::current_exe() {
+        installed.remember_launch(&exe);
+    }
     let diagnostics = Diagnostics::start(bootstrap_ctx.paths.log_dir.clone());
     let _ = error_log.set(diagnostics.clone());
     let inbox = InviteInbox::default();
@@ -219,9 +273,14 @@ pub fn run() {
         inbox.push(invite);
     }
     launch.loading();
-    let app = tauri::Builder::default()
+    let app = desktop_builder()
         .manage(inbox)
+        .manage(installed)
+        .manage(reader_window::ReaderWindows::default())
         .manage(Arc::new(log_review::LogDialogs::default()))
+        .manage(Arc::new(
+            ow_meeting::export::collection::ExportJobs::default(),
+        ))
         .setup(move |app| {
             launch.creating_interface();
             // Tauri creates the configured windows immediately before setup.
@@ -234,6 +293,7 @@ pub fn run() {
             );
             startup.mark("application_controller_created");
             app.manage(Arc::clone(&controller));
+            app.manage(scratchpad::Inbox::default());
             app.manage(std::sync::Mutex::new(windows::MainWindowLayout::default()));
 
             // Wire single-instance wake IPC so secondary launches surface & focus the main window
@@ -295,6 +355,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if reader_window::handle_window_event(window.app_handle(), window.label(), event) {
+                return;
+            }
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                windows::schedule_geometry_save(window.app_handle(), window.label());
+            }
+            if window.label() == windows::SCRATCHPAD_WINDOW_LABEL
+                && matches!(event, WindowEvent::CloseRequested { .. })
+            {
+                windows::save_window_geometry(window.app_handle(), window.label());
+                if let Some(ctrl) = window.try_state::<Arc<AppController>>()
+                    && let Err(error) = ctrl.scratchpad.flush(None)
+                    && let WindowEvent::CloseRequested { api, .. } = event
+                {
+                    api.prevent_close();
+                    let _ = window.emit_to(window.label(), "scratchpad:error", error.to_string());
+                }
+            }
             if window.label() != MAIN_WINDOW_LABEL {
                 return;
             }
@@ -383,4 +461,23 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundled_ui_ready;
+
+    #[test]
+    fn bundled_ui_readiness_requires_a_root_and_every_referenced_asset() {
+        let html = br#"<script src="/assets/app.js"></script><link href="/assets/app.css"><div id="root"></div>"#;
+        assert!(bundled_ui_ready(Some(html), |_| true));
+        assert!(!bundled_ui_ready(None, |_| true));
+        assert!(!bundled_ui_ready(Some(html), |key| key != "/assets/app.js"));
+        assert!(!bundled_ui_ready(Some(html), |key| key != "/assets/app.css"));
+        assert!(!bundled_ui_ready(Some(br#"<div id="root"></div>"#), |_| {
+            true
+        }));
+        let no_root = br#"<script src="/assets/app.js"></script><link href="/assets/app.css">"#;
+        assert!(!bundled_ui_ready(Some(no_root), |_| true));
+    }
 }

@@ -196,6 +196,6 @@ export function WalkthroughSend({ disabled, inMenu, inline, onChoose, onError, o
       }}>
       {!inMenu && <Send size={13} />}Send to{inMenu ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
     </button>
-    {inline ? content : content && createPortal(content, document.body)}
+    {inline ? content : content && createPortal(content, trigger.current?.closest("dialog") ?? document.body)}
   </>;
 }

@@ -454,6 +454,18 @@ impl AdaptiveVad {
     }
 }
 
+/// The speech gate only needs to know whether a window contains one voice.
+/// Stop at the first positive detection instead of scanning long uploads twice.
+#[must_use]
+pub fn contains_speech(samples: &[f32]) -> bool {
+    let mut vad = AdaptiveVad::new(VadConfig::default());
+    samples.chunks(1600).any(|chunk| {
+        vad.process_samples(chunk)
+            .iter()
+            .any(|event| matches!(event, VadEvent::SpeechStart { .. }))
+    })
+}
+
 /// Convenience helper: run [`AdaptiveVad`] over a buffer and collect all [`SpeechSegment`]s.
 #[must_use]
 pub fn detect_speech_segments(samples: &[f32], config: &VadConfig) -> Vec<SpeechSegment> {
@@ -691,6 +703,14 @@ mod tests {
         (0..n)
             .map(|i| if i % 2 == 0 { amp } else { -amp })
             .collect()
+    }
+
+    #[test]
+    fn model_speech_gate_skips_quiet_noise_and_accepts_voice() {
+        let mut audio = make_noise_floor(16000, 400, 0.001);
+        assert!(!contains_speech(&audio));
+        audio.extend(make_tone(300.0, 16000, 600, 0.3));
+        assert!(contains_speech(&audio));
     }
 
     #[test]

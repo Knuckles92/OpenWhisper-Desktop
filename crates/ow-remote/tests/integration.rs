@@ -138,6 +138,48 @@ async fn pinned_cert_verification_succeeds_and_rejects_wrong_cert() {
     host_b.stop().await;
 }
 
+/// Dropping a socket with unread bytes resets it. Windows then throws away the
+/// close frame the other side had not read yet, and with it the reason.
+#[tokio::test]
+async fn hanging_up_on_a_client_that_is_still_sending_does_not_reset_the_link() {
+    let host = start_test_host("Studio", loaded_fake_backend("ok"), None, None).await;
+    let mut raw = connect_tls_ws(
+        "127.0.0.1",
+        host.port(),
+        ENGINE_PATH,
+        CertPinMode::Pinned(host.fingerprint().to_owned()),
+        Duration::from_secs(5),
+        "OpenWhisper",
+    )
+    .await
+    .unwrap();
+    // The host refuses the first message, with the rest still on its way.
+    raw.stream
+        .feed(Message::Binary(vec![0].into()))
+        .await
+        .unwrap();
+    raw.stream
+        .feed(Message::text("x".repeat(256 * 1024)))
+        .await
+        .unwrap();
+    raw.stream.flush().await.unwrap();
+
+    let Message::Close(Some(close)) = raw.stream.next().await.unwrap().unwrap() else {
+        panic!("expected the host to close the link");
+    };
+    assert_eq!(u16::from(close.code), 4400);
+    use tokio_tungstenite::tungstenite::Error;
+    while let Some(next) = raw.stream.next().await {
+        match next {
+            Ok(_) => {}
+            // A plain hang-up. The goodbye is complete by now.
+            Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(err) => panic!("the host reset the link: {err}"),
+        }
+    }
+    host.stop().await;
+}
+
 #[tokio::test]
 async fn ready_is_withheld_if_the_engine_changes_during_the_handshake() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -659,6 +701,11 @@ async fn audio_transcription_over_tls_via_remote_speech_backend() {
     .unwrap();
 
     assert_eq!(transcript.text, "Hello over TLS (en, 1600 samples)");
+    let session = host.session();
+    assert!(session.sharing_running);
+    assert_eq!(session.engine_label, "Parakeet TDT 0.6B v3");
+    assert_eq!(session.session_transcriptions, 1);
+    assert_eq!(session.session_errors, 0);
     assert_eq!(transcript.segments.len(), 1);
     assert!((transcript.audio_processed_s - 0.1).abs() < 1e-6);
 

@@ -9,10 +9,11 @@ use crate::state_meeting::{
     AudioCheckSample, FinishingMeetingState, LiveCaptionLine, MeetingSetupMode, MeetingSetupPhase,
     NoteTakerChoice,
 };
-use ow_app::controller::{MeetingAnnotationEdit, UiMeetingDetail};
+use ow_app::controller::UiMeetingDetail;
 use ow_app::phase8_dtos::{MeetingLineEdit, MeetingUpdatePatch, RecoverableMeeting};
 use ow_automation::mcp::setup::MeetingAgentAction;
 use ow_core::{ReasoningEffort, WalkthroughPageSize};
+use ow_db::history::RecordAnnotationEdit;
 use ow_meeting::capture::CaptureStatus;
 use ow_meeting::export::{ExportFormat, ReaderFormat, export_saved_archive, sanitize_filename};
 use ow_meeting::screenshots::MeetingScreenshot;
@@ -1262,7 +1263,7 @@ impl BackendBridge {
         );
     }
 
-    pub fn annotate_meeting(self: &Arc<Self>, id: String, edit: MeetingAnnotationEdit) {
+    pub fn annotate_meeting(self: &Arc<Self>, id: String, edit: RecordAnnotationEdit) {
         self.run_blocking(
             move |ctrl| {
                 let annotation = ctrl

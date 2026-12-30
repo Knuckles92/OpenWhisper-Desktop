@@ -196,6 +196,7 @@ pub(super) fn scan(
             has_loopback_audio: audio[1] || registered.iter().any(|c| c.channel == "loopback"),
             uncommitted_chunks: pending + missing.len(),
             remote_asr_used: false,
+            unavailable: false,
             python: true,
         });
     }
@@ -208,7 +209,7 @@ struct Track<'a> {
     origin: f64,
     cursor: u64,
     pcm: File,
-    worker: &'a MeetingAsrWorker,
+    worker: Option<&'a MeetingAsrWorker>,
     cancel: &'a CancellationToken,
     decoded: &'a mut Vec<StoredSegment>,
 }
@@ -250,16 +251,16 @@ impl Track<'_> {
             }
             self.pcm.write_all(&pcm)?;
             self.cursor += (pcm.len() / 2) as u64;
-            if committed {
+            let Some(worker) = self.worker.filter(|_| !committed) else {
                 continue;
-            }
+            };
             let frame = AudioFrame {
                 channel: self.channel,
                 start_s,
                 end_s: start_s + (pcm.len() / 2) as f64 / f64::from(RATE),
                 samples_16k: pcm16_le_to_f32(&pcm),
             };
-            let lines = self.worker.decode_frame(&frame, self.cancel, |time, i| {
+            let lines = worker.decode_frame(&frame, self.cancel, |time, i| {
                 if chunk_id > 0 && from == skip {
                     stable_segment_id(self.id, chunk_id, i)
                 } else {
@@ -325,7 +326,7 @@ pub(super) fn recover(
     item: &InterruptedMeeting,
     repo: &MeetingsRepository,
     store: &MeetingStateStore,
-    worker: &MeetingAsrWorker,
+    worker: Option<&MeetingAsrWorker>,
     cancel: &CancellationToken,
 ) -> MeetingResult<Converted> {
     let dir = &item.spool_dir;

@@ -1,5 +1,7 @@
 import { monitorMicrophone } from "../../lib/micMonitor";
+import { microphoneName, MicrophoneOptions } from "../../components/RecordingInputs";
 import { PairedEngineControls } from "../../components/PairedEngineControls";
+import { CloudSpeechFields } from "../../components/CloudSpeechFields";
 import { formatLanguageLabel } from "../../lib/dictationLanguages";
 import { useEffect, useState } from "react";
 import {
@@ -34,6 +36,7 @@ import {
   SegmentedControl,
   SettingTile,
   StatusBanner,
+  useConfirm,
 } from "../../components";
 import {
   DEFAULT_SETTINGS,
@@ -45,9 +48,13 @@ import {
   grantRemoteSession,
   listAudioDevices,
   listInstalledAgents,
+  listApiKeyStatus,
+  listCleanupProviders,
+  listCleanupModels,
   listPeerHistory,
   revokeRemoteSession,
   subscribeEvent,
+  type AudioDevice,
   type CleanupLevel,
   type HistoryEntry,
   type InstalledAgentInfo,
@@ -57,9 +64,13 @@ import {
   type WalkthroughCopyFormat,
 } from "../../lib/ipc";
 import { LOCAL_ENGINES, previewUnavailableReason, usesTranscribeCpp } from "../../lib/speechEngines";
+import { useKept } from "../../lib/useKept";
+import { CleanupThinkingSelect } from "./ThinkingSelect";
+import { ModelSort, TextEndpoints } from "./TextEndpoints";
 import type { SettingsSharedContext } from "./destinations";
 import { UseInviteTile } from "./RemoteSharing";
 import { RemoteHostPanel } from "./RemoteHostPanel";
+import { ClientHostCard } from "./ClientHostCard";
 import { RemoteRoutes } from "./RemoteRoutes";
 import { PairingProgress, PairingRecovery, useRemotePairing } from "../../components/RemotePairing";
 import { useNearbyHosts } from "../../components/useNearbyHosts";
@@ -75,6 +86,24 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
   const [micTesting, setMicTesting] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [addFallbackDevice, setAddFallbackDevice] = useState("");
+  const [devices, setDevices] = useState<AudioDevice[] | null>(null);
+  const [refreshInputs, setRefreshInputs] = useState(0);
+  const [discovering, setDiscovering] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    setDiscovering(true);
+    void listAudioDevices().then(next => {
+      if (!current) return;
+      setDevices(next);
+      if (refreshInputs) onNotify("info", "Audio devices refreshed");
+    }).catch(err => {
+      if (current) onNotify("error", "Could not list microphones. " + String(err));
+    }).finally(() => {
+      if (current) setDiscovering(false);
+    });
+    return () => { current = false; };
+  }, [refreshInputs, onNotify]);
 
   useEffect(() => {
     if (!micTesting) {
@@ -107,7 +136,7 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
   };
 
   const addPriority = (name: string) => {
-    if (!name || settings.audioInputPriority.includes(name)) return;
+    if (!name || settings.audioInputDeviceId === name || settings.audioInputPriority.includes(name)) return;
     void onUpdateSettings({
       audioInputPriority: [...settings.audioInputPriority, name],
     });
@@ -121,20 +150,14 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Mic size={17} className="ow-ic-blue" />}
           title="Preferred microphone"
-          description="Choose the primary input device for dictation and Meeting Mode."
+          description={settings.audioInputDeviceId ? "Used for dictation and meetings."
+            : "Choose a microphone to set backups for dictation and meetings."}
           trailing={
             <button
               type="button"
               className="ow-btn ow-btn--neutral ow-btn--sm"
-              onClick={async () => {
-                try {
-                  await listAudioDevices();
-                  await ctx.refreshAll();
-                  onNotify("info", "Audio devices refreshed");
-                } catch (err) {
-                  onNotify("error", `Failed to refresh audio devices: ${String(err)}`);
-                }
-              }}
+              disabled={discovering}
+              onClick={() => setRefreshInputs(value => value + 1)}
             >
               <RefreshCw size={13} />
               Refresh
@@ -143,17 +166,13 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
         >
           <select
             className="ow-select"
+            aria-label="Preferred microphone"
             value={settings.audioInputDeviceId ?? ""}
             onChange={(e) =>
               void onUpdateSettings({ audioInputDeviceId: e.target.value || null })
             }
           >
-            <option value="">System default</option>
-            {ctx.devices.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name} ({d.hostApi}){d.isConnected ? "" : " · Not connected"}
-              </option>
-            ))}
+            <MicrophoneOptions devices={devices} settings={settings} showHost />
           </select>
         </SettingTile>
 
@@ -164,9 +183,11 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
             description="When your preferred microphone isn't connected, OpenWhisper tries these in order."
           >
             <div className="ow-list">
-              {settings.audioInputPriority.map((name, idx) => (
-                <div
-                  key={name}
+              {settings.audioInputPriority.map((id, idx) => {
+                const name = microphoneName(id, devices ?? []);
+                const connected = devices?.some(device => device.id === id && device.isConnected);
+                return <div
+                  key={id}
                   className="ow-row ow-row--between ow-sd-subcard"
                   style={{ padding: "6px 10px" }}
                 >
@@ -174,7 +195,7 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
                     <strong style={{ color: "var(--ow-text-secondary)", marginRight: "6px" }}>
                       #{idx + 1}
                     </strong>
-                    {name}
+                    {name}{connected === false ? " · Not connected" : ""}
                   </span>
                   <div className="ow-row" style={{ gap: "4px" }}>
                     <button
@@ -198,14 +219,14 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
                     <button
                       type="button"
                       className="ow-btn ow-btn--ghost ow-btn--icon"
-                      onClick={() => removePriority(name)}
+                      onClick={() => removePriority(id)}
                       aria-label={`Remove ${name}`}
                     >
                       <Trash2 size={13} />
                     </button>
                   </div>
-                </div>
-              ))}
+                </div>;
+              })}
               <div
                 className="ow-muted"
                 style={{ fontSize: "12px", padding: "4px 6px" }}
@@ -215,14 +236,15 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
               <div className="ow-row">
                 <select
                   className="ow-select"
+                  aria-label="Add a backup microphone"
                   value={addFallbackDevice}
                   onChange={(e) => addPriority(e.target.value)}
                 >
                   <option value="">Add a microphone…</option>
-                  {ctx.devices
-                    .filter((d) => !settings.audioInputPriority.includes(d.name))
+                  {devices?.filter(d => d.isConnected && settings.audioInputDeviceId !== d.id
+                      && !settings.audioInputPriority.includes(d.id))
                     .map((d) => (
-                      <option key={d.id} value={d.name}>
+                      <option key={d.id} value={d.id}>
                         {d.name}
                       </option>
                     ))}
@@ -294,6 +316,10 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
 
       <div className="ow-sd-group">
         <h3 className="ow-sd-group__title">Saved recordings</h3>
+        <SettingTile title="Confirm History deletion"
+          description="Ask before deleting a local entry. Without confirmation, saved recordings stay on disk."
+          checked={ctx.core.confirm_history_entry_delete}
+          onCheckedChange={v => void ctx.onPatchCore({confirm_history_entry_delete: v})} />
         <SettingTile
           icon={<HardDrive size={17} className="ow-ic-slate" />}
           title="Keep recordings"
@@ -437,8 +463,9 @@ function DictationLanguagesField({ ctx }: { ctx: SettingsSharedContext }) {
 
 export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNavigate } = ctx;
+  const host = ctx.remoteStatus ? ctx.remoteStatus.pairedHostName : settings.remotePairedHost;
   const backend = settings.selectedBackend;
-  const engine = LOCAL_ENGINES.find((e) => e.id === backend);
+  const engine = !ctx.clientOnly && LOCAL_ENGINES.find((e) => e.id === backend);
   const models = ctx.models.filter((m) => m.backend === backend);
   const installedCount = models.filter((m) => m.installed).length;
   const runtime = ctx.runtime?.backend === backend ? ctx.runtime : null;
@@ -448,6 +475,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
 
   return (
     <>
+      {ctx.clientOnly && <ClientHostCard ctx={ctx} page="voice" />}
       <div className="ow-sd-group">
         <h3 className="ow-sd-group__title">Engine</h3>
         <div className="ow-voice-card">
@@ -455,11 +483,11 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             <span className="ow-field__label">Recording engine</span>
             <select className="ow-select" value={backend}
               onChange={(e) => void onUpdateSettings({ selectedBackend: e.target.value as SpeechBackendId })}>
-              {LOCAL_ENGINES.map((e) => (
+              {!ctx.clientOnly && LOCAL_ENGINES.map((e) => (
                 <option key={e.id} value={e.id}>{e.label}</option>
               ))}
               <option value="remote">Remote computer</option>
-              <option value="openai_api">OpenAI Speech API</option>
+              <option value="openai_api">Speech API</option>
             </select>
           </label>
           <span className="ow-voice-caption">
@@ -469,7 +497,12 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             {runtime?.ready && engine && ` Using ${runtime.deviceActive}.`}
           </span>
 
-          {backend !== "remote" && (
+          {backend === "openai_api" && (
+            <CloudSpeechFields settings={settings} disabled={false} save={onUpdateSettings}
+              openKeys={() => onNavigate("api_keys")} />
+          )}
+
+          {engine && (
             <div className="ow-voice-fields">
               <label className="ow-field">
                 <span className="ow-field__label">Model</span>
@@ -509,13 +542,13 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             </div>
           )}
 
-          {backend === "remote" && settings.remotePairedHost && (
-            <PairedEngineControls key={ctx.remoteStatus?.pairedFingerprint ?? settings.remotePairedHost}
+          {backend === "remote" && host && (
+            <PairedEngineControls key={ctx.remoteStatus?.pairedFingerprint ?? host}
               runtime={ctx.runtime} connected={ctx.remoteStatus?.connected}
-              onManage={() => onNavigate("downloads","Manage host models")}/>
+              hideManageButton={ctx.clientOnly} onManage={() => onNavigate("downloads","Manage host models")}/>
           )}
 
-          <DictationLanguagesField ctx={ctx} />
+          {!ctx.clientOnly && <DictationLanguagesField ctx={ctx} />}
 
           {settings.selectedBackend === "cohere_transcribe" && (
             <label className="ow-field" style={{ marginTop: "6px" }}>
@@ -539,7 +572,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             <div className="ow-row ow-row--between ow-row--wrap ow-sd-subcard" style={{ marginTop: "6px" }}>
               <span style={{ fontSize: "12.5px" }}>
                 Paired host:{" "}
-                <strong>{settings.remotePairedHost || "None paired yet"}</strong>
+                <strong>{host || "None paired yet"}</strong>
               </span>
               <button
                 type="button"
@@ -551,20 +584,6 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
             </div>
           )}
 
-          {settings.selectedBackend === "openai_api" && (
-            <div className="ow-row ow-row--between ow-sd-subcard" style={{ marginTop: "6px" }}>
-              <span style={{ fontSize: "12.5px" }}>
-                OpenAI Speech API uses the key stored under API keys.
-              </span>
-              <button
-                type="button"
-                className="ow-btn ow-btn--neutral ow-btn--sm"
-                onClick={() => onNavigate("api_keys")}
-              >
-                Manage API keys
-              </button>
-            </div>
-          )}
         </div>
       </div>
 
@@ -576,7 +595,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
           <h3 className="ow-sd-group__title">On this computer</h3>
           <div className="ow-voice-inventory">
             <span>{installedCount} of {models.length} {engine.label} models installed.</span>
-            <button type="button" className="ow-btn ow-btn--neutral" onClick={() => onNavigate("downloads")}>
+            <button type="button" className="ow-btn ow-btn--neutral" onClick={() => onNavigate("downloads", `engine:${backend}`)}>
               Get models and engines
             </button>
           </div>
@@ -584,7 +603,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
       )}
       <div className="ow-voice-card ow-voice-caption ow-voice-preview">
         <Info size={15} className="ow-ic-blue" />
-        {unavailable || (backend === "nemotron" || backend === "parakeet_unified"
+        {unavailable || (!settings.selectedModelId.startsWith("custom-") && (backend === "nemotron" || backend === "parakeet_unified")
           ? "Live preview streams words as you speak. The last few words may change as the model hears more."
           : "Live preview transcribes short sections while you speak. The final transcript uses the selected model.")}
       </div>
@@ -596,7 +615,7 @@ export function VoiceModelPage({ ctx }: { ctx: SettingsSharedContext }) {
 // 3. AI Cleanup Page (`cleanup`) — Preserves a13-cleanup-agent-apply-and-consent
 // ---------------------------------------------------------------------------
 
-function parseSavedRunner(provider: string): {
+function parseSavedRunner(provider: string, agentId: string | null): {
   baseProvider: string;
   agentId: string | null;
 } {
@@ -605,6 +624,9 @@ function parseSavedRunner(provider: string): {
       baseProvider: "installed-agent",
       agentId: provider.slice("installed-agent:".length) || null,
     };
+  }
+  if (provider === "installed-agent" || provider === "installed_agent") {
+    return { baseProvider: "installed-agent", agentId };
   }
   return { baseProvider: provider, agentId: null };
 }
@@ -618,9 +640,14 @@ const CLEANUP_LEVEL_NOTES: Record<CleanupLevel, string> = {
 
 export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNavigate, onNotify } = ctx;
-  const [installedAgents, setInstalledAgents] = useState<InstalledAgentInfo[]>([]);
+  const [installedAgents, setInstalledAgents, agentsKnown] = useKept<InstalledAgentInfo[]>("installed_agents", []);
+  const [providers, setProviders] = useState<Record<string, string>>({});
+  const [models, setModels] = useState<string[]>([]);
+  const [lookup, setLookup] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelHint, setModelHint] = useState("");
 
-  const savedRunner = parseSavedRunner(settings.cleanupProvider);
+  const savedRunner = parseSavedRunner(settings.cleanupProvider, settings.cleanupInstalledAgentId);
   const [stagedProvider, setStagedProvider] = useState<string>(savedRunner.baseProvider);
   const [stagedAgentId, setStagedAgentId] = useState<string | null>(savedRunner.agentId);
   const [stagedModel, setStagedModel] = useState<string>(settings.cleanupModel);
@@ -653,25 +680,61 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
   }, [settings.cleanupCustomPrompt]);
 
   useEffect(() => {
-    const parsed = parseSavedRunner(settings.cleanupProvider);
+    const parsed = parseSavedRunner(settings.cleanupProvider, settings.cleanupInstalledAgentId);
     setStagedProvider(parsed.baseProvider);
     setStagedAgentId(parsed.agentId);
     setStagedModel(settings.cleanupModel);
-  }, [settings.cleanupProvider, settings.cleanupModel]);
+  }, [settings.cleanupProvider, settings.cleanupInstalledAgentId, settings.cleanupModel]);
 
+  const [endpointRevision, setEndpointRevision] = useState(0);
   useEffect(() => {
     let active = true;
+    void listCleanupProviders()
+      .then(items => { if (active) setProviders(items); })
+      .catch(error => { if (active) setModelHint(String(error)); });
     void listInstalledAgents()
       .then((agents) => {
         if (active) setInstalledAgents(agents);
       })
-      .catch(() => {});
+      .catch(() => { if (active) setInstalledAgents([]); });
     return () => {
       active = false;
     };
-  }, []);
+  }, [endpointRevision]);
 
   const selectedStagedAgent = installedAgents.find((a) => a.id === stagedAgentId) ?? null;
+  const sort = stagedProvider === "openrouter" ? settings.cleanupModelSort : "alphabetical";
+  useEffect(() => {
+    let active = true;
+    if (!lookup || stagedProvider === "installed-agent") {
+      setFetchingModels(false);
+      return;
+    }
+    setModels([]);
+    setModelHint("");
+    setFetchingModels(true);
+    void listCleanupModels(stagedProvider, sort)
+      .then(result => {
+        if (!active) return;
+        setModels(result);
+        if (!result.length) setModelHint("No models returned. Enter a model ID manually.");
+      })
+      .catch(error => { if (active) setModelHint(String(error)); })
+      .finally(() => { if (active) { setFetchingModels(false); setLookup(false); } });
+    return () => { active = false; };
+  }, [stagedProvider, sort, lookup]);
+  function stageRunner(provider: string, agent?: InstalledAgentInfo) {
+    setLookup(false);
+    setModels([]);
+    setModelHint("");
+    const key = agent?.id ?? provider;
+    const saved = (savedRunner.agentId ?? savedRunner.baseProvider) === key
+      ? settings.cleanupModel
+      : settings.cleanupModelMemory[key];
+    setStagedProvider(provider);
+    setStagedAgentId(agent?.id ?? null);
+    setStagedModel(agent?.models.length && !agent.models.includes(saved) ? agent.models[0] : saved ?? "");
+  }
   const runnerDirty =
     stagedProvider !== savedRunner.baseProvider ||
     stagedAgentId !== savedRunner.agentId ||
@@ -784,9 +847,8 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
             }`}
             onClick={() => {
               if (stagedProvider === "installed-agent") {
-                setStagedProvider("local-llm");
+                stageRunner(settings.cleanupEndpointProvider || "local-llm");
               }
-              setStagedAgentId(null);
             }}
           >
             <div className="ow-row ow-row--between" style={{ width: "100%" }}>
@@ -812,6 +874,16 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
             </span>
           </button>
 
+          {/* Same size as the real tiles, so the page doesn't shift when the check finishes. */}
+          {!agentsKnown && ["Claude Code", "Codex", "OpenCode"].map((name) => (
+            <button key={name} type="button" disabled className="ow-cleanup-tile">
+              <span className="ow-row" style={{ gap: "6px" }}>
+                <Terminal size={13} className="ow-ic-blue" />
+                <strong style={{ fontSize: "13px", color: "var(--ow-text-heading)" }}>{name}</strong>
+              </span>
+              <span className="ow-muted" style={{ fontSize: "11.5px" }}>Checking…</span>
+            </button>
+          ))}
           {installedAgents.map((agent) => {
             const isStaged =
               stagedProvider === "installed-agent" && stagedAgentId === agent.id;
@@ -824,13 +896,7 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
                 type="button"
                 disabled={!agent.available}
                 className={`ow-cleanup-tile ${isStaged ? "ow-cleanup-tile--active" : ""}`}
-                onClick={() => {
-                  setStagedProvider("installed-agent");
-                  setStagedAgentId(agent.id);
-                  if (agent.models[0]) {
-                    setStagedModel(agent.models[0]);
-                  }
-                }}
+                onClick={() => stageRunner("installed-agent", agent)}
               >
                 <div className="ow-row ow-row--between" style={{ width: "100%" }}>
                   <span className="ow-row" style={{ gap: "6px" }}>
@@ -882,24 +948,12 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
               value={stagedProvider}
               onChange={(e) => {
                 const next = e.target.value;
-                setStagedProvider(next);
-                if (next === "installed-agent") {
-                  const first = installedAgents.find((a) => a.available);
-                  if (first) {
-                    setStagedAgentId(first.id);
-                    if (first.models[0]) setStagedModel(first.models[0]);
-                  }
-                } else {
-                  setStagedAgentId(null);
-                }
+                stageRunner(next, next === "installed-agent" ? installedAgents.find((a) => a.available) : undefined);
               }}
             >
-              <option value="local-llm">Local LLM (OpenAI-compatible)</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="openai">OpenAI</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="google">Google Gemini</option>
-              <option value="groq">Groq</option>
+              {stagedProvider !== "installed-agent" && !providers[stagedProvider] &&
+                <option value={stagedProvider}>{stagedProvider}</option>}
+              {Object.entries(providers).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
               <option value="installed-agent">Installed CLI agent…</option>
             </select>
           </label>
@@ -931,7 +985,45 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
           </label>
         </div>
 
-        {stagedProvider !== "local-llm" && stagedProvider !== "installed-agent" && (
+        {stagedProvider !== "installed-agent" && stagedProvider !== "remote_host" && (
+          <>
+            <TextEndpoints provider={stagedProvider} onChange={change => {
+              setEndpointRevision(value => value + 1);
+              void listApiKeyStatus().then(ctx.setApiKeyStatuses).catch(error => ctx.onNotify("error", String(error)));
+              if ("saved" in change) {
+                if (change.added) stageRunner(change.saved.id);
+                else if (change.saved.id === stagedProvider) {
+                  setLookup(false);
+                  setModels([]);
+                  setModelHint("");
+                }
+                ctx.onNotify("success", "Saved " + change.saved.name);
+              } else if (change.removed === stagedProvider) {
+                stageRunner(savedRunner.baseProvider, installedAgents.find(agent => agent.id === savedRunner.agentId));
+              }
+            }} />
+            <div className="ow-row ow-row--wrap">
+              {stagedProvider === "openrouter" && (
+                <ModelSort value={sort} onChange={async value => {
+                  await onUpdateSettings({ cleanupModelSort: value });
+                  setLookup(true);
+                }} />
+              )}
+              <button type="button" className="ow-btn ow-btn--neutral" disabled={fetchingModels}
+                onClick={() => setLookup(true)}>
+                <RefreshCw size={13} />{fetchingModels ? "Looking up models…" : "List models"}
+              </button>
+            </div>
+            {models.length > 0 && <select className="ow-select" aria-label="Available models"
+              value={models.includes(stagedModel) ? stagedModel : ""}
+              onChange={event => setStagedModel(event.target.value)}>
+              <option value="" disabled>Choose a model</option>
+              {models.map(model => <option key={model} value={model}>{model}</option>)}
+            </select>}
+            {modelHint && <small role="status" className="ow-muted">{modelHint}</small>}
+          </>
+        )}
+        {keyForProvider && stagedProvider !== "installed-agent" && (
           <div className="ow-row ow-row--between ow-row--wrap" style={{ fontSize: "12px" }}>
             <span
               className="ow-row"
@@ -959,23 +1051,9 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
         )}
 
         <div className="ow-sd-grid-2" style={{ alignItems: "end" }}>
-          <label className="ow-field">
-            <span className="ow-field__label">Thinking level</span>
-            <select
-              className="ow-select"
-              value={thinkingLevel}
-              onChange={(e) => void ctx.onPatchCore({ transcript_cleanup_reasoning: e.target.value as typeof thinkingLevel })}
-            >
-              <option value="off">Off (Fastest)</option>
-              <option value="minimal">Minimal</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">Extra high</option>
-              <option value="max">Max</option>
-              <option value="ultra">Ultra</option>
-            </select>
-          </label>
+          <CleanupThinkingSelect provider={stagedProvider === "installed-agent" ? stagedAgentId || "" : stagedProvider}
+            model={stagedModel} revision={endpointRevision} saved={thinkingLevel}
+            onSave={value => void ctx.onPatchCore({transcript_cleanup_reasoning: value})} />
           <div className="ow-row" style={{ justifyContent: "flex-end", gap: "8px" }}>
             <span className="ow-muted" style={{ fontSize: "12px" }}>
               Active: <strong>{settings.cleanupProvider}</strong>
@@ -1037,8 +1115,7 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Named-Destination Consent Modal for Installed CLI Agents */}
       <Modal
         open={Boolean(agentConsentPrompt)}
-        title="Confirm AI Cleanup Destination"
-        subtitle="Explicit approval is required before routing dictated transcripts through an installed CLI agent."
+        title={`Use ${agentConsentPrompt?.destinationLabel ?? "this agent"} for AI cleanup?`}
         onClose={() => setAgentConsentPrompt(null)}
         footer={
           <>
@@ -1056,7 +1133,7 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
               onClick={() => void handleApplyRunner(true)}
             >
               <ShieldCheck size={14} />
-              Approve &amp; Apply
+              Allow and use
             </button>
           </>
         }
@@ -1064,8 +1141,8 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
         {agentConsentPrompt && (
           <StatusBanner
             tone="warning"
-            title={`Destination: ${agentConsentPrompt.destinationLabel}`}
-            message="When AI cleanup is enabled, completed dictation text (never raw audio) will be sent to this installed agent CLI. Switching back to Built-in API / Local Model clears this approval."
+            title={`Your dictation text goes to ${agentConsentPrompt.destinationLabel}`}
+            message="This happens whenever AI cleanup is on. Your audio is never sent. To stop, switch back to a built-in service or local model."
           />
         )}
       </Modal>
@@ -1087,8 +1164,8 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Expanded Cleanup Prompt Editor Modal */}
       <Modal
         open={promptModalOpen}
-        title="Custom Cleanup Prompt Editor"
-        subtitle="Instructions applied after local transcription when Cleanup Level is Custom."
+        title="Custom cleanup prompt"
+        subtitle="AI cleanup follows these instructions when its level is set to Custom."
         onClose={() => setPromptModalOpen(false)}
         wide
         footer={
@@ -1139,13 +1216,15 @@ function tailnetHint(net: RemoteTailnetStatus, getTailscale: () => void) {
 
 export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedContext; target?: string }) {
   const { settings, onUpdateSettings, onNotify, remoteStatus } = ctx;
+  const { ask, confirmation } = useConfirm();
   const pairedHost = remoteStatus ? remoteStatus.pairedHostName : settings.remotePairedHost;
   const [roleChoice, setRoleChoice] = useState<"client" | "host" | null>(() => {
     if (/share this|paired computers|manage models|pairing code|add a computer|invite|port|connection|stored records|read-only mcp|tailscale/i.test(target)) return "host";
     if (/find a computer|another computer|job|paired host|send all|copy existing/i.test(target)) return "client";
     return null;
   });
-  const role = roleChoice ?? (remoteStatus?.hostModeEnabled && !pairedHost && !remoteStatus.pendingPairingSave ? "host" : "client");
+  const role = ctx.clientOnly ? "client"
+    : roleChoice ?? (remoteStatus?.hostModeEnabled && !pairedHost && !remoteStatus.pendingPairingSave ? "host" : "client");
   const { hosts, scanning, scan, message } = useNearbyHosts(role === "client" && !pairedHost);
   const [tailnet, setTailnet] = useState<RemoteTailnetStatus>();
   const showNetwork = role === "host" || (!pairedHost && !scanning);
@@ -1188,7 +1267,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
 
   return (
     <div className="ow-remote-stack">
-      <SegmentedControl
+      {!ctx.clientOnly && <SegmentedControl
         fullWidth
         value={role}
         ariaLabel="Remote engine role"
@@ -1207,8 +1286,9 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
               : "Off",
           },
         ]}
-      />
+      />}
 
+      {confirmation}
       {role === "client" && remoteStatus?.pendingPairingSave && <PairingRecovery
         key={remoteStatus.pendingPairingSave.id} pending={remoteStatus.pendingPairingSave}
         currentHost={pairedHost} disabled={pairing.busy} onResolved={(next, saved) => {
@@ -1321,13 +1401,13 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
               <summary>Read-only sessions</summary>
               <SettingTile
                 icon={<Clock size={17} className="ow-ic-purple" />}
-                title="15-minute read-only peer sessions"
-                description="Grant temporary, read-only access to browse history or host MCP without continuous background sync."
+                title="15-minute read-only sessions"
+                description="Look through the other computer’s history, or let assistants here read it, for 15 minutes at a time."
               >
                 <div className="ow-list">
                   <div className="ow-row ow-row--between ow-row--wrap ow-sd-subcard">
                     <div>
-                      <strong style={{ fontSize: "13px" }}>Peer history session (15 min)</strong>
+                      <strong style={{ fontSize: "13px" }}>History session (15 min)</strong>
                       <div className="ow-muted" style={{ fontSize: "12px" }}>
                         {remoteStatus?.historyGrant.active
                           ? `Active · ${peerHistory.length} items readable`
@@ -1343,7 +1423,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                             const next = await revokeRemoteSession("history");
                             ctx.setRemoteStatus(next);
                             setPeerHistory([]);
-                            onNotify("info", "Revoked peer history grant");
+                            onNotify("info", "History session ended");
                           }}
                         >
                           Revoke
@@ -1356,10 +1436,10 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                             const next = await grantRemoteSession("history", 15, pairedHost);
                             ctx.setRemoteStatus(next);
                             setPeerHistory(await listPeerHistory(20));
-                            onNotify("success", "Granted 15-minute read-only peer history session");
+                            onNotify("success", "History is open to read for 15 minutes");
                           }}
                         >
-                          Grant 15m
+                          Allow for 15 min
                         </button>
                       )}
                     </div>
@@ -1367,7 +1447,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
 
                   <div className="ow-row ow-row--between ow-row--wrap ow-sd-subcard">
                     <div>
-                      <strong style={{ fontSize: "13px" }}>Peer MCP session (15 min)</strong>
+                      <strong style={{ fontSize: "13px" }}>MCP session (15 min)</strong>
                       <div className="ow-muted" style={{ fontSize: "12px" }}>
                         {remoteStatus?.mcpGrant.active
                           ? `Active on port :${remoteStatus.mcpGrant.port}`
@@ -1382,7 +1462,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                           onClick={async () => {
                             const next = await revokeRemoteSession("mcp");
                             ctx.setRemoteStatus(next);
-                            onNotify("info", "Revoked peer MCP grant");
+                            onNotify("info", "MCP session ended");
                           }}
                         >
                           Revoke
@@ -1392,13 +1472,14 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                           type="button"
                           className="ow-btn ow-btn--primary ow-btn--sm"
                           onClick={async () => {
-                            if (!window.confirm(`Allow ${pairedHost} to start a read-only MCP session for 15 minutes? The access token stays here.`)) return;
+                            if (!await ask({ title: `Allow a read-only session on ${pairedHost}?`, action: "Allow for 15 minutes",
+                              message: "Assistants on this computer can read what is saved there for 15 minutes. The access token stays here." })) return;
                             const next = await grantRemoteSession("mcp", 15, pairedHost);
                             ctx.setRemoteStatus(next);
-                            onNotify("success", "Granted 15-minute read-only peer MCP session");
+                            onNotify("success", "Read-only MCP session started for 15 minutes");
                           }}
                         >
-                          Grant 15m
+                          Allow for 15 min
                         </button>
                       )}
                     </div>

@@ -32,6 +32,7 @@ ow-ai = { path = "crates/ow-ai" }
 ow-meeting = { path = "crates/ow-meeting" }
 ow-walkthrough = { path = "crates/ow-walkthrough" }
 ow-automation = { path = "crates/ow-automation" }
+ow-cli = { path = "crates/ow-cli" }
 ow-remote = { path = "crates/ow-remote" }
 ow-platform = { path = "crates/ow-platform" }
 ow-app = { path = "crates/ow-app" }

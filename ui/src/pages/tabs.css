@@ -624,6 +624,10 @@
   align-items: end;
 }
 
+.ow-qr-fields-row--cloud {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+}
+
 .ow-qr-fields-row--local {
   grid-template-columns: minmax(0, 2fr) minmax(9rem, 1fr) minmax(6rem, .75fr);
   gap: 8px;
@@ -688,6 +692,19 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.ow-qr-pair {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ow-qr-pair small { display: block; color: var(--ow-text-muted); }
+.ow-qr-pair [role="alert"] { color: var(--ow-danger); }
+.ow-qr-pair .ow-row { gap: 8px; }
+.ow-qr-pair .ow-btn { white-space: normal; max-width: 100%; }
+.ow-qr-pair .ow-row > * { min-width: 0; }
 
 .ow-qr-status-lead {
   text-align: left;
@@ -1725,6 +1742,11 @@
   border-color: var(--ow-border-hover);
 }
 
+/* Size the closed control for its prompt. Long labels in the default-format
+   group should not push the adjacent library and menu onto a new row. */
+.ow-wt-copy-picker { width: 9em; }
+.ow-wt-review[data-editing="true"] .ow-wt-copy-picker { width: 14em; }
+
 .ow-wt-action-pill--primary {
   background: var(--ow-accent);
   border-color: var(--ow-accent);
@@ -1873,16 +1895,16 @@
   justify-content: center;
 }
 
-.ow-wt-preview-markup {
+.ow-wt-preview-zoom {
   position: absolute;
   inset: 0;
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
+  cursor: zoom-in;
 }
-.ow-wt-preview-markup .ow-wt-preview-corner { left: 6px; top: 6px; }
-.ow-wt-preview-markup:hover .ow-wt-preview-corner { background: rgba(10, 132, 255, 0.9); }
+.ow-wt-preview-markup { inset: 6px auto auto 6px; padding: 0; cursor: pointer; }
+.ow-wt-preview-markup:is(:hover, :focus-visible) { background: rgba(10, 132, 255, 0.9); }
 .ow-wt-copy-shot {
   inset: 6px 6px auto auto;
   background: rgba(0, 0, 0, .47);

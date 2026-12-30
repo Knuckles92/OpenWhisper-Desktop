@@ -1,7 +1,11 @@
-import { formatLanguageLabel } from "../lib/dictationLanguages";
+import { microphoneName, QuickLanguage, QuickMicrophone } from "../components/RecordingInputs";
 import { PairedEngineControls } from "../components/PairedEngineControls";
+import { QuickPairing } from "../components/QuickPairing";
+import { useNearbyHosts } from "../components/useNearbyHosts";
+import { CloudSpeechFields } from "../components/CloudSpeechFields";
 import { SpeechSetup } from "../components/SpeechSetup";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { OtherRecording } from "../components/useModeRecordings";
 import {
   AlertTriangle,
   ArrowDown,
@@ -19,7 +23,6 @@ import {
   RefreshCw,
   Trash2,
   UploadCloud,
-  Wifi,
   X,
 } from "lucide-react";
 import { RemoteLinkWire, useRemoteActivity } from "../components/RemoteLinkWire";
@@ -39,7 +42,6 @@ import {
   getRecordingProfile,
   getRemoteStatus,
   isTauriRuntime,
-  listAudioDevices,
   recordingMeetingId,
   listSpeechModels,
   listUploadJobs,
@@ -47,7 +49,6 @@ import {
   probeUploadFile,
   removeUploadJob,
   reloadRuntime,
-  scanRemoteHosts,
   startDictation,
   startProfileDictation,
   STANDARD_CLEANUP,
@@ -57,11 +58,9 @@ import {
   subscribeEvent,
   getHistoryEntry,
   type AppSettings,
-  type AudioDevice,
   type DictationState,
   type HistoryEntry,
   type MeetingUpdatedEvent,
-  type RemoteDiscoveredHost,
   type RemoteStatusInfo,
   type RuntimeStatus,
   type SpeechBackendId,
@@ -76,12 +75,16 @@ import {
 import {
   handsFreeHint, meetingMicHint, quickRecordState, requestRestyle, stopHint, updateRecordingMeeting,
 } from "./quickRecord";
-import { isLocalBackend, previewUnavailableReason, remoteHardware, usesTranscribeCpp } from "../lib/speechEngines";
+import { isLocalBackend, previewUnavailableReason, remoteHardware, uploadPasses, usesTranscribeCpp } from "../lib/speechEngines";
 import { formatAudioDuration, formatBytes, formatDurationSec, formatShortDuration, shortcutLabel } from "../lib/format";
 import { useStudioScroll } from "./useStudioScroll";
+import { localNotesId, type OpenTranscript } from "../lib/historyControls";
+import { newUploadFiles, previewFailure, previewReady, stopUploads, updateUpload, uploadActive, uploadPages, uploadStageFor, uploadText, type QueueItem } from "../lib/uploadQueue";
+import type { ReaderPage } from "../lib/meetingReader";
 import "./tabs.css";
 
 export interface QuickRecordTabProps {
+  clientOnly?: boolean;
   settingsOpen?: boolean;
   handsFree?: boolean;
   unsavedPreview: string;
@@ -92,7 +95,7 @@ export interface QuickRecordTabProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onDictationStateChange: (state: DictationState) => void;
   onOpenSettings: (destination?: string) => void;
-  onOpenTranscriptViewer: (title: string, text: string, rawText?: string | null) => void;
+  onOpenTranscriptViewer: OpenTranscript;
   onNotify: (kind: "info" | "success" | "warning" | "error", message: string) => void;
 }
 
@@ -110,32 +113,9 @@ const ACCEPTED_EXTS = new Set([
   "opus",
 ]);
 
-const CLOUD_MODELS = [
-  { id: "gpt-4o-transcribe", label: "GPT-4o Transcribe" },
-  { id: "gpt-4o-mini-transcribe", label: "GPT-4o Mini Transcribe" },
-  { id: "whisper-1", label: "Whisper-1" },
-] as const;
-
-interface QueueItem {
-  localId: string;
-  jobId?: string;
-  fileName: string;
-  fileSizeBytes: number;
-  filePath?: string | null;
-  durationSec?: number;
-  channels?: number;
-  sampleRate?: number;
-  reading?: boolean;
-  status: "staged" | "queued" | "transcribing" | "completed" | "failed" | "stopped";
-  progress: number;
-  transcript?: string;
-  rawTranscript?: string;
-  combined?: boolean;
-  error?: string;
-}
-
 interface LastTranscriptResult {
   entryId?: string;
+  pages?: ReaderPage[];
   profile?: RecordingProfile;
   title: string;
   text: string;
@@ -191,16 +171,8 @@ function hasAcceptedExtension(fileName: string): boolean {
   return ACCEPTED_EXTS.has(ext);
 }
 
-function uploadText(queue: QueueItem[], raw = false) {
-  return queue.flatMap((item) => {
-    const text = raw ? item.rawTranscript ?? item.transcript : item.transcript;
-    if (item.status !== "completed" || !text) return [];
-    return queue.length > 1 && !item.combined ? ["## " + item.fileName + "\n\n" + text] : [text];
-  }).join("\n\n");
-}
-
-function UploadDetails({ item, cloud }: { item: QueueItem; cloud: boolean }) {
-  const chunks = item.durationSec ? Math.ceil((item.durationSec * 32000 + 44) / (23 * 1024 * 1024)) : 0;
+function UploadDetails({ item, settings }: { item: QueueItem; settings: AppSettings }) {
+  const chunks = uploadPasses(settings, item.durationSec);
   return (
     <div className="ow-upload-meta-chips">
       {item.fileSizeBytes > 0 && <span className="ow-meta-chip">{formatBytes(item.fileSizeBytes)}</span>}
@@ -212,7 +184,7 @@ function UploadDetails({ item, cloud }: { item: QueueItem; cloud: boolean }) {
           {item.channels === 1 ? "Mono" : item.channels === 2 ? "Stereo" : item.channels + " ch"}
         </span>
       )}
-      {cloud && chunks > 0 && (
+      {chunks > 0 && (
         <span className="ow-meta-chip">{chunks === 1 ? "One pass" : "About " + chunks + " chunks"}</span>
       )}
     </div>
@@ -220,6 +192,7 @@ function UploadDetails({ item, cloud }: { item: QueueItem; cloud: boolean }) {
 }
 
 export function QuickRecordTab({
+  clientOnly,
   settingsOpen = false,
   handsFree = false,
   unsavedPreview,
@@ -233,12 +206,9 @@ export function QuickRecordTab({
   onOpenTranscriptViewer,
   onNotify,
 }: QuickRecordTabProps) {
-  const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [models, setModels] = useState<SpeechModelInfo[]>([]);
   const [reconnecting, setReconnecting] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatusInfo | null>(null);
-  const [discoveredHosts, setDiscoveredHosts] = useState<RemoteDiscoveredHost[]>([]);
-  const [scanningHosts, setScanningHosts] = useState(false);
 
   // Live dictation state
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -337,6 +307,12 @@ export function QuickRecordTab({
     if (!openResultId) return;
     let revision = 0;
     const listener = subscribeEvent("history:changed", event => {
+      if (event.action === "cleared") {
+        revision++;
+        setLastResult(null);
+        setTranscriptOpen(false);
+        return;
+      }
       if (event.entryId !== openResultId) return;
       const request = ++revision;
       if (event.action === "deleted") {
@@ -376,10 +352,14 @@ export function QuickRecordTab({
     return () => { current = false; };
   }, [isRecording, dictationState, settings]);
   const isBusy = dictationState !== "idle" && !isRecording;
-  const isUploading = queue.some((q) => q.status === "queued" || q.status === "transcribing");
+  const isUploading = queue.some(uploadActive);
+  const stoppingUploads = queue.some(q => q.status === "canceling");
+  const hostDecode = settings.selectedBackend === "remote" && decodeOnHost;
+  const canTranscribeFiles = previewReady(queue, hostDecode) && runtimeStatus?.ready !== false;
   const live = isRecording || isBusy;
+  const walkthrough = useContext(OtherRecording) === "walkthrough";
   const { canStart, locked, view } = quickRecordState({
-    live, uploading: isUploading, meeting: meetingActive, engineOpen, files: queue.length > 0,
+    live, walkthrough, uploading: isUploading, meeting: meetingActive, engineOpen, files: queue.length > 0,
     unsaved: !!unsavedPreview && !queue.length, result: transcriptOpen ? lastResult?.source : undefined,
   });
 
@@ -399,28 +379,24 @@ export function QuickRecordTab({
   const lockedBatch = isUploading || hasCompleted;
   const allCompleted = queue.length > 0 && queue.every((q) => q.status === "completed");
 
-  // App owns speech readiness and subscribes to speech:status. Enumerate
-  // devices and active uploads once, independent of model changes.
+  // App owns speech readiness and subscribes to speech:status. Microphones
+  // are discovered separately when the user opens the picker.
   useEffect(() => {
     let mounted = true;
     const load = async () => {
       try {
-        const [devs, mods, rem, jobs] = await Promise.all([
-          listAudioDevices().catch(() => [] as AudioDevice[]),
+        const [mods, rem, jobs] = await Promise.all([
           listSpeechModels().catch(() => [] as SpeechModelInfo[]),
           getRemoteStatus().catch(() => null),
           listUploadJobs().catch(() => [] as UploadJob[]),
         ]);
         if (!mounted) return;
-        setDevices(devs);
         setModels(mods);
         if (rem) {
           setRemoteStatus(rem);
         }
         // Only pull currently active upload jobs into the inline deck so idle Quick Record stays clean
-        const activeJobs = jobs.filter(
-          (j) => j.status === "queued" || j.status === "transcribing"
-        );
+        const activeJobs = jobs.filter(uploadActive);
         if (activeJobs.length > 0) {
           setQueue(
             activeJobs.map((j) => ({
@@ -496,24 +472,12 @@ export function QuickRecordTab({
         setLivePreview(text || [stable, tail].filter(Boolean).join(" "));
       }),
       subscribeEvent("upload:progress", (ev) => {
-        if (!active || !ev?.jobId || stoppedUploads.current.has(ev.jobId)) return;
-        setQueue((prev) =>
-          prev.map((item) => {
-            if (item.jobId !== ev.jobId || item.status === "stopped" ||
-                item.status === "completed" || item.status === "failed") return item;
-            return {
-              ...item,
-              status: ev.status,
-              progress: ev.progress,
-              fileSizeBytes: ev.fileSizeBytes ?? item.fileSizeBytes,
-              durationSec: ev.durationSec ?? item.durationSec,
-              combined: ev.combined ?? item.combined,
-              transcript: ev.transcript ?? item.transcript,
-              rawTranscript: ev.rawTranscript ?? item.rawTranscript,
-              error: ev.error ?? item.error,
-            };
-          })
-        );
+        if (!active || !ev?.jobId) return;
+        // Stop can arrive before the background task has registered its IDs.
+        if (ev.status === "queued" && stoppedUploads.current.has(ev.jobId)) {
+          void removeUploadJob(ev.jobId).catch(() => false);
+        }
+        setQueue(rows => rows.map(item => updateUpload(item, ev)));
       }),
       subscribeEvent("remote:status_changed", (status) => {
         if (!active) return;
@@ -603,7 +567,10 @@ export function QuickRecordTab({
       }
       if (valid.length === 0) return;
 
-      const added: QueueItem[] = valid.map((f, idx) => ({
+      const unique = newUploadFiles(hasCompleted ? [] : queue, valid, /^win/i.test(navigator.platform));
+      if (unique.length < valid.length) onNotify("info", (valid.length - unique.length) + " already queued");
+      if (!unique.length) return;
+      const added: QueueItem[] = unique.map((f, idx) => ({
         localId: `staged-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         fileName: f.fileName,
         fileSizeBytes: f.fileSizeBytes,
@@ -627,10 +594,12 @@ export function QuickRecordTab({
       void (async () => {
         for (const item of added) {
           if (!item.reading || !item.filePath) continue;
-          const info = await probeUploadFile(item.filePath).catch(() => null);
-          setQueue((rows) => rows.map((row) => row.localId !== item.localId ? row : {
-            ...row, ...info, reading: false, durationSec: row.durationSec ?? info?.durationSec,
-          }));
+          try {
+            const info = await probeUploadFile(item.filePath);
+            setQueue(rows => rows.map(row => row.localId === item.localId ? { ...row, ...info, reading: false } : row));
+          } catch (error) {
+            setQueue(rows => rows.map(row => row.localId === item.localId ? { ...row, ...previewFailure(error) } : row));
+          }
         }
       })();
     },
@@ -664,6 +633,9 @@ export function QuickRecordTab({
   }, [stageFiles, locked]);
 
   const pairedRemote = settings.selectedBackend === "remote" && Boolean(settings.remotePairedHost);
+  const pairingEnabled = view === "engine" && !locked && !settingsOpen && settings.selectedBackend === "remote"
+    && !!remoteStatus && !remoteStatus.pairedHostName && !settings.remotePairedHost;
+  const nearby = useNearbyHosts(pairingEnabled && !remoteStatus?.pendingPairingSave);
   const reconnect = async () => {
     if (reconnecting) return;
     setReconnecting(true);
@@ -680,6 +652,7 @@ export function QuickRecordTab({
 
   // Dictation handlers (full try/catch; never stuck in "transcribing")
   const handleStartRecording = async (profileId?: string) => {
+    if (walkthrough) return;
     if (runtimeStatus && !runtimeStatus.ready) {
       if (pairedRemote) return reconnect();
       onNotify("warning", runtimeStatus.message);
@@ -797,7 +770,7 @@ export function QuickRecordTab({
   };
 
   const handleStartUploadTranscribe = async () => {
-    if (locked) return;
+    if (locked || !canTranscribeFiles) return;
     const toProcess = queue.filter((q) => q.status === "staged" || q.status === "failed" || q.status === "stopped");
     if (toProcess.length === 0) return;
     uploadStarted.current = Date.now();
@@ -828,15 +801,17 @@ export function QuickRecordTab({
           customInstructions: customRelationNote.trim(),
           customCombine,
           profileId: uploadProfile,
-          decodeOnHost: settings.selectedBackend === "remote" && decodeOnHost,
+          decodeOnHost: hostDecode,
         }
       );
 
       const byId = new Map(createdJobs.map((job) => [job.id, job]));
       setQueue((rows) => rows.map((item) => {
-        if (!item.jobId || item.jobId !== "upl-" + requests.get(item.localId) || item.status === "stopped") return item;
+        if (!item.jobId || item.jobId !== "upl-" + requests.get(item.localId) || !uploadActive(item)) return item;
         const job = byId.get(item.jobId);
-        return job ? { ...item, ...job } : { ...item, status: "stopped" };
+        return job && (item.status !== "canceling" || job.status === "completed")
+          ? { ...item, ...job }
+          : updateUpload(item, { jobId: item.jobId, status: "stopped", progress: item.progress });
       }));
       if (createdJobs.length < toProcess.length || createdJobs.some((job) => stoppedUploads.current.has(job.id))) return;
       const failed = createdJobs.find((job) => job.status === "failed");
@@ -844,24 +819,21 @@ export function QuickRecordTab({
       else if (!createdJobs.some((job) => job.transcript)) onNotify("info", "No speech detected in these files.");
 
     } catch (err) {
-      setQueue((rows) => rows.map((row) =>
-        requests.has(row.localId) && row.jobId === "upl-" + requests.get(row.localId) && row.status !== "stopped"
-          ? { ...row, status: "failed", error: String(err) } : row));
-      onNotify("error", `Could not start file transcription: ${String(err)}`);
+      setQueue(rows => rows.map(row => {
+        if (!row.jobId || row.jobId !== "upl-" + requests.get(row.localId) || !uploadActive(row)) return row;
+        if (row.status === "canceling") return updateUpload(row, { jobId: row.jobId, status: "stopped", progress: row.progress });
+        return { ...row, status: "failed", error: String(err) };
+      }));
+      if (!stoppedUploads.current.size) onNotify("error", `Could not start file transcription: ${String(err)}`);
     }
   };
 
   const handleStopUploads = async () => {
+    if (stoppingUploads) return;
     const activeItems = queue.filter((q) => q.status === "queued" || q.status === "transcribing");
     const ids = activeItems.flatMap((item) => item.jobId ? [item.jobId] : []);
     ids.forEach((id) => stoppedUploads.current.add(id));
-    setQueue((prev) =>
-      prev.map((q) =>
-        q.status === "queued" || q.status === "transcribing"
-          ? { ...q, status: "stopped" }
-          : q
-      )
-    );
+    setQueue(stopUploads);
     await Promise.all(ids.map((id) => removeUploadJob(id).catch(() => false)));
   };
 
@@ -905,25 +877,6 @@ export function QuickRecordTab({
     }
   };
 
-  const handleScanLan = async () => {
-    if (scanningHosts) return;
-    setScanningHosts(true);
-    try {
-      const hosts = await scanRemoteHosts(true);
-      setDiscoveredHosts(hosts);
-      onNotify(
-        "info",
-        hosts.length > 0
-          ? `Found ${hosts.length} OpenWhisper host${hosts.length > 1 ? "s" : ""} on LAN`
-          : "No OpenWhisper hosts found on LAN"
-      );
-    } catch (err) {
-      onNotify("error", `LAN scan failed: ${String(err)}`);
-    } finally {
-      setScanningHosts(false);
-    }
-  };
-
   const handleSettingPatch = async (patch: Partial<AppSettings>) => {
     try {
       await onUpdateSettings(patch);
@@ -937,14 +890,9 @@ export function QuickRecordTab({
     [models]
   );
 
-  const selectedDevice = useMemo(
-    () =>
-      devices.find((d) => d.id === settings.audioInputDeviceId) ??
-      devices.find((d) => d.isDefault) ??
-      devices[0] ??
-      null,
-    [devices, settings.audioInputDeviceId]
-  );
+  const micTitle = settings.audioInputDeviceId
+    ? "Test " + microphoneName(settings.audioInputDeviceId)
+    : "Test system default microphone";
 
   const [profileLibrary, setProfileLibrary] = useState<CleanupProfileLibrary>({
     profiles: [],
@@ -997,7 +945,7 @@ export function QuickRecordTab({
       return runtimeStatus?.ready && remoteStatus?.connected !== false ? `Running on ${settings.remotePairedHost}` : "Waiting for the paired computer";
     }
     if (settings.selectedBackend === "openai_api") {
-      return `OpenAI Speech API | ${settings.selectedModelId}`;
+      return `${settings.speechDestination} · ${settings.selectedModelId}`;
     }
     if (!runtimeStatus?.ready) return runtimeStatus?.message || "Checking speech engine…";
     const device = runtimeStatus.deviceActive.toUpperCase();
@@ -1013,6 +961,7 @@ export function QuickRecordTab({
     settings.remotePairedHost,
     settings.selectedBackend,
     settings.selectedModelId,
+    settings.speechDestination,
   ]);
 
   const statusDotClass = useMemo(() => {
@@ -1037,6 +986,7 @@ export function QuickRecordTab({
     const raw = uploadText(queue, true);
     setLastResult({
       title: completed.length === 1 ? completed[0].fileName : completed.length + " files",
+      pages: uploadPages(completed, completedText, raw),
       text: completedText,
       rawText: raw !== completedText ? raw : null,
       durationSec: completed.reduce((sum, item) => sum + (item.durationSec ?? 0), 0),
@@ -1053,8 +1003,10 @@ export function QuickRecordTab({
 
   const activeUploadIndex = queue.findIndex((q) => q.status === "transcribing" && q.progress < 95);
   const activeUploadItem = activeUploadIndex >= 0 ? queue[activeUploadIndex] : queue.find((q) => q.status === "queued") ?? queue.at(-1);
-  const uploadStage = activeUploadItem?.progress === 95 ? "Finishing" :
-    activeUploadItem?.status === "queued" ? "Preparing" : "Transcribing";
+  const { stage: activeStage, detail: stageDetail } = uploadStageFor(activeUploadItem);
+  const uploadStage = stoppingUploads ? "Canceling…" : activeStage;
+  // Splitting is part of preparing the upload.
+  const uploadStep = uploadStage === "Splitting large file" ? "Preparing" : uploadStage;
   const overallProgress =
     queue.length === 0
       ? 0
@@ -1143,6 +1095,7 @@ export function QuickRecordTab({
             </div>
           ) : (
             <button id="successButton" type="button" className="ow-cta-success"
+              title={walkthrough ? "Finish the Walkthrough before starting Quick Record." : undefined}
               disabled={reconnecting || !canStart} onClick={() => void handleStartRecording()}>
               {reconnecting ? "Connecting…" : isBusy ? statusSummaryText : runtimeStatus && !runtimeStatus.ready
                 ? pairedRemote ? "Reconnect" : "Set up speech engine" : "Start Recording"}
@@ -1169,7 +1122,7 @@ export function QuickRecordTab({
               </button>
             </div>
             <strong>{settings.selectedBackend === "remote" ? remoteModel || settings.remotePairedHost || "Remote computer"
-              : selectedModel?.name || CLOUD_MODELS.find((m) => m.id === settings.selectedModelId)?.label || settings.selectedModelId}</strong>
+              : settings.selectedBackend === "openai_api" ? settings.selectedModelId : selectedModel?.name || settings.selectedModelId}</strong>
             {remoteReady && (
               <div className="ow-qr-link">
                 <div className="ow-qr-link__heading">
@@ -1205,7 +1158,7 @@ export function QuickRecordTab({
             )}
             {!remoteReady && (
               <button type="button" className="ow-qr-status-lead" disabled={locked}
-                title={`Test ${selectedDevice?.name || "microphone"}`} aria-expanded={micCheckOpen}
+                title={micTitle} aria-expanded={micCheckOpen}
                 onClick={toggleMicCheck}>
                 <span className={statusDotClass} />
                 {statusSummaryText}
@@ -1225,50 +1178,16 @@ export function QuickRecordTab({
             <div className="ow-studio-row">
               <button className="ow-qr-mic-button" type="button" disabled={locked}
                 aria-label="Test microphone" aria-expanded={micCheckOpen}
-                title={`Test ${selectedDevice?.name || "microphone"}`}
+                title={micTitle}
                 onClick={toggleMicCheck}>
                 <Mic size={15} /> Microphone
               </button>
-              <select
-                className="ow-qr-select"
-                aria-label="Microphone device"
-                value={settings.audioInputDeviceId ?? ""}
-                disabled={locked}
-                onChange={(e) =>
-                  void handleSettingPatch({
-                    audioInputDeviceId: e.target.value || null,
-                  })
-                }
-              >
-                <option value="">System default</option>
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                    {d.isConnected ? "" : " (Disconnected)"}
-                  </option>
-                ))}
-              </select>
+              <QuickMicrophone settings={settings} disabled={locked} update={handleSettingPatch}
+                failed={message => onNotify("error", message)} />
             </div>
             <label className="ow-studio-row">
               <Globe size={15} /> Language
-              <select className="ow-qr-select" value={settings.language} aria-label="Dictation language"
-                disabled={locked || settings.languageOptions.length < 2}
-                onChange={(e) => {
-                  const code = e.target.value;
-                  const host = settings.selectedBackend === "remote" || settings.selectedBackend === "openai_api";
-                  if (code === "auto" && !host) {
-                    void handleSettingPatch({ language: "auto" });
-                  } else {
-                    void handleSettingPatch({ activeLanguage: code === "auto" ? "" : code });
-                  }
-                }}>
-                {settings.languageOptions.map((code) => (
-                  <option key={code} value={code}>{formatLanguageLabel(code)}</option>
-                ))}
-                {(settings.languageOptions.length !== 1 || settings.language === "auto") && (
-                  <option value="auto">{settings.selectedBackend === "remote" ? "Host default" : "Auto-detect"}</option>
-                )}
-              </select>
+              <QuickLanguage settings={settings} disabled={locked} update={handleSettingPatch} />
             </label>
             <hr className="ow-studio-rule" />
             <div className="ow-studio-row" title={previewReason || undefined}>
@@ -1417,20 +1336,17 @@ export function QuickRecordTab({
                       void handleSettingPatch({ selectedBackend: "parakeet_unified", selectedModelId: "parakeet-unified-en" });
                       return;
                     }
-                    void handleSettingPatch({
-                      selectedBackend: backend,
-                      ...(backend === "openai_api" ? { selectedModelId: CLOUD_MODELS[0].id } : {}),
-                    });
+                    void handleSettingPatch({ selectedBackend: backend });
                   }}
                   options={[
-                    { value: "parakeet", label: "Local", disabled: locked },
+                    ...(!clientOnly ? [{ value: "parakeet" as const, label: "Local", disabled: locked }] : []),
                     { value: "openai_api", label: "Cloud API", disabled: locked },
                     {
                       value: "remote",
                       label: "Remote computer",
                       disabled: locked,
                       indicator:
-                        discoveredHosts.length > 0 &&
+                        nearby.hosts.length > 0 &&
                         !remoteStatus?.pairedHostName &&
                         !settings.remotePairedHost,
                     },
@@ -1439,7 +1355,7 @@ export function QuickRecordTab({
               </div>
 
               {/* Source-specific fields */}
-              {isLocalBackend(settings.selectedBackend) && (
+              {!clientOnly && isLocalBackend(settings.selectedBackend) && (
                 <div className="ow-qr-fields-row ow-qr-fields-row--local">
                   <label className="ow-qr-field">
                     <span className="ow-qr-field-label">Model</span>
@@ -1506,40 +1422,8 @@ export function QuickRecordTab({
               )}
 
               {settings.selectedBackend === "openai_api" && (
-                <div className="ow-qr-fields-row">
-                  <label className="ow-qr-field">
-                    <span className="ow-qr-field-label">Cloud model</span>
-                    <select
-                      className="ow-qr-select"
-                      value={
-                        CLOUD_MODELS.some((m) => m.id === settings.selectedModelId)
-                          ? settings.selectedModelId
-                          : CLOUD_MODELS[0].id
-                      }
-                      disabled={locked}
-                      onChange={(e) => void handleSettingPatch({ selectedModelId: e.target.value })}
-                    >
-                      {CLOUD_MODELS.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-
-                  <div className="ow-qr-field">
-                    <span className="ow-qr-field-label">Credentials</span>
-                    <button
-                      type="button"
-                      className="ow-btn ow-btn--neutral ow-btn--sm"
-                      style={{ height: "32px" }}
-                      onClick={() => onOpenSettings("api_keys")}
-                    >
-                      API keys…
-                    </button>
-                  </div>
-                </div>
+                <CloudSpeechFields settings={settings} disabled={locked} save={handleSettingPatch}
+                  openKeys={() => onOpenSettings("api_keys")} />
               )}
 
               {pairedRemote && (remoteReady || remoteStatus?.connected) && (
@@ -1578,47 +1462,19 @@ export function QuickRecordTab({
                       </button>
                     </>
                   ) : (
-                    <>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>
-                          No remote computer paired
-                        </div>
-                        <div className="ow-muted" style={{ fontSize: "0.8rem" }}>
-                          {discoveredHosts.length > 0
-                            ? `Discovered ${discoveredHosts.map((h) => h.name).join(", ")}`
-                            : "Transcribe on another computer on your LAN or Tailscale."}
-                        </div>
-                      </div>
-                      <div className="ow-row" style={{ gap: "6px" }}>
-                        <button
-                          type="button"
-                          className="ow-btn ow-btn--neutral ow-btn--sm"
-                          disabled={locked || scanningHosts}
-                          onClick={() => void handleScanLan()}
-                        >
-                          <Wifi size={13} />
-                          {scanningHosts ? "Scanning…" : "Scan LAN"}
-                        </button>
-                        <button
-                          type="button"
-                          className="ow-btn ow-btn--primary ow-btn--sm"
-                          onClick={() => onOpenSettings("remote_engine")}
-                        >
-                          Pair…
-                        </button>
-                      </div>
-                    </>
+                    <QuickPairing discovery={nearby} enabled={pairingEnabled} status={remoteStatus}
+                      onStatus={setRemoteStatus} onManual={() => onOpenSettings("remote_engine")} />
                   )}
                 </div>
               )}
               <div className="ow-stage__head">
                 <span className="ow-muted">{statusSummaryText}</span>
-                {!pairedRemote && <button type="button" className="ow-studio-link" onClick={() => onOpenSettings("downloads")}>
+                {!clientOnly && !pairedRemote && <button type="button" className="ow-studio-link" onClick={() => onOpenSettings("downloads")}>
                   Downloads
                 </button>}
               </div>
-              {setupOpen && !locked && !runtimeStatus?.ready && isLocalBackend(settings.selectedBackend) && (
-                <SpeechSetup settings={settings} onSettings={() => onOpenSettings("downloads")} />
+              {!clientOnly && setupOpen && !locked && !runtimeStatus?.ready && isLocalBackend(settings.selectedBackend) && (
+                <SpeechSetup settings={settings} onUpdateSettings={onUpdateSettings} onSettings={() => onOpenSettings("downloads")} />
               )}
               {remoteStatus?.hostModeEnabled && remoteStatus.connectedClients.length > 0 && (
                 <span className="ow-pill ow-pill--success">
@@ -1639,7 +1495,7 @@ export function QuickRecordTab({
                         <div className="ow-upload-file-name" title={queue[0].fileName}>
                           {queue[0].fileName}
                         </div>
-                        <UploadDetails item={queue[0]} cloud={settings.selectedBackend === "openai_api"} />
+                        <UploadDetails item={queue[0]} settings={settings} />
                         <div className="ow-upload-meta-chips">
                           {queue[0].status === "completed" && (
                             <span className="ow-pill ow-pill--success">Done</span>
@@ -1732,7 +1588,7 @@ export function QuickRecordTab({
                               <div className="ow-upload-file-name" style={{ fontSize: "0.88rem" }}>
                                 {item.fileName}
                               </div>
-                              <UploadDetails item={item} cloud={settings.selectedBackend === "openai_api"} />
+                              <UploadDetails item={item} settings={settings} />
                             </div>
 
                             <div className="ow-row" style={{ gap: "4px" }}>
@@ -1912,6 +1768,7 @@ export function QuickRecordTab({
                         <span>
                           <strong style={{ color: "var(--ow-text-heading)" }}>{uploadStage}</strong>{" "}
                           <span className="ow-muted">
+                            {stageDetail && !stoppingUploads && `${stageDetail} · `}
                             File {activeUploadItem ? queue.indexOf(activeUploadItem) + 1 : 1} of {queue.length} ·{" "}
                             {activeUploadItem?.fileName}
                           </span>
@@ -1923,6 +1780,7 @@ export function QuickRecordTab({
                           <button
                             type="button"
                             className="ow-btn ow-btn--ghost ow-btn--sm"
+                            disabled={stoppingUploads}
                             onClick={() => void handleStopUploads()}
                           >
                             Stop
@@ -1937,8 +1795,8 @@ export function QuickRecordTab({
                       </div>
                       <div className="ow-upload-steps">
                         {["Preparing", "Transcribing", "Finishing"].map((stage) => (
-                          <span key={stage} className={stage === uploadStage ? "ow-upload-step ow-upload-step--active" : "ow-upload-step"}>
-                            <span className={stage === uploadStage ? "ow-status-dot ow-status-dot--accent" : "ow-status-dot"} />
+                          <span key={stage} className={stage === uploadStep ? "ow-upload-step ow-upload-step--active" : "ow-upload-step"}>
+                            <span className={stage === uploadStep ? "ow-status-dot ow-status-dot--accent" : "ow-status-dot"} />
                             {stage}
                           </span>
                         ))}
@@ -1980,7 +1838,7 @@ export function QuickRecordTab({
                         {!allCompleted && <button
                           type="button"
                           className="ow-cta-primary"
-                          disabled={runtimeStatus?.ready === false}
+                          disabled={!canTranscribeFiles}
                           onClick={() => void handleStartUploadTranscribe()}
                         >
                           Transcribe
@@ -1989,6 +1847,18 @@ export function QuickRecordTab({
                     </div>
                   )}
 
+                  {!hostDecode && queue.some(q => q.probeMissing) && (
+                    <p role="status" className="ow-muted" style={{fontSize:"0.82rem", overflowWrap:"anywhere"}}>
+                      You can transcribe without a duration preview. To show durations, install FFprobe alongside FFmpeg
+                      or set OPENWHISPER_FFPROBE to its full executable path and restart OpenWhisper.
+                    </p>
+                  )}
+                  {queue.filter(q => q.previewError && !hostDecode).map(q => (
+                    <div className="ow-row" role="alert" key={q.localId} style={{ fontSize: "0.82rem", color: "var(--ow-danger-text)" }}>
+                      <AlertTriangle size={14} />
+                      <span style={{overflowWrap:"anywhere"}}>{q.fileName} · {q.previewError}</span>
+                    </div>
+                  ))}
                   {queue.some((q) => q.status === "failed" && q.error) && (
                     <div
                       className="ow-row"
@@ -2011,7 +1881,7 @@ export function QuickRecordTab({
                   onUpdateSettings={handleSettingPatch}
                   onOpenSettings={onOpenSettings}
                   onOpenEntry={(entry) =>
-                    onOpenTranscriptViewer(entry.title || "Dictation", entry.text, entry.rawText)
+                    onOpenTranscriptViewer(entry.title || "Dictation", entry.text, entry.rawText, localNotesId(entry))
                   }
                   onNotify={onNotify}
                 />
@@ -2088,8 +1958,10 @@ export function QuickRecordTab({
                           onClick={() =>
                             onOpenTranscriptViewer(
                               lastResult?.title || "Transcription",
-                              shownTranscript,
-                              lastResult?.rawText ?? null
+                              lastResult.text,
+                              lastResult.rawText ?? null,
+                              lastResult.entryId,
+                              lastResult.pages
                             )
                           }
                         >

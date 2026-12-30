@@ -253,7 +253,18 @@ pub fn set_overlay_visible(raw_hwnd: isize, visible: bool) -> PlatformResult<()>
             "window handle (HWND) must be non-zero".to_owned(),
         ));
     }
-    win32::set_visible(raw_hwnd, visible)
+    win32::set_visible(raw_hwnd, visible, true)
+}
+
+/// Reveal a normal window without activating it or changing its pinned state.
+#[cfg(windows)]
+pub fn reveal_without_focus(raw_hwnd: isize) -> PlatformResult<()> {
+    if raw_hwnd == 0 {
+        return Err(PlatformError::InvalidInput(
+            "window handle must be non-zero".to_owned(),
+        ));
+    }
+    win32::set_visible(raw_hwnd, true, false)
 }
 
 /// Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` to a native window handle so floating
@@ -411,9 +422,9 @@ mod win32 {
         }
     }
 
-    pub fn set_visible(raw_hwnd: isize, visible: bool) -> PlatformResult<()> {
+    pub fn set_visible(raw_hwnd: isize, visible: bool, pin: bool) -> PlatformResult<()> {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            HWND_TOPMOST, SWP_HIDEWINDOW, SWP_SHOWWINDOW,
+            HWND_TOP, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_SHOWWINDOW,
         };
         let flags = SWP_NOMOVE
             | SWP_NOSIZE
@@ -425,7 +436,18 @@ mod win32 {
             };
         // SAFETY: Windows validates the opaque HWND. No pointers are dereferenced
         // by us and position/size parameters are explicitly ignored.
-        if unsafe { SetWindowPos(raw_hwnd as HWND, HWND_TOPMOST, 0, 0, 0, 0, flags) } == 0 {
+        if unsafe {
+            SetWindowPos(
+                raw_hwnd as HWND,
+                if pin { HWND_TOPMOST } else { HWND_TOP },
+                0,
+                0,
+                0,
+                0,
+                flags,
+            )
+        } == 0
+        {
             // SAFETY: Capture this thread's error immediately after SetWindowPos.
             let code = unsafe { GetLastError() };
             return Err(PlatformError::OsError {

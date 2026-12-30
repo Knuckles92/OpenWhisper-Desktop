@@ -3,6 +3,7 @@ merging runs and reading benchmark reports. Run with `python -m pytest -q tools/
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -15,6 +16,11 @@ import check_budgets  # noqa: E402
 import perf_lib  # noqa: E402
 import perf_report  # noqa: E402
 import run_perf  # noqa: E402
+
+# The budget inventory and CMake runner were copied from the C++ project.
+# Resolve their measured test names against that source, keeping the budget
+# input under test in this repository.
+CPP = Path(os.environ.get("OW_CPP_SOURCE", "D:/coding/fiorivoce_cpp"))
 
 
 def metric(name: str, samples: list[float], platform: str = "windows", unit: str = "ms",
@@ -249,7 +255,7 @@ def test_ctest_names_are_escaped_for_cmake_regexes():
 
 def test_every_measuring_test_named_by_a_budget_exists():
     sources = "".join(path.read_text(encoding="utf-8")
-                      for path in (perf_lib.REPO / "tests" / "perf").glob("test_*.cpp"))
+                      for path in (CPP / "tests" / "perf").glob("test_*.cpp"))
     for entry in perf_lib.load_budgets():
         if entry["test"].startswith("perf."):
             assert f'TEST_CASE("{entry["test"][len("perf."):]}"' in sources, entry["test"]
@@ -281,15 +287,17 @@ def test_a_busy_machine_is_refused(monkeypatch):
     run_perf.check_load(ignore=True)
 
 
-def test_preset_paths_follow_cmake_presets():
+def test_preset_paths_follow_cmake_presets(monkeypatch):
+    monkeypatch.setattr(run_perf, "REPO", CPP)
     folder, configuration = run_perf.preset_paths("linux-release")
-    assert folder == perf_lib.REPO / "out" / "build" / "linux"
+    assert folder == CPP / "out" / "build" / "linux"
     assert configuration == "RelWithDebInfo"
     folder, configuration = run_perf.preset_paths("windows-release")
-    assert folder == perf_lib.REPO / "out" / "build" / "windows"
+    assert folder == CPP / "out" / "build" / "windows"
 
 
-def test_measuring_tests_run_through_the_perf_test_preset():
+def test_measuring_tests_run_through_the_perf_test_preset(monkeypatch):
+    monkeypatch.setattr(run_perf, "REPO", CPP)
     # The default test presets exclude the perf label, so the runner must not use them.
     assert run_perf.perf_test_preset("linux-release") == ("linux-perf", ["-C", "RelWithDebInfo"])
     assert run_perf.perf_test_preset("windows-release") == ("windows-perf", ["-C", "RelWithDebInfo"])

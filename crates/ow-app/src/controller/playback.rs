@@ -29,6 +29,16 @@ impl AppController {
         path: &str,
         start_ms: u64,
     ) -> ControllerResult<AudioPlaybackPlayResult> {
+        if self.get_dictation_state() == DictationState::Recording {
+            return Err(ControllerError::Busy(
+                "Stop recording before playing saved audio.".into(),
+            ));
+        }
+        if self.meetings.engine.active_meeting_id().is_some() {
+            return Err(ControllerError::Busy(
+                "End the meeting before playing saved audio.".into(),
+            ));
+        }
         let resolved = self.resolve_audio_path(path);
         let st = self.audio_player.load_and_play(&resolved, start_ms)?;
         self.emit_audio_playback(&st);

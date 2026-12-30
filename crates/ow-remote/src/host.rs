@@ -246,6 +246,21 @@ pub struct UpdateHoldStatus {
     pub active_jobs: usize,
 }
 
+/// Live activity for the local host dashboard. Never sent to peers.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct HostSession {
+    pub sharing_running: bool,
+    pub engine_label: String,
+    pub engine_device: String,
+    pub uptime_seconds: u64,
+    pub session_transcriptions: usize,
+    pub session_errors: usize,
+    pub busy_count: usize,
+    pub connected: Vec<(String, String)>,
+}
+
 struct UpdateHold {
     token: String,
     expires_at: Arc<Instant>,
@@ -337,6 +352,9 @@ struct HostShared {
     work_queued_count: AtomicUsize,
     max_queued_jobs: usize,
     active_jobs: AtomicUsize,
+    started: Instant,
+    transcriptions: AtomicUsize,
+    errors: AtomicUsize,
     runtime_settings: Mutex<HostRuntimeSettings>,
     activity: Mutex<HostActivity>,
     shutdown_rx: watch::Receiver<bool>,
@@ -739,6 +757,9 @@ impl RemoteHostServer {
             work_queued_count: AtomicUsize::new(0),
             max_queued_jobs: config.max_queued_jobs,
             active_jobs: AtomicUsize::new(0),
+            started: Instant::now(),
+            transcriptions: AtomicUsize::new(0),
+            errors: AtomicUsize::new(0),
             runtime_settings: Mutex::new(HostRuntimeSettings {
                 selected_device: initial_device,
                 selected_language: "auto".to_owned(),
@@ -930,6 +951,31 @@ impl RemoteHostServer {
             .collect()
     }
 
+    #[must_use]
+    pub fn session(&self) -> HostSession {
+        let engine = self.shared.describe_engine();
+        let connected_ids = self.connected_device_ids();
+        let mut connected: Vec<_> = self
+            .shared
+            .registry
+            .list()
+            .into_iter()
+            .filter(|device| connected_ids.contains(&device.id))
+            .map(|device| (device.id, device.name))
+            .collect();
+        connected.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        HostSession {
+            sharing_running: true,
+            engine_label: engine["label"].as_str().unwrap_or_default().to_owned(),
+            engine_device: engine["device"].as_str().unwrap_or_default().to_owned(),
+            uptime_seconds: self.shared.started.elapsed().as_secs(),
+            session_transcriptions: self.shared.transcriptions.load(Ordering::Relaxed),
+            session_errors: self.shared.errors.load(Ordering::Relaxed),
+            busy_count: self.shared.active_jobs.load(Ordering::Acquire),
+            connected,
+        }
+    }
+
     /// Stops sharing, cancels pending pairing requests, removes history peers, and shuts down
     /// the TLS listener.
     pub async fn stop(mut self) {
@@ -963,6 +1009,9 @@ async fn send_compact(ws: &mut ServerWsStream, value: &Value) -> Result<(), Remo
         .map_err(|e| RemoteError::WebSocket(e.to_string()))
 }
 
+/// How long a closing link waits for the client to hang up first.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
 async fn send_close(ws: &mut ServerWsStream, code: u16, reason: &str) {
     let _ = ws
         .send(Message::Close(Some(CloseFrame {
@@ -970,7 +1019,12 @@ async fn send_close(ws: &mut ServerWsStream, code: u16, reason: &str) {
             reason: reason.to_owned().into(),
         })))
         .await;
-    let _ = ws.close(None).await;
+    // Read until the client hangs up. Dropping the socket with its bytes unread
+    // resets the link, and on Windows that discards the close frame just sent.
+    let _ = tokio::time::timeout(CLOSE_GRACE, async {
+        while let Some(Ok(_)) = ws.next().await {}
+    })
+    .await;
 }
 
 async fn handle_connection(
@@ -2056,6 +2110,12 @@ async fn dispatch_request(
                     .await
                     .map_err(|e| format!("Transcription worker failed: {e}"))
                     .and_then(|res| res.map_err(|e| e.to_string()));
+            let counter = if result.is_ok() {
+                &shared.transcriptions
+            } else {
+                &shared.errors
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
             shared.count(device, "transcribe", |work| {
                 work.audio_seconds = audio_seconds;
                 work.host_seconds = started.elapsed().as_secs_f64();

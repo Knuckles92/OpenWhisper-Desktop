@@ -183,6 +183,61 @@ mod tests {
     }
 
     #[test]
+    fn meeting_language_is_pinned_for_live_and_end_but_rerun_reads_the_new_choice() {
+        use crate::state::{MeetingState, MeetingStateStore};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = track(tmp.path(), 16_000);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let backend = Arc::new(FakeSpeechBackend::ready());
+        backend.set_responder(move |_, options| {
+            observed
+                .lock()
+                .unwrap()
+                .push(options.language.clone().unwrap());
+            Ok(Transcript {
+                text: "Bonjour tout le monde".into(),
+                ..Default::default()
+            })
+        });
+        let mut settings = ow_core::settings::MeetingSettings {
+            meeting_language: "fr".into(),
+            ..Default::default()
+        };
+        let snapshot = settings.meeting_language.clone();
+        let factory = MeetingAsrWorker::new(backend.clone(), MeetingAsrConfig::default());
+        let store = Arc::new(MeetingStateStore::new(
+            MeetingState::new("test", "Title"),
+            None,
+        ));
+        let live = factory.for_session(&store).with_language(Some(&snapshot));
+        settings.meeting_language = "de".into();
+        let cancel = CancellationToken::none();
+        let frame = AudioFrame {
+            channel: AudioChannel::Me,
+            start_s: 0.,
+            end_s: 1.,
+            samples_16k: vec![0.4; 16_000],
+        };
+        live.preview_window(&frame.samples_16k, &cancel).unwrap();
+        live.transcribe_chunk(&frame, &cancel).unwrap();
+        factory
+            .for_saved_audio(false, false)
+            .with_language(Some(&snapshot))
+            .offline_redecode(Some(&path), None, &[], &cancel)
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["fr"; 5]);
+        let saved = MeetingAsrWorker::new(backend, MeetingAsrConfig::for_rerun(&settings));
+        saved
+            .offline_redecode(Some(&path), None, &[], &cancel)
+            .unwrap();
+        assert_eq!(&calls.lock().unwrap()[5..], ["de"; 3]);
+        factory.transcribe_chunk(&frame, &cancel).unwrap();
+        assert_eq!(calls.lock().unwrap().last().unwrap(), "auto");
+    }
+
+    #[test]
     fn offline_windows_and_evidence_match_python_across_sample_rates() {
         // Values from meeting/asr/offline.py and meeting/asr/engine.py.
         assert_eq!(

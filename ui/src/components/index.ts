@@ -1,7 +1,5 @@
 import "./components.css";
 
-export { NavRail, type NavRailItem, type NavRailProps } from "./NavRail";
-export { DesktopHeader, type DesktopHeaderProps } from "./DesktopHeader";
 export { Card, type CardProps } from "./Card";
 export { SettingTile, type SettingTileProps } from "./SettingTile";
 export { Switch, type SwitchProps } from "./Switch";
@@ -10,12 +8,12 @@ export {
   type SegmentedControlProps,
   type SegmentedOption,
 } from "./SegmentedControl";
-export { SearchInput, type SearchInputProps } from "./SearchInput";
 export { Badge, type BadgeProps, type BadgeTone } from "./Badge";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { AudioLevelMeter, type AudioLevelMeterProps } from "./AudioLevelMeter";
 export { StatusBanner, type StatusBannerProps, type BannerTone } from "./StatusBanner";
 export { Modal, type ModalProps } from "./Modal";
+export { useConfirm, type ConfirmRequest } from "./useConfirm";
 export {
   RecordingLookPreview,
   type RecordingLookPreviewProps,
@@ -92,10 +90,6 @@ export {
   detectHotkeyConflict,
   type HotkeyCaptureInputProps,
 } from "./HotkeyCaptureInput";
-export {
-  AudioPlayerBar,
-  type AudioPlayerBarProps,
-} from "./AudioPlayerBar";
 export {
   ConsentPromptModal,
   type ConsentPromptModalProps,

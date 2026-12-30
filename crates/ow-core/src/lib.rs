@@ -5,21 +5,28 @@
 //! other crate can depend on it cheaply and run unit tests instantaneously.
 
 pub mod catalog;
+pub mod custom_speech;
 pub mod dictation_language;
 pub mod domain;
+pub mod download_profiles;
 pub mod error;
 pub mod events;
 pub mod hf_access;
 pub mod host_jobs;
 pub mod host_records;
 pub mod identity;
+pub mod mcp_preferences;
 pub mod meeting_audio;
+pub mod meeting_preferences;
 pub mod meeting_screenshots;
 pub mod overlay;
 pub mod settings;
 pub mod speech_endpoints;
 mod speech_models;
 pub mod state;
+pub mod term_corrections;
+pub mod tray;
+pub mod window_layout;
 pub mod words;
 
 // Preserve top-level re-exports used across workspace crates.

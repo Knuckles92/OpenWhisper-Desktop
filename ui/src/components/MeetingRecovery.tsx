@@ -93,7 +93,7 @@ export function MeetingRecoveryDialog({ recovery, notify, onChanged }: {
     attached.current = true;
     return () => { attached.current = false; };
   }, []);
-  const discard = meetings.find(item => item.id === discardId);
+  const discard = meetings.find(item => item.id === discardId && !item.unavailable);
   const close = () => discard ? setDiscardId("") : setOpen(false);
 
   async function resolve(id: string, action: Action) {
@@ -112,6 +112,9 @@ export function MeetingRecoveryDialog({ recovery, notify, onChanged }: {
       await scan();
     } catch (error) {
       notify("error", "Could not resolve meeting recovery. " + String(error));
+      // The recording drive may have disappeared while the decoder worked.
+      // Refresh the available actions before the user can retry.
+      await scan();
     } finally {
       setPending(null);
     }
@@ -128,8 +131,11 @@ export function MeetingRecoveryDialog({ recovery, notify, onChanged }: {
     <strong style={{ overflowWrap: "anywhere" }}>{discard.title || "Untitled meeting"}</strong>
   </Modal>;
 
+  const disconnected = meetings.some(item => item.unavailable);
   return <Modal open wide title="Some meetings did not finish"
-    subtitle="Finalize a meeting to transcribe the available audio on this computer and keep it in history. Discard permanently deletes the meeting and its audio."
+    subtitle={disconnected
+      ? "Reconnect the drive with the unavailable recording, then choose Retry. Your saved transcript stays in History."
+      : "Finalize a meeting to transcribe the available audio on this computer and keep it in history. Discard permanently deletes the meeting and its audio."}
     onClose={close} footer={<button type="button" className="ow-btn ow-btn--neutral" onClick={close}>Close</button>}>
     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       {meetings.map(rec => {
@@ -139,14 +145,18 @@ export function MeetingRecoveryDialog({ recovery, notify, onChanged }: {
             <strong>{rec.title || "Untitled meeting"}</strong>
             <div className="ow-muted">{new Date(rec.startedAt).toLocaleString(undefined, {
               dateStyle: "medium", timeStyle: "short",
-            })} · {formatBytes(rec.audioBytes)}</div>
+            })} · {rec.unavailable ? "Recording folder unavailable" : formatBytes(rec.audioBytes)}</div>
+            {rec.unavailable && <div className="ow-muted ow-selectable" style={{ overflowWrap: "anywhere" }}>{rec.spoolPath}</div>}
           </div>
-          <div className="ow-row" style={{ gap: "8px" }}>
+          {rec.unavailable ? <button type="button" className="ow-btn ow-btn--neutral"
+            disabled={recovery.scanning || !!pending} onClick={() => void scan()}>
+            {recovery.scanning ? "Checking…" : "Retry"}
+          </button> : <div className="ow-row" style={{ gap: "8px" }}>
             <button type="button" className="ow-btn ow-btn--primary" disabled={!!pending}
               onClick={() => void resolve(rec.id, "recover")}>{busy === "recover" ? "Finalizing…" : "Finalize"}</button>
-            <button type="button" className="ow-btn ow-btn--danger" disabled={!!pending}
+            <button type="button" className="ow-btn ow-btn--danger-outline" disabled={!!pending}
               onClick={() => setDiscardId(rec.id)}>{busy === "discard" ? "Discarding…" : "Discard"}</button>
-          </div>
+          </div>}
         </div>;
       })}
     </div>

@@ -13,6 +13,7 @@ use tracing::warn;
 
 pub(crate) fn db_history_to_ui(e: DbHistory) -> UiHistoryEntry {
     let source_name = e.source_name();
+    let details = e.details();
     let text = e.effective_text().to_owned();
     let title = e.title.clone().unwrap_or_else(|| e.preview());
     let version = e.version();
@@ -28,13 +29,16 @@ pub(crate) fn db_history_to_ui(e: DbHistory) -> UiHistoryEntry {
     let source = match e.source.as_str() {
         "upload" | "file" => "upload".to_owned(),
         "meeting" => "meeting".to_owned(),
+        "walkthrough" => "walkthrough".to_owned(),
         "command" => "command".to_owned(),
+        "action" => "action".to_owned(),
         "failed_recording" => "failed_recording".to_owned(),
         _ => "dictation".to_owned(),
     };
 
     UiHistoryEntry {
         dictation_stats: None,
+        details,
         source_name,
         id: e.id,
         origin_device_id: None,
@@ -129,12 +133,9 @@ impl AppController {
             return HashMap::new();
         };
         list.into_iter()
-            .filter_map(|ann| {
-                let text = ann
-                    .notes
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| ann.summary.filter(|s| !s.trim().is_empty()))?;
-                Some((ann.record_id, text))
+            .map(|ann| {
+                let text = ann.preview();
+                (ann.record_id, text)
             })
             .collect()
     }
@@ -144,12 +145,13 @@ impl AppController {
             .history_repo
             .get_annotation("transcription", id)
             .ok()??;
-        ann.notes
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| ann.summary.filter(|s| !s.trim().is_empty()))
+        Some(ann.preview())
     }
 
-    pub fn query_history(&self, query: UiHistoryQuery) -> ControllerResult<Vec<UiHistoryEntry>> {
+    pub(super) fn history_page_entries(
+        &self,
+        query: UiHistoryQuery,
+    ) -> ControllerResult<Vec<DbHistory>> {
         let source = query.source.filter(|s| !s.trim().is_empty() && s != "all");
         let filter = HistoryFilter {
             source,
@@ -170,11 +172,42 @@ impl AppController {
         } else {
             OriginFilter::All
         };
-        let entries = self
+        Ok(self
             .history_repo
             .list_matching(&filter, origin, &search)?
-            .entries;
-        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+            .entries)
+    }
+
+    /// Desktop lists need the badge, never the text or addresses in the note.
+    pub fn history_sidebar_cards(
+        &self,
+        query: UiHistoryQuery,
+    ) -> ControllerResult<Vec<AnnotatedCard<UiHistoryEntry>>> {
+        let entries = self.history_page_entries(query)?;
+        let ids: Vec<_> = entries
+            .iter()
+            .filter(|e| e.is_local())
+            .map(|e| e.id.as_str())
+            .collect();
+        let mut badges = self
+            .history_repo
+            .annotation_badges("transcription", Some(&ids))?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| AnnotatedCard {
+                agent_badge: badges.remove(&entry.id),
+                item: self.history_to_ui(entry),
+            })
+            .collect())
+    }
+
+    pub fn query_history(&self, query: UiHistoryQuery) -> ControllerResult<Vec<UiHistoryEntry>> {
+        let entries = self.history_page_entries(query)?;
+        let ids: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.is_local())
+            .map(|e| e.id.as_str())
+            .collect();
         let mut annotations = self.load_annotation_map(&ids);
         Ok(entries
             .into_iter()
@@ -216,18 +249,20 @@ impl AppController {
         )?;
         let mut ui = self.history_to_ui(updated);
         if let Some(notes) = patch.annotations {
-            let _ = self.history_repo.save_annotation(
+            let previous = self.history_repo.get_annotation("transcription", id)?;
+            let saved = self.history_repo.edit_annotation(
                 "transcription",
                 id,
-                AnnotationInput {
-                    summary: None,
-                    notes: Some(notes.clone()),
-                    tags: Vec::new(),
-                    external_refs: Vec::new(),
-                    author: Some("user".to_owned()),
+                ow_db::history::RecordAnnotationEdit::Save {
+                    summary: previous
+                        .as_ref()
+                        .and_then(|a| a.summary.clone())
+                        .unwrap_or_default(),
+                    notes,
+                    tags: previous.map(|a| a.tags).unwrap_or_default(),
                 },
-            );
-            ui.annotations = Some(notes);
+            )?;
+            ui.annotations = saved.map(|a| a.preview());
         } else {
             ui.annotations = self.load_single_annotation(id);
         }
@@ -266,17 +301,51 @@ impl AppController {
         if self.history_repo.get(id)?.is_none() {
             return Ok(None);
         }
-        let ann = self.history_repo.save_annotation(
-            "transcription",
+        self.record_annotation(
+            RecordKind::Transcription,
             id,
-            AnnotationInput {
-                summary,
-                notes,
+            Some(ow_db::history::RecordAnnotationEdit::Save {
+                summary: summary.unwrap_or_default(),
+                notes: notes.unwrap_or_default(),
                 tags: tags.unwrap_or_default(),
-                external_refs: Vec::new(),
-                author: Some("user".to_owned()),
-            },
-        )?;
+            }),
+        )
+    }
+
+    /// Desktop edits are restricted to local records. Reads must not create
+    /// annotations or send a change event.
+    pub fn record_annotation(
+        &self,
+        kind: RecordKind,
+        id: &str,
+        edit: Option<ow_db::history::RecordAnnotationEdit>,
+    ) -> ControllerResult<Option<RecordAnnotation>> {
+        match kind {
+            RecordKind::Walkthrough => return self.walkthrough_annotation(id, edit),
+            RecordKind::Meeting => {
+                if let Some(edit) = edit {
+                    return self.annotate_meeting(id, edit);
+                }
+                if self.meetings.repo.get(id)?.is_none() {
+                    return Err(ControllerError::NotFound(
+                        "Local meeting no longer available.".into(),
+                    ));
+                }
+                return Ok(self.history_repo.get_annotation("meeting", id)?);
+            }
+            RecordKind::Transcription => {}
+        }
+        if self.history_repo.get(id)?.is_none() {
+            return Err(ControllerError::NotFound(
+                "Local transcription no longer available.".into(),
+            ));
+        }
+        let Some(edit) = edit else {
+            return Ok(self.history_repo.get_annotation("transcription", id)?);
+        };
+        let ann = self
+            .history_repo
+            .edit_annotation("transcription", id, edit)?;
         self.event_emitter.emit(
             "history:changed",
             json!({ "action": "updated", "entryId": id }),
@@ -284,44 +353,137 @@ impl AppController {
         Ok(ann)
     }
 
+    pub fn recording_retry_queue(&self) -> ControllerResult<Vec<UiHistoryEntry>> {
+        Ok(self
+            .history_repo
+            .retry_queue()?
+            .into_iter()
+            .map(|mut entry| {
+                entry.audio_path = entry.audio_path.filter(|path| Path::new(path).is_file());
+                self.history_to_ui(entry)
+            })
+            .collect())
+    }
+
+    pub fn keep_failed_recording(&self, id: &str) -> ControllerResult<bool> {
+        let kept = self.history_repo.keep_failed_recording(id)?;
+        if kept {
+            self.event_emitter
+                .emit("history:changed", json!({"action":"updated","entryId":id}));
+        }
+        Ok(kept)
+    }
+
     /// Retry a saved local clip in place. Never paste into whichever app now has focus.
     pub fn retry_recording(&self, id: &str) -> ControllerResult<UiHistoryEntry> {
+        self.decode_saved_recording(id, SavedTake::Retry { queued: false }, None)
+    }
+
+    pub fn retry_recording_to(
+        &self,
+        id: &str,
+        destination: RecordingDestination,
+        queued: bool,
+    ) -> ControllerResult<UiHistoryEntry> {
+        self.decode_saved_recording(id, SavedTake::Retry { queued }, Some(destination))
+    }
+
+    /// A new transcription keeps the original result. Remote audio stays
+    /// alive through the decode, without storing its temporary path in History.
+    pub fn transcribe_saved_recording(
+        &self,
+        id: &str,
+        paired: Option<ow_remote::record_browser::PreviewAudio>,
+        destination: RecordingDestination,
+    ) -> ControllerResult<UiHistoryEntry> {
+        self.decode_saved_recording(id, SavedTake::New(paired), Some(destination))
+    }
+
+    pub(super) fn decode_saved_recording(
+        &self,
+        id: &str,
+        take: SavedTake,
+        destination: Option<RecordingDestination>,
+    ) -> ControllerResult<UiHistoryEntry> {
         let _change = self
             .runtime_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.meetings.engine.is_active() {
+            return Err(ControllerError::Busy(
+                "End the meeting before transcribing a recording.".into(),
+            ));
+        }
+        self.check_rule_idle()?;
         let _guard = self
             .backup_gate
             .try_acquire_activity(GateActivity::Dictation)?;
-        let entry = self
-            .history_repo
-            .get(id)?
-            .ok_or_else(|| ControllerError::NotFound(id.to_owned()))?;
-        if entry.source != "failed_recording" {
-            return Err(ControllerError::InvalidInput(
-                "This recording has already been transcribed.".into(),
-            ));
-        }
-        let path =
-            entry.audio_path.as_deref().map(Path::new).ok_or_else(|| {
-                ControllerError::NotFound("Recording is no longer available.".into())
+        let original;
+        let retry = matches!(take, SavedTake::Retry { .. });
+        let path: &Path = if let SavedTake::New(Some(audio)) = &take {
+            audio.as_ref().as_ref()
+        } else {
+            original = match take {
+                SavedTake::Retry { queued: true } => self.history_repo.queued_recording(id)?,
+                _ => self.history_repo.get(id)?,
+            }
+            .ok_or_else(|| {
+                ControllerError::NotFound("Recording no longer available for retry.".into())
             })?;
-        // Recordings stay where they were when a save folder changes, so check the file itself.
-        let is_recording = path.symlink_metadata()?.is_file()
-            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n.starts_with("recording_") && n.to_ascii_lowercase().ends_with(".wav")
-            });
-        if !is_recording {
-            return Err(ControllerError::InvalidInput(
-                "Recording is outside this profile.".into(),
-            ));
-        }
+            if (original.source == "failed_recording") != retry {
+                return Err(ControllerError::InvalidInput(
+                    "The recording changed. Refresh History and try again.".into(),
+                ));
+            }
+            let path = original
+                .audio_path
+                .as_deref()
+                .map(Path::new)
+                .ok_or_else(|| {
+                    ControllerError::NotFound("Recording is no longer available.".into())
+                })?;
+            // A prior save location may differ from the current recordings folder.
+            if !path.symlink_metadata()?.is_file()
+                || !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("recording_") && n.to_ascii_lowercase().ends_with(".wav")
+                })
+            {
+                return Err(ControllerError::InvalidInput(
+                    "Recording is outside this profile.".into(),
+                ));
+            }
+            path
+        };
         let runtime = self.get_runtime_status();
         if !runtime.ready {
             return Err(ControllerError::Busy(runtime.message));
         }
         let settings = self.get_settings();
-        if !catalog::is_local_backend(&settings.selected_backend) {
+        let snapshot = self.core_settings_snapshot();
+        if let Some(choice) = &destination {
+            if choice.backend != settings.selected_backend
+                || choice.speech_destination
+                    != (settings.selected_backend == "openai_api")
+                        .then(|| settings.speech_destination.clone())
+                || choice.model != settings.selected_model_id
+                || choice.host != settings.remote_paired_host
+                || choice.cleanup_provider
+                    != settings.cleanup_enabled.then(|| {
+                        settings
+                            .cleanup_installed_agent_id
+                            .clone()
+                            .unwrap_or_else(|| settings.cleanup_provider.clone())
+                    })
+                || choice.cleanup_model
+                    != settings
+                        .cleanup_enabled
+                        .then(|| settings.cleanup_model.clone())
+            {
+                return Err(ControllerError::InvalidInput(
+                    "Speech settings changed. Review the destination again.".into(),
+                ));
+            }
+        } else if !catalog::is_local_backend(&settings.selected_backend) {
             return Err(ControllerError::InvalidInput(
                 "Select a local model to retry saved recordings.".into(),
             ));
@@ -339,11 +501,14 @@ impl AppController {
                 },
             )
             .map_err(|e| ControllerError::Busy(e.to_string()))?;
+        let pcm = ow_audio::read_wav_as_16k_mono_f32(path)?;
+        let duration_ms = (pcm.len() / 16) as i64;
+        let started = Instant::now();
         let transcript = self
             .speech_scheduler
             .submit(SpeechJob {
                 lane: SpeechLane::Dictation,
-                pcm_16k: ow_audio::read_wav_as_16k_mono_f32(path)?,
+                pcm_16k: pcm,
                 options: TranscribeOptions {
                     language: Some(settings.language.clone()),
                     phrases: self.recognition_phrases(),
@@ -353,6 +518,7 @@ impl AppController {
                 progress_cb: None,
             })
             .wait()?;
+        let seconds = started.elapsed().as_secs_f64();
         lease.settle();
         let text = transcript.text.trim();
         if text.is_empty() {
@@ -360,36 +526,132 @@ impl AppController {
                 "No speech detected. Recording kept for retry.".into(),
             ));
         }
-        let clean = self.prepare_personalized_text(text, None)?.local().plain;
+        let prepared = self.prepare_personalized_text(text, None)?;
+        let cleaned = if destination.is_some() && settings.cleanup_enabled {
+            self.try_ai_transcript_cleanup(
+                &prepared,
+                snapshot.ai.transcript_cleanup_level,
+                None,
+                None,
+                CleanupJob::Restyle(&snapshot),
+            )
+        } else {
+            None
+        };
+        let (cleaned, cleanup) = cleaned.unzip();
+        let details = ow_db::history::TranscriptionDetails {
+            seconds,
+            file_size: path.metadata().ok().map(|metadata| metadata.len()),
+            cleanup,
+        };
+        let clean = cleaned.unwrap_or_else(|| prepared.local()).plain;
         let changed = clean != text;
-        let saved = self.history_repo.update(
-            id,
-            HistoryUpdate {
+        let saved = if !retry {
+            let name = if matches!(take, SavedTake::New(Some(_))) {
+                "Paired recording"
+            } else {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Recording")
+            };
+            self.history_repo.insert(NewHistoryEntry {
                 source: Some("dictation".into()),
-                raw_text: Some(text.to_owned()),
-                cleaned_text: Some(changed.then_some(clean)),
-                language: Some(Some(settings.language)),
-                engine: Some(Some(runtime.runtime_name)),
-                model: Some(runtime.loaded_model_id),
+                raw_text: text.to_owned(),
+                cleaned_text: changed.then_some(clean),
+                language: Some(settings.language),
+                engine: Some(runtime.runtime_name),
+                model: runtime.loaded_model_id,
+                duration_ms: Some(duration_ms),
+                metadata_json: Some(
+                    details.into_metadata(json!({"source_name":name,"retranscription":true})),
+                ),
                 ..Default::default()
-            },
-        )?;
-        if let Err(err) = self
-            .stats_repo
-            .record(StatRecordInput::from_history_entry(&saved))
-        {
-            warn!("Cannot update usage statistics: {err}");
+            })?
+        } else {
+            self.history_repo.complete_failed_recording(
+                id,
+                HistoryUpdate {
+                    transcription_details: Some(details),
+                    source: Some("dictation".into()),
+                    raw_text: Some(text.to_owned()),
+                    cleaned_text: Some(changed.then_some(clean)),
+                    language: Some(Some(settings.language)),
+                    engine: Some(Some(runtime.runtime_name)),
+                    model: Some(runtime.loaded_model_id),
+                    ..Default::default()
+                },
+            )?
+        };
+        // A new transcription of a successful take has already been counted.
+        if retry {
+            let mut stats = StatRecordInput::from_history_entry(&saved);
+            stats.corrections = prepared.usage.corrections;
+            if let Err(err) = self.stats_repo.record(stats) {
+                warn!("Cannot update usage statistics: {err}");
+            }
         }
         let entry = self.history_to_ui(saved);
         self.event_emitter
             .emit("openwhisper://history-added", json!(entry));
-        self.event_emitter
-            .emit("history:changed", json!({"action":"updated","entryId":id}));
+        let action = if retry { "updated" } else { "created" };
+        self.event_emitter.emit(
+            "history:changed",
+            json!({"action":action,"entryId":entry.id}),
+        );
         Ok(entry)
     }
 
+    pub fn clear_local_history(
+        &self,
+        delete_audio: bool,
+    ) -> ControllerResult<ow_db::history::HistoryClearResult> {
+        let _guard = self
+            .backup_gate
+            .try_acquire_backup(BackupOperation::Backup)
+            .map_err(|_| {
+                ControllerError::Busy(
+                    "Finish recording, backups and transfers before clearing History.".into(),
+                )
+            })?;
+        self.check_desktop_maintenance()?;
+        if self.capture_active() {
+            return Err(ControllerError::Busy(
+                "Finish recording or transcription before clearing History.".into(),
+            ));
+        }
+        self.audio_playback_stop();
+        let root = self.save_folders().recordings;
+        let result = self
+            .history_repo
+            .clear_local_history(delete_audio.then_some(root.as_path()))?;
+        self.dictation.recent.clear();
+        self.event_bus.clear_replay_buffer();
+        self.event_emitter
+            .emit("history:changed", json!({"action":"cleared"}));
+        Ok(result)
+    }
+
     pub fn delete_history_entry(&self, id: &str) -> ControllerResult<bool> {
-        if let Some(key) = host_index::source(&self.database, HostedKind::Dictation, id)? {
+        self.delete_history_entry_with_audio(id, true)
+    }
+
+    pub fn delete_history_entry_with_audio(
+        &self,
+        id: &str,
+        delete_audio: bool,
+    ) -> ControllerResult<bool> {
+        self.delete_history_entry_guarded(id, delete_audio, false)
+    }
+
+    pub fn delete_history_entry_guarded(
+        &self,
+        id: &str,
+        delete_audio: bool,
+        failed_only: bool,
+    ) -> ControllerResult<bool> {
+        if !failed_only
+            && let Some(key) = host_index::source(&self.database, HostedKind::Dictation, id)?
+        {
             return self
                 .remote_host_record_store
                 .delete_indexed(&key)
@@ -399,11 +661,18 @@ impl AppController {
             return Ok(false);
         };
         let audio = entry.audio_path;
-        let deleted = self.history_repo.delete(id)?;
+        let deleted = if failed_only {
+            self.history_repo.discard_failed_recording(id)?
+        } else {
+            self.history_repo.delete(id)?
+        };
         if deleted {
             self.dictation.recent.forget(id);
         }
-        if deleted && let Some(path) = audio {
+        if deleted
+            && delete_audio
+            && let Some(path) = audio
+        {
             self.history_repo.remove_unreferenced_recording(
                 Path::new(&path).parent().unwrap_or(Path::new("")),
                 Path::new(&path),

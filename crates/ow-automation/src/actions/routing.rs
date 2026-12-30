@@ -1082,16 +1082,40 @@ pub fn routing_status(
     let has_enabled_action = crate::actions::catalog::load_actions(settings)
         .iter()
         .any(|a| a.enabled);
-    explicit_routing_status(
+    desktop_routing_status(
         settings.automation.voice_routing_enabled,
         judge_ready,
         has_enabled_action,
         has_route_shortcut,
+        settings.automation.voice_routing_confirm_on_dictation,
     )
 }
 
 /// The desktop can also route to legacy actions stored outside the settings catalog.
-/// Ordinary dictation never acts as a trigger, even with imported Python preferences.
+/// The legacy Python auto-routing setting cannot opt into desktop prompts.
+#[must_use]
+pub fn desktop_routing_status(
+    enabled: bool,
+    judge_ready: bool,
+    has_enabled_action: bool,
+    has_route_shortcut: bool,
+    ask_on_name: bool,
+) -> RoutingStatus {
+    let mut status = explicit_routing_status(
+        enabled,
+        judge_ready,
+        has_enabled_action,
+        has_route_shortcut || ask_on_name,
+    );
+    if ask_on_name && status.ready {
+        status.message =
+            "Say an action’s name first. You’ll review each match before sending it to the judge."
+                .into();
+    }
+    status
+}
+
+/// Shortcut-only mode is the default.
 #[must_use]
 pub fn explicit_routing_status(
     enabled: bool,

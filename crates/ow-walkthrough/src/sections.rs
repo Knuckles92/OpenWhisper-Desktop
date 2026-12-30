@@ -510,6 +510,16 @@ pub struct AlignedTranscript {
     pub notes: Vec<(usize, String)>,
 }
 
+/// Keep the recording clock intact for playback without copying private
+/// instructions for the writer into the History recording.
+pub fn silence_held_notes(samples: &mut [i16], rate: u32, notes: &[Stretch]) {
+    for (begin, end) in stretches_to_frames(notes, rate, samples.len()) {
+        if begin < end {
+            samples[begin..end].fill(0);
+        }
+    }
+}
+
 /// Decode held notes separately from public narration. Retain the same
 /// cuts and minimum clip length as the file splitter without creating a WAV
 /// per step. Models with no word timestamps must not leak notes into exports.
@@ -518,11 +528,25 @@ pub fn decode_with_notes<E>(
     rate: u32,
     marks: &[f64],
     notes: &[Stretch],
+    decode: impl FnMut(&[f32]) -> std::result::Result<String, E>,
+) -> std::result::Result<AlignedTranscript, E> {
+    decode_with_progress(samples, rate, marks, notes, |_| Ok(()), decode)
+}
+
+pub fn decode_with_progress<E>(
+    samples: &[i16],
+    rate: u32,
+    marks: &[f64],
+    notes: &[Stretch],
+    mut before_each: impl FnMut(usize) -> std::result::Result<(), E>,
     mut decode: impl FnMut(&[f32]) -> std::result::Result<String, E>,
 ) -> std::result::Result<AlignedTranscript, E> {
     let gaps = stretches_to_frames(notes, rate, samples.len());
     let mut clip = Vec::new();
+    let mut index = 0;
     let mut read = |spans: &[(usize, usize)]| {
+        index += 1;
+        before_each(index)?;
         clip.clear();
         for &(start, end) in spans {
             clip.extend(samples[start..end].iter().map(|&s| f32::from(s) / 32768.0));

@@ -673,6 +673,12 @@ mod tests {
             size_bytes: 640_000_000,
             restart_required: false,
             detail: String::new(),
+            downloading: false,
+            models_dir: None,
+            hf_offline: false,
+            runtime_id: None,
+            gpu_runtime: None,
+            gpu_name: None,
         });
         let cap = st.action().expect("capture-only action");
         assert_eq!(cap.label, "Start without live transcription");
@@ -728,6 +734,8 @@ mod tests {
             status: "complete".into(),
             headline: String::new(),
             detail: String::new(),
+            can_skip: false,
+            summary_stats: None,
             steps: vec![FinalizationStepState {
                 key: "cleanup_report".into(),
                 label: "Final Cleanup & Report".into(),

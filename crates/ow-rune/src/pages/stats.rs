@@ -1270,6 +1270,7 @@ fn synthesize_fallback_usage(s: &AppState) -> UsageSummary {
             words: s.meetings.iter().map(|m| m.word_count.max(0) as u64).sum(),
             shots: 0,
             trend: vec![0, 1, 0, 1, 2, 0, 1],
+            top: Vec::new(),
         },
         FeatureStats {
             key: "walkthroughs".into(),
@@ -1278,6 +1279,7 @@ fn synthesize_fallback_usage(s: &AppState) -> UsageSummary {
             words: 0,
             shots: s.walkthroughs.iter().map(|w| w.shot_count as u64).sum(),
             trend: vec![1, 0, 1, 0, 1, 0, 1],
+            top: Vec::new(),
         },
     ];
 
@@ -1293,6 +1295,9 @@ fn synthesize_fallback_usage(s: &AppState) -> UsageSummary {
         } else {
             0
         },
+        rewrites: 0,
+        categories: Vec::new(),
+        cleanup_levels: Vec::new(),
         average_wpm: wpm,
         minutes_saved: if mins_saved > 0.0 {
             mins_saved

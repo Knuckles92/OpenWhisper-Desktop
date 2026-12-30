@@ -10,17 +10,20 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 
 VERSION=""
+EDITION=full
 TARGET_DIR="$REPO_ROOT/target/release"
 OUTPUT_DIR="$REPO_ROOT/out/linux"
 NOTICES_PATH=""
 ARCH=""
 BUILD_TARBALL=0
 RENDER_PKGBUILD=0
+BUILD_ARCH=0
 
 usage() {
     cat <<'EOF'
 Usage: ./packaging/linux/build-deb.sh [options]
 
+  --edition <full|client>  Build the full or paired-client edition (default: full)
   --version <X.Y.Z>        Product version (default: [workspace.package] in Cargo.toml)
   --target-dir <dir>       Directory holding built openwhisper & openwhisper-cli binaries
                            (default: target/release)
@@ -29,6 +32,7 @@ Usage: ./packaging/linux/build-deb.sh [options]
   --arch <dpkg-arch>       Debian architecture override (default: dpkg --print-architecture)
   --tarball                Also emit OpenWhisper-<ver>-linux-<arch>.tar.gz
   --render-pkgbuild        Also render PKGBUILD next to the tarball in --output-dir
+  --arch-package           Also emit a pacman .pkg.tar.zst with matching metadata
   -h, --help               Show this help text
 EOF
 }
@@ -44,6 +48,8 @@ step() {
 
 while (($#)); do
     case "$1" in
+        --edition) shift; (($#)) || fail "Missing value for --edition"; EDITION="$1" ;;
+        --edition=*) EDITION="${1#*=}" ;;
         --version)
             shift
             (($#)) || fail "Missing value for --version"
@@ -91,6 +97,11 @@ while (($#)); do
             BUILD_TARBALL=1
             RENDER_PKGBUILD=1
             ;;
+        --arch-package)
+            BUILD_TARBALL=1
+            RENDER_PKGBUILD=1
+            BUILD_ARCH=1
+            ;;
         -h|--help)
             usage
             exit 0
@@ -101,6 +112,9 @@ while (($#)); do
     esac
     shift
 done
+
+source "$SCRIPT_DIR/../unix-edition.sh"
+set_edition "$EDITION"
 
 read_workspace_version() {
     awk '
@@ -133,6 +147,13 @@ if [[ -z "$ARCH" ]]; then
     fi
 fi
 
+[[ "$ARCH" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "Invalid architecture"
+if (( BUILD_ARCH )); then
+    [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]] || fail "Unsupported pacman architecture"
+    for cmd in bsdtar gzip zstd; do
+        command -v "$cmd" >/dev/null 2>&1 || fail "Required command not found: $cmd"
+    done
+fi
 for cmd in dpkg-deb find install sha256sum tar; do
     command -v "$cmd" >/dev/null 2>&1 || fail "Required command not found: $cmd"
 done
@@ -162,6 +183,7 @@ mkdir -p \
     "$OUTPUT_DIR"
 
 step "Staging OpenWhisper $VERSION for Linux ($ARCH)"
+write_edition "$DEB_ROOT/usr/lib/openwhisper"
 install -m 0755 "$APP_BIN" "$DEB_ROOT/usr/lib/openwhisper/openwhisper"
 install -m 0755 "$CLI_BIN" "$DEB_ROOT/usr/lib/openwhisper/openwhisper-cli"
 if [[ -f "$TARGET_DIR/openwhisper-updater" ]]; then
@@ -213,6 +235,8 @@ ln -s openwhisper "$DEB_ROOT/usr/bin/ow"
 ln -s ../lib/openwhisper/openwhisper-cli "$DEB_ROOT/usr/bin/openwhisper-cli"
 
 DESKTOP_FILE="$SCRIPT_DIR/openwhisper.desktop"
+grep -Fxq 'Exec=openwhisper %u' "$DESKTOP_FILE" || fail "Launcher cannot open invitation URLs"
+grep -Eq '^MimeType=.*x-scheme-handler/openwhisper;' "$DESKTOP_FILE" || fail "Missing openwhisper URL scheme"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$DESKTOP_FILE"
 fi
@@ -244,10 +268,21 @@ BROKEN_LINKS="$(find -L "$DEB_ROOT" -type l -print)"
 
 INSTALLED_SIZE="$(du -sk "$DEB_ROOT/usr" | cut -f1)"
 DEB_VERSION="${VERSION//-/\~}"
+PROVIDES=""
+APP_DESCRIPTION="Private, local-first speech-to-text desktop application"
+if [[ "$EDITION" == client ]]; then
+    PROVIDES=$'Provides: openwhisper\n'
+    APP_DESCRIPTION="Speech-to-text desktop client for paired OpenWhisper engines"
+    sed -i -e 's/^Name=OpenWhisper$/Name=OpenWhisper Client/' \
+        -e "s/^Comment=.*/Comment=$APP_DESCRIPTION/" "$DEB_ROOT/usr/share/applications/openwhisper.desktop"
+fi
+verify_edition "$DEB_ROOT/usr" "$DEB_ROOT/usr/lib/openwhisper/edition.json"
 
 cat >"$DEB_ROOT/DEBIAN/control" <<EOF
-Package: openwhisper
-Version: ${DEB_VERSION}
+Package: $PKG_NAME
+Conflicts: $CONFLICT_PKG
+Replaces: $CONFLICT_PKG
+${PROVIDES}Version: ${DEB_VERSION}
 Section: sound
 Priority: optional
 Architecture: ${ARCH}
@@ -256,17 +291,16 @@ Homepage: https://openwhisper.app
 Depends: libc6 (>= 2.31), libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libayatana-appindicator3-1 | libappindicator3-1, libasound2 | libasound2t64, libssl3 | libssl1.1
 Recommends: gnome-keyring, pulseaudio-utils, wl-clipboard, xclip, wtype | xdotool, grim | scrot, libsecret-tools, x11-utils, ffmpeg
 Installed-Size: ${INSTALLED_SIZE}
-Description: Private, local-first speech-to-text desktop application
- OpenWhisper records microphone and system audio and transcribes speech
- locally or via configured cloud APIs. Includes global hotkeys, auto-paste,
- Meeting Mode, Walkthroughs, history search, and a headless CLI.
+Description: $APP_DESCRIPTION
+ OpenWhisper includes audio capture, global hotkeys, auto-paste, Meeting
+ Mode, Walkthroughs, history search, and a headless CLI.
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN"
 chmod 0644 "$DEB_ROOT/DEBIAN/control"
 
 find "$DEB_ROOT" -print0 | xargs -0 touch -h -d "@$SOURCE_DATE_EPOCH"
 
-DEB_ARTIFACT="$OUTPUT_DIR/OpenWhisper-${VERSION}-linux-${ARCH}.deb"
+DEB_ARTIFACT="$OUTPUT_DIR/${OUTPUT_PREFIX}-${VERSION}-linux-${ARCH}.deb"
 rm -f -- "$DEB_ARTIFACT"
 
 step "Building Debian package: $DEB_ARTIFACT"
@@ -287,7 +321,8 @@ grep -q '\./usr/bin/openwhisper-cli -> \.\./lib/openwhisper/openwhisper-cli$' <<
     fail "Debian package is missing /usr/bin/openwhisper-cli symlink"
 grep -q '\./usr/share/applications/openwhisper\.desktop$' <<<"$CONTENTS" || \
     fail "Debian package is missing openwhisper.desktop"
-[[ "$(dpkg-deb --field "$DEB_ARTIFACT" Package)" == "openwhisper" ]] || \
+grep -q '\./usr/lib/openwhisper/edition\.json$' <<<"$CONTENTS" || fail "Missing edition.json"
+[[ "$(dpkg-deb --field "$DEB_ARTIFACT" Package)" == "$PKG_NAME" ]] || \
     fail "Unexpected Package field"
 [[ "$(dpkg-deb --field "$DEB_ARTIFACT" Architecture)" == "$ARCH" ]] || \
     fail "Unexpected Architecture field"
@@ -297,16 +332,16 @@ echo "    .deb   : $DEB_ARTIFACT"
 echo "    sha256 : $DEB_SHA"
 
 if (( BUILD_TARBALL )); then
-    TAR_STAGE="$WORKDIR/OpenWhisper-${VERSION}-linux-${ARCH}"
+    TAR_STAGE="$WORKDIR/${OUTPUT_PREFIX}-${VERSION}-linux-${ARCH}"
     mkdir -p "$TAR_STAGE"
     cp -a "$DEB_ROOT/usr/." "$TAR_STAGE/"
     find "$TAR_STAGE" -print0 | xargs -0 touch -h -d "@$SOURCE_DATE_EPOCH"
 
-    TAR_ARTIFACT="$OUTPUT_DIR/OpenWhisper-${VERSION}-linux-${ARCH}.tar.gz"
+    TAR_ARTIFACT="$OUTPUT_DIR/${OUTPUT_PREFIX}-${VERSION}-linux-${ARCH}.tar.gz"
     rm -f -- "$TAR_ARTIFACT"
     step "Building portable tarball: $TAR_ARTIFACT"
     tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-        -C "$WORKDIR" -czf "$TAR_ARTIFACT" "OpenWhisper-${VERSION}-linux-${ARCH}"
+        -C "$WORKDIR" -czf "$TAR_ARTIFACT" "${OUTPUT_PREFIX}-${VERSION}-linux-${ARCH}"
     TAR_SHA="$(sha256sum "$TAR_ARTIFACT" | awk '{print $1}')"
     echo "    tar.gz : $TAR_ARTIFACT"
     echo "    sha256 : $TAR_SHA"
@@ -317,6 +352,9 @@ if (( BUILD_TARBALL )); then
         PKG_VER="${VERSION//-/_}"
         TAR_BASENAME="$(basename -- "$TAR_ARTIFACT")"
         sed \
+            -e "s|@PACKAGE@|$PKG_NAME|g" \
+            -e "s|@CONFLICT@|$CONFLICT_PKG|g" \
+            -e "s|@DESCRIPTION@|$APP_DESCRIPTION|g" \
             -e "s|@VERSION@|${PKG_VER}|g" \
             -e "s|@PKGREL@|1|g" \
             -e "s|@ARCH@|${ARCH_CPU}|g" \
@@ -325,6 +363,40 @@ if (( BUILD_TARBALL )); then
             "$SCRIPT_DIR/PKGBUILD.in" >"$OUTPUT_DIR/PKGBUILD"
         echo "    PKGBUILD: $OUTPUT_DIR/PKGBUILD"
     fi
+fi
+
+if (( BUILD_ARCH )); then
+    # Both package formats ship the verified tree. Read the dependency and
+    # license arrays from the repository template, never an external PKGBUILD.
+    ARCH_ARTIFACT="$OUTPUT_DIR/${OUTPUT_PREFIX}-${VERSION}-linux-${ARCH_CPU}.pkg.tar.zst"
+    step "Building pacman package: $ARCH_ARTIFACT"
+    (
+        source "$OUTPUT_DIR/PKGBUILD"
+        cd "$DEB_ROOT"
+        {
+            printf 'pkgname = %s\npkgbase = %s\npkgver = %s-%s\n' "$pkgname" "$pkgname" "$pkgver" "$pkgrel"
+            printf 'pkgdesc = %s\nurl = %s\nbuilddate = %s\n' "$pkgdesc" "$url" "$SOURCE_DATE_EPOCH"
+            printf 'packager = Fiori Labs <support@fiorilabs.tech>\n'
+            printf 'size = %s\narch = %s\n' "$(du -sb usr | cut -f1)" "$ARCH_CPU"
+            printf 'license = %s\n' "${license[@]}"
+            printf 'conflict = %s\nreplaces = %s\n' "$CONFLICT_PKG" "$CONFLICT_PKG"
+            if [[ "$EDITION" == client ]]; then printf 'provides = openwhisper\n'; fi
+            printf 'depend = %s\n' "${depends[@]}"
+            printf 'optdepend = %s\n' "${optdepends[@]}"
+        } >.PKGINFO
+        chmod 0644 .PKGINFO
+        touch -d "@$SOURCE_DATE_EPOCH" .PKGINFO
+        bsdtar --uid 0 --gid 0 --uname root --gname root --format=mtree \
+            --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
+            -cf - .PKGINFO usr | gzip -n -9 >.MTREE
+        chmod 0644 .MTREE
+        touch -d "@$SOURCE_DATE_EPOCH" .MTREE
+        bsdtar --uid 0 --gid 0 --uname root --gname root --format=ustar \
+            -cf - .PKGINFO .MTREE usr
+    ) | zstd -T0 -10 -q -f -o "$ARCH_ARTIFACT"
+    CONTENTS="$(zstd -dc -- "$ARCH_ARTIFACT" | bsdtar -tf -)"
+    [[ "$CONTENTS" == $'.PKGINFO\n.MTREE\n'* ]] || fail "Missing pacman package metadata"
+    grep -Fxq 'usr/lib/openwhisper/edition.json' <<<"$CONTENTS" || fail "Missing edition.json"
 fi
 
 step "Linux packaging complete"

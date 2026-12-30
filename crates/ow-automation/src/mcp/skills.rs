@@ -1,6 +1,8 @@
 //! The Agent Skill OpenWhisper hands to assistants: `skills/list`, `skills/get` and `skill://`
 //! resources.
 
+use std::io::{Cursor, Write};
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -75,6 +77,29 @@ pub fn list() -> Value {
     })
 }
 
+/// The authenticated REST download contains exactly the bytes listed over MCP.
+pub(crate) fn http_catalog() -> Value {
+    let mut skill = skill_entry();
+    skill["slug"] = json!("openwhisper");
+    skill["download_path"] = json!("/v1/skills/openwhisper.zip");
+    json!({ "extension": SKILLS_EXTENSION, "skills": [skill] })
+}
+
+pub(crate) fn archive() -> zip::result::ZipResult<Vec<u8>> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o644)
+        .last_modified_time(
+            zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0).unwrap_or_default(),
+        );
+    for (path, body) in FILES {
+        writer.start_file(format!("openwhisper/{path}"), options)?;
+        writer.write_all(body.as_bytes())?;
+    }
+    Ok(writer.finish()?.into_inner())
+}
+
 /// Reply to `skills/get`.
 pub fn get(wanted: &str) -> Result<Value, String> {
     if wanted.trim() != SKILL_URI {
@@ -132,6 +157,33 @@ pub fn read(wanted: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_archive_matches_its_manifest_and_is_reproducible() {
+        use std::io::Read;
+
+        let bytes = archive().unwrap();
+        assert_eq!(bytes, archive().unwrap());
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let catalog = http_catalog();
+        let files = catalog["skills"][0]["resources"].as_array().unwrap();
+        assert_eq!(zip.len(), files.len());
+        for manifest in files {
+            let path = manifest["uri"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("skill://")
+                .unwrap();
+            let mut file = zip.by_name(path).unwrap();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents).unwrap();
+            assert_eq!(contents.len(), manifest["size"].as_u64().unwrap() as usize);
+            assert_eq!(
+                format!("sha256:{:x}", Sha256::digest(contents)),
+                manifest["digest"]
+            );
+        }
+    }
 
     #[test]
     fn every_listed_resource_can_be_read() {

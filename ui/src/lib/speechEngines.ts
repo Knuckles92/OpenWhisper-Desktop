@@ -15,6 +15,17 @@ export function isLocalBackend(backend: string): boolean {
   return LOCAL_ENGINES.some((e) => e.id === backend);
 }
 
+/** Preview estimate before the speech worker picks a quiet cut point. */
+export function uploadPasses(settings: Pick<AppSettings, "selectedBackend" | "selectedModelId" | "speechEndpointId">, seconds?: number): number {
+  if (settings.selectedBackend !== "openai_api" || !seconds || seconds <= 0) return 0;
+  if (settings.speechEndpointId === "gemini" ||
+      (settings.speechEndpointId === "openai" && settings.selectedModelId === "gpt-6.3-astra")) {
+    return Math.ceil(seconds / 300);
+  }
+  const first = (23 * 1024 * 1024 - 44) / 32000;
+  return seconds <= first ? 1 : 1 + Math.ceil((seconds - first) / (first - 2));
+}
+
 /** Parakeet and Nemotron run on NeMo-Speech.cpp; the rest on transcribe.cpp. */
 export function usesTranscribeCpp(backend: string): boolean {
   return isLocalBackend(backend) && backend !== "parakeet" && backend !== "nemotron";
@@ -32,6 +43,9 @@ export function previewUnavailableReason(
   const active = runtime?.ready && runtime.backend === settings.selectedBackend &&
     (remote || runtime.loadedModelId === settings.selectedModelId) ? runtime : null;
   const model = models.find((m) => m.id === (remote ? active?.loadedModelId : settings.selectedModelId));
+  if (!remote && model?.id.startsWith("custom-") && !model.streamingSupported) {
+    return `Live preview is disabled for ${model.name}. You can edit this model in Downloads.`;
+  }
   if (active?.livePreviewSupported ?? model?.streamingSupported ?? true) return "";
   const name = model?.name || active?.loadedModelName || "this model";
   const faster = model && models.find((m) => m.backend === model.backend && m.streamingSupported);

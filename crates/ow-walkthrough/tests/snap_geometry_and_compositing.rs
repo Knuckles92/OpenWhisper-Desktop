@@ -272,6 +272,19 @@ fn annotation_swatches_constraints_and_undo_redo_stack() {
 }
 
 #[test]
+fn arrows_in_both_directions_bow_upward_at_display_scale() {
+    let background = Color::rgb(20, 30, 40);
+    let base = RgbaImage::new_solid(720, 180, background);
+    let ink = SWATCHES[0].color;
+    for (start, end) in [(20.0, 340.0), (340.0, 20.0)] {
+        let arrow = Annotation::arrow(PointF::new(start, 50.0), PointF::new(end, 50.0), ink);
+        let painted = composite_annotations(&base, &[arrow], 2.0, PointF::new(0.0, 0.0));
+        assert_eq!(painted.get_pixel(360, 74), Some(ink));
+        assert_eq!(painted.get_pixel(360, 126), Some(background));
+    }
+}
+
+#[test]
 fn png_compositing_draws_all_annotations_clips_and_round_trips() {
     // Build a 160x120 checkerboard image so blur and redaction effects are clearly verifiable
     let mut base = RgbaImage::new_solid(160, 120, Color::rgb(255, 255, 255));

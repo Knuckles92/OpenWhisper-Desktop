@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -195,6 +196,16 @@ impl HttpTransportError {
 pub trait HttpTransport: Send + Sync {
     fn send(&self, request: HttpRequest)
     -> BoxFuture<'_, Result<HttpResponse, HttpTransportError>>;
+
+    /// Connect only to the address approved by the peer callback policy.
+    /// Unsupported transports must not silently resolve the name again.
+    fn send_to_checked_ip(
+        &self,
+        _request: HttpRequest,
+        _ip: IpAddr,
+    ) -> BoxFuture<'_, Result<HttpResponse, HttpTransportError>> {
+        Box::pin(async { Err(HttpTransportError::InvalidUrl) })
+    }
 }
 
 /// Production [`HttpTransport`] backed by `reqwest` with no redirects and private-host proxy bypass.
@@ -242,6 +253,47 @@ impl HttpTransport for ReqwestHttpTransport {
         } else {
             self.public_client.clone()
         };
+        Self::send_via(client, request)
+    }
+
+    fn send_to_checked_ip(
+        &self,
+        request: HttpRequest,
+        ip: IpAddr,
+    ) -> BoxFuture<'_, Result<HttpResponse, HttpTransportError>> {
+        Box::pin(async move {
+            let url = url::Url::parse(&request.url).map_err(|_| HttpTransportError::InvalidUrl)?;
+            let host = url.host().ok_or(HttpTransportError::InvalidUrl)?;
+            let port = url
+                .port_or_known_default()
+                .ok_or(HttpTransportError::InvalidUrl)?;
+            // A dedicated client prevents reusing a pooled connection to a
+            // different address. Keep the original URL for Host and TLS SNI.
+            let mut builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .user_agent(user_agent());
+            match host {
+                url::Host::Domain(domain) => {
+                    builder = builder.resolve(domain, SocketAddr::new(ip, port));
+                }
+                url::Host::Ipv4(v4) if IpAddr::V4(v4) == ip => {}
+                url::Host::Ipv6(v6) if IpAddr::V6(v6) == ip => {}
+                _ => return Err(HttpTransportError::InvalidUrl),
+            }
+            let client = builder
+                .build()
+                .map_err(|_| HttpTransportError::ConnectError)?;
+            Self::send_via(client, request).await
+        })
+    }
+}
+
+impl ReqwestHttpTransport {
+    fn send_via(
+        client: reqwest::Client,
+        request: HttpRequest,
+    ) -> BoxFuture<'static, Result<HttpResponse, HttpTransportError>> {
         Box::pin(async move {
             let method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|_| HttpTransportError::InvalidUrl)?;
@@ -363,6 +415,14 @@ impl MockHttpTransport {
 }
 
 impl HttpTransport for MockHttpTransport {
+    fn send_to_checked_ip(
+        &self,
+        request: HttpRequest,
+        _ip: IpAddr,
+    ) -> BoxFuture<'_, Result<HttpResponse, HttpTransportError>> {
+        self.send(request)
+    }
+
     fn send(
         &self,
         request: HttpRequest,
