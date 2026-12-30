@@ -131,7 +131,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<Download size={17} className="ow-ic-green" />}
             title="Check for updates automatically"
-            description="Check at launch and every four hours when a release feed is configured."
+            description="Check at launch and every four hours."
             checked={settings.checkForUpdates}
             onCheckedChange={(v) => void onUpdateSettings({ checkForUpdates: v })}
           />
@@ -152,7 +152,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<Download size={17} className="ow-ic-purple" />}
             title="Get beta updates"
-            description="Opt in to early beta releases to test upcoming features sooner."
+            description="Also offer alpha and beta releases. They arrive sooner and may have rough edges. Turning this off keeps your version until a newer stable release."
             checked={settings.betaChannel}
             onCheckedChange={(v) => void onUpdateSettings({ betaChannel: v })}
           />

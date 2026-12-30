@@ -10,6 +10,15 @@ use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
 
+/// Where installed copies look for new versions. A build for another repository
+/// can set `OPENWHISPER_RUST_UPDATE_REPO` to its `owner/name`. Debug builds have
+/// no default, so development and tests never contact GitHub.
+const UPDATE_REPO: Option<&str> = match option_env!("OPENWHISPER_RUST_UPDATE_REPO") {
+    Some(repo) => Some(repo),
+    None if cfg!(debug_assertions) => None,
+    None => Some("Knuckles92/OpenWhisper-Desktop"),
+};
+
 /// The update schedule and the helper that installs a download.
 pub(crate) struct Updates {
     pub(super) schedule: UpdateSchedule,
@@ -20,7 +29,7 @@ pub(crate) struct Updates {
 impl AppController {
     fn update_feed(&self) -> FeedConfig {
         let override_env = std::env::var(UPDATE_FEED_URL_ENV).ok();
-        let source = option_env!("OPENWHISPER_RUST_UPDATE_REPO")
+        let source = UPDATE_REPO
             .filter(|s| {
                 s.split_once('/').is_some_and(|(owner, repo)| {
                     [owner, repo].iter().all(|part| {
@@ -137,6 +146,12 @@ impl AppController {
             result
         });
         let checked_at = Utc::now();
+        // An empty channel is a completed check, so it does not retry early.
+        let nothing_published = matches!(
+            result,
+            Err(ow_platform::error::PlatformError::NoPublishedRelease)
+        );
+        let checked = result.is_ok() || nothing_published;
         if !self.is_shutting_down() {
             // Keep the live schedule even on a read-only profile. Do not hold the
             // settings lock during HTTP or replace edits made while it was pending.
@@ -144,13 +159,34 @@ impl AppController {
                 .settings
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            record_check(&mut guard.updates, beta_channel, result.is_ok(), checked_at);
+            record_check(&mut guard.updates, beta_channel, checked, checked_at);
             guard.updates.update_api_retry_at = cooldown;
             if self.persist_settings
                 && let Err(err) = save_settings_atomic(&self.paths.settings_file(), &guard)
             {
                 warn!("Could not save update check time: {err}");
             }
+        }
+        if nothing_published {
+            return Ok(UpdateCheckOutcome {
+                latest_version: current_version.clone(),
+                current_version,
+                update_available: false,
+                channel: channel.to_owned(),
+                source_configured: true,
+                release_notes: if beta_channel {
+                    "No release has been published yet."
+                } else {
+                    "No stable release has been published yet. Turn on Get beta updates to receive test releases."
+                }
+                .to_owned(),
+                checked_at: checked_at.to_rfc3339(),
+                download_url: None,
+                sha256: None,
+                package_kind: None,
+                setup_fallback: None,
+                staged_components: Vec::new(),
+            });
         }
         let release = result?;
         let update_available = is_newer_version(&release.version, &current_version);

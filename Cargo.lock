@@ -2766,7 +2766,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openwhisper-app"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2808,7 +2808,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "ow-ai"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "ow-audio"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "aec3",
  "block2",
@@ -2854,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "ow-automation"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "ow-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "axum",
  "chrono",
@@ -2908,7 +2908,7 @@ dependencies = [
 
 [[package]]
 name = "ow-core"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "regex",
  "serde",
@@ -2919,7 +2919,7 @@ dependencies = [
 
 [[package]]
 name = "ow-db"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2938,7 +2938,7 @@ dependencies = [
 
 [[package]]
 name = "ow-engine"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "crc32fast",
  "libloading 0.9.1",
@@ -2955,7 +2955,7 @@ dependencies = [
 
 [[package]]
 name = "ow-meeting"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2992,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "ow-platform"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "block2",
  "chrono",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "ow-remote"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3062,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "ow-walkthrough"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
  "cosmic-text",

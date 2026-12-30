@@ -139,12 +139,76 @@ pub fn parse_strict_version(raw: &str) -> Option<StrictVersion> {
     })
 }
 
+/// One dot-separated prerelease part. Numbers sort before words, as in SemVer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PrereleasePart {
+    Number(u64),
+    Word(String),
+}
+
+/// `major.minor.patch` with an optional prerelease such as `alpha.2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseVersion {
+    pub core: StrictVersion,
+    /// Empty for a finished release.
+    pub prerelease: Vec<PrereleasePart>,
+}
+
+impl Ord for ReleaseVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // A finished release follows its own prereleases.
+        self.core
+            .cmp(&other.core)
+            .then_with(|| self.prerelease.is_empty().cmp(&other.prerelease.is_empty()))
+            .then_with(|| self.prerelease.cmp(&other.prerelease))
+    }
+}
+
+impl PartialOrd for ReleaseVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parse `[vV]?major.minor.patch` with an optional `-alpha.1` style suffix.
+#[must_use]
+pub fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
+    let version = normalize_version(raw);
+    let (core, suffix) = match version.split_once('-') {
+        Some((core, suffix)) => (core, Some(suffix)),
+        None => (version.as_str(), None),
+    };
+    // `v` belongs in front once: normalizing removed it already.
+    if !core.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let prerelease = suffix.map_or(Some(Vec::new()), |suffix| {
+        suffix
+            .split('.')
+            .map(|part| {
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    None
+                } else if part.bytes().all(|b| b.is_ascii_digit()) {
+                    part.parse().ok().map(PrereleasePart::Number)
+                } else {
+                    Some(PrereleasePart::Word(part.to_owned()))
+                }
+            })
+            .collect()
+    })?;
+    Some(ReleaseVersion {
+        core: parse_strict_version(core)?,
+        prerelease,
+    })
+}
+
 /// Returns `true` when `candidate` is strictly newer than `current`.
 #[must_use]
 pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     match (
-        parse_strict_version(candidate),
-        parse_strict_version(current),
+        parse_release_version(candidate),
+        parse_release_version(current),
     ) {
         (Some(c), Some(cur)) => c > cur,
         _ => false,
@@ -460,10 +524,12 @@ pub fn parse_release_payload(
         })?;
     let version = normalize_version(tag_name);
     let draft = obj.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+    // A tag such as v1.0.0-alpha.1 is a prerelease even when GitHub's box was left unticked.
     let prerelease = obj
         .get("prerelease")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || parse_release_version(&version).is_some_and(|v| !v.prerelease.is_empty());
     let html_url = obj
         .get("html_url")
         .and_then(|v| v.as_str())
@@ -510,7 +576,7 @@ pub fn parse_release_payload(
 
 /// Select the newest release from a GitHub release list (used for the Beta track).
 ///
-/// Drafts and non-semver tags are skipped; highest version wins, and a stable release wins a tie.
+/// Drafts and tags that are not versions are skipped; highest version wins, and a stable release wins a tie.
 pub fn select_newest_release(
     config: &FeedConfig,
     payload: &serde_json::Value,
@@ -521,7 +587,7 @@ pub fn select_newest_release(
         )
     })?;
 
-    let mut best: Option<(StrictVersion, bool, ReleaseInfo)> = None;
+    let mut best: Option<(ReleaseVersion, bool, ReleaseInfo)> = None;
     for entry in list {
         if entry
             .get("draft")
@@ -533,22 +599,21 @@ pub fn select_newest_release(
         let Ok(info) = parse_release_payload(config, entry, true) else {
             continue;
         };
-        let Some(ver) = parse_strict_version(&info.version) else {
+        let Some(ver) = parse_release_version(&info.version) else {
             continue;
         };
         let is_stable = !info.prerelease;
         let better = match &best {
             None => true,
-            Some((best_ver, best_stable, _)) => (ver, is_stable) > (*best_ver, *best_stable),
+            Some((best_ver, best_stable, _)) => (&ver, is_stable) > (best_ver, *best_stable),
         };
         if better {
             best = Some((ver, is_stable, info));
         }
     }
 
-    best.map(|(_, _, info)| info).ok_or_else(|| {
-        PlatformError::Updater("The update server did not report a release version.".to_owned())
-    })
+    best.map(|(_, _, info)| info)
+        .ok_or(PlatformError::NoPublishedRelease)
 }
 
 /// Rate-limit cooldown tracker for GitHub API requests.
@@ -724,6 +789,14 @@ impl<'a> ReleaseFeedClient<'a> {
             return self.public_release();
         }
 
+        // GitHub answers 404 for /releases/latest while every release is a prerelease.
+        if resp.status == 404
+            && track == ReleaseTrack::Stable
+            && self.config.loopback_override.is_none()
+        {
+            return Err(PlatformError::NoPublishedRelease);
+        }
+
         if !(200..300).contains(&resp.status) {
             return Err(PlatformError::Updater(format!(
                 "Update feed returned HTTP {}.",
@@ -743,16 +816,18 @@ impl<'a> ReleaseFeedClient<'a> {
                 .filter(|row| track == ReleaseTrack::Beta || row["prerelease"] != true)
                 .cloned()
                 .collect();
-            select_newest_release(&self.config, &serde_json::Value::Array(allowed))?
-        } else {
-            if payload["draft"] == true
-                || (track == ReleaseTrack::Stable && payload["prerelease"] == true)
-            {
-                return Err(PlatformError::Updater(
-                    "No published release on this channel.".into(),
-                ));
+            let release = select_newest_release(&self.config, &serde_json::Value::Array(allowed))?;
+            if track == ReleaseTrack::Stable && release.prerelease {
+                return Err(PlatformError::NoPublishedRelease);
             }
-            parse_release_payload(&self.config, &payload, track == ReleaseTrack::Beta)?
+            release
+        } else {
+            let release =
+                parse_release_payload(&self.config, &payload, track == ReleaseTrack::Beta)?;
+            if payload["draft"] == true || (track == ReleaseTrack::Stable && release.prerelease) {
+                return Err(PlatformError::NoPublishedRelease);
+            }
+            release
         };
 
         // A missing or malformed sidecar allows notification only for assets
@@ -1248,7 +1323,7 @@ pub fn validate_manifest(
             "The update package is for another product or architecture.".to_owned(),
         ));
     }
-    if parse_strict_version(&manifest.version).is_none() {
+    if parse_release_version(&manifest.version).is_none() {
         return Err(PlatformError::Updater(
             "The update manifest has an invalid version.".to_owned(),
         ));
@@ -1261,8 +1336,10 @@ pub fn validate_manifest(
             manifest.version, exp_ver
         )));
     }
-    if let Some(running) = running_updater_version
-        && is_newer_version(&manifest.minimum_updater_version, running)
+    // Compare finished version numbers: 0.1.0-alpha.2 already has the 0.1.0 updater.
+    if let Some(running) = running_updater_version.and_then(parse_release_version)
+        && parse_release_version(&manifest.minimum_updater_version)
+            .is_some_and(|minimum| minimum.core > running.core)
     {
         return Err(PlatformError::UpdateRequiresSetup(format!(
             "This update requires updater version {} or newer.",
@@ -2076,7 +2153,8 @@ impl OsTransactionHooks {
         Self {
             app_id: app_id.into(),
             parent_wait_timeout: Duration::from_secs(30),
-            health_timeout: Duration::from_secs(20),
+            // A virus scan of the new files can delay the first start by minutes.
+            health_timeout: Duration::from_secs(180),
             parent_start_token: None,
             app_exe_name: exe_name,
             updater_exe_path: None,
@@ -3630,6 +3708,35 @@ mod tests {
         assert!(is_newer_version("v0.2.0", "0.1.9"));
         assert!(!is_newer_version("0.1.0", "0.1.0"));
         assert!(!is_newer_version("0.1.0-alpha", "0.1.0"));
+        let ascending = [
+            "0.1.0-alpha",
+            "0.1.0-alpha.1",
+            "v0.1.0-alpha.2",
+            "0.1.0-alpha.10",
+            "0.1.0-beta.1",
+            "0.1.0-rc.1",
+            "0.1.0",
+            "0.1.1-alpha.1",
+        ];
+        for (index, newer) in ascending.iter().enumerate() {
+            for (other, older) in ascending.iter().enumerate() {
+                assert_eq!(
+                    is_newer_version(newer, older),
+                    index > other,
+                    "{newer} > {older}"
+                );
+            }
+        }
+        for bad in [
+            "",
+            "vv1.0.0",
+            "1.0.0-",
+            "1.0.0-alpha..1",
+            "1.0.0-a/b",
+            "1.0-alpha.1",
+        ] {
+            assert_eq!(parse_release_version(bad), None, "{bad:?}");
+        }
 
         let sha_zip = "a".repeat(64);
         let mut http = FakeFeedHttp::new();

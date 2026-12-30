@@ -57,6 +57,10 @@ pub enum PlatformError {
     #[error("updater error: {0}")]
     Updater(String),
 
+    /// The release channel answered, but nothing has been published on it yet.
+    #[error("no release has been published on this channel yet")]
+    NoPublishedRelease,
+
     /// Updater requires falling back to the full installer setup.
     #[error("update requires setup installer: {0}")]
     UpdateRequiresSetup(String),

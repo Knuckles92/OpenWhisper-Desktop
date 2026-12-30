@@ -18,7 +18,8 @@ Windows startup dispatches eligible recovery to the verified helper before enter
 
 ## Intentional differences and limits
 
-- There is no default public Rust feed. A release builder can set `OPENWHISPER_RUST_UPDATE_REPO` to the dedicated Rust repository in `owner/name` form at compile time. The local test feed uses `OPENWHISPER_UPDATE_FEED_URL`. This prevents the Python release channel from replacing Rust with a different product.
+- Release builds check `Knuckles92/OpenWhisper-Desktop`, never the Python release channel. A builder can set `OPENWHISPER_RUST_UPDATE_REPO` to another repository in `owner/name` form at compile time. Debug builds have no default and contact nothing. The local test feed uses `OPENWHISPER_UPDATE_FEED_URL`.
+- Python marks betas only with GitHub’s prerelease flag. This app also publishes tags such as `v0.1.0-alpha.2`. They sort before `0.1.0` and count as prereleases even if the flag was missed. Only copies with “Get beta updates” on are offered them. While no stable release exists, the stable track reports that instead of an error.
 - Rust packages use the existing verified ZIP and manifest format. The Windows fallback opens visible Setup and macOS opens the verified disk image. This preserves the system installer’s prompts for installation location, privileges and replacement. Automatic macOS bundle replacement and silent Windows Setup are outside this implementation.
 - The installer refuses to begin while there is unsaved or active work. Python can ask whether to abandon it. The desktop also retains its normal Quit review when new work begins during a transfer. A user who declines to quit may need to retry after the helper times out.
 - The worker retries gateway errors with a new verified transfer. It discards partial bytes on failure instead of retaining a resumable package. This avoids reusing bytes from an earlier attempt. Stop takes effect between reads and verification steps. A blocked network read can delay it.
@@ -31,4 +32,13 @@ Windows startup dispatches eligible recovery to the verified helper before enter
 - `npm --prefix ui test -- appUpdates uploadQueue ipc.test ipc_tauri_contract ssr_smoke` passed 50 tests, including refusal to quit on missing, stale, canceled and unrelated progress events. Type checking and an isolated production UI build passed.
 - `node tools/parity/studio_smoke.cjs --updates --screenshots` passed at 1216 × 740 and 650 × 660 with 130% text in the smaller view. It exercised notification-only behavior, progress events, Stop and retry through a browser fixture.
 
-No real installer, production update source, macOS disk image, elevated Windows setup or signed release was launched. An installed upgrade, rollback and application restart still require package testing on the target operating system.
+No macOS disk image, elevated Windows setup or signed release was launched.
+
+`.github/workflows/update-test.yml` installs an older Windows build and updates it through its own window from a local feed. A broken release must roll back and say so, then a good one must install, restart and keep the settings.
+
+## Publishing a release the updater can use
+
+1. Set the version in the root `Cargo.toml`. The app compares this built-in version with release tags, and the release build refuses any other version.
+2. Tag the release `v` plus that exact version, for example `v0.1.0-alpha.2`. Tick GitHub’s prerelease box for alphas and betas.
+3. Attach the files from the `openwhisper-release-candidate` artifact without renaming them. Windows needs `OpenWhisper-<version>-win64.zip` for the in-app update, `OpenWhisper-Setup-<version>.exe` for new installs and as the fallback, and `SHA256SUMS`. With only Setup attached, the app downloads and opens Setup instead.
+4. Copies older than `0.1.0-alpha.2` have no update source, so their users install that version by hand.
