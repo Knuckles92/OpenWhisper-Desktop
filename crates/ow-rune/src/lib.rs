@@ -2,9 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_models;
 pub mod bridge;
 pub mod icons;
 pub mod looks;
+pub mod media;
 pub mod overlay;
 pub mod pages;
 pub mod shell;
@@ -13,10 +15,18 @@ pub mod theme;
 pub mod tray;
 pub mod voice;
 pub mod widgets;
+pub mod windows;
 
+use crate::app_models::{
+    CallCardUiState, HistoryCalendarState, InkSessionState, SnapDestination, SnapMark,
+    SnapSessionState, SnapTool, WalkthroughReadyUiState, WindowMode,
+};
 use crate::bridge::BackendBridge;
+use crate::media::make_demo_screenshot;
 use crate::state::{AppState, OverlayPhase, Page, SettingsGroup};
 use crate::theme::theme;
+use ow_app::call_watch::CallCard;
+use ow_app::controller::WalkthroughReady;
 use ow_core::RecordingOverlayLook;
 use rune::{App, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, QuitResponse, Tx};
 use std::path::PathBuf;
@@ -60,14 +70,90 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 
     let changed = s.step(dt);
     overlay::close_overlay_when_idle(s);
+    windows::sync_secondary_windows(s);
     if s.needs_animation_frame() {
         tx.wake_after(Duration::from_millis(16));
     }
     changed
 }
 
+fn format_captured_key(ev: &KeyEvent) -> Option<String> {
+    let base = match &ev.key {
+        Key::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                "Space".to_string()
+            } else {
+                trimmed.to_uppercase()
+            }
+        }
+        Key::Command(c) => c.to_ascii_uppercase().to_string(),
+        Key::Enter => "Enter".into(),
+        Key::Tab => "Tab".into(),
+        Key::Backspace => "Backspace".into(),
+        Key::Delete => "Delete".into(),
+        Key::Up => "Up".into(),
+        Key::Down => "Down".into(),
+        Key::Left => "Left".into(),
+        Key::Right => "Right".into(),
+        Key::Home => "Home".into(),
+        Key::End => "End".into(),
+        Key::PageUp => "PageUp".into(),
+        Key::PageDown => "PageDown".into(),
+        Key::Escape => return None,
+        other => format!("{other:?}"),
+    };
+    let mut parts = Vec::new();
+    if ev.mods.ctrl || ev.mods.cmd {
+        parts.push(if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        });
+    }
+    if ev.mods.alt {
+        parts.push("Alt");
+    }
+    if ev.mods.shift {
+        parts.push("Shift");
+    }
+    parts.push(&base);
+    Some(parts.join("+"))
+}
+
 fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(hk) = &mut s.hotkey_capture {
+        if ev.key == Key::Escape {
+            s.hotkey_capture = None;
+            return true;
+        }
+        if let Some(chord) = format_captured_key(ev) {
+            hk.candidate = chord.clone();
+            let fk = hk.field_key.clone();
+            if let Some(b) = s.backend.as_ref() {
+                hk.conflict = Some(b.controller().detect_hotkey_conflicts(&chord, Some(&fk)));
+            }
+            return true;
+        }
+    }
+
     if ev.key == Key::Escape {
+        if s.snap_session.is_some() {
+            if let Some(sn) = &mut s.snap_session
+                && sn.editing_markup
+            {
+                sn.editing_markup = false;
+                return true;
+            }
+            s.snap_session = None;
+            windows::snap::close(s);
+            return true;
+        }
+        if s.ink_session.is_some() {
+            s.ink_session = None;
+            windows::ink::close(s);
+            return true;
+        }
         if s.menu.is_some() {
             s.menu = None;
             return true;
@@ -78,6 +164,34 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.consent_prompt.is_some() {
             return false;
+        }
+        if s.action_editor.is_some() {
+            s.action_editor = None;
+            return true;
+        }
+        if s.profile_editor.is_some() {
+            s.profile_editor = None;
+            return true;
+        }
+        if s.log_review.is_some() {
+            s.log_review = None;
+            return true;
+        }
+        if s.meeting_extra.setup_open {
+            s.meeting_extra.setup_open = false;
+            return true;
+        }
+        if s.update_modal.open {
+            s.update_modal.open = false;
+            return true;
+        }
+        if s.history_calendar.is_some() {
+            s.history_calendar = None;
+            return true;
+        }
+        if s.history_export.is_some() {
+            s.history_export = None;
+            return true;
         }
         if s.viewing_entry.is_some() {
             s.viewing_entry = None;
@@ -205,6 +319,186 @@ fn make_spec() -> AppSpec<AppState> {
         ("light", |s| {
             s.dark_override = Some(false);
             s.painted_dark.set(false);
+        }),
+        ("walkthrough-column", |s| {
+            s.page = Page::Walkthrough;
+            s.walkthrough_recording = true;
+            s.walkthrough_ui.elapsed_secs = 42.0;
+            s.walkthrough_ui.writing_label = Some("Streaming live narration…".into());
+            s.headless_surface_preview = Some("walkthrough-column");
+            for _ in 0..40 {
+                s.step(1.0 / 60.0);
+            }
+        }),
+        ("walkthrough-ready", |s| {
+            s.page = Page::Walkthrough;
+            s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(
+                WalkthroughReady::preview_sample(
+                    "wt-sample-1".into(),
+                    "Configure Parakeet GPU Acceleration".into(),
+                    Some("W-007".into()),
+                    3,
+                    95,
+                ),
+            ));
+            s.headless_surface_preview = Some("walkthrough-ready");
+        }),
+        ("snap", |s| {
+            let mut sn = SnapSessionState::new(
+                SnapDestination::Standalone,
+                make_demo_screenshot(0, 1280, 800),
+                false,
+            );
+            sn.has_selection = true;
+            sn.selection = [0.14, 0.14, 0.72, 0.68];
+            s.snap_session = Some(sn);
+            s.headless_surface_preview = Some("snap");
+        }),
+        ("snap-markup", |s| {
+            let mut sn = SnapSessionState::new(
+                SnapDestination::WalkthroughShot {
+                    walkthrough_id: "wt-sample-1".into(),
+                    shot_id: Some("shot-1".into()),
+                },
+                make_demo_screenshot(0, 1280, 800),
+                true,
+            );
+            sn.marks = vec![
+                SnapMark {
+                    id: 1,
+                    tool: SnapTool::Box,
+                    color_idx: 1,
+                    stroke_width: 3.5,
+                    start: [0.34, 0.21],
+                    end: [0.85, 0.43],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: true,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 2,
+                    tool: SnapTool::Arrow,
+                    color_idx: 0,
+                    stroke_width: 4.0,
+                    start: [0.58, 0.56],
+                    end: [0.76, 0.34],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 3,
+                    tool: SnapTool::Step,
+                    color_idx: 3,
+                    stroke_width: 3.5,
+                    start: [0.34, 0.21],
+                    end: [0.34, 0.21],
+                    points: Vec::new(),
+                    step_num: 1,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 4,
+                    tool: SnapTool::Redact,
+                    color_idx: 7,
+                    stroke_width: 3.5,
+                    start: [0.37, 0.55],
+                    end: [0.62, 0.62],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "pixelate".into(),
+                },
+            ];
+            s.snap_session = Some(sn);
+            s.headless_surface_preview = Some("snap");
+        }),
+        ("ink", |s| {
+            let mut ink = InkSessionState::new("wt-sample-1".into(), true, 3);
+            ink.region_rect = Some([0.11, 0.12, 0.78, 0.74]);
+            ink.marks = vec![
+                SnapMark {
+                    id: 1,
+                    tool: SnapTool::Arrow,
+                    color_idx: 0,
+                    stroke_width: 4.5,
+                    start: [0.46, 0.64],
+                    end: [0.74, 0.30],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 2,
+                    tool: SnapTool::Ellipse,
+                    color_idx: 2,
+                    stroke_width: 3.5,
+                    start: [0.72, 0.22],
+                    end: [0.85, 0.35],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: true,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 3,
+                    tool: SnapTool::Step,
+                    color_idx: 3,
+                    stroke_width: 3.5,
+                    start: [0.44, 0.65],
+                    end: [0.44, 0.65],
+                    points: Vec::new(),
+                    step_num: 1,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+            ];
+            s.ink_session = Some(ink);
+            s.headless_surface_preview = Some("ink");
+        }),
+        ("call-card", |s| {
+            s.call_card = Some(CallCardUiState::new(CallCard::Offer {
+                id: 1,
+                headline: "Zoom call detected".into(),
+                meeting: Some("Weekly Architecture Sync — Start Meeting Mode?".into()),
+                app: "Zoom".into(),
+                can_always_record: true,
+                seconds: 15,
+            }));
+            s.headless_surface_preview = Some("call-card");
+        }),
+        ("compact", |s| {
+            s.window_mode = WindowMode::Compact;
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
+        }),
+        ("host", |s| {
+            s.window_mode = WindowMode::Host;
+        }),
+        ("calendar", |s| {
+            s.history_open = true;
+            s.history_calendar = Some(HistoryCalendarState {
+                year: 2026,
+                month: 12,
+                selected_day: Some((2026, 12, 29)),
+            });
+        }),
+        ("log-review", |s| {
+            s.log_review = Some(pages::extra_modals::sample_log_review());
+        }),
+        ("actions", |s| {
+            s.settings_open = true;
+            s.settings_group = SettingsGroup::Automation;
         }),
     ];
     spec

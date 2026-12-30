@@ -1,16 +1,25 @@
 //! Centralized UI state for the OpenWhisper Rune desktop app, synced live from `ow-app`'s
 //! `AppController` via `RuneEventEmitter` and background Tokio commands.
 
+use crate::app_models::{
+    ActionEditorState, AppUpdateModalState, CallCardUiState, HistoryCalendarState,
+    HistoryExportState, HotkeyCaptureState, InkSessionState, LogReviewUiState, MeetingExtraState,
+    ProfileEditorState, RemoteExtraState, SnapSessionState, WalkthroughReadyUiState,
+    WalkthroughUiState, WindowMode,
+};
 use crate::bridge::BackendBridge;
 use crate::looks::{listen, smooth, tidy, verdict, work};
+use crate::media::{MediaCache, make_demo_screenshot};
 use crate::theme::theme;
 use crate::voice::{self, Voice};
+use chrono::Datelike as _;
 use ow_ai::text::profiles::CleanupProfile;
+use ow_app::call_watch::CallAppRule;
 use ow_app::controller::{
-    ApiKeyStatus, AudioPlaybackState, CleanupProfileLibrary, UiAppSettings, UiAppStyleRule,
-    UiAudioDevice, UiBackupStatus, UiCleanupRule, UiDictionaryEntry, UiHistoryEntry,
-    UiMeetingDetail, UiMeetingSummary, UiRuntimeStatus, UiSnippetEntry, UiSpeechModelInfo,
-    UiStatsSummary, UiUploadJob,
+    ApiKeyStatus, AudioPlaybackState, AutomationActionItem, CleanupProfileLibrary, UiAppSettings,
+    UiAppStyleRule, UiAudioDevice, UiBackupStatus, UiCleanupRule, UiDictionaryEntry,
+    UiHistoryEntry, UiMeetingDetail, UiMeetingSummary, UiRuntimeStatus, UiSnippetEntry,
+    UiSpeechModelInfo, UiStatsSummary, UiUploadJob,
 };
 use ow_app::controller_hooks::HooksState;
 use ow_app::controller_plugins::PluginsState;
@@ -155,6 +164,7 @@ pub struct AppState {
 
     // Navigation & layout
     pub page: Page,
+    pub window_mode: WindowMode,
     pub dark_override: Option<bool>,
     pub painted_dark: Cell<bool>,
     pub menu: Option<DropdownMenu>,
@@ -168,6 +178,37 @@ pub struct AppState {
     pub setup_wizard_open: bool,
     pub quit_confirm: Option<QuitConfirmState>,
     pub consent_prompt: Option<ConsentDialogState>,
+
+    // GPU Texture & Screenshot Cache
+    pub media: MediaCache,
+
+    // Secondary Native Windows
+    pub walkthrough_column_window: Option<rune::WindowHandle>,
+    pub walkthrough_ready_window: Option<rune::WindowHandle>,
+    pub snap_window: Option<rune::WindowHandle>,
+    pub ink_window: Option<rune::WindowHandle>,
+    pub call_card_window: Option<rune::WindowHandle>,
+    pub scratchpad_window: Option<rune::WindowHandle>,
+
+    // Secondary Surface & Advanced Feature States
+    pub walkthrough_ui: WalkthroughUiState,
+    pub walkthrough_ready: Option<WalkthroughReadyUiState>,
+    pub snap_session: Option<SnapSessionState>,
+    pub ink_session: Option<InkSessionState>,
+    pub call_card: Option<CallCardUiState>,
+    pub call_app_rules: Vec<CallAppRule>,
+    pub profile_editor: Option<ProfileEditorState>,
+    pub automation_actions: Vec<AutomationActionItem>,
+    pub action_editor: Option<ActionEditorState>,
+    pub hotkey_capture: Option<HotkeyCaptureState>,
+    pub log_review: Option<LogReviewUiState>,
+    pub history_calendar: Option<HistoryCalendarState>,
+    pub history_day_filter: Option<(i32, u32, u32)>,
+    pub history_export: Option<HistoryExportState>,
+    pub update_modal: AppUpdateModalState,
+    pub meeting_extra: MeetingExtraState,
+    pub remote_extra: RemoteExtraState,
+    pub headless_surface_preview: Option<&'static str>,
 
     // Real backend snapshots
     pub settings: UiAppSettings,
@@ -295,6 +336,7 @@ impl AppState {
             backend,
             demo_mode,
             page: Page::QuickRecord,
+            window_mode: WindowMode::Normal,
             dark_override: None,
             painted_dark: Cell::new(true),
             menu: None,
@@ -308,6 +350,31 @@ impl AppState {
             setup_wizard_open: false,
             quit_confirm: None,
             consent_prompt: None,
+            media: MediaCache::new(),
+            walkthrough_column_window: None,
+            walkthrough_ready_window: None,
+            snap_window: None,
+            ink_window: None,
+            call_card_window: None,
+            scratchpad_window: None,
+            walkthrough_ui: WalkthroughUiState::default(),
+            walkthrough_ready: None,
+            snap_session: None,
+            ink_session: None,
+            call_card: None,
+            call_app_rules: Vec::new(),
+            profile_editor: None,
+            automation_actions: Vec::new(),
+            action_editor: None,
+            hotkey_capture: None,
+            log_review: None,
+            history_calendar: None,
+            history_day_filter: None,
+            history_export: None,
+            update_modal: AppUpdateModalState::default(),
+            meeting_extra: MeetingExtraState::default(),
+            remote_extra: RemoteExtraState::default(),
+            headless_surface_preview: None,
             settings: default_ui_settings(),
             profiles: Vec::new(),
             selected_profile_id: "plain-dictation".into(),
@@ -482,6 +549,29 @@ impl AppState {
         self.installed_agents = ctrl.list_installed_agents();
         self.upload_jobs = ctrl.list_upload_jobs();
         self.playback = ctrl.audio_playback_state();
+        self.automation_actions = ctrl.list_automation_actions();
+        self.call_app_rules = ctrl.list_call_apps();
+        self.remote_extra.components = ctrl.list_components();
+        if let Some(offer) = ctrl.check_gpu_crash_offer() {
+            self.remote_extra.gpu_crash_offer_message = Some(offer.message);
+        }
+        let core = ctrl.core_settings_snapshot();
+        self.walkthrough_ui.auto_mode = core.walkthroughs.walkthrough_auto_mode;
+        self.walkthrough_ui.capture_delay_secs =
+            core.walkthroughs.walkthrough_capture_delay.min(30) as u8;
+        self.walkthrough_ui.minimize_to_tray = core.walkthroughs.walkthrough_minimize_to_tray;
+        self.walkthrough_ui.follow_notes = core.walkthroughs.walkthrough_write_up_notes;
+        self.walkthrough_ui.writer_agent = core.walkthroughs.walkthrough_write_up_agent.clone();
+        self.walkthrough_ui.writeup_prompt =
+            TextEdit::new(&core.walkthroughs.walkthrough_write_up_instructions);
+        self.walkthrough_ui.snap_mode =
+            format!("{:?}", core.walkthroughs.walkthrough_snap_mode).to_ascii_lowercase();
+        if let Some(card) = ctrl.walkthrough_ready() {
+            self.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
+        }
+        if let Some(card) = ctrl.call_card() {
+            self.call_card = Some(CallCardUiState::new(card));
+        }
         self.refresh_logs_from_disk();
     }
 
@@ -797,6 +887,127 @@ impl AppState {
                 percentage: 21.0,
             },
         ];
+
+        // Pre-populate realistic GPU preview textures for Walkthrough steps & Meeting screenshots
+        self.media
+            .insert("shot-1", make_demo_screenshot(0, 640, 400));
+        self.media
+            .insert("shot-2", make_demo_screenshot(1, 640, 400));
+        self.media
+            .insert("wt-ready-thumb", make_demo_screenshot(1, 320, 200));
+        self.media
+            .insert("mtg-shot-1", make_demo_screenshot(2, 480, 300));
+        self.meeting_extra.screenshots = vec![(
+            "mtg-shot-1".into(),
+            "00:18 · Architecture diagram shared in call".into(),
+        )];
+        self.automation_actions = vec![
+            AutomationActionItem {
+                id: "act-sample-1".into(),
+                name: "Send to Linear Issue".into(),
+                kind: "webhook".into(),
+                target: "https://api.linear.app/webhooks/openwhisper".into(),
+                voice_trigger: "linear issue".into(),
+                hotkey: Some("Ctrl+Alt+L".into()),
+                require_confirmation: true,
+                enabled: true,
+                saved: None,
+            },
+            AutomationActionItem {
+                id: "act-sample-2".into(),
+                name: "Append to Daily Note".into(),
+                kind: "run_program".into(),
+                target: "obsidian-append --daily".into(),
+                voice_trigger: "daily note".into(),
+                hotkey: Some("Ctrl+Alt+D".into()),
+                require_confirmation: false,
+                enabled: true,
+                saved: None,
+            },
+        ];
+        self.call_app_rules = vec![
+            CallAppRule {
+                key: "zoom".into(),
+                label: "Zoom".into(),
+                policy: "ask".into(),
+            },
+            CallAppRule {
+                key: "teams".into(),
+                label: "Microsoft Teams".into(),
+                policy: "always_record".into(),
+            },
+            CallAppRule {
+                key: "discord".into(),
+                label: "Discord".into(),
+                policy: "dont_offer".into(),
+            },
+        ];
+        self.remote_extra.components = vec![
+            ow_app::runtime_discovery::UiComponentInfo {
+                id: "nemo-cuda".into(),
+                name: "NeMo Speech Runtime (CUDA 12)".into(),
+                kind: "runtime".into(),
+                status: "installed".into(),
+                version: "0.1.0".into(),
+                size_bytes: 312 * 1024 * 1024,
+                restart_required: false,
+                detail: "NVIDIA GPU acceleration for Parakeet TDT & Canary".into(),
+            },
+            ow_app::runtime_discovery::UiComponentInfo {
+                id: "parakeet-tdt-0.6b-v3".into(),
+                name: "Parakeet TDT 0.6B v3".into(),
+                kind: "model".into(),
+                status: "installed".into(),
+                version: "v3".into(),
+                size_bytes: 640 * 1024 * 1024,
+                restart_required: false,
+                detail: "Fast 25-language streaming & batch speech model".into(),
+            },
+        ];
+        self.remote_status = Some(RemoteStatusSummary {
+            pending_pairing_save: None,
+            paired_host_name: None,
+            paired_host_address: None,
+            paired_fingerprint: None,
+            tailscale_fallback: None,
+            link_engine: "Parakeet TDT 0.6B v3".into(),
+            link_device: "CUDA".into(),
+            link_compute_type: "fp16".into(),
+            link_gpu_name: "NVIDIA GeForce RTX 2060".into(),
+            link_gpu_memory_mib: 6144,
+            connected: false,
+            link_latency_ms: Some(12),
+            link_beat: 1,
+            link_activity: ow_remote::backend::RemoteActivity::default(),
+            retry_after_ms: None,
+            reconnecting: false,
+            via_tailscale: false,
+            host_mode_enabled: true,
+            shared_engine: Some("parakeet-tdt-0.6b-v3".into()),
+            host_bind_port: 8767,
+            host_fingerprint: Some("OW-9F4A-7C12-E803".into()),
+            active_pairing_code: Some("482-917".into()),
+            active_pairing_code_expires_at: Some("5m remaining".into()),
+            pending_approval: None,
+            connected_clients: Vec::new(),
+            history_grant: ow_app::phase8_dtos::RemoteSessionGrant {
+                active: false,
+                expires_at: None,
+                read_only: true,
+                peer_id: None,
+            },
+            mcp_grant: ow_app::phase8_dtos::RemoteMcpGrant {
+                active: false,
+                expires_at: None,
+                read_only: true,
+                peer_id: None,
+                port: 8766,
+                host_token: None,
+            },
+        });
+        let today = chrono::Utc::now().date_naive();
+        self.history_day_filter = None;
+        let _ = (today.year(), today.month());
     }
 
     pub fn toast(&mut self, message: impl Into<String>, tone: ToastTone, tx: &mut Tx) {
@@ -830,6 +1041,12 @@ impl AppState {
             || self.copied_key.is_some()
             || self.meeting_recording
             || self.walkthrough_recording
+            || self.walkthrough_ready.is_some()
+            || self.call_card.is_some()
+            || self
+                .ink_session
+                .as_ref()
+                .is_some_and(|i| i.countdown_secs > 0.0)
             || (self.settings_open && self.settings_group == SettingsGroup::Appearance)
     }
 
@@ -847,6 +1064,75 @@ impl AppState {
             toast.remaining -= dt;
             if toast.remaining <= 0.0 {
                 self.toast = None;
+                rebuild = true;
+            }
+        }
+
+        // Advance live Walkthrough Column voice-tick ribbon & elapsed clock.
+        if self.walkthrough_recording && !self.walkthrough_paused {
+            self.walkthrough_ui.elapsed_secs += dt;
+            self.walkthrough_ui.voice_tick_accum += dt;
+            if self.walkthrough_ui.voice_tick_accum >= 0.09 {
+                self.walkthrough_ui.voice_tick_accum = 0.0;
+                let lvl = if self.backend.is_some() {
+                    self.live_audio_level
+                } else {
+                    voice::sample_level(self.walkthrough_ui.elapsed_secs)
+                };
+                let bar = (3.0 + lvl * 14.0).clamp(3.0, 17.0);
+                self.walkthrough_ui.voice_ticks.push(bar);
+                if self.walkthrough_ui.voice_ticks.len() > 48 {
+                    let drop_n = self.walkthrough_ui.voice_ticks.len() - 48;
+                    self.walkthrough_ui.voice_ticks.drain(0..drop_n);
+                }
+                rebuild = true;
+            }
+        }
+
+        // Auto-dismiss Walkthrough Ready card when pointer isn't hovering and menus are closed.
+        if let Some(ready) = &mut self.walkthrough_ready
+            && !ready.hovered
+            && !ready.more_open
+            && !ready.send_open
+            && !ready.card.paste_pending
+            && self.headless_surface_preview.is_none()
+        {
+            ready.remaining_secs -= dt;
+            if ready.remaining_secs <= 0.0 {
+                let (id, ver) = (ready.card.id.clone(), ready.card.version);
+                self.walkthrough_ready = None;
+                if let Some(b) = self.backend.clone() {
+                    b.dismiss_walkthrough_ready(id, ver);
+                }
+                rebuild = true;
+            }
+        }
+
+        // Countdown Call Detection Card.
+        if let Some(cc) = &mut self.call_card
+            && self.headless_surface_preview.is_none()
+        {
+            let prev = cc.seconds_left.ceil() as i32;
+            cc.seconds_left = (cc.seconds_left - dt).max(0.0);
+            if (cc.seconds_left.ceil() as i32) != prev {
+                rebuild = true;
+            }
+            if cc.seconds_left <= 0.0 {
+                self.call_card = None;
+                if let Some(b) = self.backend.clone() {
+                    b.answer_call_card("timeout".into());
+                }
+                rebuild = true;
+            }
+        }
+
+        // Live Ink Auto Mode capture delay countdown.
+        if let Some(ink) = &mut self.ink_session
+            && ink.countdown_secs > 0.0
+        {
+            let prev = ink.countdown_secs.ceil() as i32;
+            ink.countdown_secs = (ink.countdown_secs - dt).max(0.0);
+            if (ink.countdown_secs.ceil() as i32) != prev {
                 rebuild = true;
             }
         }

@@ -2,7 +2,9 @@
 //! Transcript Viewer modal (Cleaned vs Raw tabs, inline audio playback, title/notes editing,
 //! star toggle, retry, copy, and delete).
 
+use crate::app_models::HistoryCalendarState;
 use crate::icons;
+use crate::pages::extra_modals::default_export_state;
 use crate::shell::HISTORY_WIDTH;
 use crate::state::AppState;
 use crate::theme::{Theme, font};
@@ -10,6 +12,7 @@ use crate::widgets::{
     badge, danger_button, divider, empty_state, fmt_duration_ms, icon_button, modal_shell,
     pill_button, scroll_area, search_field, short_timestamp, single_line_input,
 };
+use chrono::Datelike as _;
 use ow_app::controller::{UiHistoryEntry, UiHistoryEntryPatch};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
@@ -72,6 +75,41 @@ pub fn sidebar(s: &AppState, t: &Theme) -> El {
                                 s.history_source_filter.clone(),
                             );
                         }
+                    }),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "hist-calendar-btn",
+                        "Filter by calendar date",
+                        &icons::CALENDAR,
+                        if s.history_day_filter.is_some() {
+                            t.accent_soft
+                        } else {
+                            t.muted
+                        },
+                        28.0,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        let today = chrono::Utc::now().date_naive();
+                        s.history_calendar = Some(HistoryCalendarState {
+                            year: today.year(),
+                            month: today.month(),
+                            selected_day: s.history_day_filter,
+                        });
+                    }),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "hist-export-btn",
+                        "Export history",
+                        &icons::DOWNLOAD,
+                        t.muted,
+                        28.0,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.history_export = Some(default_export_state());
                     }),
                 )
                 .child(
@@ -151,6 +189,12 @@ pub fn sidebar(s: &AppState, t: &Theme) -> El {
                 && !e.source.eq_ignore_ascii_case(src)
             {
                 return false;
+            }
+            if let Some((fy, fm, fd)) = s.history_day_filter {
+                let prefix = format!("{fy:04}-{fm:02}-{fd:02}");
+                if !e.created_at.starts_with(&prefix) {
+                    return false;
+                }
             }
             if s.backend.is_none() && !q_lower.is_empty() {
                 return e.text.to_ascii_lowercase().contains(&q_lower)

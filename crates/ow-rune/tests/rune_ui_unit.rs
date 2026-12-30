@@ -76,3 +76,99 @@ fn offline_state_boots_with_all_surfaces_populated() {
     }
     assert_eq!(s.overlay_phase, OverlayPhase::Idle);
 }
+
+#[test]
+fn snap_markup_rasterization_and_png_roundtrip() {
+    use openwhisper_rune::app_models::{SnapDestination, SnapMark, SnapSessionState, SnapTool};
+    use openwhisper_rune::media::{decode_data_url, make_demo_screenshot};
+
+    let frame = make_demo_screenshot(0, 320, 200);
+    let mut sn = SnapSessionState::new(SnapDestination::Standalone, frame, true);
+    for (idx, tool) in SnapTool::ALL.into_iter().enumerate() {
+        let m = SnapMark {
+            id: idx as u64 + 1,
+            tool,
+            color_idx: idx,
+            stroke_width: 3.0,
+            start: [0.15, 0.2],
+            end: [0.65, 0.75],
+            points: vec![[0.15, 0.2], [0.4, 0.45], [0.65, 0.75]],
+            step_num: 1,
+            text: "Step".into(),
+            infill: true,
+            redact_style: "pixelate".into(),
+        };
+        let sh = m.paint_shape(Shape::new(), 320.0, 200.0);
+        assert!(
+            !sh.ops.is_empty(),
+            "tool {:?} produced empty vector shape",
+            tool
+        );
+        sn.marks.push(m);
+    }
+
+    let summary = sn.markup_summary();
+    assert!(summary.contains("Arrow") && summary.contains("Redact"));
+    let exported = sn.export_composited();
+    assert_eq!((exported.width, exported.height), (320, 200));
+    let data_url = exported.to_png_data_url().expect("encode PNG data URL");
+    assert!(data_url.starts_with("data:image/png;base64,"));
+    let raw_png = decode_data_url(&data_url).expect("decode base64");
+    assert!(raw_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
+fn walkthrough_column_and_secondary_surface_timers() {
+    use openwhisper_rune::app_models::{CallCardUiState, WalkthroughReadyUiState};
+    use ow_app::call_watch::CallCard;
+    use ow_app::controller::WalkthroughReady;
+
+    let mut s = AppState::new_with_backend(None, true);
+    assert!(s.media.pixels("shot-1").is_some());
+    assert!(s.media.pixels("shot-2").is_some());
+    assert!(!s.automation_actions.is_empty());
+    assert!(!s.call_app_rules.is_empty());
+
+    // Live walkthrough advances voice-tick bars & elapsed clock.
+    s.walkthrough_recording = true;
+    for _ in 0..30 {
+        let _ = s.step(1.0 / 30.0);
+    }
+    assert!(s.walkthrough_ui.elapsed_secs >= 0.9);
+    assert!(!s.walkthrough_ui.voice_ticks.is_empty());
+
+    // Walkthrough Ready card pauses auto-dismiss while hovered, dismisses once expired.
+    s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(
+        WalkthroughReady::preview_sample(
+            "wt-1".into(),
+            "Guide".into(),
+            Some("W-001".into()),
+            2,
+            30,
+        ),
+    ));
+    s.walkthrough_ready.as_mut().unwrap().hovered = true;
+    for _ in 0..20 {
+        let _ = s.step(1.0);
+    }
+    assert!(s.walkthrough_ready.is_some());
+    s.walkthrough_ready.as_mut().unwrap().hovered = false;
+    for _ in 0..20 {
+        let _ = s.step(1.0);
+    }
+    assert!(s.walkthrough_ready.is_none());
+
+    // Call card counts down cleanly to auto-dismiss.
+    s.call_card = Some(CallCardUiState::new(CallCard::Offer {
+        id: 1,
+        headline: "Zoom".into(),
+        meeting: None,
+        app: "Zoom".into(),
+        can_always_record: true,
+        seconds: 2,
+    }));
+    for _ in 0..4 {
+        let _ = s.step(1.0);
+    }
+    assert!(s.call_card.is_none());
+}

@@ -1,6 +1,7 @@
 //! Native desktop system tray powered by `rune::tray` (`Shell_NotifyIcon` on Windows,
 //! `NSStatusItem` on macOS, StatusNotifierItem / D-Bus on Linux).
 
+use crate::app_models::{SnapDestination, WindowMode};
 use crate::bridge::BackendBridge;
 use crate::state::{AppState, Page};
 use rune::AppHandle;
@@ -12,8 +13,12 @@ const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../src-tauri/icons/32x32.png"
 
 const ID_SHOW: &str = "openwhisper.show";
 const ID_TOGGLE_RECORD: &str = "openwhisper.record";
+const ID_SNAP: &str = "openwhisper.snap";
 const ID_MEETING: &str = "openwhisper.meeting";
 const ID_WALKTHROUGH: &str = "openwhisper.walkthrough";
+const ID_SCRATCHPAD: &str = "openwhisper.scratchpad";
+const ID_COMPACT: &str = "openwhisper.compact";
+const ID_HOST: &str = "openwhisper.host";
 const ID_SETTINGS: &str = "openwhisper.settings";
 const ID_QUIT: &str = "openwhisper.quit";
 
@@ -47,15 +52,49 @@ pub fn install_tray(handle: AppHandle<AppState>, bridge: Arc<BackendBridge>) -> 
             ID_TOGGLE_RECORD => {
                 handle.update(|s, tx| s.dispatch_toggle_dictation(tx));
             }
+            ID_SNAP => {
+                handle.update(|s, tx| {
+                    if let Some(b) = s.backend.clone() {
+                        b.capture_snap_frame(SnapDestination::Standalone, false);
+                    } else {
+                        let frame = crate::media::make_demo_screenshot(0, 1280, 800);
+                        s.snap_session = Some(crate::app_models::SnapSessionState::new(
+                            SnapDestination::Standalone,
+                            frame,
+                            false,
+                        ));
+                        crate::windows::snap::open(s, tx);
+                    }
+                });
+            }
             ID_MEETING => {
                 handle.show();
                 handle.focus();
-                handle.update(|s, _| s.page = Page::Meeting);
+                handle.update(|s, _| {
+                    s.window_mode = WindowMode::Normal;
+                    s.page = Page::Meeting;
+                });
             }
             ID_WALKTHROUGH => {
                 handle.show();
                 handle.focus();
-                handle.update(|s, _| s.page = Page::Walkthrough);
+                handle.update(|s, _| {
+                    s.window_mode = WindowMode::Normal;
+                    s.page = Page::Walkthrough;
+                });
+            }
+            ID_SCRATCHPAD => {
+                handle.update(crate::windows::scratchpad::open);
+            }
+            ID_COMPACT => {
+                handle.show();
+                handle.focus();
+                handle.update(|s, _| s.window_mode = WindowMode::Compact);
+            }
+            ID_HOST => {
+                handle.show();
+                handle.focus();
+                handle.update(|s, _| s.window_mode = WindowMode::Host);
             }
             ID_SETTINGS => {
                 handle.show();
@@ -93,9 +132,13 @@ fn build_menu() -> Vec<TrayItem> {
         TrayItem::action(ID_SHOW, "Open OpenWhisper"),
         TrayItem::Separator,
         TrayItem::action(ID_TOGGLE_RECORD, "Start / Stop Recording"),
+        TrayItem::action(ID_SNAP, "Quick Snap Screenshot"),
         TrayItem::action(ID_MEETING, "Meeting Mode"),
         TrayItem::action(ID_WALKTHROUGH, "Walkthrough Capture"),
+        TrayItem::action(ID_SCRATCHPAD, "Floating Scratchpad"),
         TrayItem::Separator,
+        TrayItem::action(ID_COMPACT, "Compact Mode"),
+        TrayItem::action(ID_HOST, "Host Dashboard"),
         TrayItem::action(ID_SETTINGS, "Settings…"),
         TrayItem::Separator,
         TrayItem::action(ID_QUIT, "Quit OpenWhisper"),

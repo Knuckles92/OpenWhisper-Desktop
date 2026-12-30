@@ -19,6 +19,7 @@ default = []
 snap-tooling = ["rune/tooling"]
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 ow-ai.workspace = true
 ow-app.workspace = true

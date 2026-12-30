@@ -3,8 +3,10 @@
 //! interactive waveform playback scrubber, notes/summary/insights tabs, AI meeting Q&A,
 //! and Markdown/DOCX/PDF export.
 
+use crate::app_models::{SnapDestination, SnapSessionState};
 use crate::icons;
-use crate::state::{AppState, MeetingReaderTab};
+use crate::media::make_demo_screenshot;
+use crate::state::{AppState, MeetingReaderTab, ToastTone};
 use crate::theme::{Theme, font, parse_hex_color, speaker_tone};
 use crate::widgets::{
     badge, card, danger_button, divider, empty_state, fmt_clock, heading, panel, pill_button,
@@ -12,8 +14,8 @@ use crate::widgets::{
 };
 use ow_app::controller::{UiMeetingDetail, UiMeetingSummary};
 use rune::{
-    Color, Drag, El, Phase as Touch, ScrollSpec, Shape, Tx, canvas_with_live, col, el, icon, row,
-    text,
+    Color, Drag, El, Phase as Touch, ScrollSpec, Shape, SurfaceFit, TextEdit, Tx, canvas_with_live,
+    col, el, icon, row, text, text_input,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -301,75 +303,110 @@ fn reader_pane(s: &AppState, t: &Theme) -> El {
     let export_pdf_id = id.clone();
     let del_id = id.clone();
 
-    let header = row()
-        .w_full()
-        .px(20.0)
-        .py(16.0)
-        .center_y()
-        .justify_between()
-        .gap(12.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    heading(
-                        t,
-                        if detail.title.is_empty() {
-                            "Meeting"
-                        } else {
-                            &detail.title
-                        },
-                    )
-                    .truncate()
-                    .w_full(),
-                )
-                .child(
-                    text(format!(
-                        "{} · {} · {} speakers · {} words · {}",
-                        short_timestamp(&detail.started_at),
-                        fmt_clock(detail.duration_sec.max(0) as u64),
-                        detail.speaker_count,
-                        detail.word_count,
-                        detail.engine_label
-                    ))
-                    .font(font(12.0, 420.0))
-                    .color(t.muted),
-                ),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .child(
-                    pill_button(t, "mtg-exp-md", "Export MD", Some(&icons::DOWNLOAD), false)
-                        .on_press(move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.export_meeting(export_md_id.clone(), "markdown".into());
-                            }
-                        }),
-                )
-                .child(
-                    pill_button(t, "mtg-exp-pdf", "PDF", Some(&icons::FILE_TEXT), false).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.export_meeting(export_pdf_id.clone(), "pdf".into());
-                            }
-                        },
-                    ),
-                )
-                .child(
-                    danger_button(t, "mtg-del", "Delete", Some(&icons::TRASH)).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.delete_meeting(del_id.clone());
+    let snap_mtg_id = id.clone();
+
+    let header =
+        row()
+            .w_full()
+            .px(20.0)
+            .py(16.0)
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        heading(
+                            t,
+                            if detail.title.is_empty() {
+                                "Meeting"
                             } else {
-                                s.selected_meeting = None;
-                            }
-                        },
+                                &detail.title
+                            },
+                        )
+                        .truncate()
+                        .w_full(),
+                    )
+                    .child(
+                        text(format!(
+                            "{} · {} · {} speakers · {} words · {}",
+                            short_timestamp(&detail.started_at),
+                            fmt_clock(detail.duration_sec.max(0) as u64),
+                            detail.speaker_count,
+                            detail.word_count,
+                            detail.engine_label
+                        ))
+                        .font(font(12.0, 420.0))
+                        .color(t.muted),
                     ),
-                ),
-        );
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        pill_button(
+                            t,
+                            "mtg-setup-btn",
+                            "Setup",
+                            Some(&icons::SLIDERS_HORIZONTAL),
+                            false,
+                        )
+                        .on_press(|s: &mut AppState| s.meeting_extra.setup_open = true),
+                    )
+                    .child(
+                        pill_button(t, "mtg-snap-btn", "Snap", Some(&icons::CAMERA), false)
+                            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.capture_snap_frame(
+                                        SnapDestination::MeetingScreenshot {
+                                            meeting_id: snap_mtg_id.clone(),
+                                        },
+                                        false,
+                                    );
+                                } else {
+                                    s.snap_session = Some(SnapSessionState::new(
+                                        SnapDestination::MeetingScreenshot {
+                                            meeting_id: snap_mtg_id.clone(),
+                                        },
+                                        make_demo_screenshot(2, 1280, 800),
+                                        false,
+                                    ));
+                                    crate::windows::snap::open(s, tx);
+                                }
+                            }),
+                    )
+                    .child(
+                        pill_button(t, "mtg-exp-md", "MD", Some(&icons::DOWNLOAD), false).on_press(
+                            move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.export_meeting(export_md_id.clone(), "markdown".into());
+                                }
+                            },
+                        ),
+                    )
+                    .child(
+                        pill_button(t, "mtg-exp-pdf", "PDF", Some(&icons::FILE_TEXT), false)
+                            .on_press(move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.export_meeting(export_pdf_id.clone(), "pdf".into());
+                                }
+                            }),
+                    )
+                    .child(
+                        danger_button(t, "mtg-del", "Delete", Some(&icons::TRASH)).on_press(
+                            move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.delete_meeting(del_id.clone());
+                                } else {
+                                    s.selected_meeting = None;
+                                }
+                            },
+                        ),
+                    ),
+            );
 
     let scrubber = meeting_waveform_bar(s, t, detail);
 
@@ -389,16 +426,54 @@ fn reader_pane(s: &AppState, t: &Theme) -> El {
         .child(tab_btn(MeetingReaderTab::Summary, "Summary"));
 
     let body = match s.meeting_tab {
-        MeetingReaderTab::Transcript => transcript_body(t, detail),
-        MeetingReaderTab::Notes => markdown_body(
-            t,
-            "Meeting Notes",
-            if detail.notes_markdown.trim().is_empty() {
-                "No AI notes generated yet for this meeting."
-            } else {
-                &detail.notes_markdown
-            },
-        ),
+        MeetingReaderTab::Transcript => {
+            let mut tr = transcript_body(t, detail);
+            if !s.meeting_extra.screenshots.is_empty() {
+                let mut strip = row().w_full().gap(10.0);
+                for (sid, caption) in &s.meeting_extra.screenshots {
+                    let thumb = if let Some(px) = s.media.pixels(sid) {
+                        el().size(140.0, 86.0)
+                            .radius(8.0)
+                            .pixels_fit(px, SurfaceFit::Fill)
+                            .border(1.0, t.border)
+                    } else {
+                        el().size(140.0, 86.0)
+                            .radius(8.0)
+                            .center()
+                            .fill(t.field)
+                            .child(icon(&icons::CAMERA, 16.0).color(t.faint))
+                    };
+                    strip = strip.child(
+                        col()
+                            .key(format!("mtg-sc-{sid}"))
+                            .w(156.0)
+                            .padding(8.0)
+                            .gap(6.0)
+                            .radius(10.0)
+                            .fill(t.surface)
+                            .border(1.0, t.border)
+                            .child(thumb)
+                            .child(
+                                text(caption.clone())
+                                    .font(font(11.0, 440.0))
+                                    .color(t.muted)
+                                    .truncate()
+                                    .w_full(),
+                            ),
+                    );
+                }
+                tr = tr.child(
+                    col()
+                        .w_full()
+                        .pt(8.0)
+                        .gap(8.0)
+                        .child(section_label(t, "MEETING SCREENSHOTS"))
+                        .child(strip),
+                );
+            }
+            tr
+        }
+        MeetingReaderTab::Notes => notes_editor_body(s, t, detail),
         MeetingReaderTab::Summary => markdown_body(
             t,
             "Executive Summary",
@@ -583,6 +658,117 @@ fn transcript_body(t: &Theme, detail: &UiMeetingDetail) -> El {
         );
     }
     list
+}
+
+fn notes_editor_body(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
+    let mid = detail.id.clone();
+    let existing = detail.notes_markdown.clone();
+    if s.meeting_extra.notes_editing {
+        col()
+            .w_full()
+            .padding(22.0)
+            .gap(12.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text("Edit Meeting Notes")
+                            .font(font(15.5, 650.0))
+                            .color(t.text),
+                    )
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .child(
+                                pill_button(t, "mtg-notes-cancel", "Cancel", None, false).on_press(
+                                    |s: &mut AppState| {
+                                        s.meeting_extra.notes_editing = false;
+                                    },
+                                ),
+                            )
+                            .child(
+                                pill_button(
+                                    t,
+                                    "mtg-notes-save",
+                                    "Save Notes",
+                                    Some(&icons::SAVE),
+                                    true,
+                                )
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        let text_val = s.meeting_extra.notes_draft.text.clone();
+                                        if let Some(b) = s.backend.clone() {
+                                            b.update_meeting_notes(mid.clone(), text_val);
+                                        } else {
+                                            if let Some(m) = &mut s.selected_meeting {
+                                                m.notes_markdown = text_val;
+                                            }
+                                            s.meeting_extra.notes_editing = false;
+                                            s.toast("Meeting notes saved", ToastTone::Success, tx);
+                                        }
+                                    },
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                el().w_full()
+                    .h(240.0)
+                    .padding(14.0)
+                    .radius(12.0)
+                    .fill(t.field)
+                    .border(1.0, t.border)
+                    .child(
+                        text_input(&s.meeting_extra.notes_draft, font(14.0, 430.0).lh(21.0))
+                            .key("mtg-notes-editor")
+                            .label("Meeting notes markdown")
+                            .w_full()
+                            .color(t.text)
+                            .placeholder("Write or refine meeting notes…", t.faint)
+                            .on_edit(|s: &mut AppState| &mut s.meeting_extra.notes_draft),
+                    ),
+            )
+    } else {
+        col()
+            .w_full()
+            .padding(22.0)
+            .gap(12.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(text("Meeting Notes").font(font(15.5, 650.0)).color(t.text))
+                    .child(
+                        pill_button(t, "mtg-notes-edit", "Edit Notes", Some(&icons::EDIT), false)
+                            .on_press(move |s: &mut AppState| {
+                                s.meeting_extra.notes_draft = TextEdit::new(&existing);
+                                s.meeting_extra.notes_editing = true;
+                            }),
+                    ),
+            )
+            .child(
+                el().w_full()
+                    .padding(16.0)
+                    .radius(12.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border)
+                    .child(
+                        text(if detail.notes_markdown.trim().is_empty() {
+                            "No AI notes generated yet for this meeting.".to_string()
+                        } else {
+                            detail.notes_markdown.clone()
+                        })
+                        .font(font(14.0, 430.0).lh(22.0))
+                        .color(t.body)
+                        .wrap()
+                        .w_full()
+                        .selectable(true),
+                    ),
+            )
+    }
 }
 
 fn markdown_body(t: &Theme, heading_label: &str, body: &str) -> El {

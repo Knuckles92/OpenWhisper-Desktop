@@ -29,6 +29,34 @@ pub struct WalkthroughReady {
     pdf: PathBuf,
 }
 
+impl WalkthroughReady {
+    /// Construct a preview card for headless UI verification scenes.
+    #[must_use]
+    pub fn preview_sample(
+        id: String,
+        title: String,
+        reference: Option<String>,
+        shot_count: usize,
+        duration_sec: u64,
+    ) -> Self {
+        Self {
+            id,
+            version: 1,
+            title,
+            reference,
+            shot_count,
+            duration_sec,
+            written_up: true,
+            copied: Some(true),
+            export_format: "pdf".into(),
+            paste_pending: false,
+            write_up_error: None,
+            paste_status: None,
+            pdf: PathBuf::new(),
+        }
+    }
+}
+
 fn report_paste(
     state: &Mutex<Option<WalkthroughReady>>,
     events: &dyn EventEmitter,

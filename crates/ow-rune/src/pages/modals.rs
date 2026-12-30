@@ -75,6 +75,18 @@ pub fn scratchpad_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                         b.save_scratchpad_entry(txt);
                                     }
                                 }),
+                        )
+                        .child(
+                            pill_button(
+                                t,
+                                "sp-popout",
+                                "Pop Out Window",
+                                Some(&icons::EXTERNAL_LINK),
+                                false,
+                            )
+                            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                crate::windows::scratchpad::open(s, tx);
+                            }),
                         ),
                 )
                 .child(
@@ -125,6 +137,23 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(
             pill_button(t, "logs-refresh", "Refresh", Some(&icons::REFRESH), false)
                 .on_press(|s: &mut AppState| s.refresh_logs_from_disk()),
+        )
+        .child(
+            pill_button(
+                t,
+                "logs-review",
+                "Review & Redact",
+                Some(&icons::SHIELD),
+                true,
+            )
+            .on_press(|s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.begin_log_review(true);
+                } else {
+                    s.log_review = Some(crate::pages::extra_modals::sample_log_review());
+                }
+                s.logs_open = false;
+            }),
         )
         .child(
             pill_button(t, "logs-reveal", "Open File", Some(&icons::FOLDER), false).on_press(

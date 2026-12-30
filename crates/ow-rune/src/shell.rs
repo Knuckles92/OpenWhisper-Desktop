@@ -1,21 +1,53 @@
 //! Main desktop window chrome: top status header bar, left navigation rail, responsive
 //! bottom tab bar, History edge tab & slide-over column, dropdown menus, modals, and toasts.
 
+use crate::app_models::WindowMode;
 use crate::icons;
+use crate::media::make_demo_screenshot;
 use crate::overlay;
 use crate::pages;
 use crate::state::{AppState, DropdownMenu, Page, ToastTone};
 use crate::theme::{MORPH, Theme, font};
 use crate::widgets::{badge, icon_button};
+use crate::windows;
 use ow_app::controller::UiAppSettingsPatch;
 use rune::tok::motion;
-use rune::{Color, El, Icon, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 
 pub const WIDE_BREAKPOINT: f32 = 900.0;
 pub const HISTORY_WIDTH: f32 = 340.0;
 
 #[must_use]
 pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
+    // Fullscreen headless preview scenes for Snap Picker / Markup / Live Ink overlays.
+    if rune::is_headless()
+        && let Some(preview) = s.headless_surface_preview
+    {
+        match preview {
+            "snap" => return windows::snap::snap_surface(s, t, size),
+            "ink" => {
+                let demo_bg = make_demo_screenshot(0, 1280, 800);
+                return el()
+                    .key("headless-ink-stage")
+                    .w_full()
+                    .h_full()
+                    .child(
+                        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .pixels_fit(&demo_bg.pixels, SurfaceFit::Stretch),
+                    )
+                    .child(windows::ink::ink_surface(s, t, size));
+            }
+            _ => {}
+        }
+    }
+
+    if s.window_mode == WindowMode::Compact {
+        return pages::compact::view(s, t);
+    }
+    if s.window_mode == WindowMode::Host {
+        return pages::host::view(s, t);
+    }
+
     let [w, _h] = size;
     let wide = w >= WIDE_BREAKPOINT;
     let beside = if wide && s.history_open {
@@ -85,20 +117,58 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         }
     }
 
-    // In headless snapshots, show the floating overlay pill inline at the bottom so scenes can inspect it.
-    if rune::is_headless() && s.overlay_phase != crate::state::OverlayPhase::Idle {
-        root = root.child(
-            row()
-                .key("headless-overlay-host")
-                .pin(Some(0.0), None, Some(0.0), Some(18.0))
-                .justify_center()
-                .child(overlay::overlay_pill(s, t)),
-        );
+    // In headless snapshots, show active floating secondary surfaces inline so scenes can verify them.
+    if rune::is_headless() {
+        if s.overlay_phase != crate::state::OverlayPhase::Idle {
+            root = root.child(
+                row()
+                    .key("headless-overlay-host")
+                    .pin(Some(0.0), None, Some(0.0), Some(18.0))
+                    .justify_center()
+                    .child(overlay::overlay_pill(s, t)),
+            );
+        }
+        if s.headless_surface_preview == Some("walkthrough-column") {
+            root = root.child(
+                el().key("headless-wt-col-host")
+                    .pin(None, Some(56.0), Some(18.0), Some(18.0))
+                    .w(328.0)
+                    .child(
+                        windows::walkthrough_column::column_card(s, t)
+                            .w_full()
+                            .h_full(),
+                    ),
+            );
+        }
+        if s.headless_surface_preview == Some("walkthrough-ready") && s.walkthrough_ready.is_some()
+        {
+            root = root.child(
+                el().key("headless-wt-ready-host")
+                    .pin(None, None, Some(22.0), Some(22.0))
+                    .w(432.0)
+                    .child(windows::walkthrough_ready::ready_card(s, t).w_full()),
+            );
+        }
+        if s.headless_surface_preview == Some("call-card") && s.call_card.is_some() {
+            root = root.child(
+                el().key("headless-call-card-host")
+                    .pin(None, Some(58.0), Some(22.0), None)
+                    .w(412.0)
+                    .h(168.0)
+                    .child(windows::call_card::card_view(s, t).w_full().h_full()),
+            );
+        }
     }
 
     // Modals (layered in priority order)
     if let Some(entry) = &s.viewing_entry {
         root = root.child(pages::history::viewer_modal(s, t, entry, size));
+    }
+    if s.history_calendar.is_some() {
+        root = root.child(pages::extra_modals::history_calendar_modal(s, t, size));
+    }
+    if s.history_export.is_some() {
+        root = root.child(pages::extra_modals::history_export_modal(s, t, size));
     }
     if s.stats_open {
         root = root.child(pages::stats::modal(s, t, size));
@@ -106,11 +176,29 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     if s.settings_open {
         root = root.child(pages::settings::modal(s, t, size));
     }
+    if s.profile_editor.is_some() {
+        root = root.child(pages::extra_modals::profile_editor_modal(s, t, size));
+    }
+    if s.action_editor.is_some() {
+        root = root.child(pages::extra_modals::action_editor_modal(s, t, size));
+    }
+    if s.hotkey_capture.is_some() {
+        root = root.child(pages::extra_modals::hotkey_capture_modal(s, t, size));
+    }
+    if s.meeting_extra.setup_open {
+        root = root.child(pages::extra_modals::meeting_setup_modal(s, t, size));
+    }
+    if s.update_modal.open {
+        root = root.child(pages::extra_modals::app_update_modal(s, t, size));
+    }
     if s.scratchpad_open {
         root = root.child(pages::modals::scratchpad_modal(s, t, size));
     }
     if s.logs_open {
         root = root.child(pages::modals::logs_modal(s, t, size));
+    }
+    if s.log_review.is_some() {
+        root = root.child(pages::extra_modals::log_review_modal(s, t, size));
     }
     if s.setup_wizard_open {
         root = root.child(pages::modals::setup_wizard_modal(s, t, size));
@@ -208,6 +296,28 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
     let right = row()
         .gap(4.0)
         .center_y()
+        .child(
+            icon_button(
+                t,
+                "hdr-compact",
+                "Compact Mode",
+                &icons::MINIMIZE,
+                t.muted,
+                30.0,
+            )
+            .on_press(|s: &mut AppState| s.window_mode = WindowMode::Compact),
+        )
+        .child(
+            icon_button(
+                t,
+                "hdr-host",
+                "Host Dashboard",
+                &icons::SERVER,
+                t.muted,
+                30.0,
+            )
+            .on_press(|s: &mut AppState| s.window_mode = WindowMode::Host),
+        )
         .child(
             icon_button(
                 t,

@@ -10,11 +10,31 @@ use std::path::PathBuf;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    // Headless snapshot mode (`--snap out.png --scene quick --size 1220x760`) skips DB & locks.
-    let headless_snap = args.iter().any(|a| a == "--snap" || a == "--scene");
+    // Headless tooling mode (`--snap`, `--scene`, `--video`, `--script`, `--strip`, `--tree`)
+    // skips DB & locks and refuses to open a GUI window if `snap-tooling` is not compiled in.
+    let headless_snap = args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--snap"
+                | "--scene"
+                | "--video"
+                | "--script"
+                | "--strip"
+                | "--tree"
+                | "--list-scenes"
+                | "--plan"
+                | "--rune-snap"
+                | "--rune-scene"
+                | "--rune-video"
+                | "--rune-script"
+        ) || a.starts_with("--snap=")
+            || a.starts_with("--scene=")
+            || a.starts_with("--video=")
+            || a.starts_with("--script=")
+    });
     if headless_snap && !cfg!(feature = "snap-tooling") {
         eprintln!(
-            "Headless --snap/--scene capture requires `--features snap-tooling` (refusing to open a GUI window)."
+            "Headless tooling flags (--snap/--scene/--video/--script) require `--features snap-tooling` (refusing to open a GUI window)."
         );
         std::process::exit(2);
     }

@@ -86,8 +86,110 @@ fn overlay_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 /// Reusable floating pill rendered in the native overlay window (and in headless preview scenes).
 #[must_use]
 pub fn overlay_pill(s: &AppState, t: &Theme) -> El {
-    if s.overlay_phase == OverlayPhase::Idle {
+    if s.overlay_phase == OverlayPhase::Idle && !s.walkthrough_recording {
         return el().key("overlay-empty");
+    }
+
+    if s.overlay_phase == OverlayPhase::Idle && s.walkthrough_recording {
+        let wt_id = s
+            .active_walkthrough
+            .as_ref()
+            .map(|w| w.id.clone())
+            .unwrap_or_default();
+        let paused = s.walkthrough_paused;
+        let snap_id = wt_id.clone();
+        let pause_id = wt_id.clone();
+        let finish_id = wt_id;
+        return row()
+            .key("overlay-walkthrough-pill")
+            .px(14.0)
+            .h(46.0)
+            .gap(10.0)
+            .center_y()
+            .radius(23.0)
+            .fill(t.pill)
+            .border(1.0, t.pill_border)
+            .shadow(12.0, 28.0, t.shadow)
+            .child(
+                el().size(9.0, 9.0)
+                    .radius(4.5)
+                    .fill(if paused { t.amber } else { t.green })
+                    .cycle(BREATHE),
+            )
+            .child(
+                text(format!(
+                    "{}  {}",
+                    if paused { "Paused" } else { "Walkthrough" },
+                    fmt_clock(s.walkthrough_ui.elapsed_secs as u64)
+                ))
+                .font(font(12.5, 620.0))
+                .color(t.text),
+            )
+            .child(
+                row()
+                    .key("ov-wt-snap")
+                    .role("button")
+                    .label("Snap step")
+                    .focusable(true)
+                    .px(10.0)
+                    .h(28.0)
+                    .gap(5.0)
+                    .center()
+                    .radius(14.0)
+                    .fill(t.accent)
+                    .hover_brightness(1.1)
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.snap_walkthrough(snap_id.clone());
+                        }
+                    })
+                    .child(icon(&icons::CAMERA, 12.0).color(rune::Color::WHITE))
+                    .child(
+                        text("Snap")
+                            .font(font(11.5, 650.0))
+                            .color(rune::Color::WHITE),
+                    ),
+            )
+            .child(
+                el().key("ov-wt-pause")
+                    .role("button")
+                    .label(if paused { "Resume" } else { "Pause" })
+                    .focusable(true)
+                    .size(28.0, 28.0)
+                    .radius(14.0)
+                    .center()
+                    .fill(t.hover)
+                    .hover_fill(t.border_strong)
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.pause_walkthrough(pause_id.clone(), !paused);
+                        } else {
+                            s.walkthrough_paused = !paused;
+                        }
+                    })
+                    .child(
+                        icon(if paused { &icons::PLAY } else { &icons::PAUSE }, 12.0).color(t.text),
+                    ),
+            )
+            .child(
+                el().key("ov-wt-finish")
+                    .role("button")
+                    .label("Finish walkthrough")
+                    .focusable(true)
+                    .size(28.0, 28.0)
+                    .radius(14.0)
+                    .center()
+                    .fill(t.green.alpha(0.24))
+                    .hover_fill(t.green.alpha(0.4))
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.stop_walkthrough(finish_id.clone());
+                        } else {
+                            s.walkthrough_recording = false;
+                        }
+                    })
+                    .child(icon(&icons::CHECK, 12.0).color(t.green_text)),
+            );
     }
 
     let mut stack = col()

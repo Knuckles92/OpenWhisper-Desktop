@@ -3,8 +3,10 @@
 //! with live GPU preview), Personalize (Dictionary / Snippets / App Styles / Cleanup Rules CRUD),
 //! Meetings & Guide, Automation & MCP, Remote Engine, and Storage & Updates.
 
+use crate::app_models::{ActionEditorState, HotkeyCaptureState, ProfileEditorState};
 use crate::icons;
 use crate::looks::{ALL_LOOKS, BAND_H, listen};
+use crate::pages::extra_modals::{edit_action_state, edit_profile_state};
 use crate::state::{AppState, DropdownMenu, OVERLAY_PILL_W, PersonalizeTab, SettingsGroup};
 use crate::theme::{Theme, font};
 use crate::voice::Voice;
@@ -487,34 +489,88 @@ fn general_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(8.0)
-            .child(section_label(t, "ACTIVE SHORTCUTS"))
+            .child(section_label(t, "GLOBAL SHORTCUTS (CLICK TO REBIND)"))
             .child(shortcut_line(
                 t,
+                "recordToggleHotkey",
                 "Toggle Dictation",
                 &st.record_toggle_hotkey,
             ))
-            .child(shortcut_line(t, "Cancel Recording", &st.cancel_hotkey))
-            .child(shortcut_line(t, "Meeting Mode", &st.meeting_toggle_hotkey))
-            .child(shortcut_line(t, "Walkthrough", &st.walkthrough_hotkey))
-            .child(shortcut_line(t, "Command Mode", &st.command_mode_hotkey)),
+            .child(shortcut_line(
+                t,
+                "commandModeHotkey",
+                "Command Mode",
+                &st.command_mode_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "meetingToggleHotkey",
+                "Meeting Mode",
+                &st.meeting_toggle_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "walkthroughHotkey",
+                "Start / Finish Walkthrough",
+                &st.walkthrough_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "screenshotHotkey",
+                "Snap Screenshot",
+                &st.screenshot_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "pasteWalkthroughHotkey",
+                "Paste Latest Walkthrough",
+                &st.paste_walkthrough_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "scratchpadHotkey",
+                "Open Scratchpad",
+                &st.scratchpad_hotkey,
+            )),
     )
 }
 
-fn shortcut_line(t: &Theme, label: &str, key: &str) -> El {
+fn shortcut_line(t: &Theme, field_key: &'static str, label: &'static str, key: &str) -> El {
+    let cur = key.to_string();
     row()
         .w_full()
         .center_y()
         .justify_between()
+        .child(text(label).font(font(13.0, 460.0)).color(t.body))
         .child(
-            text(label.to_string())
-                .font(font(13.0, 460.0))
-                .color(t.body),
+            row()
+                .key(format!("set-hk-{field_key}"))
+                .role("button")
+                .label(format!("Rebind {label}"))
+                .focusable(true)
+                .px(10.0)
+                .h(28.0)
+                .gap(6.0)
+                .center()
+                .radius(7.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .hover_fill(t.hover)
+                .on_press(move |s: &mut AppState| {
+                    s.hotkey_capture = Some(HotkeyCaptureState {
+                        field_key: field_key.to_string(),
+                        field_label: label.to_string(),
+                        candidate: cur.clone(),
+                        conflict: None,
+                    });
+                })
+                .child(icon(&icons::KEYBOARD, 12.0).color(t.muted))
+                .child(
+                    text(if key.is_empty() { "Not set" } else { key })
+                        .font(font(12.0, 600.0))
+                        .color(if key.is_empty() { t.faint } else { t.text }),
+                ),
         )
-        .child(badge(
-            if key.is_empty() { "Not set" } else { key },
-            t.text,
-            t.field,
-        ))
 }
 
 fn audio_speech_page(s: &AppState, t: &Theme) -> El {
@@ -922,6 +978,65 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                 ),
             ),
     )
+    .child(profiles_manager_card(s, t))
+}
+
+fn profiles_manager_card(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t).gap(8.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(section_label(t, "AI CLEANUP PROFILES"))
+            .child(
+                pill_button(t, "set-prof-new", "New Profile", Some(&icons::PLUS), true).on_press(
+                    |s: &mut AppState| {
+                        s.profile_editor = Some(ProfileEditorState::default());
+                    },
+                ),
+            ),
+    );
+    for p in &s.profiles {
+        let clone_p = p.clone();
+        c = c.child(
+            row()
+                .key(format!("set-prof-{}", p.id))
+                .w_full()
+                .padding(10.0)
+                .center_y()
+                .justify_between()
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text(p.name.clone()).font(font(13.0, 620.0)).color(t.text))
+                        .child(
+                            text(p.instructions.clone())
+                                .font(font(11.5, 420.0))
+                                .color(t.muted)
+                                .truncate()
+                                .w_full(),
+                        ),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        format!("set-prof-ed-{}", p.id),
+                        "Edit",
+                        Some(&icons::EDIT),
+                        false,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        s.profile_editor = Some(edit_profile_state(&clone_p));
+                    }),
+                ),
+        );
+    }
+    c
 }
 
 fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
@@ -1521,6 +1636,53 @@ fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
                 },
             )),
     )
+    .child(call_rules_card(s, t))
+}
+
+fn call_rules_card(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t)
+        .gap(8.0)
+        .child(section_label(t, "CALL DETECTION APP RULES"));
+    for rule in &s.call_app_rules {
+        let mut pills = row().gap(4.0);
+        for (pol, lbl) in [
+            ("ask", "Ask"),
+            ("always_record", "Always"),
+            ("dont_offer", "Never"),
+        ] {
+            let on = rule.policy == pol;
+            let k = rule.key.clone();
+            pills = pills.child(
+                pill_button(t, format!("call-rule-{}-{pol}", rule.key), lbl, None, on).on_press(
+                    move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.set_call_app_rule(k.clone(), pol.to_string());
+                        } else if let Some(r) = s.call_app_rules.iter_mut().find(|r| r.key == k) {
+                            r.policy = pol.to_string();
+                        }
+                    },
+                ),
+            );
+        }
+        c = c.child(
+            row()
+                .key(format!("call-app-{}", rule.key))
+                .w_full()
+                .padding(8.0)
+                .center_y()
+                .justify_between()
+                .radius(8.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    text(rule.label.clone())
+                        .font(font(13.0, 560.0))
+                        .color(t.text),
+                )
+                .child(pills),
+        );
+    }
+    c
 }
 
 fn automation_page(s: &AppState, t: &Theme) -> El {
@@ -1588,6 +1750,7 @@ fn automation_page(s: &AppState, t: &Theme) -> El {
                 },
             )),
     )
+    .child(actions_manager_card(s, t))
     .child(
         card(t)
             .gap(8.0)
@@ -1607,6 +1770,129 @@ fn automation_page(s: &AppState, t: &Theme) -> El {
                     .child(badge(format!("{plugin_count} installed"), t.green_text, t.green_wash)),
             ),
     )
+}
+
+fn actions_manager_card(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t).gap(8.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(section_label(t, "SAVED AUTOMATION ACTIONS"))
+            .child(
+                pill_button(t, "set-act-new", "New Action", Some(&icons::PLUS), true).on_press(
+                    |s: &mut AppState| {
+                        s.action_editor = Some(ActionEditorState::default());
+                    },
+                ),
+            ),
+    );
+    if s.automation_actions.is_empty() {
+        c = c.child(
+            text("Create voice-triggered or hotkey-triggered webhooks, CLI programs, and AI agent handoffs.")
+                .font(font(12.0, 420.0))
+                .color(t.muted)
+                .wrap()
+                .w_full(),
+        );
+    } else {
+        for act in &s.automation_actions {
+            let act_clone = act.clone();
+            let en_id = act.id.clone();
+            let en_cur = act.enabled;
+            let del_id = act.id.clone();
+            c = c.child(
+                row()
+                    .key(format!("set-act-{}", act.id))
+                    .w_full()
+                    .padding(10.0)
+                    .gap(8.0)
+                    .center_y()
+                    .justify_between()
+                    .radius(9.0)
+                    .fill(t.field)
+                    .border(1.0, t.border)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                row()
+                                    .gap(6.0)
+                                    .center_y()
+                                    .child(
+                                        text(act.name.clone())
+                                            .font(font(13.0, 620.0))
+                                            .color(t.text),
+                                    )
+                                    .child(badge(act.kind.clone(), t.accent_soft, t.tint)),
+                            )
+                            .child(
+                                text(act.target.clone())
+                                    .font(font(11.5, 420.0))
+                                    .color(t.muted)
+                                    .truncate()
+                                    .w_full(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(switch(
+                                t,
+                                format!("act-en-{}", act.id),
+                                "Enable action",
+                                act.enabled,
+                                move |s, _| {
+                                    if let Some(b) = s.backend.clone() {
+                                        b.set_action_enabled(en_id.clone(), !en_cur);
+                                    } else if let Some(a) =
+                                        s.automation_actions.iter_mut().find(|a| a.id == en_id)
+                                    {
+                                        a.enabled = !en_cur;
+                                    }
+                                },
+                            ))
+                            .child(
+                                pill_button(
+                                    t,
+                                    format!("act-ed-{}", act.id),
+                                    "Edit",
+                                    Some(&icons::EDIT),
+                                    false,
+                                )
+                                .on_press(
+                                    move |s: &mut AppState| {
+                                        s.action_editor = Some(edit_action_state(&act_clone));
+                                    },
+                                ),
+                            )
+                            .child(
+                                icon_button(
+                                    t,
+                                    format!("act-del-{}", act.id),
+                                    "Delete action",
+                                    &icons::TRASH,
+                                    t.red_text,
+                                    28.0,
+                                )
+                                .on_press(
+                                    move |s: &mut AppState| {
+                                        if let Some(b) = s.backend.clone() {
+                                            b.delete_automation_action(del_id.clone());
+                                        } else {
+                                            s.automation_actions.retain(|a| a.id != del_id);
+                                        }
+                                    },
+                                ),
+                            ),
+                    ),
+            );
+        }
+    }
+    c
 }
 
 fn remote_page(s: &AppState, t: &Theme) -> El {
@@ -1758,23 +2044,38 @@ fn storage_updates_page(s: &AppState, t: &Theme) -> El {
                     .justify_between()
                     .child(section_label(t, "UPDATES & DIAGNOSTICS"))
                     .child(
-                        pill_button(
-                            t,
-                            "set-check-upd",
-                            if s.update_checking {
-                                "Checking…"
-                            } else {
-                                "Check for Updates"
-                            },
-                            Some(&icons::REFRESH),
-                            false,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                s.update_checking = true;
-                                b.check_for_updates();
-                            }
-                        }),
+                        row()
+                            .gap(6.0)
+                            .child(
+                                pill_button(
+                                    t,
+                                    "set-open-upd-modal",
+                                    "Update Details",
+                                    Some(&icons::DOWNLOAD),
+                                    false,
+                                )
+                                .on_press(|s: &mut AppState| s.update_modal.open = true),
+                            )
+                            .child(
+                                pill_button(
+                                    t,
+                                    "set-check-upd",
+                                    if s.update_checking {
+                                        "Checking…"
+                                    } else {
+                                        "Check for Updates"
+                                    },
+                                    Some(&icons::REFRESH),
+                                    false,
+                                )
+                                .on_press(|s: &mut AppState| {
+                                    s.update_modal.open = true;
+                                    if let Some(b) = s.backend.clone() {
+                                        s.update_checking = true;
+                                        b.check_for_updates();
+                                    }
+                                }),
+                            ),
                     ),
             )
             .child(setting_switch(
@@ -1805,4 +2106,109 @@ fn storage_updates_page(s: &AppState, t: &Theme) -> El {
                 },
             )),
     )
+    .child(components_manager_card(s, t))
+}
+
+fn components_manager_card(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t)
+        .gap(8.0)
+        .child(section_label(t, "RUNTIME COMPONENTS & MODELS"));
+    if let Some(msg) = &s.remote_extra.gpu_crash_offer_message {
+        c = c.child(
+            row()
+                .w_full()
+                .padding(10.0)
+                .gap(8.0)
+                .center_y()
+                .justify_between()
+                .radius(9.0)
+                .fill(t.amber_wash)
+                .border(1.0, t.amber.alpha(0.5))
+                .child(
+                    text(msg.clone())
+                        .font(font(12.0, 500.0))
+                        .color(t.amber_text)
+                        .wrap()
+                        .grow(1.0),
+                )
+                .child(
+                    pill_button(t, "gpu-fallback-cpu", "Switch to CPU", None, true).on_press(
+                        |s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.dismiss_gpu_crash_offer(true);
+                            } else {
+                                s.remote_extra.gpu_crash_offer_message = None;
+                            }
+                        },
+                    ),
+                ),
+        );
+    }
+    for comp in &s.remote_extra.components {
+        let installed = comp.status == "installed";
+        let cid = comp.id.clone();
+        let mb = comp.size_bytes / (1024 * 1024);
+        c = c.child(
+            row()
+                .key(format!("comp-{}", comp.id))
+                .w_full()
+                .padding(10.0)
+                .center_y()
+                .justify_between()
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(
+                                    text(comp.name.clone())
+                                        .font(font(13.0, 600.0))
+                                        .color(t.text),
+                                )
+                                .child(badge(format!("{mb} MB"), t.muted, t.surface)),
+                        )
+                        .child(
+                            text(comp.detail.clone())
+                                .font(font(11.5, 420.0))
+                                .color(t.muted)
+                                .truncate()
+                                .w_full(),
+                        ),
+                )
+                .child(if installed {
+                    danger_button(
+                        t,
+                        format!("comp-rm-{}", comp.id),
+                        "Remove",
+                        Some(&icons::TRASH),
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.remove_component(cid.clone());
+                        }
+                    })
+                } else {
+                    pill_button(
+                        t,
+                        format!("comp-dl-{}", comp.id),
+                        "Download",
+                        Some(&icons::DOWNLOAD),
+                        true,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.download_component(cid.clone());
+                        }
+                    })
+                }),
+        );
+    }
+    c
 }

@@ -4,24 +4,33 @@
 //! Tokio runtime, invokes `AppController` directly, and pushes typed updates straight back
 //! onto Rune's UI thread via `AppHandle::update`.
 
+use crate::app_models::{
+    CallCardUiState, LogReviewUiState, SnapDestination, SnapSessionState, WalkthroughReadyUiState,
+};
+use crate::media::{CachedImage, decode_data_url};
 use crate::overlay;
 use crate::state::{AppState, ConsentDialogState, OverlayPhase, ToastTone};
 use crate::voice::Voice;
+use ow_ai::text::profiles::CleanupProfile;
 use ow_app::bootstrap::{BootstrapOptions, run_bootstrap_with_invite};
 use ow_app::controller::{
-    AppController, EventEmitter, UiAppSettingsPatch, UiAppStyleRuleInput, UiCleanupRuleInput,
-    UiDictionaryEntryInput, UiHistoryEntryPatch, UiHistoryQuery, UiSnippetEntryInput,
-    UiUploadFileInput,
+    AppController, AutomationActionInput, EventEmitter, UiAppSettingsPatch, UiAppStyleRuleInput,
+    UiCleanupRuleInput, UiDictionaryEntryInput, UiHistoryEntryPatch, UiHistoryQuery,
+    UiSnippetEntryInput, UiUploadFileInput,
 };
-use ow_app::phase8_dtos::MeetingUpdatePatch;
+use ow_app::phase8_dtos::{MeetingSpeakerRename, MeetingUpdatePatch};
 use ow_app::runtime::{TokioSpawner, install_spawner};
-use ow_core::{AppPaths, DictationState};
+use ow_automation::actions::walkthrough::Destination as WalkthroughSendDestination;
+use ow_core::{AppPaths, DictationState, WalkthroughSnapMode};
 use ow_platform::diagnostics::Diagnostics;
+use ow_platform::logs::{
+    Kind as PrivacyKind, KnownNames, LogFilter, LogReview, ReviewOptions, ReviewStore, save_review,
+};
 use ow_walkthrough::desktop::LiveBoardEdit;
 use rune::AppHandle;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -67,6 +76,7 @@ pub struct BackendBridge {
     controller: Arc<AppController>,
     emitter: Arc<RuneEventEmitter>,
     app_handle: OnceLock<AppHandle<AppState>>,
+    log_reviews: Mutex<ReviewStore>,
 }
 
 impl BackendBridge {
@@ -103,6 +113,7 @@ impl BackendBridge {
             controller,
             emitter,
             app_handle: OnceLock::new(),
+            log_reviews: Mutex::new(ReviewStore::default()),
         }))
     }
 
@@ -1145,6 +1156,743 @@ impl BackendBridge {
             },
         );
     }
+
+    // -------------------------------------------------------------------------
+    // Full-app parity commands: Walkthroughs, Snap, Call Card, Profiles, Actions,
+    // Hotkeys, Export, Components, Updates, Nearby Hosts, Log Review
+    // -------------------------------------------------------------------------
+
+    pub fn start_interactive_walkthrough(self: &Arc<Self>, title: String, auto_mode: bool) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.start_interactive_walkthrough(title, auto_mode, None)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(detail) => {
+                    s.walkthrough_recording = true;
+                    s.walkthrough_paused = false;
+                    s.walkthrough_ui.elapsed_secs = detail.duration_sec as f32;
+                    s.walkthrough_ui.cancel_confirming = false;
+                    s.active_walkthrough = Some(detail.clone());
+                    s.selected_walkthrough = Some(detail);
+                    crate::windows::walkthrough_column::open(s, tx);
+                    s.toast("Walkthrough capture started", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn cancel_walkthrough(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.cancel_walkthrough(&id).map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(_) => {
+                    s.walkthrough_recording = false;
+                    s.walkthrough_paused = false;
+                    s.active_walkthrough = None;
+                    s.walkthrough_ui.cancel_confirming = false;
+                    crate::windows::walkthrough_column::close(s);
+                    crate::windows::ink::close(s);
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_walkthroughs();
+                    }
+                    s.toast("Walkthrough discarded", ToastTone::Info, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn hold_walkthrough_note(self: &Arc<Self>, id: String, held: bool) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.hold_walkthrough_note(&id, held)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Warning, tx);
+                } else {
+                    s.walkthrough_ui.note_held = held;
+                }
+            },
+        );
+    }
+
+    pub fn load_walkthrough_shot_thumbnails(
+        self: &Arc<Self>,
+        walkthrough_id: String,
+        shot_ids: Vec<String>,
+    ) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move {
+                let mut decoded = Vec::new();
+                for sid in shot_ids {
+                    let wt = walkthrough_id.clone();
+                    let sid_clone = sid.clone();
+                    let c = Arc::clone(&ctrl);
+                    let shot_opt = tokio::task::spawn_blocking(move || {
+                        c.walkthrough_preview_for_display(&wt, Some(&sid_clone), true)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(shot) = shot_opt
+                        && let Some(url) = shot.image_data_url
+                        && let Some(bytes) = decode_data_url(&url)
+                        && let Ok((w, h, rgba)) =
+                            rune::decode_rgba_scaled(bytes, 640, rune::ImageLimits::new()).await
+                    {
+                        decoded.push((sid, w, h, rgba));
+                    }
+                }
+                decoded
+            },
+            |s, _tx, items| {
+                for (sid, w, h, rgba) in items {
+                    s.media.insert_rgba(sid, w, h, rgba);
+                }
+            },
+        );
+    }
+
+    pub fn capture_snap_frame(
+        self: &Arc<Self>,
+        destination: SnapDestination,
+        start_in_markup: bool,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                let img = ctrl.capture_frame(None).map_err(|e| e.to_string())?;
+                Ok::<_, String>((img.width, img.height, img.pixels))
+            },
+            move |s, tx, res| match res {
+                Ok((w, h, rgba)) => {
+                    let cached = CachedImage::from_rgba(w, h, rgba);
+                    s.snap_session = Some(SnapSessionState::new(
+                        destination.clone(),
+                        cached,
+                        start_in_markup,
+                    ));
+                    crate::windows::snap::open(s, tx);
+                }
+                Err(err) => s.toast(
+                    format!("Screen capture failed: {err}"),
+                    ToastTone::Danger,
+                    tx,
+                ),
+            },
+        );
+    }
+
+    pub fn save_walkthrough_shot_markup(
+        self: &Arc<Self>,
+        walkthrough_id: String,
+        shot_id: String,
+        data_url: String,
+        summary: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.save_walkthrough_shot_markup(&walkthrough_id, &shot_id, data_url, summary)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(detail) => {
+                    if s.active_walkthrough
+                        .as_ref()
+                        .is_some_and(|w| w.id == detail.id)
+                    {
+                        s.active_walkthrough = Some(detail.clone());
+                    }
+                    s.selected_walkthrough = Some(detail);
+                    s.toast("Saved screenshot markup", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn capture_walkthrough_shot_from_png(
+        self: &Arc<Self>,
+        walkthrough_id: String,
+        _data_url: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.capture_walkthrough_shot(&walkthrough_id, None)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(detail) => {
+                    let ids: Vec<String> = detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                    let wid = detail.id.clone();
+                    s.active_walkthrough = Some(detail.clone());
+                    s.selected_walkthrough = Some(detail);
+                    if let Some(b) = s.backend.clone() {
+                        b.load_walkthrough_shot_thumbnails(wid, ids);
+                    }
+                    s.toast("Captured walkthrough step", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn dismiss_walkthrough_ready(self: &Arc<Self>, id: String, version: u32) {
+        self.run_blocking(
+            move |ctrl| ctrl.dismiss_walkthrough_ready(&id, version),
+            |s, _tx, _| {
+                s.walkthrough_ready = None;
+                crate::windows::walkthrough_ready::close(s);
+            },
+        );
+    }
+
+    pub fn copy_ready_reference(self: &Arc<Self>, id: String, version: u32) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.copy_ready_reference(&id, version)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(()) => s.toast("Reference copied", ToastTone::Success, tx),
+                Err(err) => s.toast(err, ToastTone::Warning, tx),
+            },
+        );
+    }
+
+    pub fn load_walkthrough_send_options(self: &Arc<Self>) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move {
+                ctrl.walkthrough_send_options()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(opts) => s.walkthrough_ui.send_options = Some(opts),
+                Err(err) => s.toast(err, ToastTone::Warning, tx),
+            },
+        );
+    }
+
+    pub fn send_walkthrough_to_agent(
+        self: &Arc<Self>,
+        id: String,
+        version: u32,
+        destination: WalkthroughSendDestination,
+    ) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move {
+                ctrl.send_walkthrough_to_agent(id, version, destination)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(msg) => {
+                    s.walkthrough_ui.send_menu_open = false;
+                    s.toast(msg, ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch_walkthrough_core_settings(
+        self: &Arc<Self>,
+        auto_mode: bool,
+        capture_delay_secs: u8,
+        snap_mode: String,
+        minimize_to_tray: bool,
+        follow_notes: bool,
+        writer_agent: String,
+        instructions: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.commit_core_settings(|cur| {
+                    let mut next = cur.clone();
+                    next.walkthroughs.walkthrough_auto_mode = auto_mode;
+                    next.walkthroughs.walkthrough_capture_delay = u16::from(capture_delay_secs);
+                    next.walkthroughs.walkthrough_minimize_to_tray = minimize_to_tray;
+                    next.walkthroughs.walkthrough_write_up_notes = follow_notes;
+                    next.walkthroughs.walkthrough_write_up_agent = writer_agent.clone();
+                    next.walkthroughs.walkthrough_write_up_instructions = instructions.clone();
+                    next.walkthroughs.walkthrough_snap_mode = match snap_mode.as_str() {
+                        "window" => WalkthroughSnapMode::Window,
+                        "screen" | "full" => WalkthroughSnapMode::Screen,
+                        _ => WalkthroughSnapMode::Region,
+                    };
+                    Ok(next)
+                })
+                .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn answer_call_card(self: &Arc<Self>, action: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.answer_call_card(&action).map_err(|e| e.to_string()),
+            |s, tx, res| {
+                s.call_card = None;
+                crate::windows::call_card::close(s);
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Warning, tx);
+                }
+            },
+        );
+    }
+
+    pub fn set_call_app_rule(self: &Arc<Self>, key: String, policy: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.set_call_app_rule(&key, &policy)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(rules) => s.call_app_rules = rules,
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn save_cleanup_profile(self: &Arc<Self>, profile: CleanupProfile) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.save_cleanup_profile(&profile)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(lib) => {
+                    s.profiles = lib.profiles;
+                    s.selected_profile_id = lib.selected_id;
+                    s.profile_editor = None;
+                    s.toast("Cleanup profile saved", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn delete_cleanup_profile(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.delete_cleanup_profile(&id).map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(lib) => {
+                    s.profiles = lib.profiles;
+                    s.selected_profile_id = lib.selected_id;
+                    s.toast("Cleanup profile deleted", ToastTone::Info, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn upsert_automation_action(self: &Arc<Self>, input: AutomationActionInput) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.upsert_automation_action(input)
+                    .map(|_| ctrl.list_automation_actions())
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(actions) => {
+                    s.automation_actions = actions;
+                    s.action_editor = None;
+                    s.toast("Automation action saved", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn delete_automation_action(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.delete_automation_action(&id);
+                ctrl.list_automation_actions()
+            },
+            |s, tx, actions| {
+                s.automation_actions = actions;
+                s.toast("Action removed", ToastTone::Info, tx);
+            },
+        );
+    }
+
+    pub fn set_action_enabled(self: &Arc<Self>, id: String, enabled: bool) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.set_action_enabled(&id, enabled)
+                    .map(|_| ctrl.list_automation_actions())
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(actions) => s.automation_actions = actions,
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn test_automation_action(self: &Arc<Self>, id: String) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move {
+                ctrl.test_automation_action(&id, "Test dictation from OpenWhisper Rune")
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(out) => {
+                    let tone = if out.ok {
+                        ToastTone::Success
+                    } else {
+                        ToastTone::Warning
+                    };
+                    if let Some(ed) = &mut s.action_editor {
+                        ed.last_test_result = Some(out.message.clone());
+                    }
+                    s.toast(out.message, tone, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn export_history(self: &Arc<Self>, format: String, ids: Option<Vec<String>>) {
+        self.run_blocking(
+            move |ctrl| ctrl.export_history(&format, ids).map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(content) => {
+                    tx.copy(content.clone());
+                    if let Some(exp) = &mut s.history_export {
+                        exp.last_preview = Some(content.chars().take(600).collect());
+                    }
+                    s.toast(
+                        "Exported history copied to clipboard",
+                        ToastTone::Success,
+                        tx,
+                    );
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn update_meeting_notes(self: &Arc<Self>, id: String, notes: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.update_meeting(
+                    &id,
+                    MeetingUpdatePatch {
+                        notes: Some(notes),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(Some(detail)) => {
+                    s.selected_meeting = Some(detail);
+                    s.meeting_extra.notes_editing = false;
+                    s.toast("Meeting notes saved", ToastTone::Success, tx);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn rename_meeting_speaker(self: &Arc<Self>, id: String, from: String, to: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.update_meeting(
+                    &id,
+                    MeetingUpdatePatch {
+                        rename_speaker: Some(MeetingSpeakerRename { from, to }),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(Some(detail)) => {
+                    s.selected_meeting = Some(detail);
+                    s.meeting_extra.speaker_rename_key = None;
+                    s.toast("Speaker renamed", ToastTone::Success, tx);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn scan_remote_hosts(self: &Arc<Self>) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move { ctrl.scan_remote_hosts(true).await },
+            |s, tx, hosts| {
+                s.remote_extra.scanning_hosts = false;
+                let count = hosts.len();
+                s.remote_extra.nearby_hosts = hosts;
+                s.toast(
+                    format!("Found {count} nearby OpenWhisper host(s)"),
+                    ToastTone::Info,
+                    tx,
+                );
+            },
+        );
+    }
+
+    pub fn generate_remote_pair_code(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                ctrl.generate_remote_pair_code()
+                    .map(|_| ctrl.get_remote_status())
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(status) => {
+                    s.remote_status = Some(status);
+                    s.toast("Generated fresh pairing code", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn download_component(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                let res = ctrl.download_component(&id, true);
+                let list = ctrl.list_components();
+                (res, list)
+            },
+            |s, tx, (res, list)| {
+                s.remote_extra.components = list;
+                let tone = if res.started {
+                    ToastTone::Success
+                } else {
+                    ToastTone::Warning
+                };
+                s.toast(res.message, tone, tx);
+            },
+        );
+    }
+
+    pub fn remove_component(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                let res = ctrl.remove_component(&id);
+                let list = ctrl.list_components();
+                (res, list)
+            },
+            |s, tx, (res, list)| {
+                s.remote_extra.components = list;
+                let tone = if res.removed {
+                    ToastTone::Info
+                } else {
+                    ToastTone::Warning
+                };
+                s.toast(res.message, tone, tx);
+            },
+        );
+    }
+
+    pub fn dismiss_gpu_crash_offer(self: &Arc<Self>, switch_to_cpu: bool) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.dismiss_gpu_crash_offer(switch_to_cpu)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.remote_extra.gpu_crash_offer_message = None;
+                match res {
+                    Ok(r) => {
+                        let msg = if r.switched {
+                            "Switched speech runtime to CPU"
+                        } else {
+                            "Dismissed GPU crash notice"
+                        };
+                        s.toast(msg, ToastTone::Info, tx);
+                    }
+                    Err(err) => s.toast(err, ToastTone::Warning, tx),
+                }
+            },
+        );
+    }
+
+    pub fn download_and_apply_update(self: &Arc<Self>, url: String, sha256: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.download_and_apply_update(url, sha256, String::new()),
+            |s, tx, out| {
+                s.update_modal.downloading = false;
+                s.update_modal.progress_pct = if out.started { 100 } else { 0 };
+                s.update_modal.status_message = Some(out.message.clone());
+                s.toast(
+                    out.message,
+                    if out.started {
+                        ToastTone::Success
+                    } else {
+                        ToastTone::Warning
+                    },
+                    tx,
+                );
+            },
+        );
+    }
+
+    pub fn begin_log_review(self: &Arc<Self>, include_crash: bool) {
+        let bridge = Arc::clone(self);
+        self.run_blocking(
+            move |ctrl| {
+                let names = KnownNames::from_settings(
+                    &ctrl.core_settings_snapshot(),
+                    ow_remote::wire::local_hostname(),
+                );
+                let review = LogReview::open(
+                    &ow_app::logging::log_file(ctrl.paths()),
+                    &LogFilter::default(),
+                    include_crash,
+                    names,
+                )?;
+                let preview = bridge
+                    .log_reviews
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .begin(review);
+                Ok::<_, String>(preview)
+            },
+            move |s, tx, res| match res {
+                Ok(p) => {
+                    let redactions: usize = p.counts.values().copied().sum();
+                    s.log_review = Some(LogReviewUiState {
+                        review_id: p.id,
+                        include_crash,
+                        redact_names: true,
+                        redact_paths: true,
+                        redact_secrets: true,
+                        preview_text: p.text,
+                        line_count: p.shown,
+                        redacted_count: redactions,
+                        saved_filename: None,
+                    });
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn update_log_review(
+        self: &Arc<Self>,
+        id: u64,
+        redact_names: bool,
+        redact_paths: bool,
+        redact_secrets: bool,
+    ) {
+        let bridge = Arc::clone(self);
+        self.run_blocking(
+            move |_ctrl| {
+                let mut hidden = Vec::new();
+                if redact_names {
+                    hidden.push(PrivacyKind::User);
+                    hidden.push(PrivacyKind::Computer);
+                    hidden.push(PrivacyKind::Device);
+                }
+                if redact_paths {
+                    hidden.push(PrivacyKind::File);
+                    hidden.push(PrivacyKind::Address);
+                }
+                if redact_secrets {
+                    hidden.push(PrivacyKind::Secret);
+                    hidden.push(PrivacyKind::Custom);
+                }
+                bridge
+                    .log_reviews
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .update(
+                        id,
+                        ReviewOptions {
+                            hidden,
+                            words: Vec::new(),
+                            marked_only: false,
+                        },
+                    )
+            },
+            move |s, tx, res| match res {
+                Ok(p) => {
+                    let redactions: usize = p.counts.values().copied().sum();
+                    if let Some(lr) = &mut s.log_review {
+                        lr.redact_names = redact_names;
+                        lr.redact_paths = redact_paths;
+                        lr.redact_secrets = redact_secrets;
+                        lr.preview_text = p.text;
+                        lr.line_count = p.shown;
+                        lr.redacted_count = redactions;
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Warning, tx),
+            },
+        );
+    }
+
+    pub fn finish_log_review(self: &Arc<Self>, id: u64, save_to_file: bool) {
+        let bridge = Arc::clone(self);
+        self.run_blocking(
+            move |ctrl| -> Result<Option<String>, String> {
+                let (name, bytes) = bridge
+                    .log_reviews
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .reviewed(id)?;
+                if save_to_file {
+                    if let Some(path) = ctrl
+                        .file_picker
+                        .pick_log_destination(&name)
+                        .map_err(|e| e.to_string())?
+                    {
+                        save_review(&ow_app::logging::log_file(ctrl.paths()), &path, &bytes)?;
+                        bridge
+                            .log_reviews
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .close(id);
+                        return Ok(Some(
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        ));
+                    }
+                    Ok(None)
+                } else {
+                    ctrl.copy_reviewed_log(&bytes).map_err(|e| e.to_string())?;
+                    Ok(Some("Copied redacted logs to clipboard".into()))
+                }
+            },
+            |s, tx, res| match res {
+                Ok(Some(msg)) => {
+                    if let Some(lr) = &mut s.log_review {
+                        lr.saved_filename = Some(msg.clone());
+                    }
+                    s.toast(msg, ToastTone::Success, tx);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
 }
 
 /// Translates live `AppController` events into immediate `AppState` updates on Rune's UI thread.
@@ -1254,17 +2002,96 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                 }
             }
         }
-        "walkthrough:updated" | "walkthrough:ready" | "walkthrough:writing" => {
+        "walkthrough:updated" => {
             if let Some(bridge) = s.backend.clone() {
+                let status = payload
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if matches!(status, "capturing" | "paused") {
+                    s.walkthrough_recording = true;
+                    s.walkthrough_paused = status == "paused";
+                    crate::windows::walkthrough_column::open(s, tx);
+                } else if matches!(status, "ready" | "completed" | "interrupted") {
+                    s.walkthrough_recording = false;
+                    s.walkthrough_paused = false;
+                    crate::windows::walkthrough_column::close(s);
+                    crate::windows::ink::close(s);
+                }
                 bridge.refresh_walkthroughs();
-                if let Some(id) = s
-                    .active_walkthrough
-                    .as_ref()
-                    .or(s.selected_walkthrough.as_ref())
-                    .map(|w| w.id.clone())
+                if let Some(id) = payload
+                    .get("walkthroughId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| {
+                        s.active_walkthrough
+                            .as_ref()
+                            .or(s.selected_walkthrough.as_ref())
+                            .map(|w| w.id.clone())
+                    })
                 {
                     bridge.load_walkthrough_detail(id);
                 }
+            }
+        }
+        "walkthrough:note" => {
+            if let Some(held) = payload.get("held").and_then(Value::as_bool) {
+                s.walkthrough_ui.note_held = held;
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+        "walkthrough:ready" => {
+            if payload.is_null() {
+                s.walkthrough_ready = None;
+                crate::windows::walkthrough_ready::close(s);
+            } else if let Some(bridge) = s.backend.clone()
+                && let Some(card) = bridge.controller().walkthrough_ready()
+            {
+                let wid = card.id.clone();
+                s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
+                crate::windows::walkthrough_ready::open(s, tx);
+                bridge.load_walkthrough_shot_thumbnails(wid, Vec::new());
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "walkthrough:writing" => {
+            if payload.is_null() {
+                s.walkthrough_writing = false;
+                s.walkthrough_ui.writing_label = None;
+            } else {
+                s.walkthrough_writing = true;
+                s.walkthrough_ui.writing_label = payload
+                    .get("label")
+                    .or_else(|| payload.get("status"))
+                    .and_then(Value::as_str)
+                    .map(String::from);
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "call:card" => {
+            if let Some(bridge) = s.backend.clone() {
+                if let Some(card) = bridge.controller().call_card() {
+                    s.call_card = Some(CallCardUiState::new(card));
+                    crate::windows::call_card::open(s, tx);
+                } else {
+                    s.call_card = None;
+                    crate::windows::call_card::close(s);
+                }
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "snap:countdown" => {
+            if let Some(secs) = payload.get("seconds").and_then(Value::as_u64)
+                && let Some(ink) = &mut s.ink_session
+            {
+                ink.countdown_secs = secs as f32;
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+        "update:progress" => {
+            if let Some(pct) = payload.get("percent").and_then(Value::as_u64) {
+                s.update_modal.progress_pct = pct.min(100) as u8;
+                tx.wake_after(Duration::ZERO);
             }
         }
         "audio:playback" => {
