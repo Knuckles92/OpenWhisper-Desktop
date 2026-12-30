@@ -400,14 +400,14 @@ function ActionEditor({ action, found, ctx, leave, onCancel, onSave }: {
       <button className={primary} disabled={busy || !!trial} onClick={() => save()}>Save action</button>
     </div>
     <Modal open={!!discard} title="Save your changes?" onClose={() => setDiscard(null)}
-      footer={<><button className={normal} onClick={() => setDiscard(null)}>Cancel</button>
-        <button className={normal} onClick={() => discard?.()}>Discard</button>
-        <button className={primary} onClick={() => save(discard ?? undefined)}>Save action</button></>}>
+      footer={<><button className="ow-btn ow-btn--neutral" onClick={() => setDiscard(null)}>Cancel</button>
+        <button className="ow-btn ow-btn--neutral" onClick={() => discard?.()}>Discard</button>
+        <button className="ow-btn ow-btn--primary" onClick={() => save(discard ?? undefined)}>Save action</button></>}>
       {a.name || "This action"} has unsaved changes.
     </Modal>
     <Modal open={rotate} title="Make a new signing secret?" onClose={() => setRotate(false)}
-      footer={<><button className={normal} onClick={() => setRotate(false)}>Cancel</button>
-        <button className={primary} onClick={() => secret(true)}>Make new secret</button></>}>
+      footer={<><button className="ow-btn ow-btn--neutral" onClick={() => setRotate(false)}>Cancel</button>
+        <button className="ow-btn ow-btn--primary" onClick={() => secret(true)}>Make new secret</button></>}>
       Your service will need the new secret before it accepts requests again.
     </Modal>
   </div>;
@@ -602,8 +602,8 @@ export function ActionsPage({ ctx, leave }: { ctx: SettingsSharedContext; leave:
         if (!keepOpen) ctx.onNotify("success", "Saved " + a.name + ". " + hint);
       }} />}
     <Modal open={!!remove} title="Delete action?" onClose={() => setRemove(null)}
-      footer={<><button className={normal} onClick={() => setRemove(null)}>Cancel</button>
-        <button className={primary} onClick={() => {
+      footer={<><button className="ow-btn ow-btn--neutral" onClick={() => setRemove(null)}>Cancel</button>
+        <button className="ow-btn ow-btn--danger" onClick={() => {
           if (remove) void deleteAutomationAction(remove.id).then((ok) => {
             if (!ok) setError("Couldn’t delete " + remove.name);
             else if (remove.id === "agent") setAgent(preferredAgent(found ?? [], remove.params.agent ?? ""));

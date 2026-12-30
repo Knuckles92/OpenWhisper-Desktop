@@ -1224,8 +1224,8 @@ export function App() {
               </div>
             </div>
             <p>
-              Local-first voice dictation, narrated walkthroughs, and Meeting Mode powered by
-              Rust, Tauri v2, and dynamic local speech engines.
+              Voice dictation, narrated walkthroughs and Meeting Mode, with speech engines that run on
+              your own computer.
             </p>
             <p className="ow-muted" style={{ fontSize: "12px" }}>
               Runtime: {runtimeStatus?.runtimeName ?? "NeMo-Speech.cpp"} (

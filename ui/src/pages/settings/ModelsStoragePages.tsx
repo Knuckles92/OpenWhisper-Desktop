@@ -515,7 +515,7 @@ function LocalDownloads({ ctx, target }: { ctx: SettingsSharedContext; target?: 
       {remove && <Modal open title={remove.kind === "model" ? "Delete model?" : "Remove component?"}
         onClose={() => setRemove(undefined)} footer={<>
           <button autoFocus type="button" className="ow-btn ow-btn--neutral" onClick={() => setRemove(undefined)}>Cancel</button>
-          <button type="button" className="ow-btn ow-btn--danger-outline"
+          <button type="button" className="ow-btn ow-btn--danger"
             disabled={ctx.componentBusy[remove.id] || (remove.kind === "model" && (modelBusy || ctx.runtime?.loadedModelId === remove.id))}
             onClick={() => { setRemove(undefined); void ctx.onRemoveComponent(remove); }}>
             {remove.kind === "model" ? "Delete" : "Remove"}
@@ -737,7 +737,7 @@ export function StoragePage({ ctx }: { ctx: SettingsSharedContext }) {
           <>
             <button
               type="button"
-              className="ow-btn ow-btn--ghost"
+              className="ow-btn ow-btn--neutral"
               disabled={busy}
               onClick={() => setPending(null)}
             >
@@ -1256,7 +1256,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
       <SettingTile
         icon={<RotateCcw size={17} className="ow-ic-blue" />}
         title="Inspect and restore"
-        description="Review an .owbackup or legacy .fvbackup archive before staging a sanitized restore."
+        description="Review an .owbackup or legacy .fvbackup archive before you restore it."
         fullWidthBody
       >
         <div className="ow-row ow-row--wrap" style={{ gap: "8px" }}>
@@ -1326,7 +1326,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
         )}
 
         {restoreStagedMsg && (
-          <StatusBanner tone="success" title="Restore staged" message={restoreStagedMsg} />
+          <StatusBanner tone="success" title="Ready to restore" message={restoreStagedMsg} />
         )}
       </SettingTile>
 
@@ -1358,8 +1358,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Restore Confirmation Modal */}
       <Modal
         open={restoreConfirmOpen}
-        title="Stage sanitized restore?"
-        subtitle="Your current data will be preserved for rollback until restart completes."
+        title="Restore this backup?"
         onClose={() => setRestoreConfirmOpen(false)}
         footer={
           <>
@@ -1379,20 +1378,21 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
                 try {
                   const res = await stageBackupRestore(inspected.filePath || inspected.fileName);
                   setRestoreStagedMsg(res.message);
-                  onNotify("success", "Sanitized restore staged for next restart");
+                  onNotify("success", "Backup ready. It restores the next time OpenWhisper starts.");
                 } catch (err) {
-                  onNotify("error", `Stage restore failed: ${String(err)}`);
+                  onNotify("error", `Could not prepare the restore: ${String(err)}`);
                 }
               }}
             >
-              Stage restore
+              Restore on next start
             </button>
           </>
         }
       >
         <StatusBanner
           tone="warning"
-          message="Restore sanitizer strips machine-specific paths, stale tokens, and paired remote bindings before applying atomically on next launch."
+          title="The backup replaces your data the next time OpenWhisper starts."
+          message="Your current data is kept until the restore finishes. Folder locations, access tokens and paired computers are not restored."
         />
       </Modal>
 
@@ -1400,7 +1400,6 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
       <Modal
         open={resetConfirmOpen}
         title="Reset all settings to defaults?"
-        subtitle="Preferences return to defaults. Your History, Meetings, and Walkthroughs stay untouched."
         onClose={() => setResetConfirmOpen(false)}
         footer={
           <>
@@ -1429,9 +1428,8 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
           </>
         }
       >
-        <p className="ow-muted" style={{ fontSize: "13px" }}>
-          Theme, hotkeys, speech engine defaults, and overlay settings will be reset.
-        </p>
+        <p>Your theme, hotkeys, speech engine and overlay settings go back to their defaults.</p>
+        <p className="ow-muted">Your History, meetings and walkthroughs stay as they are.</p>
       </Modal>
     </>
   );

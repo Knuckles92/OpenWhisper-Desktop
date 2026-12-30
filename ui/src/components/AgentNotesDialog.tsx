@@ -125,7 +125,7 @@ export function AgentNotesDialog({ kind, id, title, initial, onClose, onSaved }:
       </fieldset>
       {error && <p role="alert">{error}</p>}
       <footer>
-        {!clear && saved && <button type="button" className="ow-btn ow-btn--ghost"
+        {!clear && saved && <button type="button" className="ow-btn ow-btn--danger-outline" style={{ marginRight: "auto" }}
           disabled={loading || busy} onClick={() => setClear(true)}>Clear…</button>}
         {!clear && <button type="button" className="ow-btn ow-btn--neutral"
           onClick={() => void copy(fullText, "notes")} disabled={loading || !fullText}>

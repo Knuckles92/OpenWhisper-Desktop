@@ -79,7 +79,7 @@ export function AppUpdateModal({
         : "Checking installed version…";
 
   return (
-    <Dialog label="Software Updates" onClose={() => !installing && onClose()}>
+    <Dialog label="Software updates" onClose={() => !installing && onClose()}>
       <div className="ow-update-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="ow-update-dialog__head">
           <div>
@@ -150,7 +150,7 @@ export function AppUpdateModal({
           <div className="ow-row" style={{ gap: "10px" }}>
             <button
               type="button"
-              className="ow-btn"
+              className="ow-btn ow-btn--neutral"
               disabled={installing}
               onClick={onClose}
             >

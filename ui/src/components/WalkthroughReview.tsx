@@ -12,6 +12,7 @@ import { formatBytes, formatDurationSec } from "../lib/format";
 import type { WritingState } from "./useWalkthroughWriting";
 import { WalkthroughWritingStatus } from "./WalkthroughWritingStatus";
 import { Modal } from "./Modal";
+import { useConfirm } from "./useConfirm";
 import { SegmentedControl } from "./SegmentedControl";
 import { SnapCanvas } from "./SnapCanvas";
 import { Switch } from "./Switch";
@@ -94,7 +95,8 @@ export function WalkthroughReview({
   const sampleBackdrop = !isTauriRuntime();
   const annotatingShot = activeShots.find((s) => s.id === annotatingShotId) ?? null;
   const [choosingAgent, setChoosingAgent] = useState(false);
-  const modal = !!zoom || !!annotatingShot || !!deleteConfirmId || redo || choosingAgent;
+  const { ask, confirmation } = useConfirm();
+  const modal = !!zoom || !!annotatingShot || !!deleteConfirmId || redo || choosingAgent || !!confirmation;
   const [publishing, setPublishing] = useState(false);
   const busy = savingDraft || generatingWriteup || publishing;
   // Library must handle Escape as soon as the Cancel button becomes visible.
@@ -392,8 +394,10 @@ export function WalkthroughReview({
               className="ow-btn ow-btn--ghost ow-btn--icon"
               aria-label="Close walkthrough storyboard"
               title="Close storyboard"
-              onClick={() => {
-                if (dirty && !window.confirm("Discard unsaved changes and close this walkthrough?")) return;
+              onClick={async () => {
+                if (dirty && !await ask({ title: "Discard unsaved changes?",
+                  message: "Closing this walkthrough loses the changes you haven’t saved.",
+                  action: "Discard changes", danger: true })) return;
                 if (onCloseStoryboard) onCloseStoryboard();
                 else setOpenDetail(null);
                 setDraftShots(null);
@@ -882,7 +886,6 @@ export function WalkthroughReview({
       <Modal
         open={Boolean(deleteConfirmId)}
         title="Delete walkthrough?"
-        subtitle="This removes the walkthrough and its local screenshots from your computer."
         onClose={() => setDeleteConfirmId(null)}
         footer={
           <div className="ow-row" style={{ gap: "8px" }}>
@@ -903,10 +906,9 @@ export function WalkthroughReview({
           </div>
         }
       >
-        <p className="ow-muted" style={{ fontSize: "0.9rem" }}>
-          Are you sure you want to permanently delete this walkthrough?
-        </p>
+        <p>This permanently deletes the walkthrough and its screenshots from this computer.</p>
       </Modal>
+      {confirmation}
       {redo && <WalkthroughPrompt mode="redo" styles={styles} instructions={instructions}
         onClose={() => setRedo(false)} onSaved={onSaved}
         onRun={(style, prompt) => void handleRegenerateWriteup(style, prompt)}/>}

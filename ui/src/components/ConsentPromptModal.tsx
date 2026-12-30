@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ShieldAlert, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import {
   macAccess,
   respondConsent,
   subscribeEvent,
   type ConsentRequestEvent,
 } from "../lib/ipc";
-import { Badge } from "./Badge";
 import { Modal } from "./Modal";
 import { StatusBanner } from "./StatusBanner";
 
@@ -102,15 +101,9 @@ export function SystemAudioPrompt({ request, submitting, onDecision }: {
   </Modal>;
 }
 
-function formatConsentKind(kind: string): string {
-  const normalized = kind.trim().toLowerCase();
-  if (normalized === "remote_meeting_audio") return "Live meeting audio";
-  if (normalized === "meeting_backup") return "Backup note taker";
-  if (normalized.includes("meeting")) return "Meeting AI Insights";
-  if (normalized.includes("browser") || normalized.includes("cloud")) return "Browser Cloud Request";
-  if (normalized.includes("speaker")) return "OpenAI Speaker Pass";
-  if (normalized.includes("action")) return "Action Confirmation";
-  return kind.replace(/[_-]+/g, " ");
+/** Some services describe themselves in a full sentence, which needs no label. */
+function destinationTitle(destination: string): string {
+  return destination.endsWith(".") ? destination : `Goes to ${destination}`;
 }
 
 export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
@@ -182,8 +175,8 @@ export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
   return (
     <Modal
       open={Boolean(current)}
-      title={current?.title || "Confirm External Request"}
-      subtitle="Ephemeral one-time desktop approval — never saved silently for future sessions."
+      title={current?.title || "Allow this?"}
+      subtitle="OpenWhisper asks each time and doesn’t remember your answer."
       onClose={() => void handleDecision(false)}
       footer={
         current ? (
@@ -212,21 +205,15 @@ export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
     >
       {current && (
         <div className="ow-tile-stack">
-          <div className="ow-row ow-row--between ow-row--wrap">
-            <Badge tone="warning" size="sm">
-              <ShieldAlert size={12} />
-              {formatConsentKind(current.kind)}
-            </Badge>
-            {queue.length > 1 && (
-              <span className="ow-muted" style={{ fontSize: "0.78rem" }}>
-                +{queue.length - 1} more pending
-              </span>
-            )}
-          </div>
+          {queue.length > 1 && (
+            <span className="ow-muted" style={{ fontSize: "0.83rem" }}>
+              {queue.length - 1} more {queue.length === 2 ? "request" : "requests"} after this one
+            </span>
+          )}
 
           {current.kind.startsWith("action_") ? (
             <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-              <strong>{current.destination}</strong>
+              <strong>{destinationTitle(current.destination)}</strong>
               <pre style={{ whiteSpace: "pre-wrap", maxHeight: "35vh", overflow: "auto", fontSize: "0.86rem" }}>
                 {current.detail}
               </pre>
@@ -234,15 +221,9 @@ export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
           ) : (
           <StatusBanner
             tone={sendsAudio ? "warning" : "info"}
-            title={`Destination: ${current.destination}`}
+            title={destinationTitle(current.destination)}
             message={current.detail}
           />
-          )}
-          {isSpeakerPass && (
-            <p className="ow-muted" style={{ fontSize: "0.8rem" }}>
-              What stays local: Your microphone track, transcript text, and participant names never
-              leave this computer. Cancel is selected by default.
-            </p>
           )}
         </div>
       )}

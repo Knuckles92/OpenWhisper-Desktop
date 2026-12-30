@@ -36,6 +36,7 @@ import {
   SegmentedControl,
   SettingTile,
   StatusBanner,
+  useConfirm,
 } from "../../components";
 import {
   DEFAULT_SETTINGS,
@@ -1114,8 +1115,7 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Named-Destination Consent Modal for Installed CLI Agents */}
       <Modal
         open={Boolean(agentConsentPrompt)}
-        title="Confirm AI Cleanup Destination"
-        subtitle="Explicit approval is required before routing dictated transcripts through an installed CLI agent."
+        title={`Use ${agentConsentPrompt?.destinationLabel ?? "this agent"} for AI cleanup?`}
         onClose={() => setAgentConsentPrompt(null)}
         footer={
           <>
@@ -1133,7 +1133,7 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
               onClick={() => void handleApplyRunner(true)}
             >
               <ShieldCheck size={14} />
-              Approve &amp; Apply
+              Allow and use
             </button>
           </>
         }
@@ -1141,8 +1141,8 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
         {agentConsentPrompt && (
           <StatusBanner
             tone="warning"
-            title={`Destination: ${agentConsentPrompt.destinationLabel}`}
-            message="When AI cleanup is enabled, completed dictation text (never raw audio) will be sent to this installed agent CLI. Switching back to Built-in API / Local Model clears this approval."
+            title={`Your dictation text goes to ${agentConsentPrompt.destinationLabel}`}
+            message="This happens whenever AI cleanup is on. Your audio is never sent. To stop, switch back to a built-in service or local model."
           />
         )}
       </Modal>
@@ -1164,8 +1164,8 @@ export function CleanupPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Expanded Cleanup Prompt Editor Modal */}
       <Modal
         open={promptModalOpen}
-        title="Custom Cleanup Prompt Editor"
-        subtitle="Instructions applied after local transcription when Cleanup Level is Custom."
+        title="Custom cleanup prompt"
+        subtitle="AI cleanup follows these instructions when its level is set to Custom."
         onClose={() => setPromptModalOpen(false)}
         wide
         footer={
@@ -1216,6 +1216,7 @@ function tailnetHint(net: RemoteTailnetStatus, getTailscale: () => void) {
 
 export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedContext; target?: string }) {
   const { settings, onUpdateSettings, onNotify, remoteStatus } = ctx;
+  const { ask, confirmation } = useConfirm();
   const pairedHost = remoteStatus ? remoteStatus.pairedHostName : settings.remotePairedHost;
   const [roleChoice, setRoleChoice] = useState<"client" | "host" | null>(() => {
     if (/share this|paired computers|manage models|pairing code|add a computer|invite|port|connection|stored records|read-only mcp|tailscale/i.test(target)) return "host";
@@ -1287,6 +1288,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
         ]}
       />}
 
+      {confirmation}
       {role === "client" && remoteStatus?.pendingPairingSave && <PairingRecovery
         key={remoteStatus.pendingPairingSave.id} pending={remoteStatus.pendingPairingSave}
         currentHost={pairedHost} disabled={pairing.busy} onResolved={(next, saved) => {
@@ -1399,13 +1401,13 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
               <summary>Read-only sessions</summary>
               <SettingTile
                 icon={<Clock size={17} className="ow-ic-purple" />}
-                title="15-minute read-only peer sessions"
-                description="Grant temporary, read-only access to browse history or host MCP without continuous background sync."
+                title="15-minute read-only sessions"
+                description="Look through the other computer’s history, or let assistants here read it, for 15 minutes at a time."
               >
                 <div className="ow-list">
                   <div className="ow-row ow-row--between ow-row--wrap ow-sd-subcard">
                     <div>
-                      <strong style={{ fontSize: "13px" }}>Peer history session (15 min)</strong>
+                      <strong style={{ fontSize: "13px" }}>History session (15 min)</strong>
                       <div className="ow-muted" style={{ fontSize: "12px" }}>
                         {remoteStatus?.historyGrant.active
                           ? `Active · ${peerHistory.length} items readable`
@@ -1421,7 +1423,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                             const next = await revokeRemoteSession("history");
                             ctx.setRemoteStatus(next);
                             setPeerHistory([]);
-                            onNotify("info", "Revoked peer history grant");
+                            onNotify("info", "History session ended");
                           }}
                         >
                           Revoke
@@ -1434,10 +1436,10 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                             const next = await grantRemoteSession("history", 15, pairedHost);
                             ctx.setRemoteStatus(next);
                             setPeerHistory(await listPeerHistory(20));
-                            onNotify("success", "Granted 15-minute read-only peer history session");
+                            onNotify("success", "History is open to read for 15 minutes");
                           }}
                         >
-                          Grant 15m
+                          Allow for 15 min
                         </button>
                       )}
                     </div>
@@ -1445,7 +1447,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
 
                   <div className="ow-row ow-row--between ow-row--wrap ow-sd-subcard">
                     <div>
-                      <strong style={{ fontSize: "13px" }}>Peer MCP session (15 min)</strong>
+                      <strong style={{ fontSize: "13px" }}>MCP session (15 min)</strong>
                       <div className="ow-muted" style={{ fontSize: "12px" }}>
                         {remoteStatus?.mcpGrant.active
                           ? `Active on port :${remoteStatus.mcpGrant.port}`
@@ -1460,7 +1462,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                           onClick={async () => {
                             const next = await revokeRemoteSession("mcp");
                             ctx.setRemoteStatus(next);
-                            onNotify("info", "Revoked peer MCP grant");
+                            onNotify("info", "MCP session ended");
                           }}
                         >
                           Revoke
@@ -1470,13 +1472,14 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
                           type="button"
                           className="ow-btn ow-btn--primary ow-btn--sm"
                           onClick={async () => {
-                            if (!window.confirm(`Allow ${pairedHost} to start a read-only MCP session for 15 minutes? The access token stays here.`)) return;
+                            if (!await ask({ title: `Allow a read-only session on ${pairedHost}?`, action: "Allow for 15 minutes",
+                              message: "Assistants on this computer can read what is saved there for 15 minutes. The access token stays here." })) return;
                             const next = await grantRemoteSession("mcp", 15, pairedHost);
                             ctx.setRemoteStatus(next);
-                            onNotify("success", "Granted 15-minute read-only peer MCP session");
+                            onNotify("success", "Read-only MCP session started for 15 minutes");
                           }}
                         >
-                          Grant 15m
+                          Allow for 15 min
                         </button>
                       )}
                     </div>

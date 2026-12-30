@@ -990,7 +990,7 @@ export function MeetingAfterPage({ ctx }: { ctx: SettingsSharedContext }) {
               <div role="alertdialog" aria-label="Enable insight review?" onKeyDown={ev => {
                 if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); setConfirmReview(false); }
               }}>
-                <p>For future meetings with AI insights on, let a local model review relevant transcript excerpts, speaker names and generated insights? Audio stays out of the review. Saving the meeting does not depend on the result.</p>
+                <p style={{ margin: "0.6rem 0 0.75rem", fontSize: "13px", lineHeight: 1.5 }}>For future meetings with AI insights on, let a local model review relevant transcript excerpts, speaker names and generated insights? Audio stays out of the review. Saving the meeting does not depend on the result.</p>
                 <div className="ow-row ow-row--wrap">
                   <button type="button" ref={cancelReview} className="ow-btn ow-btn--neutral ow-btn--sm" onClick={() => setConfirmReview(false)}>Cancel</button>
                   <button type="button" className="ow-btn ow-btn--primary ow-btn--sm" onClick={() => changeReview(true)}>Enable review</button>

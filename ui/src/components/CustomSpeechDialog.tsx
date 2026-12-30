@@ -80,10 +80,10 @@ export function CustomSpeechDialog({ modelKey, onChange, onClose, hfAccessPolicy
     <Modal open title={title} onClose={() => { if (!busy) onClose(); }}
       footer={<>
         {!!model.key && !confirmForget &&
-          <button className="ow-btn ow-btn--neutral" disabled={busy} onClick={() => setConfirmForget(true)}>Forget…</button>}
+          <button className="ow-btn ow-btn--neutral ow-modal__aside" disabled={busy} onClick={() => setConfirmForget(true)}>Forget…</button>}
         <button className="ow-btn ow-btn--neutral" disabled={busy}
           onClick={() => confirmForget ? setConfirmForget(false) : onClose()}>Cancel</button>
-        <button className="ow-btn ow-btn--primary" disabled={busy || !model.path || (!model.key && !inspection)}
+        <button className={"ow-btn " + (confirmForget ? "ow-btn--danger" : "ow-btn--primary")} disabled={busy || !model.path || (!model.key && !inspection)}
           onClick={() => void save()}>{confirmForget ? "Forget model" : "Save model"}</button>
       </>}>
       {confirmForget ? (
@@ -245,7 +245,7 @@ export function SpeechModelDiscovery({ onChange }: {
         <label className="ow-row"><input type="checkbox" checked={item.selected} disabled={busy}
           onChange={event => update(item.path, { selected: event.target.checked })} />
           {item.label} · {formatBytes(item.sizeBytes)}</label>
-        <p className="ow-muted" style={{ overflowWrap: "anywhere" }}>{item.path}</p>
+        <p className="ow-muted" style={{ overflowWrap: "anywhere", margin: "2px 0 8px" }}>{item.path}</p>
         <select className="ow-select" aria-label={"Engine for " + item.label}
           value={item.backend ?? ""} disabled={busy}
           onChange={event => update(item.path, { backend: event.target.value as SpeechBackendId, selected: true })}>
