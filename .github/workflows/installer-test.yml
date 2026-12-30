@@ -1,0 +1,44 @@
+# Install, launch, reinstall and uninstall a published Windows release on
+# disposable runners. Read-only: never uploads to a release, tags or publishes.
+name: Installer Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to test
+        required: true
+        type: string
+  push:
+    branches: ["claude/project-thread-agpr57"]
+    paths:
+      - .github/workflows/installer-test.yml
+      - packaging/tests/published-installer.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: ${{ matrix.os }} (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        scenario: [clean, beside-python]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the published installer
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || 'v0.1.0-alpha.1' }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: ./packaging/tests/published-installer.ps1 -Tag $env:TAG -Scenario $env:SCENARIO -OutDir out/installer-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-test-${{ matrix.os }}-${{ matrix.scenario }}
+          path: out/installer-test/
+          retention-days: 14
