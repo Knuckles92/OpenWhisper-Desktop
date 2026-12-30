@@ -1009,6 +1009,9 @@ async fn send_compact(ws: &mut ServerWsStream, value: &Value) -> Result<(), Remo
         .map_err(|e| RemoteError::WebSocket(e.to_string()))
 }
 
+/// How long a closing link waits for the client to hang up first.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
 async fn send_close(ws: &mut ServerWsStream, code: u16, reason: &str) {
     let _ = ws
         .send(Message::Close(Some(CloseFrame {
@@ -1016,7 +1019,12 @@ async fn send_close(ws: &mut ServerWsStream, code: u16, reason: &str) {
             reason: reason.to_owned().into(),
         })))
         .await;
-    let _ = ws.close(None).await;
+    // Read until the client hangs up. Dropping the socket with its bytes unread
+    // resets the link, and on Windows that discards the close frame just sent.
+    let _ = tokio::time::timeout(CLOSE_GRACE, async {
+        while let Some(Ok(_)) = ws.next().await {}
+    })
+    .await;
 }
 
 async fn handle_connection(
