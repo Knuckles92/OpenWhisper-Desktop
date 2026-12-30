@@ -501,7 +501,7 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
         );
 
     if !s.profiles.is_empty() {
-        let mut restyle_strip = row().w_full().gap(6.0).center_y().wrap().child(
+        let mut restyle_strip = row().w_full().gap(6.0).center_y().flex_wrap().child(
             text(if s.quick_extra.restyle_busy {
                 "Restyling…"
             } else {

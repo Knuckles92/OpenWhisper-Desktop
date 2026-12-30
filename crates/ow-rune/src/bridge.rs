@@ -161,6 +161,17 @@ impl EventEmitter for RuneEventEmitter {
     }
 }
 
+/// Probed local audio/video file metadata returned by [`ow_app::adapters::probe_upload_file`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbedUploadInfo {
+    pub file_name: String,
+    pub file_path: String,
+    pub duration_sec: f64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub file_size_bytes: u64,
+}
+
 /// Owns the Tokio runtime and live `AppController` for the Rune desktop app.
 pub struct BackendBridge {
     runtime: tokio::runtime::Runtime,
@@ -168,6 +179,8 @@ pub struct BackendBridge {
     emitter: Arc<RuneEventEmitter>,
     app_handle: OnceLock<AppHandle<AppState>>,
     log_reviews: Mutex<ReviewStore>,
+    probed_uploads: Mutex<std::collections::HashMap<String, ProbedUploadInfo>>,
+    last_probed_upload: Mutex<Option<ProbedUploadInfo>>,
 }
 
 impl BackendBridge {
@@ -205,6 +218,8 @@ impl BackendBridge {
             emitter,
             app_handle: OnceLock::new(),
             log_reviews: Mutex::new(ReviewStore::default()),
+            probed_uploads: Mutex::new(std::collections::HashMap::new()),
+            last_probed_upload: Mutex::new(None),
         }))
     }
 
@@ -832,12 +847,145 @@ impl BackendBridge {
         );
     }
 
+    /// Non-blocking in-memory lookup of probed media metadata for a queued upload file name.
+    #[must_use]
+    pub fn probed_upload_for(&self, file_name: &str) -> Option<ProbedUploadInfo> {
+        self.probed_uploads
+            .lock()
+            .ok()
+            .and_then(|map| map.get(file_name).cloned())
+    }
+
+    /// Non-blocking in-memory lookup of the most recently probed local audio/video file.
+    #[must_use]
+    pub fn last_probed_upload(&self) -> Option<ProbedUploadInfo> {
+        self.last_probed_upload
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    pub fn clear_last_probed_upload(&self) {
+        if let Ok(mut slot) = self.last_probed_upload.lock() {
+            *slot = None;
+        }
+    }
+
+    fn record_probed_upload(&self, info: ProbedUploadInfo) {
+        if let Ok(mut map) = self.probed_uploads.lock() {
+            map.insert(info.file_name.clone(), info.clone());
+            map.insert(info.file_path.clone(), info.clone());
+        }
+        if let Ok(mut slot) = self.last_probed_upload.lock() {
+            *slot = Some(info);
+        }
+    }
+
+    /// Probe duration, sample rate, channel count, and byte size for a local audio/video file
+    /// off the UI thread (`probe_upload_file` parity).
+    pub fn probe_upload_file(self: &Arc<Self>, file_path: String) {
+        let bridge_ref = Arc::clone(self);
+        self.run_blocking(
+            move |_ctrl| {
+                let path = std::path::Path::new(&file_path);
+                let media = ow_app::adapters::probe_upload_file(path)?;
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&file_path)
+                    .to_string();
+                let info = ProbedUploadInfo {
+                    file_name,
+                    file_path,
+                    duration_sec: media.duration_sec,
+                    sample_rate: media.sample_rate,
+                    channels: media.channels,
+                    file_size_bytes: media.file_size_bytes,
+                };
+                bridge_ref.record_probed_upload(info.clone());
+                Ok::<_, String>(info)
+            },
+            |s, tx, res| match res {
+                Ok(info) => {
+                    for job in &mut s.upload_jobs {
+                        if job.file_name == info.file_name && job.duration_sec.is_none() {
+                            job.duration_sec = Some(info.duration_sec);
+                        }
+                    }
+                    let summary = format_probed_upload_summary(&info);
+                    s.toast(
+                        format!("Probed {} · {summary}", info.file_name),
+                        ToastTone::Success,
+                        tx,
+                    );
+                }
+                Err(err) => s.toast(format!("Audio probe failed: {err}"), ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    /// Open the native file picker and probe the selected audio/video file's metadata before
+    /// enqueueing so the user can inspect duration, sample rate, channels, and size.
+    pub fn pick_and_probe_upload_file(self: &Arc<Self>) {
+        let bridge_ref = Arc::clone(self);
+        self.run_blocking(
+            move |ctrl| {
+                let picked = ctrl.pick_upload_files().map_err(|e| e.to_string())?;
+                let Some(first) = picked.into_iter().next() else {
+                    return Ok::<_, String>(None);
+                };
+                let Some(file_path) = first.file_path.clone() else {
+                    return Err("Selected file does not have a readable local path".into());
+                };
+                let media = ow_app::adapters::probe_upload_file(std::path::Path::new(&file_path))?;
+                let info = ProbedUploadInfo {
+                    file_name: first.file_name,
+                    file_path,
+                    duration_sec: media.duration_sec,
+                    sample_rate: media.sample_rate,
+                    channels: media.channels,
+                    file_size_bytes: media.file_size_bytes.max(first.file_size_bytes),
+                };
+                bridge_ref.record_probed_upload(info.clone());
+                Ok(Some(info))
+            },
+            |s, tx, res| match res {
+                Ok(Some(info)) => {
+                    let summary = format_probed_upload_summary(&info);
+                    s.toast(
+                        format!("Probed {} · {summary}", info.file_name),
+                        ToastTone::Info,
+                        tx,
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(format!("Audio probe failed: {err}"), ToastTone::Danger, tx),
+            },
+        );
+    }
+
     pub fn pick_and_enqueue_upload_files(self: &Arc<Self>, model_id: String) {
+        let bridge_ref = Arc::clone(self);
         self.run_blocking(
             move |ctrl| {
                 let picked = ctrl.pick_upload_files().map_err(|e| e.to_string())?;
                 if picked.is_empty() {
                     return Ok(None);
+                }
+                for item in &picked {
+                    if let Some(fp) = &item.file_path
+                        && let Ok(media) =
+                            ow_app::adapters::probe_upload_file(std::path::Path::new(fp))
+                    {
+                        bridge_ref.record_probed_upload(ProbedUploadInfo {
+                            file_name: item.file_name.clone(),
+                            file_path: fp.clone(),
+                            duration_sec: media.duration_sec,
+                            sample_rate: media.sample_rate,
+                            channels: media.channels,
+                            file_size_bytes: media.file_size_bytes.max(item.file_size_bytes),
+                        });
+                    }
                 }
                 ctrl.enqueue_upload_files(picked, model_id)
                     .map(Some)
@@ -855,8 +1003,24 @@ impl BackendBridge {
     }
 
     pub fn enqueue_upload_files(self: &Arc<Self>, files: Vec<UiUploadFileInput>, model_id: String) {
+        let bridge_ref = Arc::clone(self);
         self.run_blocking(
             move |ctrl| {
+                for item in &files {
+                    if let Some(fp) = &item.file_path
+                        && let Ok(media) =
+                            ow_app::adapters::probe_upload_file(std::path::Path::new(fp))
+                    {
+                        bridge_ref.record_probed_upload(ProbedUploadInfo {
+                            file_name: item.file_name.clone(),
+                            file_path: fp.clone(),
+                            duration_sec: media.duration_sec,
+                            sample_rate: media.sample_rate,
+                            channels: media.channels,
+                            file_size_bytes: media.file_size_bytes.max(item.file_size_bytes),
+                        });
+                    }
+                }
                 ctrl.enqueue_upload_files(files, model_id)
                     .map_err(|e| e.to_string())
             },
@@ -2853,4 +3017,41 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
     crate::bridge_meeting::on_event(s, event_name, payload, tx);
     crate::bridge_settings::on_event(s, event_name, payload, tx);
     crate::bridge_remote::on_event(s, event_name, payload, tx);
+}
+
+fn format_probed_upload_summary(info: &ProbedUploadInfo) -> String {
+    let mut parts = Vec::new();
+    if info.duration_sec.is_finite() && info.duration_sec > 0.0 {
+        let secs = info.duration_sec.round() as u64;
+        if secs >= 60 {
+            parts.push(format!("{}:{:02}", secs / 60, secs % 60));
+        } else {
+            parts.push(format!("{secs}s"));
+        }
+    }
+    if info.sample_rate > 0 {
+        let khz = f64::from(info.sample_rate) / 1000.0;
+        if khz.fract().abs() < 0.05 {
+            parts.push(format!("{khz:.0} kHz"));
+        } else {
+            parts.push(format!("{khz:.1} kHz"));
+        }
+    }
+    match info.channels {
+        0 => {}
+        1 => parts.push("Mono".into()),
+        2 => parts.push("Stereo".into()),
+        n => parts.push(format!("{n} ch")),
+    }
+    if info.file_size_bytes >= 1024 * 1024 {
+        parts.push(format!(
+            "{:.1} MB",
+            info.file_size_bytes as f64 / (1024.0 * 1024.0)
+        ));
+    } else if info.file_size_bytes >= 1024 {
+        parts.push(format!("{} KB", (info.file_size_bytes + 512) / 1024));
+    } else if info.file_size_bytes > 0 {
+        parts.push(format!("{} B", info.file_size_bytes));
+    }
+    parts.join(" · ")
 }

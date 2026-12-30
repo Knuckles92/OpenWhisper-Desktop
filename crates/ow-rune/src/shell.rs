@@ -6,13 +6,16 @@ use crate::icons;
 use crate::media::make_demo_screenshot;
 use crate::overlay;
 use crate::pages;
-use crate::state::{AppState, DropdownMenu, Page, ToastTone};
-use crate::theme::{MORPH, Theme, font};
+use crate::state::{AppState, DropdownMenu, Page, SettingsGroup, ToastTone};
+use crate::theme::{
+    MORPH, MOTION_CALM, MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font, mono,
+};
 use crate::widgets::{badge, icon_button};
 use crate::windows;
 use ow_app::controller::UiAppSettingsPatch;
-use rune::tok::motion;
-use rune::{Color, El, Icon, SurfaceFit, Transition, Tx, col, el, icon, row, text};
+use rune::{
+    Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, Transition, Tx, col, el, icon, row, text,
+};
 
 pub const WIDE_BREAKPOINT: f32 = 900.0;
 pub const HISTORY_WIDTH: f32 = 340.0;
@@ -32,7 +35,8 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                     .w_full()
                     .h_full()
                     .child(
-                        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        el().key("headless-ink-bg")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                             .pixels_fit(&demo_bg.pixels, SurfaceFit::Stretch),
                     )
                     .child(windows::ink::ink_surface(s, t, size));
@@ -65,13 +69,24 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
 
     let page_row = if wide {
         row()
+            .key("page-row")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(nav_rail(s, t))
-            .child(main_page.grow(1.0).min_w(0.0).h_full())
+            .child(
+                col()
+                    .key("main-stage")
+                    .role("main")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .child(main_page.grow(1.0).min_w(0.0).h_full()),
+            )
     } else {
         col()
+            .key("page-row")
+            .role("main")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -89,29 +104,32 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         el().key("history-drawer")
             .h_full()
             .transition(Transition::offset(shift, 0.0))
-            .transition_motion(MORPH, motion::SNAPPY)
+            .transition_motion(MORPH, MOTION_SNAP)
             .child(pages::history::sidebar(s, t))
     };
 
     if wide {
-        let mut workspace = row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(col().grow(1.0).min_w(0.0).h_full().child(page_row));
+        let mut workspace = row().key("workspace").w_full().grow(1.0).min_h(0.0).child(
+            col()
+                .key("workspace-body")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .child(page_row),
+        );
         if s.history_open {
             workspace = workspace.child(history_drawer(60.0));
         }
         root = root.child(workspace);
         if !s.history_open {
-            root = root.child(pages::history::edge_tab(t));
+            root = root.child(pages::history::edge_tab(t).key("history-edge-wrap"));
         }
     } else {
         root = root.child(page_row).child(bottom_tabs(s, t));
         if s.history_open {
             root = root.child(
                 history_drawer(HISTORY_WIDTH)
-                    .pin(None, Some(44.0), Some(0.0), Some(0.0))
+                    .pin(None, Some(46.0), Some(0.0), Some(0.0))
                     .shadow(0.0, 30.0, t.shadow),
             );
         }
@@ -226,41 +244,106 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     }
 
     if let Some(toast) = &s.toast {
-        let (dot_color, border_color) = match toast.tone {
-            ToastTone::Success => (t.green, t.green.alpha(0.5)),
-            ToastTone::Warning => (t.amber, t.amber.alpha(0.5)),
-            ToastTone::Danger => (t.red, t.red.alpha(0.6)),
-            ToastTone::Info => (t.accent, t.border_strong),
-        };
-        root = root.child(
-            row()
-                .key("toast-wrap")
-                .pin(Some(0.0), Some(56.0), Some(0.0), None)
-                .justify_center()
-                .transition(Transition::offset(0.0, -14.0))
-                .child(
-                    row()
-                        .key("toast")
-                        .role("status")
-                        .px(16.0)
-                        .h(38.0)
-                        .gap(9.0)
-                        .center()
-                        .radius(19.0)
-                        .fill(t.surface)
-                        .border(1.0, border_color)
-                        .shadow(8.0, 24.0, t.shadow)
-                        .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
-                        .child(
-                            text(toast.message.clone())
-                                .font(font(13.0, 500.0))
-                                .color(t.text),
-                        ),
-                ),
-        );
+        root = root.child(toast_banner(t, &toast.message, toast.tone));
     }
 
     root
+}
+
+fn toast_banner(t: &Theme, message: &str, tone: ToastTone) -> El {
+    let (dot_color, wash_color, border_color) = match tone {
+        ToastTone::Success => (t.green, t.green_wash, t.green.alpha(0.48)),
+        ToastTone::Warning => (t.amber, t.amber_wash, t.amber.alpha(0.5)),
+        ToastTone::Danger => (t.red, t.red_wash, t.red.alpha(0.56)),
+        ToastTone::Info => (t.accent, t.tint, t.border_strong),
+    };
+    row()
+        .key("toast-wrap")
+        .pin(Some(0.0), Some(56.0), Some(0.0), None)
+        .justify_center()
+        .transition(Transition::offset(0.0, -14.0).combined(Transition::opacity()))
+        .transition_motion(MOTION_POP, MOTION_SNAP)
+        .child(
+            row()
+                .key("toast")
+                .role("status")
+                .pl(12.0)
+                .pr(8.0)
+                .h(40.0)
+                .gap(9.0)
+                .center()
+                .radius(20.0)
+                .continuous_corners()
+                .fill(t.surface)
+                .border(t.hairline(), border_color)
+                .shadow(10.0, 28.0, t.shadow)
+                .shadow(1.0, 3.0, t.card_shadow())
+                .child(
+                    el().key("toast-dot-ring")
+                        .size(16.0, 16.0)
+                        .radius(8.0)
+                        .center()
+                        .fill(wash_color)
+                        .child(
+                            el().key("toast-dot")
+                                .size(7.0, 7.0)
+                                .radius(3.5)
+                                .fill(dot_color),
+                        )
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(message.to_string())
+                        .key("toast-msg")
+                        .font(font(13.0, 520.0).lh(18.0))
+                        .color(t.text),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "toast-dismiss",
+                        "Dismiss notification",
+                        &icons::X,
+                        t.muted,
+                        24.0,
+                    )
+                    .radius(12.0)
+                    .on_press(|s: &mut AppState| s.toast = None),
+                ),
+        )
+}
+
+fn header_sep(t: &Theme, key: &'static str) -> El {
+    el().key(key)
+        .w(t.hairline())
+        .h(18.0)
+        .mx(3.0)
+        .fill(t.border_subtle())
+        .a11y_hidden()
+}
+
+fn header_toggle_button(
+    t: &Theme,
+    key: &'static str,
+    label: &'static str,
+    mark: &'static Icon,
+    active: bool,
+) -> El {
+    let mut btn = icon_button(
+        t,
+        key,
+        label,
+        mark,
+        if active { t.accent_soft } else { t.muted },
+        30.0,
+    );
+    if active {
+        btn = btn
+            .fill(t.tint)
+            .border(t.hairline(), t.accent.alpha(0.38))
+            .hover_fill(t.tint.mix(t.accent, 0.12));
+    }
+    btn
 }
 
 fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
@@ -270,49 +353,173 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
         .loaded_model_name
         .as_deref()
         .unwrap_or(&s.settings.selected_model_id);
-    let status_fg = if s.runtime_status.ready {
-        t.green_text
-    } else {
-        t.amber_text
-    };
-    let status_bg = if s.runtime_status.ready {
-        t.green_wash
-    } else {
-        t.amber_wash
-    };
+    let device_label = s.runtime_status.device_active.as_str();
 
     let mut left = row()
-        .gap(10.0)
+        .key("hdr-left")
+        .gap(9.0)
         .center_y()
-        .child(icon(&icons::AUDIO_LINES, 17.0).color(t.accent_soft))
-        .child(text("OpenWhisper").font(font(14.0, 650.0)).color(t.text))
-        .child(badge("Rune GPU", t.accent_soft, t.tint));
+        .child(
+            row()
+                .key("hdr-brand")
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().key("hdr-logo")
+                        .size(26.0, 26.0)
+                        .radius(7.5)
+                        .continuous_corners()
+                        .center()
+                        .fill(t.tint)
+                        .border(t.hairline(), t.accent.alpha(0.32))
+                        .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
+                        .a11y_hidden(),
+                )
+                .child(
+                    text("OpenWhisper")
+                        .key("hdr-title")
+                        .font(font(14.0, 650.0).tracking(-0.15).lh(18.0))
+                        .color(t.text),
+                ),
+        )
+        .child(badge("Rune GPU", t.accent_soft, t.tint).key("hdr-engine-badge"));
 
     if wide {
-        if s.booting {
-            left = left.child(badge("Starting OpenWhisper…", t.amber_text, t.amber_wash));
-        } else if s.boot_error.is_some() {
-            left = left.child(badge("Startup error", t.red_text, t.red_wash));
+        let (dot_color, pill_fg, pill_bg, pill_border, pill_text, pill_help) = if s.booting {
+            (
+                t.amber,
+                t.amber_text,
+                t.amber_wash,
+                t.amber.alpha(0.35),
+                "Starting OpenWhisper…".to_string(),
+                "Initializing local speech engine and workspace".to_string(),
+            )
+        } else if let Some(err) = &s.boot_error {
+            (
+                t.red,
+                t.red_text,
+                t.red_wash,
+                t.red.alpha(0.45),
+                "Startup error".to_string(),
+                format!("Startup error: {err}"),
+            )
+        } else if s.runtime_status.ready {
+            (
+                t.green,
+                t.green_text,
+                t.green_wash,
+                t.green.alpha(0.32),
+                format!("{model_label} · {device_label}"),
+                format!(
+                    "Speech engine ready — {model_label} on {device_label}. Click to open Audio & Speech settings."
+                ),
+            )
         } else {
-            left = left.child(badge(
-                format!("{model_label} · {}", s.runtime_status.device_active),
-                status_fg,
-                status_bg,
-            ));
-        }
+            (
+                t.amber,
+                t.amber_text,
+                t.amber_wash,
+                t.amber.alpha(0.35),
+                format!("{model_label} · {device_label}"),
+                format!(
+                    "Speech engine loading ({model_label} on {device_label}). Click to open Audio & Speech settings."
+                ),
+            )
+        };
+
+        let status_pill = row()
+            .key("hdr-status-pill")
+            .role("button")
+            .label(format!("Speech engine status: {pill_text}"))
+            .help(pill_help)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .h(24.0)
+            .px(9.0)
+            .gap(6.0)
+            .center_y()
+            .radius(12.0)
+            .continuous_corners()
+            .fill(pill_bg)
+            .border(t.hairline(), pill_border)
+            .hover_brightness(1.07)
+            .press_scale(0.97)
+            .focus_ring(2.0, 1.5, t.focus_ring_color())
+            .motion(MOTION_SNAP)
+            .on_press(|s: &mut AppState| {
+                s.settings_open = true;
+                s.settings_group = SettingsGroup::AudioSpeech;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_models_and_runtime();
+                }
+            })
+            .child(
+                el().key("hdr-status-dot")
+                    .size(7.0, 7.0)
+                    .radius(3.5)
+                    .fill(dot_color)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(pill_text)
+                    .key("hdr-status-text")
+                    .font(font(11.5, 580.0).lh(15.0))
+                    .color(pill_fg)
+                    .a11y_hidden(),
+            );
+        left = left.child(status_pill);
+
         if s.settings.remote_connected {
-            left = left.child(badge("Remote", t.purple_text, t.purple_wash));
+            left = left.child(
+                row()
+                    .key("hdr-remote-badge")
+                    .help("Connected to Remote Engine host")
+                    .h(22.0)
+                    .px(8.0)
+                    .gap(5.0)
+                    .center_y()
+                    .radius(11.0)
+                    .continuous_corners()
+                    .fill(t.purple_wash)
+                    .border(t.hairline(), t.purple.alpha(0.32))
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(t.purple).a11y_hidden())
+                    .child(
+                        text("Remote")
+                            .font(font(11.0, 600.0).lh(14.0))
+                            .color(t.purple_text),
+                    ),
+            );
         }
         if s.server_statuses
             .as_ref()
             .is_some_and(|st| st.mcp_server.running)
         {
-            left = left.child(badge("MCP", t.green_text, t.green_wash));
+            left = left.child(
+                row()
+                    .key("hdr-mcp-badge")
+                    .help("Local MCP server running")
+                    .h(22.0)
+                    .px(8.0)
+                    .gap(5.0)
+                    .center_y()
+                    .radius(11.0)
+                    .continuous_corners()
+                    .fill(t.green_wash)
+                    .border(t.hairline(), t.green.alpha(0.32))
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(t.green).a11y_hidden())
+                    .child(
+                        text("MCP")
+                            .font(mono(10.5, 620.0).lh(14.0))
+                            .color(t.green_text),
+                    ),
+            );
         }
     }
 
     let right = row()
-        .gap(4.0)
+        .key("hdr-right")
+        .gap(3.0)
         .center_y()
         .child(
             icon_button(
@@ -323,7 +530,10 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
                 t.muted,
                 30.0,
             )
-            .on_press(|s: &mut AppState| s.window_mode = WindowMode::Compact),
+            .on_press(|s: &mut AppState| {
+                s.menu = None;
+                s.window_mode = WindowMode::Compact;
+            }),
         )
         .child(
             icon_button(
@@ -334,42 +544,50 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
                 t.muted,
                 30.0,
             )
-            .on_press(|s: &mut AppState| s.window_mode = WindowMode::Host),
+            .on_press(|s: &mut AppState| {
+                s.menu = None;
+                s.window_mode = WindowMode::Host;
+            }),
         )
+        .child(header_sep(t, "hdr-sep-1"))
         .child(
-            icon_button(
+            header_toggle_button(
                 t,
                 "hdr-scratchpad",
                 "Scratchpad",
                 &icons::NOTEBOOK,
-                t.muted,
-                30.0,
+                s.scratchpad_open,
             )
-            .on_press(|s: &mut AppState| s.scratchpad_open = !s.scratchpad_open),
+            .on_press(|s: &mut AppState| {
+                s.menu = None;
+                s.scratchpad_open = !s.scratchpad_open;
+            }),
         )
         .child(
-            icon_button(t, "hdr-logs", "Logs", &icons::TERMINAL, t.muted, 30.0).on_press(
-                |s: &mut AppState| {
-                    s.refresh_logs_from_disk();
-                    s.logs_open = !s.logs_open;
-                },
-            ),
+            header_toggle_button(
+                t,
+                "hdr-logs",
+                "Application Logs",
+                &icons::TERMINAL,
+                s.logs_open,
+            )
+            .on_press(|s: &mut AppState| {
+                s.menu = None;
+                s.refresh_logs_from_disk();
+                s.logs_open = !s.logs_open;
+            }),
         )
         .child(
-            icon_button(
+            header_toggle_button(
                 t,
                 "hdr-history",
                 "Toggle History",
                 &icons::HISTORY,
-                if s.history_open {
-                    t.accent_soft
-                } else {
-                    t.muted
-                },
-                30.0,
+                s.history_open,
             )
             .on_press(|s: &mut AppState| s.history_open = !s.history_open),
         )
+        .child(header_sep(t, "hdr-sep-2"))
         .child(
             icon_button(
                 t,
@@ -386,7 +604,7 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 let next_dark = !dark;
                 s.dark_override = Some(next_dark);
-                tx.color_motion(motion::CALM);
+                tx.color_motion(MOTION_CALM);
                 s.dispatch_patch_settings(UiAppSettingsPatch {
                     theme_mode: Some(if next_dark { "dark" } else { "light" }.into()),
                     ..Default::default()
@@ -396,30 +614,36 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
 
     row()
         .key("header-bar")
+        .role("banner")
         .w_full()
-        .h(44.0)
+        .h(46.0)
         .px(14.0)
         .center_y()
         .justify_between()
         .fill(if t.dark {
-            t.surface.mix(t.bg, 0.25)
+            t.surface.mix(t.rail, 0.55)
         } else {
             t.rail
         })
         .child(
-            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-                .h(1.0)
-                .fill(t.border),
+            el().key("hdr-bottom-rule")
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(t.hairline())
+                .fill(t.border_subtle())
+                .a11y_hidden(),
         )
         .child(left)
         .child(right)
 }
 
 fn nav_rail(s: &AppState, t: &Theme) -> El {
-    let item = |key: &'static str,
+    let tile = |key: &'static str,
                 name: &'static str,
+                tip: &'static str,
                 mark: &'static Icon,
                 on: bool,
+                height: f32,
+                icon_size: f32,
                 badge_dot: Option<Color>,
                 on_press: fn(&mut AppState, &mut Tx)| {
         let fg = if on { t.accent_soft } else { t.muted };
@@ -427,39 +651,59 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
             .key(key)
             .role("button")
             .label(name)
+            .help(tip)
+            .checked(on)
             .focusable(true)
+            .cursor(Cursor::Pointer)
             .w(84.0)
-            .h(66.0)
+            .h(height)
             .center()
-            .gap(6.0)
+            .gap(5.0)
             .radius(12.0)
-            .fill(if on { t.tint } else { t.rail })
+            .continuous_corners()
+            .fill(if on { t.tint } else { Color::TRANSPARENT })
+            .border(
+                t.hairline(),
+                if on {
+                    t.accent.alpha(0.32)
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
             .press_scale(0.96)
+            .focus_ring(2.0, 1.5, t.focus_ring_color())
+            .motion(MOTION_SNAP)
             .on_press(on_press)
-            .child(icon(mark, 21.0).color(fg))
+            .child(icon(mark, icon_size).key("icon").color(fg).a11y_hidden())
             .child(
                 text(name)
-                    .font(font(11.0, if on { 600.0 } else { 460.0 }))
-                    .color(if on { t.text } else { t.muted }),
+                    .key("label")
+                    .font(font(11.0, if on { 620.0 } else { 470.0 }).lh(14.0))
+                    .color(if on { t.text } else { t.muted })
+                    .a11y_hidden(),
             );
-        if !on {
-            tile = tile.hover_fill(t.hover);
-        } else {
-            tile = tile.child(
+        if on {
+            tile = tile.hover_fill(t.tint.mix(t.accent, 0.08)).child(
                 el().key("rail-bar")
-                    .pin(Some(0.0), Some(14.0), None, Some(14.0))
+                    .pin(Some(0.0), Some(13.0), None, Some(13.0))
                     .w(3.0)
                     .radius(2.0)
                     .fill(t.accent)
-                    .motion(MORPH),
+                    .motion(MORPH)
+                    .a11y_hidden(),
             );
+        } else {
+            tile = tile.hover_fill(t.hover).press_fill(t.pressed_surface());
         }
         if let Some(dot) = badge_dot {
             tile = tile.child(
-                el().pin(None, Some(10.0), Some(14.0), None)
-                    .size(8.0, 8.0)
-                    .radius(4.0)
-                    .fill(dot),
+                el().key(format!("{key}-live-dot"))
+                    .pin(None, Some(8.0), Some(12.0), None)
+                    .size(10.0, 10.0)
+                    .radius(5.0)
+                    .fill(dot)
+                    .border(2.0, t.rail)
+                    .a11y_hidden(),
             );
         }
         tile
@@ -467,15 +711,228 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
 
     col()
         .key("nav-rail")
+        .role("navigation")
+        .label("Primary navigation")
         .w(100.0)
         .h_full()
         .fill(t.rail)
         .items_center()
         .py(12.0)
-        .gap(8.0)
-        .child(item(
+        .gap(6.0)
+        .child(tile(
             "rail-quick",
             "Quick Record",
+            "Quick dictation, profiles, and audio upload",
+            &icons::MIC,
+            s.page == Page::QuickRecord,
+            64.0,
+            20.0,
+            if s.is_busy_dictating() {
+                Some(t.red)
+            } else {
+                None
+            },
+            |s, _| {
+                s.page = Page::QuickRecord;
+                s.menu = None;
+            },
+        ))
+        .child(tile(
+            "rail-walkthrough",
+            "Walkthrough",
+            "Voice-narrated visual guides and annotated snaps",
+            &icons::CAMERA,
+            s.page == Page::Walkthrough,
+            64.0,
+            20.0,
+            if s.walkthrough_recording {
+                Some(t.green)
+            } else {
+                None
+            },
+            |s, _| {
+                s.page = Page::Walkthrough;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_walkthroughs();
+                }
+            },
+        ))
+        .child(tile(
+            "rail-meeting",
+            "Meeting Mode",
+            "Live meetings, diarized transcripts, and AI notes",
+            &icons::USERS,
+            s.page == Page::Meeting,
+            64.0,
+            20.0,
+            if s.meeting_recording {
+                Some(t.red)
+            } else {
+                None
+            },
+            |s, _| {
+                s.page = Page::Meeting;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_meetings();
+                }
+            },
+        ))
+        .child(el().key("rail-spacer").grow(1.0))
+        .child(
+            el().key("rail-divider")
+                .w(60.0)
+                .h(t.hairline())
+                .my(2.0)
+                .fill(t.border_subtle())
+                .a11y_hidden(),
+        )
+        .child(tile(
+            "rail-setup",
+            "Setup Wizard",
+            "Run guided microphone, model, and hotkey setup",
+            &icons::WAND_SPARKLES,
+            s.setup_wizard_open,
+            50.0,
+            17.0,
+            None,
+            |s, _| {
+                s.setup_wizard_open = true;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_models_and_runtime();
+                }
+            },
+        ))
+        .child(tile(
+            "rail-stats",
+            "Stats",
+            "Dictation velocity, word counts, and usage analytics",
+            &icons::CHART_COLUMN,
+            s.stats_open,
+            50.0,
+            17.0,
+            None,
+            |s, _| {
+                s.stats_open = true;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_stats();
+                }
+            },
+        ))
+        .child(tile(
+            "rail-settings",
+            "Settings",
+            "Speech models, hotkeys, cleanup AI, automation, and remote host",
+            &icons::SLIDERS_HORIZONTAL,
+            s.settings_open,
+            50.0,
+            17.0,
+            None,
+            |s, _| {
+                s.settings_open = true;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_models_and_runtime();
+                }
+            },
+        ))
+        .child(
+            el().key("rail-right-rule")
+                .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                .w(t.hairline())
+                .fill(t.border_subtle())
+                .a11y_hidden(),
+        )
+}
+
+fn bottom_tabs(s: &AppState, t: &Theme) -> El {
+    let tab = |key: &'static str,
+               name: &'static str,
+               mark: &'static Icon,
+               on: bool,
+               badge_dot: Option<Color>,
+               on_press: fn(&mut AppState, &mut Tx)| {
+        let mut item = col()
+            .key(key)
+            .role("button")
+            .label(name)
+            .help(name)
+            .checked(on)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .h(46.0)
+            .mx(3.0)
+            .center()
+            .gap(3.0)
+            .radius(10.0)
+            .continuous_corners()
+            .fill(if on { t.tint } else { Color::TRANSPARENT })
+            .hover_fill(if on { t.tint } else { t.hover })
+            .press_scale(0.95)
+            .focus_ring(2.0, -1.0, t.focus_ring_color())
+            .motion(MOTION_SNAP)
+            .on_press(on_press)
+            .child(
+                icon(mark, 18.0)
+                    .key("icon")
+                    .color(if on { t.accent_soft } else { t.muted })
+                    .a11y_hidden(),
+            )
+            .child(
+                text(name)
+                    .key("label")
+                    .font(font(10.5, if on { 600.0 } else { 480.0 }).lh(13.0))
+                    .color(if on { t.text } else { t.muted })
+                    .a11y_hidden(),
+            );
+        if on {
+            item = item.child(
+                el().key("tab-active-bar")
+                    .pin(None, Some(0.0), None, None)
+                    .w(24.0)
+                    .h(2.5)
+                    .radius(1.5)
+                    .fill(t.accent)
+                    .a11y_hidden(),
+            );
+        }
+        if let Some(dot) = badge_dot {
+            item = item.child(
+                el().key(format!("{key}-live-dot"))
+                    .pin(None, Some(6.0), Some(14.0), None)
+                    .size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(dot)
+                    .border(1.5, t.rail)
+                    .a11y_hidden(),
+            );
+        }
+        item
+    };
+
+    row()
+        .key("bottom-tabs")
+        .role("navigation")
+        .label("Primary navigation")
+        .w_full()
+        .h(58.0)
+        .px(4.0)
+        .center_y()
+        .fill(t.rail)
+        .child(
+            el().key("bottom-tabs-rule")
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(t.hairline())
+                .fill(t.border_subtle())
+                .a11y_hidden(),
+        )
+        .child(tab(
+            "tab-quick",
+            "Quick",
             &icons::MIC,
             s.page == Page::QuickRecord,
             if s.is_busy_dictating() {
@@ -488,8 +945,8 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 s.menu = None;
             },
         ))
-        .child(item(
-            "rail-walkthrough",
+        .child(tab(
+            "tab-walk",
             "Walkthrough",
             &icons::CAMERA,
             s.page == Page::Walkthrough,
@@ -506,9 +963,9 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 }
             },
         ))
-        .child(item(
-            "rail-meeting",
-            "Meeting Mode",
+        .child(tab(
+            "tab-meeting",
+            "Meeting",
             &icons::USERS,
             s.page == Page::Meeting,
             if s.meeting_recording {
@@ -524,104 +981,15 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 }
             },
         ))
-        .child(el().grow(1.0))
-        .child(item(
-            "rail-stats",
-            "Stats",
-            &icons::CHART_COLUMN,
-            s.stats_open,
-            None,
-            |s, _| {
-                s.stats_open = true;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_stats();
-                }
-            },
-        ))
-        .child(item(
-            "rail-settings",
-            "Settings",
-            &icons::SLIDERS_HORIZONTAL,
-            s.settings_open,
-            None,
-            |s, _| {
-                s.settings_open = true;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_models_and_runtime();
-                }
-            },
-        ))
-        .child(
-            el().pin(None, Some(0.0), Some(0.0), Some(0.0))
-                .w(1.0)
-                .fill(t.border),
-        )
-}
-
-fn bottom_tabs(s: &AppState, t: &Theme) -> El {
-    let tab = |key: &'static str,
-               name: &'static str,
-               mark: &'static Icon,
-               on: bool,
-               on_press: fn(&mut AppState, &mut Tx)| {
-        col()
-            .key(key)
-            .role("button")
-            .label(name)
-            .focusable(true)
-            .grow(1.0)
-            .h_full()
-            .center()
-            .gap(4.0)
-            .on_press(on_press)
-            .child(icon(mark, 18.0).color(if on { t.accent_soft } else { t.muted }))
-            .child(
-                text(name)
-                    .font(font(10.5, 500.0))
-                    .color(if on { t.text } else { t.muted }),
-            )
-    };
-
-    row()
-        .key("bottom-tabs")
-        .w_full()
-        .h(56.0)
-        .fill(t.rail)
-        .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), None)
-                .h(1.0)
-                .fill(t.border),
-        )
-        .child(tab(
-            "tab-quick",
-            "Quick",
-            &icons::MIC,
-            s.page == Page::QuickRecord,
-            |s, _| {
-                s.page = Page::QuickRecord;
-            },
-        ))
-        .child(tab(
-            "tab-walk",
-            "Walkthrough",
-            &icons::CAMERA,
-            s.page == Page::Walkthrough,
-            |s, _| s.page = Page::Walkthrough,
-        ))
-        .child(tab(
-            "tab-meeting",
-            "Meeting",
-            &icons::USERS,
-            s.page == Page::Meeting,
-            |s, _| s.page = Page::Meeting,
-        ))
         .child(tab(
             "tab-history",
             "History",
             &icons::SEARCH,
             s.history_open,
+            None,
             |s, _| {
                 s.history_open = !s.history_open;
+                s.menu = None;
             },
         ))
         .child(tab(
@@ -629,35 +997,38 @@ fn bottom_tabs(s: &AppState, t: &Theme) -> El {
             "Settings",
             &icons::SLIDERS_HORIZONTAL,
             s.settings_open,
-            |s, _| s.settings_open = true,
+            None,
+            |s, _| {
+                s.settings_open = true;
+                s.menu = None;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_models_and_runtime();
+                }
+            },
         ))
 }
 
 fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
-    let mut sheet = col()
-        .key("dropdown-sheet")
-        .w(290.0)
-        .max_h(360.0)
-        .padding(8.0)
-        .gap(4.0)
-        .radius(14.0)
-        .continuous_corners()
-        .fill(t.surface)
-        .border(1.0, t.border_strong)
-        .shadow(14.0, 40.0, t.shadow);
+    let (title, title_icon) = match menu {
+        DropdownMenu::Mic | DropdownMenu::MeetingMic => ("Select Microphone", &icons::MIC),
+        DropdownMenu::Lang => ("Dictation Language", &icons::GLOBE),
+        DropdownMenu::Look => ("Recording Overlay Look", &icons::SPARKLES),
+    };
+
+    let mut items = col()
+        .key("dropdown-items")
+        .role("menu")
+        .label(title)
+        .focus_group()
+        .w_full()
+        .gap(3.0)
+        .padding(6.0);
 
     match menu {
         DropdownMenu::Mic | DropdownMenu::MeetingMic => {
-            sheet = sheet.child(
-                text("Select Microphone")
-                    .font(font(12.5, 600.0))
-                    .color(t.muted)
-                    .px(10.0)
-                    .py(6.0),
-            );
             let current = s.settings.audio_input_device_id.as_deref();
             let def_on = current.is_none();
-            sheet = sheet.child(
+            items = items.child(
                 menu_row(t, "mic-default", "System Default", def_on).on_press(
                     |s: &mut AppState| {
                         s.menu = None;
@@ -671,7 +1042,7 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
             for (idx, dev) in s.devices.iter().enumerate() {
                 let id = dev.id.clone();
                 let on = current == Some(id.as_str());
-                sheet = sheet.child(
+                items = items.child(
                     menu_row(t, format!("mic-dev-{idx}-{}", dev.id), &dev.name, on).on_press(
                         move |s: &mut AppState| {
                             s.menu = None;
@@ -685,13 +1056,6 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
             }
         }
         DropdownMenu::Lang => {
-            sheet = sheet.child(
-                text("Dictation Language")
-                    .font(font(12.5, 600.0))
-                    .color(t.muted)
-                    .px(10.0)
-                    .py(6.0),
-            );
             let langs: Vec<String> = if s.settings.language_options.is_empty() {
                 vec![
                     "auto".into(),
@@ -707,7 +1071,7 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
                 let label = ow_core::catalog::language_label(&code);
                 let on = s.settings.active_language == code || s.settings.language == code;
                 let code_clone = code.clone();
-                sheet = sheet.child(menu_row(t, format!("lang-{code}"), &label, on).on_press(
+                items = items.child(menu_row(t, format!("lang-{code}"), &label, on).on_press(
                     move |s: &mut AppState| {
                         s.menu = None;
                         s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -720,16 +1084,9 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
             }
         }
         DropdownMenu::Look => {
-            sheet = sheet.child(
-                text("Recording Overlay Look")
-                    .font(font(12.5, 600.0))
-                    .color(t.muted)
-                    .px(10.0)
-                    .py(6.0),
-            );
             for (look, key, name) in crate::looks::ALL_LOOKS {
                 let on = s.look == look;
-                sheet = sheet.child(menu_row(t, format!("look-{key}"), name, on).on_press(
+                items = items.child(menu_row(t, format!("look-{key}"), name, on).on_press(
                     move |s: &mut AppState| {
                         s.look = look;
                         s.menu = None;
@@ -743,12 +1100,76 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
         }
     }
 
+    let sheet = col()
+        .key("dropdown-sheet")
+        .role("dialog")
+        .label(title)
+        .w(308.0)
+        .max_h(380.0)
+        .radius(14.0)
+        .continuous_corners()
+        .clip_rounded(14.0)
+        .fill(t.surface)
+        .border(t.hairline(), t.border_strong)
+        .shadow(16.0, 44.0, t.shadow)
+        .shadow(2.0, 8.0, t.card_shadow())
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition_motion(MOTION_POP, MOTION_SNAP)
+        .on_escape(|s: &mut AppState, _| s.menu = None)
+        .child(
+            row()
+                .key("dropdown-header")
+                .w_full()
+                .h(40.0)
+                .pl(12.0)
+                .pr(8.0)
+                .center_y()
+                .justify_between()
+                .fill(t.rail)
+                .child(
+                    row()
+                        .key("dropdown-title-row")
+                        .gap(7.0)
+                        .center_y()
+                        .child(icon(title_icon, 14.0).color(t.accent_soft).a11y_hidden())
+                        .child(text(title).font(font(12.5, 620.0).lh(16.0)).color(t.text)),
+                )
+                .child(
+                    icon_button(t, "dropdown-close", "Close menu", &icons::X, t.muted, 24.0)
+                        .help("Close (Esc)")
+                        .on_press(|s: &mut AppState| s.menu = None),
+                ),
+        )
+        .child(
+            el().key("dropdown-header-rule")
+                .w_full()
+                .h(t.hairline())
+                .fill(t.border_subtle())
+                .a11y_hidden(),
+        )
+        .child(
+            col()
+                .key("dropdown-scroll")
+                .w_full()
+                .max_h(332.0)
+                .scroll(ScrollSpec::default())
+                .child(items),
+        );
+
+    let backdrop = el()
+        .key("dropdown-backdrop")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(if t.dark { 0.36 } else { 0.18 }))
+        .transition(Transition::opacity())
+        .transition_motion(MOTION_SNAP, MOTION_INSTANT)
+        .on_press(|s: &mut AppState| s.menu = None)
+        .a11y_hidden();
+
     col()
         .key("dropdown-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .fill(Color::BLACK.alpha(0.25))
-        .on_press(|s: &mut AppState| s.menu = None)
+        .child(backdrop)
         .child(sheet)
 }
 
@@ -758,24 +1179,137 @@ fn menu_row(t: &Theme, key: impl Into<String>, label: &str, selected: bool) -> E
         .role("menuitemradio")
         .label(label.to_string())
         .checked(selected)
+        .focus_selected(selected)
         .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
         .w_full()
         .h(36.0)
         .px(10.0)
+        .gap(8.0)
         .center_y()
         .justify_between()
         .radius(8.0)
-        .fill(if selected { t.tint } else { t.surface })
-        .hover_fill(if selected { t.tint } else { t.hover })
+        .continuous_corners()
+        .fill(if selected { t.tint } else { Color::TRANSPARENT })
+        .border(
+            t.hairline(),
+            if selected {
+                t.accent.alpha(0.32)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if selected {
+            t.tint.mix(t.accent, 0.1)
+        } else {
+            t.hover
+        })
+        .press_fill(t.pressed_surface())
+        .focus_fill(if selected { t.tint } else { t.hover })
+        .focus_ring(1.5, -1.0, t.focus_ring_color())
+        .motion(MOTION_INSTANT)
         .child(
             text(label.to_string())
-                .font(font(13.0, if selected { 600.0 } else { 450.0 }))
-                .color(t.text)
-                .truncate(),
+                .key("label")
+                .font(font(13.0, if selected { 600.0 } else { 450.0 }).lh(18.0))
+                .color(if selected { t.text } else { t.body })
+                .truncate()
+                .a11y_hidden(),
         )
         .child(
             icon(&icons::CHECK, 14.0)
+                .key("check")
                 .color(t.accent_soft)
-                .opacity(if selected { 1.0 } else { 0.0 }),
+                .opacity(if selected { 1.0 } else { 0.0 })
+                .a11y_hidden(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{OverlayPhase, ToastNotice};
+    use crate::theme::theme;
+
+    #[test]
+    fn shell_window_builds_across_layouts_themes_and_overlays() {
+        let mut s = AppState::new_with_backend(None, true);
+        s.toast = Some(ToastNotice {
+            message: "Saved settings".into(),
+            tone: ToastTone::Success,
+            remaining: 2.0,
+        });
+        s.overlay_phase = OverlayPhase::Recording;
+        s.walkthrough_recording = true;
+        s.meeting_recording = true;
+
+        for dark in [true, false] {
+            let t = theme(dark);
+            for size in [[1280.0, 760.0], [720.0, 620.0]] {
+                for menu in [
+                    None,
+                    Some(DropdownMenu::Mic),
+                    Some(DropdownMenu::Lang),
+                    Some(DropdownMenu::Look),
+                ] {
+                    s.menu = menu;
+                    let _ = window(&s, &t, size);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_chrome_controls_work_in_headless_runtime() {
+        let mut s = AppState::new_with_backend(None, true);
+        s.toast = Some(ToastNotice {
+            message: "Ready".into(),
+            tone: ToastTone::Info,
+            remaining: 3.0,
+        });
+        s.menu = Some(DropdownMenu::Mic);
+
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &AppState, cx: &mut rune::Cx<AppState>| {
+                let t = theme(s.dark_override.unwrap_or(true));
+                window(s, &t, cx.window_size().into())
+            },
+            (1220.0, 760.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+
+        // Dismiss dropdown via close button.
+        let (x, y) = rt.find("dropdown-close").expect("dropdown close button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(rt.state.menu.is_none());
+
+        // Dismiss toast via close button.
+        let (tx, ty) = rt.find("toast-dismiss").expect("toast dismiss button");
+        rt.pointer_down(tx, ty);
+        rt.pointer_up(tx, ty);
+        rt.frame(0.0);
+        assert!(rt.state.toast.is_none());
+
+        // Open Setup Wizard from nav rail.
+        let (sx, sy) = rt.find("rail-setup").expect("rail setup wizard tile");
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(0.0);
+        assert!(rt.state.setup_wizard_open);
+
+        // Close setup wizard and click header status pill to open Audio & Speech settings.
+        rt.update(|s, _| s.setup_wizard_open = false);
+        rt.frame(0.0);
+        let (hx, hy) = rt.find("hdr-status-pill").expect("header status pill");
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(0.0);
+        assert!(rt.state.settings_open);
+        assert_eq!(rt.state.settings_group, SettingsGroup::AudioSpeech);
+    }
 }

@@ -1,13 +1,20 @@
 //! Full categorized & searchable OpenWhisper Settings dialog wired directly to `AppController`.
-//! Covers all 9 categories: General, Audio & Speech, AI & Cleanup, Overlay & Look (all 11 looks
-//! with live GPU preview), Personalize (Dictionary / Snippets / App Styles / Cleanup Rules CRUD),
-//! Meetings & Guide, Automation & MCP, Remote Engine, and Storage & Updates.
+//! Covers Settings Home visual tile grid + all 9 categories: General, Audio & Speech, AI & Cleanup
+//! (with Cleanup Runner & Installed Agent Consent, Verify API Key, and Profile Live Trial),
+//! Overlay & Look (all 11 looks with live GPU preview), Personalize (Dictionary with starring /
+//! Snippets / App Styles / Cleanup Rules / Text Transforms CRUD), Meetings & Guide,
+//! Automation & MCP (Actions / Hooks / Plugins / MCP setup preview & copy), Remote Engine
+//! (including `remote_panels::settings_extra_cards`), and Storage, Backups & Updates.
 
-use crate::app_models::{ActionEditorState, HotkeyCaptureState, ProfileEditorState};
+use crate::app_models::{HotkeyCaptureState, ProfileEditorState};
 use crate::icons;
 use crate::looks::{ALL_LOOKS, BAND_H, listen};
-use crate::pages::extra_modals::{edit_action_state, edit_profile_state};
-use crate::state::{AppState, DropdownMenu, OVERLAY_PILL_W, PersonalizeTab, SettingsGroup};
+use crate::pages::extra_modals::edit_profile_state;
+use crate::pages::settings_automate;
+use crate::state::{
+    AppState, DropdownMenu, OVERLAY_PILL_W, PersonalizeTab, SettingsGroup, ToastTone,
+};
+use crate::state_settings::{AutomateTab, BindingHotkeyModalState, ProfileTrialState, StorageTab};
 use crate::theme::{Theme, font};
 use crate::voice::Voice;
 use crate::widgets::{
@@ -18,6 +25,7 @@ use ow_app::controller::{
     UiAppSettingsPatch, UiAppStyleRuleInput, UiCleanupRuleInput, UiDictionaryEntryInput,
     UiSnippetEntryInput,
 };
+use ow_platform::hotkeys::ConflictKind;
 use rune::tok::motion;
 use rune::{
     Color, El, Icon, ScrollSpec, Shape, TextEdit, Tx, canvas_live, canvas_with, col, el, icon, row,
@@ -27,8 +35,8 @@ use rune::{
 #[must_use]
 pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let wide = w >= 780.0;
-    let dw = (w - 48.0).min(980.0);
-    let dh = (h - 48.0).min(680.0);
+    let dw = (w - 48.0).min(1020.0);
+    let dh = (h - 48.0).min(700.0);
 
     let nav = settings_nav(s, t);
     let content = scroll_area("settings-body-scroll", settings_page_content(s, t, wide));
@@ -54,17 +62,22 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "settings-dialog",
         "Settings",
         (dw, dh),
-        |s, _| s.settings_open = false,
+        |s, _| {
+            s.settings_open = false;
+            if let Some(b) = s.backend.clone() {
+                b.set_hotkey_capture(false);
+            }
+        },
         body,
     )
 }
 
 fn settings_nav(s: &AppState, t: &Theme) -> El {
-    let mut list = col().w(224.0).h_full().fill(t.rail).padding(12.0).gap(6.0);
+    let mut list = col().w(228.0).h_full().fill(t.rail).padding(12.0).gap(6.0);
     list = list.child(search_field(
         t,
         "settings-search",
-        "Filter settings…",
+        "Search all settings…",
         &s.settings_query,
         |s| &mut s.settings_query,
         Some(|s, _| s.settings_query = TextEdit::new("")),
@@ -79,8 +92,50 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         .gap(3.0)
         .scroll(ScrollSpec::default());
 
+    // Settings Home landing tile
+    let home_on = s.set_deep.show_home;
+    let mut home_btn = row()
+        .key("set-nav-home")
+        .role("tab")
+        .label("Home")
+        .a11y_selected(home_on)
+        .focusable(true)
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(9.0)
+        .fill(if home_on { t.tint } else { t.rail })
+        .on_press(|s: &mut AppState| {
+            s.set_deep.show_home = true;
+            if let Some(b) = s.backend.clone() {
+                b.refresh_settings_deep_all(s.set_deep.mcp_format.setup_kind());
+            }
+        });
+    if !home_on {
+        home_btn = home_btn.hover_fill(t.hover);
+    } else {
+        home_btn = home_btn.border(1.0, t.accent.alpha(0.55));
+    }
+    items = items
+        .child(
+            home_btn
+                .child(icon(&icons::HOUSE, 15.0).color(if home_on {
+                    t.accent_soft
+                } else {
+                    t.muted
+                }))
+                .child(
+                    text("Home")
+                        .font(font(12.5, if home_on { 620.0 } else { 480.0 }))
+                        .color(if home_on { t.text } else { t.muted }),
+                ),
+        )
+        .child(el().w_full().h(1.0).my(3.0).fill(t.border));
+
     for group in SettingsGroup::ALL {
-        let on = s.settings_group == group;
+        let on = !s.set_deep.show_home && s.settings_group == group;
         let mark = group_icon(group);
         let mut btn = row()
             .key(format!("set-nav-{}", group.label()))
@@ -95,7 +150,11 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
             .center_y()
             .radius(9.0)
             .fill(if on { t.tint } else { t.rail })
-            .on_press(move |s: &mut AppState| s.settings_group = group);
+            .on_press(move |s: &mut AppState| {
+                s.set_deep.show_home = false;
+                s.settings_group = group;
+                refresh_on_group_enter(s, group);
+            });
         if !on {
             btn = btn.hover_fill(t.hover);
         } else {
@@ -122,9 +181,21 @@ fn compact_nav_strip(s: &AppState, t: &Theme) -> El {
         .py(8.0)
         .gap(6.0)
         .fill(t.rail)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .child(
+            pill_button(
+                t,
+                "cnav-home",
+                "Home",
+                Some(&icons::HOUSE),
+                s.set_deep.show_home,
+            )
+            .on_press(|s: &mut AppState| {
+                s.set_deep.show_home = true;
+            }),
+        );
     for group in SettingsGroup::ALL {
-        let on = s.settings_group == group;
+        let on = !s.set_deep.show_home && s.settings_group == group;
         strip = strip.child(
             pill_button(
                 t,
@@ -133,15 +204,53 @@ fn compact_nav_strip(s: &AppState, t: &Theme) -> El {
                 None,
                 on,
             )
-            .on_press(move |s: &mut AppState| s.settings_group = group),
+            .on_press(move |s: &mut AppState| {
+                s.set_deep.show_home = false;
+                s.settings_group = group;
+                refresh_on_group_enter(s, group);
+            }),
         );
     }
     strip
 }
 
+fn refresh_on_group_enter(s: &mut AppState, group: SettingsGroup) {
+    let Some(b) = s.backend.clone() else {
+        return;
+    };
+    match group {
+        SettingsGroup::General => {
+            b.list_transforms();
+            b.action_library();
+        }
+        SettingsGroup::AiCleanup => {
+            s.set_deep
+                .sync_runner_from_settings(&s.settings.cleanup_provider, &s.settings.cleanup_model);
+        }
+        SettingsGroup::Personalize => {
+            b.list_transforms();
+            b.refresh_core_settings();
+        }
+        SettingsGroup::Automation => {
+            b.action_library();
+            b.get_hooks();
+            b.get_plugins();
+            b.refresh_core_settings();
+            b.preview_mcp_setup(s.set_deep.mcp_format.setup_kind());
+        }
+        SettingsGroup::StorageUpdates => {
+            b.get_app_info();
+            b.refresh_save_folders();
+            b.refresh_backup_deep();
+            b.refresh_components();
+        }
+        _ => {}
+    }
+}
+
 fn group_icon(g: SettingsGroup) -> &'static Icon {
     match g {
-        SettingsGroup::General => &icons::HOUSE,
+        SettingsGroup::General => &icons::SLIDERS_HORIZONTAL,
         SettingsGroup::AudioSpeech => &icons::MIC,
         SettingsGroup::AiCleanup => &icons::WAND_SPARKLES,
         SettingsGroup::Appearance => &icons::SPARKLES,
@@ -158,6 +267,9 @@ fn settings_page_content(s: &AppState, t: &Theme, wide: bool) -> El {
     if !q.is_empty() {
         return search_results_view(s, t, &q);
     }
+    if s.set_deep.show_home {
+        return settings_automate::settings_home_page(s, t, wide);
+    }
     match s.settings_group {
         SettingsGroup::General => general_page(s, t),
         SettingsGroup::AudioSpeech => audio_speech_page(s, t),
@@ -165,18 +277,245 @@ fn settings_page_content(s: &AppState, t: &Theme, wide: bool) -> El {
         SettingsGroup::Appearance => appearance_page(s, t, wide),
         SettingsGroup::Personalize => personalize_page(s, t),
         SettingsGroup::MeetingsWalkthrough => meetings_walkthrough_page(s, t),
-        SettingsGroup::Automation => automation_page(s, t),
+        SettingsGroup::Automation => settings_automate::automation_deep_page(s, t, wide),
         SettingsGroup::Remote => remote_page(s, t),
-        SettingsGroup::StorageUpdates => storage_updates_page(s, t),
+        SettingsGroup::StorageUpdates => storage_updates_page(s, t, wide),
     }
 }
 
+struct SearchJump {
+    id: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    keywords: &'static str,
+    group: SettingsGroup,
+    icon: &'static Icon,
+    on_jump: fn(&mut AppState),
+}
+
 fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
+    let entries: &[SearchJump] = &[
+        SearchJump {
+            id: "home",
+            title: "Settings Home",
+            subtitle: "Overview tiles, privacy summary, quick toggles",
+            keywords: "home overview privacy summary quick setup",
+            group: SettingsGroup::General,
+            icon: &icons::HOUSE,
+            on_jump: |s| s.set_deep.show_home = true,
+        },
+        SearchJump {
+            id: "general",
+            title: "General & Global Hotkeys",
+            subtitle: "Auto-paste, clipboard, tray, launch at login, global & binding shortcuts, theme",
+            keywords: "general auto paste clipboard tray startup login hotkey shortcut binding theme dark light",
+            group: SettingsGroup::General,
+            icon: &icons::SLIDERS_HORIZONTAL,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::General;
+            },
+        },
+        SearchJump {
+            id: "audio",
+            title: "Audio & Speech Engine",
+            subtitle: "Local ASR models (Parakeet / Whisper), GPU/CPU compute, mic, VAD, streaming",
+            keywords: "audio mic microphone speech model parakeet whisper gpu cuda cpu vad streaming noise echo",
+            group: SettingsGroup::AudioSpeech,
+            icon: &icons::MIC,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::AudioSpeech;
+            },
+        },
+        SearchJump {
+            id: "ai",
+            title: "AI Cleanup, Runners & API Keys",
+            subtitle: "Cleanup runner switcher, installed CLI agents, API key verify, custom prompt, profile trial",
+            keywords: "ai cleanup llm openai anthropic gemini ollama api key verify prompt agent runner profile try",
+            group: SettingsGroup::AiCleanup,
+            icon: &icons::WAND_SPARKLES,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::AiCleanup;
+            },
+        },
+        SearchJump {
+            id: "appearance",
+            title: "Overlay & Look",
+            subtitle: "All 11 GPU voice visualizations and live overlay labels",
+            keywords: "overlay look bars ribbon wave aurora pulse dots fish glow fizz preview appearance",
+            group: SettingsGroup::Appearance,
+            icon: &icons::SPARKLES,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Appearance;
+            },
+        },
+        SearchJump {
+            id: "dict",
+            title: "Personalize → Dictionary",
+            subtitle: "Custom spellings, starred priority words, speech steering",
+            keywords: "personalize dictionary vocabulary star prioritize spelling word",
+            group: SettingsGroup::Personalize,
+            icon: &icons::BOOK,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.set_deep.personalize_transforms_tab = false;
+                s.settings_group = SettingsGroup::Personalize;
+                s.personalize_tab = PersonalizeTab::Dictionary;
+            },
+        },
+        SearchJump {
+            id: "snippets",
+            title: "Personalize → Snippets",
+            subtitle: "Voice-triggered text expansions",
+            keywords: "personalize snippet expand trigger template",
+            group: SettingsGroup::Personalize,
+            icon: &icons::BOOK,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.set_deep.personalize_transforms_tab = false;
+                s.settings_group = SettingsGroup::Personalize;
+                s.personalize_tab = PersonalizeTab::Snippets;
+            },
+        },
+        SearchJump {
+            id: "styles",
+            title: "Personalize → App Styles & Cleanup Rules",
+            subtitle: "Per-app tone overrides and learned cleanup rules",
+            keywords: "personalize app style tone cleanup rule learned",
+            group: SettingsGroup::Personalize,
+            icon: &icons::BOOK,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.set_deep.personalize_transforms_tab = false;
+                s.settings_group = SettingsGroup::Personalize;
+                s.personalize_tab = PersonalizeTab::AppStyles;
+            },
+        },
+        SearchJump {
+            id: "transforms",
+            title: "Personalize → Text Transforms & Command Mode",
+            subtitle: "Saved selection rewrites with dedicated shortcuts",
+            keywords: "personalize transform command mode rewrite selection polish concise grammar",
+            group: SettingsGroup::Personalize,
+            icon: &icons::WAND_SPARKLES,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.set_deep.personalize_transforms_tab = true;
+                s.settings_group = SettingsGroup::Personalize;
+            },
+        },
+        SearchJump {
+            id: "actions",
+            title: "Automation → Actions Library & Live Trial",
+            subtitle: "Agent hotkey, presets gallery, webhooks, program actions, signing secret, voice routing",
+            keywords: "automation action preset agent webhook program trial secret route voice",
+            group: SettingsGroup::Automation,
+            icon: &icons::ZAP,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Automation;
+                s.set_deep.automate_tab = AutomateTab::Actions;
+            },
+        },
+        SearchJump {
+            id: "hooks",
+            title: "Automation → Event Hooks & Text Filters",
+            subtitle: "Signed webhooks, program hooks, before/after cleanup text filters",
+            keywords: "automation hook webhook program filter event secret test",
+            group: SettingsGroup::Automation,
+            icon: &icons::TERMINAL,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Automation;
+                s.set_deep.automate_tab = AutomateTab::Hooks;
+            },
+        },
+        SearchJump {
+            id: "plugins",
+            title: "Automation → Python Plugins",
+            subtitle: "Install from GitHub or local .py file, inspect code & options, disable all",
+            keywords: "automation plugin python github local file trust options",
+            group: SettingsGroup::Automation,
+            icon: &icons::PLUG,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Automation;
+                s.set_deep.automate_tab = AutomateTab::Plugins;
+            },
+        },
+        SearchJump {
+            id: "mcp",
+            title: "Automation → API & MCP Setup",
+            subtitle: "Local MCP server, Claude Desktop / Cursor / Windsurf / ChatGPT setup preview & copy, permissions",
+            keywords: "automation mcp server claude cursor windsurf chatgpt json token api sse permissions",
+            group: SettingsGroup::Automation,
+            icon: &icons::SERVER,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Automation;
+                s.set_deep.automate_tab = AutomateTab::Mcp;
+            },
+        },
+        SearchJump {
+            id: "meetings",
+            title: "Meetings & Walkthroughs",
+            subtitle: "Auto notes, live insights, call detection rules, walkthrough export",
+            keywords: "meeting notes insights recall call zoom teams walkthrough export pdf docx markdown",
+            group: SettingsGroup::MeetingsWalkthrough,
+            icon: &icons::USERS,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::MeetingsWalkthrough;
+            },
+        },
+        SearchJump {
+            id: "remote",
+            title: "Remote Engine",
+            subtitle: "Host sharing, LAN / Tailscale pairing, peer clients, routes",
+            keywords: "remote host engine pair tailscale lan client sharing invite",
+            group: SettingsGroup::Remote,
+            icon: &icons::WIFI,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Remote;
+            },
+        },
+        SearchJump {
+            id: "storage",
+            title: "Storage, Save Folders & Backups",
+            subtitle: "Folder pickers, scheduled backups, calendar, inspect & stage restore, import, reset settings",
+            keywords: "storage folder recordings meetings captures backup schedule calendar restore inspect import reset logs",
+            group: SettingsGroup::StorageUpdates,
+            icon: &icons::HARD_DRIVE,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::StorageUpdates;
+                s.set_deep.storage_tab = StorageTab::StorageBackups;
+            },
+        },
+        SearchJump {
+            id: "updates",
+            title: "Updates, About, Diagnostics & Runtime Components",
+            subtitle: "App version, platform/arch, resolved paths, updates, developer logs, speech runtimes",
+            keywords: "update about app info version platform arch paths data config diagnostics developer logs component download runtime",
+            group: SettingsGroup::StorageUpdates,
+            icon: &icons::DOWNLOAD,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::StorageUpdates;
+                s.set_deep.storage_tab = StorageTab::UpdatesRuntime;
+            },
+        },
+    ];
+
     let mut out = col()
         .key("settings-search-results")
         .w_full()
         .padding(22.0)
-        .gap(12.0)
+        .gap(10.0)
         .child(
             text(format!("Matching settings for \"{q}\""))
                 .font(font(16.0, 650.0))
@@ -184,42 +523,22 @@ fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
         );
 
     let mut matched = false;
-    for group in SettingsGroup::ALL {
-        let keywords = match group {
-            SettingsGroup::General => {
-                "general auto paste clipboard tray startup login hotkey theme dark light"
-            }
-            SettingsGroup::AudioSpeech => {
-                "audio mic microphone speech model parakeet whisper gpu cuda cpu vad streaming noise echo"
-            }
-            SettingsGroup::AiCleanup => {
-                "ai cleanup llm openai anthropic gemini api key prompt agent profile"
-            }
-            SettingsGroup::Appearance => {
-                "overlay look bars ribbon wave aurora pulse dots fish glow fizz preview"
-            }
-            SettingsGroup::Personalize => {
-                "personalize dictionary vocabulary snippet app style tone cleanup rule"
-            }
-            SettingsGroup::MeetingsWalkthrough => {
-                "meeting notes insights recall dashboard walkthrough export pdf docx markdown"
-            }
-            SettingsGroup::Automation => "automation mcp server api webhook hook plugin action",
-            SettingsGroup::Remote => "remote host engine pair tailscale lan client sharing",
-            SettingsGroup::StorageUpdates => {
-                "storage backup restore retention update version diagnostics reset"
-            }
-        };
-        if keywords.contains(q) || group.label().to_ascii_lowercase().contains(q) {
+    for entry in entries {
+        if entry.keywords.contains(q)
+            || entry.title.to_ascii_lowercase().contains(q)
+            || entry.subtitle.to_ascii_lowercase().contains(q)
+        {
             matched = true;
+            let jump = entry.on_jump;
+            let grp = entry.group;
             out = out.child(
                 row()
-                    .key(format!("sfind-{}", group.label()))
+                    .key(format!("sfind-{}", entry.id))
                     .role("button")
-                    .label(group.label())
+                    .label(entry.title)
                     .focusable(true)
                     .w_full()
-                    .padding(14.0)
+                    .padding(13.0)
                     .radius(12.0)
                     .fill(t.surface)
                     .border(1.0, t.border)
@@ -227,15 +546,31 @@ fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
                     .center_y()
                     .justify_between()
                     .on_press(move |s: &mut AppState| {
-                        s.settings_group = group;
+                        jump(s);
                         s.settings_query = TextEdit::new("");
+                        refresh_on_group_enter(s, grp);
                     })
                     .child(
                         row()
+                            .grow(1.0)
+                            .min_w(0.0)
                             .gap(10.0)
                             .center_y()
-                            .child(icon(group_icon(group), 16.0).color(t.accent_soft))
-                            .child(text(group.label()).font(font(14.0, 600.0)).color(t.text)),
+                            .child(icon(entry.icon, 16.0).color(t.accent_soft))
+                            .child(
+                                col()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .gap(2.0)
+                                    .child(text(entry.title).font(font(13.5, 620.0)).color(t.text))
+                                    .child(
+                                        text(entry.subtitle)
+                                            .font(font(11.5, 420.0))
+                                            .color(t.muted)
+                                            .truncate()
+                                            .w_full(),
+                                    ),
+                            ),
                     )
                     .child(icon(&icons::CHEVRON_RIGHT, 15.0).color(t.muted)),
             );
@@ -367,7 +702,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
 
     page_wrap(
         "General",
-        "Dictation delivery, hotkeys, window behavior, and theme.",
+        "Dictation delivery, global & binding hotkeys, window behavior, and theme.",
         t,
     )
     .child(
@@ -543,6 +878,97 @@ fn general_page(s: &AppState, t: &Theme) -> El {
                 &st.scratchpad_hotkey,
             )),
     )
+    .child(binding_shortcuts_card(s, t))
+}
+
+fn binding_shortcuts_card(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t)
+        .gap(8.0)
+        .child(section_label(t, "PROFILE, TRANSFORM & ACTION SHORTCUTS"));
+
+    for p in &s.profiles {
+        c = c.child(binding_shortcut_row(
+            t,
+            ConflictKind::Profile,
+            format!("prof-{}", p.id),
+            p.id.clone(),
+            format!("Profile · {}", p.name),
+            &p.hotkey,
+        ));
+    }
+    for tr in &s.set_deep.transforms {
+        c = c.child(binding_shortcut_row(
+            t,
+            ConflictKind::Transform,
+            format!("tr-{}", tr.id),
+            tr.id.clone(),
+            format!("Transform · {}", tr.name),
+            &tr.hotkey,
+        ));
+    }
+    for act in &s.automation_actions {
+        c = c.child(binding_shortcut_row(
+            t,
+            ConflictKind::Action,
+            format!("act-{}", act.id),
+            act.id.clone(),
+            format!("Action · {}", act.name),
+            act.hotkey.as_deref().unwrap_or(""),
+        ));
+    }
+    c
+}
+
+fn binding_shortcut_row(
+    t: &Theme,
+    kind: ConflictKind,
+    key_id: String,
+    item_id: String,
+    label: String,
+    hotkey: &str,
+) -> El {
+    let hk_cur = hotkey.to_string();
+    let lbl_open = label.clone();
+    row()
+        .key(format!("bind-hk-{key_id}"))
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(text(label).font(font(12.5, 480.0)).color(t.body).truncate())
+        .child(
+            row()
+                .key(format!("bind-btn-{key_id}"))
+                .role("button")
+                .label(format!("Bind shortcut for {lbl_open}"))
+                .focusable(true)
+                .px(10.0)
+                .h(26.0)
+                .gap(6.0)
+                .center()
+                .radius(7.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .hover_fill(t.hover)
+                .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        b.set_hotkey_capture(true);
+                    }
+                    s.set_deep.binding_hotkey_modal = Some(BindingHotkeyModalState {
+                        kind,
+                        id: item_id.clone(),
+                        label: lbl_open.clone(),
+                        input: TextEdit::new(&hk_cur),
+                        error: None,
+                        saving: false,
+                    });
+                })
+                .child(icon(&icons::KEYBOARD, 12.0).color(t.muted))
+                .child(
+                    text(if hotkey.is_empty() { "Unbound" } else { hotkey })
+                        .font(font(11.5, 580.0))
+                        .color(if hotkey.is_empty() { t.faint } else { t.text }),
+                ),
+        )
 }
 
 fn shortcut_line(t: &Theme, field_key: &'static str, label: &'static str, key: &str) -> El {
@@ -567,6 +993,9 @@ fn shortcut_line(t: &Theme, field_key: &'static str, label: &'static str, key: &
                 .border(1.0, t.border)
                 .hover_fill(t.hover)
                 .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        b.set_hotkey_capture(true);
+                    }
                     s.hotkey_capture = Some(HotkeyCaptureState {
                         field_key: field_key.to_string(),
                         field_label: label.to_string(),
@@ -725,7 +1154,12 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
                 "set-compute",
                 "Compute device",
                 "Use GPU (CUDA / Metal / Vulkan) when available or force CPU.",
-                &[("auto", "Auto"), ("gpu", "GPU"), ("cpu", "CPU")],
+                &[
+                    ("auto", "Auto"),
+                    ("cuda", "CUDA"),
+                    ("vulkan", "Vulkan"),
+                    ("cpu", "CPU"),
+                ],
                 &st.compute_device,
                 |s, v| {
                     s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -811,56 +1245,135 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
 fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
     let st = &s.settings;
     let cleanup_on = st.cleanup_enabled;
+
     let mut keys_list = col().w_full().gap(6.0);
     for status in &s.api_keys {
         let prov = status.provider.clone();
+        let prov_verify = status.provider.clone();
+        let prov_select = status.provider.clone();
+        let verifying = s.set_deep.api_key_verifying.as_deref() == Some(status.provider.as_str());
+        let verify_res = s.set_deep.api_key_verify_results.get(&status.provider);
+
         keys_list = keys_list.child(
-            row()
+            col()
                 .key(format!("apikey-{}", status.provider))
                 .w_full()
                 .px(10.0)
                 .py(8.0)
+                .gap(5.0)
                 .radius(9.0)
                 .fill(t.field)
-                .border(1.0, t.border)
-                .center_y()
-                .justify_between()
+                .border(
+                    1.0,
+                    if s.api_key_provider.eq_ignore_ascii_case(&status.provider) {
+                        t.accent.alpha(0.5)
+                    } else {
+                        t.border
+                    },
+                )
                 .child(
                     row()
-                        .gap(8.0)
+                        .w_full()
                         .center_y()
-                        .child(icon(&icons::KEY, 14.0).color(t.muted))
+                        .justify_between()
+                        .gap(8.0)
                         .child(
-                            text(status.provider.clone())
-                                .font(font(13.0, 580.0))
-                                .color(t.text),
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .on_press(move |s: &mut AppState| {
+                                    s.api_key_provider = prov_select.clone();
+                                })
+                                .child(icon(&icons::KEY, 14.0).color(t.muted))
+                                .child(
+                                    text(status.provider.clone())
+                                        .font(font(13.0, 580.0))
+                                        .color(t.text),
+                                )
+                                .child(badge(
+                                    if status.configured {
+                                        format!("Configured ({})", status.source)
+                                    } else {
+                                        "Not set".into()
+                                    },
+                                    if status.configured {
+                                        t.green_text
+                                    } else {
+                                        t.muted
+                                    },
+                                    if status.configured {
+                                        t.green_wash
+                                    } else {
+                                        t.surface
+                                    },
+                                )),
                         )
-                        .child(badge(
-                            if status.configured {
-                                format!("Configured ({})", status.source)
-                            } else {
-                                "Not set".into()
-                            },
-                            if status.configured {
-                                t.green_text
-                            } else {
-                                t.muted
-                            },
-                            if status.configured {
-                                t.green_wash
-                            } else {
-                                t.surface
-                            },
-                        )),
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(
+                                    pill_button(
+                                        t,
+                                        format!("ver-key-{prov}"),
+                                        if verifying {
+                                            "Verifying…"
+                                        } else {
+                                            "Verify Key"
+                                        },
+                                        Some(&icons::CHECK),
+                                        false,
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState| {
+                                            let base =
+                                                s.set_deep.api_key_base_url.text.trim().to_string();
+                                            s.set_deep.api_key_verifying =
+                                                Some(prov_verify.clone());
+                                            if let Some(b) = s.backend.clone() {
+                                                b.verify_api_key(
+                                                    prov_verify.clone(),
+                                                    (!base.is_empty()).then_some(base),
+                                                );
+                                            } else {
+                                                s.set_deep.api_key_verifying = None;
+                                            }
+                                        },
+                                    ),
+                                )
+                                .child(if status.configured {
+                                    danger_button(t, format!("del-key-{prov}"), "Remove", None)
+                                        .on_press(move |s: &mut AppState| {
+                                            if let Some(b) = s.backend.clone() {
+                                                b.delete_api_key(prov.clone());
+                                            }
+                                        })
+                                } else {
+                                    el()
+                                }),
+                        ),
                 )
-                .child(if status.configured {
-                    danger_button(t, format!("del-key-{prov}"), "Remove", None).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.delete_api_key(prov.clone());
-                            }
-                        },
-                    )
+                .child(if let Some(res) = verify_res {
+                    let count_str = res
+                        .models_count
+                        .map(|n| format!(" · {n} models"))
+                        .unwrap_or_default();
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .child(badge(
+                            if res.valid { "Verified" } else { "Failed" },
+                            if res.valid { t.green_text } else { t.red_text },
+                            if res.valid { t.green_wash } else { t.red_wash },
+                        ))
+                        .child(
+                            text(format!("{}{count_str}", res.message))
+                                .font(font(11.5, 450.0))
+                                .color(if res.valid { t.green_text } else { t.red_text })
+                                .truncate()
+                                .grow(1.0),
+                        )
                 } else {
                     el()
                 }),
@@ -869,7 +1382,7 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
 
     page_wrap(
         "AI & Text Cleanup",
-        "LLM providers, keyring-backed API credentials, cleanup aggressiveness, and custom prompts.",
+        "Cleanup runners, installed CLI agents, keyring API credentials with verification, prompts, and live profile testing.",
         t,
     )
     .child(
@@ -894,7 +1407,7 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                 "set-ai-level",
                 "Cleanup level",
                 "How strongly the LLM edits phrasing.",
-                &[("light", "Light"), ("standard", "Standard"), ("thorough", "Thorough")],
+                &[("light", "Light"), ("medium", "Medium"), ("high", "High")],
                 &st.cleanup_level,
                 |s, v| {
                     s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -902,28 +1415,24 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                         ..Default::default()
                     });
                 },
-            ))
-            .child(divider(t))
-            .child(segmented_row(
-                t,
-                "set-ai-provider",
-                "Default provider",
-                "Cloud or local LLM endpoint used for text cleanup.",
-                &[("openai", "OpenAI"), ("anthropic", "Anthropic"), ("gemini", "Gemini"), ("ollama", "Ollama")],
-                &st.cleanup_provider,
-                |s, v| {
-                    s.api_key_provider = v.to_string();
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        cleanup_provider: Some(v.to_string()),
-                        ..Default::default()
-                    });
-                },
             )),
     )
+    .child(cleanup_runner_card(s, t))
     .child(
         card(t)
             .gap(10.0)
-            .child(section_label(t, "API CREDENTIALS (OS KEYRING)"))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(section_label(t, "API CREDENTIALS (OS KEYRING)"))
+                    .child(badge(
+                        format!("Selected: {}", s.api_key_provider),
+                        t.accent_soft,
+                        t.tint,
+                    )),
+            )
             .child(keys_list)
             .child(
                 row()
@@ -951,6 +1460,15 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                                 }
                             }),
                     ),
+            )
+            .child(
+                single_line_input(
+                    t,
+                    "set-apikey-base",
+                    "Optional custom base URL for Verify Key (e.g. http://127.0.0.1:11434/v1)…",
+                    &s.set_deep.api_key_base_url,
+                    |s| &mut s.set_deep.api_key_base_url,
+                ),
             ),
     )
     .child(
@@ -983,12 +1501,150 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                                 cleanup_custom_prompt: Some(prompt),
                                 ..Default::default()
                             });
-                            s.toast("Saved cleanup prompt", crate::state::ToastTone::Success, tx);
+                            s.toast("Saved cleanup prompt", ToastTone::Success, tx);
                         }),
                 ),
             ),
     )
     .child(profiles_manager_card(s, t))
+}
+
+fn cleanup_runner_card(s: &AppState, t: &Theme) -> El {
+    let staged_prov = &s.set_deep.staged_cleanup_provider;
+    let is_agent = staged_prov == "installed-agent";
+
+    let mut provider_row = row().w_full().gap(6.0);
+    for (val, lbl) in [
+        ("openai", "OpenAI"),
+        ("anthropic", "Anthropic"),
+        ("gemini", "Gemini"),
+        ("ollama", "Ollama"),
+        ("local-llm", "Local LLM"),
+        ("installed-agent", "CLI Agent"),
+    ] {
+        let on = staged_prov.eq_ignore_ascii_case(val);
+        provider_row = provider_row.child(
+            pill_button(t, format!("cr-prov-{val}"), lbl, None, on)
+                .grow(1.0)
+                .on_press(move |s: &mut AppState| {
+                    s.set_deep.staged_cleanup_provider = val.to_string();
+                    if val != "installed-agent" {
+                        s.api_key_provider = val.to_string();
+                        s.set_deep.staged_cleanup_agent_id = None;
+                    } else if s.set_deep.staged_cleanup_agent_id.is_none() {
+                        s.set_deep.staged_cleanup_agent_id = s
+                            .installed_agents
+                            .iter()
+                            .find(|a| a.available)
+                            .map(|a| a.id.clone())
+                            .or_else(|| Some("claude_code".to_string()));
+                    }
+                }),
+        );
+    }
+
+    let mut c = card(t)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(section_label(t, "CLEANUP RUNNER & INSTALLED CLI AGENTS"))
+                .child(badge(
+                    format!(
+                        "Active: {}{}",
+                        s.settings.cleanup_provider,
+                        if s.settings.cleanup_model.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", s.settings.cleanup_model)
+                        }
+                    ),
+                    t.green_text,
+                    t.green_wash,
+                )),
+        )
+        .child(provider_row);
+
+    if is_agent {
+        let mut ag_row = row().w_full().gap(6.0);
+        for (aid, lbl) in [
+            ("claude_code", "Claude Code"),
+            ("codex", "Codex"),
+            ("opencode_cli", "OpenCode"),
+        ] {
+            let on = s.set_deep.staged_cleanup_agent_id.as_deref() == Some(aid);
+            let avail = s
+                .installed_agents
+                .iter()
+                .any(|a| (a.id == aid || a.id == format!("{aid}-cli")) && a.available);
+            ag_row = ag_row.child(
+                pill_button(
+                    t,
+                    format!("cr-ag-{aid}"),
+                    if avail {
+                        format!("{lbl} ✓")
+                    } else {
+                        lbl.to_string()
+                    },
+                    None,
+                    on,
+                )
+                .grow(1.0)
+                .on_press(move |s: &mut AppState| {
+                    s.set_deep.staged_cleanup_agent_id = Some(aid.to_string());
+                }),
+            );
+        }
+        c = c.child(ag_row);
+    }
+
+    c.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(
+                single_line_input(
+                    t,
+                    "cr-model-in",
+                    "Model ID (optional, e.g. gpt-4o-mini, claude-3-5-haiku)…",
+                    &s.set_deep.staged_cleanup_model,
+                    |s| &mut s.set_deep.staged_cleanup_model,
+                )
+                .grow(1.0),
+            )
+            .child(
+                pill_button(
+                    t,
+                    "cr-apply-btn",
+                    if s.set_deep.cleanup_runner_busy {
+                        "Applying…"
+                    } else {
+                        "Apply Runner"
+                    },
+                    Some(&icons::CHECK),
+                    true,
+                )
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    let prov = s.set_deep.staged_cleanup_provider.clone();
+                    let model = s.set_deep.staged_cleanup_model.text.trim().to_string();
+                    let agent_id = if prov == "installed-agent" {
+                        s.set_deep.staged_cleanup_agent_id.clone()
+                    } else {
+                        None
+                    };
+                    if let Some(b) = s.backend.clone() {
+                        s.set_deep.cleanup_runner_busy = true;
+                        b.apply_cleanup_runner(prov, model, agent_id, false);
+                    } else {
+                        s.settings.cleanup_provider = prov;
+                        s.settings.cleanup_model = model;
+                        s.toast("Cleanup runner applied", ToastTone::Success, tx);
+                    }
+                }),
+            ),
+    )
 }
 
 fn profiles_manager_card(s: &AppState, t: &Theme) -> El {
@@ -1008,11 +1664,13 @@ fn profiles_manager_card(s: &AppState, t: &Theme) -> El {
     );
     for p in &s.profiles {
         let clone_p = p.clone();
+        let try_p = p.clone();
         c = c.child(
             row()
                 .key(format!("set-prof-{}", p.id))
                 .w_full()
                 .padding(10.0)
+                .gap(8.0)
                 .center_y()
                 .justify_between()
                 .radius(9.0)
@@ -1033,16 +1691,33 @@ fn profiles_manager_card(s: &AppState, t: &Theme) -> El {
                         ),
                 )
                 .child(
-                    pill_button(
-                        t,
-                        format!("set-prof-ed-{}", p.id),
-                        "Edit",
-                        Some(&icons::EDIT),
-                        false,
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        s.profile_editor = Some(edit_profile_state(&clone_p));
-                    }),
+                    row()
+                        .gap(6.0)
+                        .child(
+                            pill_button(
+                                t,
+                                format!("set-prof-try-{}", p.id),
+                                "Try",
+                                Some(&icons::PLAY),
+                                false,
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                s.set_deep.profile_trial =
+                                    Some(ProfileTrialState::new(try_p.clone()));
+                            }),
+                        )
+                        .child(
+                            pill_button(
+                                t,
+                                format!("set-prof-ed-{}", p.id),
+                                "Edit",
+                                Some(&icons::EDIT),
+                                false,
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                s.profile_editor = Some(edit_profile_state(&clone_p));
+                            }),
+                        ),
                 ),
         );
     }
@@ -1175,15 +1850,19 @@ fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
 }
 
 fn personalize_page(s: &AppState, t: &Theme) -> El {
+    let in_transforms = s.set_deep.personalize_transforms_tab;
     let tab_btn = |tab: PersonalizeTab, label: &'static str| {
         pill_button(
             t,
             format!("pers-tab-{label}"),
             label,
             None,
-            s.personalize_tab == tab,
+            !in_transforms && s.personalize_tab == tab,
         )
-        .on_press(move |s: &mut AppState| s.personalize_tab = tab)
+        .on_press(move |s: &mut AppState| {
+            s.set_deep.personalize_transforms_tab = false;
+            s.personalize_tab = tab;
+        })
     };
 
     let tabs = row()
@@ -1191,71 +1870,220 @@ fn personalize_page(s: &AppState, t: &Theme) -> El {
         .child(tab_btn(PersonalizeTab::Dictionary, "Dictionary"))
         .child(tab_btn(PersonalizeTab::Snippets, "Snippets"))
         .child(tab_btn(PersonalizeTab::AppStyles, "App Styles"))
-        .child(tab_btn(PersonalizeTab::CleanupRules, "Cleanup Rules"));
+        .child(tab_btn(PersonalizeTab::CleanupRules, "Cleanup Rules"))
+        .child(
+            pill_button(
+                t,
+                "pers-tab-transforms",
+                format!("Transforms ({})", s.set_deep.transforms.len()),
+                Some(&icons::WAND_SPARKLES),
+                in_transforms,
+            )
+            .on_press(|s: &mut AppState| {
+                s.set_deep.personalize_transforms_tab = true;
+                if let Some(b) = s.backend.clone() {
+                    b.list_transforms();
+                }
+            }),
+        );
 
-    let body = match s.personalize_tab {
-        PersonalizeTab::Dictionary => {
-            let mut c = card(t).gap(10.0).child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        single_line_input(
-                            t,
-                            "dict-phrase",
-                            "Spoken phrase…",
-                            &s.dict_phrase_input,
-                            |s| &mut s.dict_phrase_input,
-                        )
-                        .grow(1.0),
+    let body = if in_transforms {
+        settings_automate::transforms_panel(s, t)
+    } else {
+        match s.personalize_tab {
+            PersonalizeTab::Dictionary => dictionary_tab_view(s, t),
+            PersonalizeTab::Snippets => snippets_tab_view(s, t),
+            PersonalizeTab::AppStyles => app_styles_tab_view(s, t),
+            PersonalizeTab::CleanupRules => cleanup_rules_tab_view(s, t),
+        }
+    };
+
+    page_wrap(
+        "Personalization",
+        "Teach OpenWhisper your vocabulary, voice snippets, per-app tones, learned cleanup rules, and text transforms.",
+        t,
+    )
+    .child(tabs)
+    .child(body)
+}
+
+fn dictionary_tab_view(s: &AppState, t: &Theme) -> El {
+    let steer = s.set_deep.core_bool("dictionary_steer_recognition", true);
+    let learn = s.set_deep.core_bool("dictionary_learn_enabled", false);
+    let q = s.set_deep.dict_search.text.trim().to_ascii_lowercase();
+
+    let mut c = card(t)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    single_line_input(
+                        t,
+                        "dict-replace",
+                        "Word or name (e.g. NeMo-Speech.cpp)…",
+                        &s.dict_replace_input,
+                        |s| &mut s.dict_replace_input,
                     )
-                    .child(
-                        single_line_input(
-                            t,
-                            "dict-replace",
-                            "Replacement spelling…",
-                            &s.dict_replace_input,
-                            |s| &mut s.dict_replace_input,
-                        )
-                        .grow(1.0),
+                    .grow(1.0),
+                )
+                .child(
+                    single_line_input(
+                        t,
+                        "dict-phrase",
+                        "Sounds like (optional)…",
+                        &s.dict_phrase_input,
+                        |s| &mut s.dict_phrase_input,
                     )
-                    .child(
-                        pill_button(t, "dict-add", "Add", Some(&icons::PLUS), true).on_press(
-                            |s: &mut AppState| {
-                                let phrase = s.dict_phrase_input.text.trim().to_string();
-                                let repl = s.dict_replace_input.text.trim().to_string();
-                                if !phrase.is_empty()
-                                    && let Some(b) = s.backend.clone()
-                                {
-                                    b.upsert_dictionary(UiDictionaryEntryInput {
-                                        id: None,
-                                        phrase,
-                                        replacement: repl,
-                                        case_sensitive: false,
-                                        notes: None,
-                                    });
-                                }
-                            },
-                        ),
+                    .grow(1.0),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    single_line_input(
+                        t,
+                        "dict-notes",
+                        "Optional note (e.g. Product name)…",
+                        &s.set_deep.dict_notes_input,
+                        |s| &mut s.set_deep.dict_notes_input,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    pill_button(t, "dict-add", "Add Word", Some(&icons::PLUS), true).on_press(
+                        |s: &mut AppState| {
+                            let repl = s.dict_replace_input.text.trim().to_string();
+                            let spoken = s.dict_phrase_input.text.trim().to_string();
+                            let notes = s.set_deep.dict_notes_input.text.trim().to_string();
+                            let (phrase, replacement) = if !repl.is_empty() {
+                                (
+                                    if spoken.is_empty() {
+                                        repl.to_lowercase()
+                                    } else {
+                                        spoken
+                                    },
+                                    repl,
+                                )
+                            } else if !spoken.is_empty() {
+                                (spoken.to_lowercase(), spoken)
+                            } else {
+                                return;
+                            };
+                            if let Some(b) = s.backend.clone() {
+                                b.upsert_dictionary(UiDictionaryEntryInput {
+                                    id: None,
+                                    phrase,
+                                    replacement,
+                                    case_sensitive: false,
+                                    notes: (!notes.is_empty()).then_some(notes),
+                                });
+                                s.set_deep.dict_notes_input = TextEdit::new("");
+                            }
+                        },
                     ),
-            );
-            for d in &s.dictionary {
-                let id = d.id.clone();
-                c = c.child(
+                ),
+        )
+        .child(divider(t))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    search_field(
+                        t,
+                        "dict-search",
+                        "Filter dictionary words…",
+                        &s.set_deep.dict_search,
+                        |s| &mut s.set_deep.dict_search,
+                        Some(|s, _| s.set_deep.dict_search = TextEdit::new("")),
+                    )
+                    .grow(1.0),
+                )
+                .child(badge(
+                    format!("{} / 500", s.dictionary.len()),
+                    t.muted,
+                    t.field,
+                )),
+        );
+
+    for d in s.dictionary.iter().filter(|d| {
+        q.is_empty()
+            || d.phrase.to_ascii_lowercase().contains(&q)
+            || d.replacement.to_ascii_lowercase().contains(&q)
+            || d.notes
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().contains(&q))
+    }) {
+        let id = d.id.clone();
+        let star_id = d.id.clone();
+        let next_star = !d.starred;
+        c = c.child(
+            row()
+                .key(format!("dict-{}", d.id))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(8.0)
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .center_y()
+                .justify_between()
+                .child(
                     row()
-                        .key(format!("dict-{}", d.id))
-                        .w_full()
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(9.0)
-                        .fill(t.field)
-                        .border(1.0, t.border)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(7.0)
                         .center_y()
-                        .justify_between()
                         .child(
                             text(format!("{}  →  {}", d.phrase, d.replacement))
-                                .font(font(13.0, 500.0))
-                                .color(t.text),
+                                .font(font(13.0, 520.0))
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(if d.starred {
+                            badge("Priority", t.amber_text, t.amber_wash)
+                        } else {
+                            el()
+                        })
+                        .child(if d.learned {
+                            badge("Learned", t.purple_text, t.purple_wash)
+                        } else {
+                            el()
+                        }),
+                )
+                .child(
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            icon_button(
+                                t,
+                                format!("dict-star-{}", d.id),
+                                if d.starred {
+                                    "Unstar dictionary word"
+                                } else {
+                                    "Star dictionary word for speech priority"
+                                },
+                                &icons::STAR,
+                                if d.starred { t.amber } else { t.muted },
+                                26.0,
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.set_dictionary_starred(star_id.clone(), next_star);
+                                } else if let Some(item) =
+                                    s.dictionary.iter_mut().find(|x| x.id == star_id)
+                                {
+                                    item.starred = next_star;
+                                }
+                            }),
                         )
                         .child(
                             icon_button(
@@ -1272,272 +2100,343 @@ fn personalize_page(s: &AppState, t: &Theme) -> El {
                                 }
                             }),
                         ),
-                );
-            }
-            c
-        }
-        PersonalizeTab::Snippets => {
-            let mut c = card(t).gap(10.0).child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        single_line_input(
-                            t,
-                            "snip-trig",
-                            "Voice trigger…",
-                            &s.snippet_trigger_input,
-                            |s| &mut s.snippet_trigger_input,
-                        )
-                        .grow(1.0),
-                    )
-                    .child(
-                        single_line_input(
-                            t,
-                            "snip-exp",
-                            "Expanded text…",
-                            &s.snippet_expand_input,
-                            |s| &mut s.snippet_expand_input,
-                        )
-                        .grow(1.5),
-                    )
-                    .child(
-                        pill_button(t, "snip-add", "Add", Some(&icons::PLUS), true).on_press(
-                            |s: &mut AppState| {
-                                let trigger = s.snippet_trigger_input.text.trim().to_string();
-                                let expansion = s.snippet_expand_input.text.trim().to_string();
-                                if !trigger.is_empty()
-                                    && let Some(b) = s.backend.clone()
-                                {
-                                    b.upsert_snippet(UiSnippetEntryInput {
-                                        allow_clipboard: false,
-                                        formatted: false,
-                                        id: None,
-                                        trigger,
-                                        expansion,
-                                        category: "General".into(),
-                                        enabled: true,
-                                    });
-                                }
-                            },
-                        ),
-                    ),
-            );
-            for sn in &s.snippets {
-                let id = sn.id.clone();
-                c = c.child(
-                    row()
-                        .key(format!("snip-{}", sn.id))
-                        .w_full()
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(9.0)
-                        .fill(t.field)
-                        .border(1.0, t.border)
-                        .center_y()
-                        .justify_between()
-                        .child(
-                            text(format!("{}  →  {}", sn.trigger, sn.expansion))
-                                .font(font(13.0, 500.0))
-                                .color(t.text)
-                                .truncate()
-                                .grow(1.0),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("snip-del-{id}"),
-                                "Delete",
-                                &icons::TRASH,
-                                t.red_text,
-                                26.0,
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.delete_snippet(id.clone());
-                                }
-                            }),
-                        ),
-                );
-            }
-            c
-        }
-        PersonalizeTab::AppStyles => {
-            let mut c = card(t).gap(10.0).child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        single_line_input(
-                            t,
-                            "style-app",
-                            "App name (e.g. Slack)…",
-                            &s.style_app_input,
-                            |s| &mut s.style_app_input,
-                        )
-                        .grow(1.0),
-                    )
-                    .child(
-                        single_line_input(
-                            t,
-                            "style-tone",
-                            "Tone (e.g. casual, concise)…",
-                            &s.style_tone_input,
-                            |s| &mut s.style_tone_input,
-                        )
-                        .grow(1.0),
-                    )
-                    .child(
-                        pill_button(t, "style-add", "Add", Some(&icons::PLUS), true).on_press(
-                            |s: &mut AppState| {
-                                let app_name = s.style_app_input.text.trim().to_string();
-                                let tone = s.style_tone_input.text.trim().to_string();
-                                if !app_name.is_empty()
-                                    && let Some(b) = s.backend.clone()
-                                {
-                                    b.upsert_app_style(UiAppStyleRuleInput {
-                                        id: None,
-                                        app_name,
-                                        category: "custom".into(),
-                                        tone,
-                                        custom_instruction: String::new(),
-                                        enabled: true,
-                                    });
-                                }
-                            },
-                        ),
-                    ),
-            );
-            for st in &s.app_styles {
-                let id = st.id.clone();
-                c = c.child(
-                    row()
-                        .key(format!("style-{}", st.id))
-                        .w_full()
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(9.0)
-                        .fill(t.field)
-                        .border(1.0, t.border)
-                        .center_y()
-                        .justify_between()
-                        .child(
-                            text(format!("{} · {}", st.app_name, st.tone))
-                                .font(font(13.0, 500.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("style-del-{id}"),
-                                "Delete",
-                                &icons::TRASH,
-                                t.red_text,
-                                26.0,
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.delete_app_style(id.clone());
-                                }
-                            }),
-                        ),
-                );
-            }
-            c
-        }
-        PersonalizeTab::CleanupRules => {
-            let mut c = card(t).gap(10.0).child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        single_line_input(
-                            t,
-                            "rule-name",
-                            "Rule name…",
-                            &s.rule_name_input,
-                            |s| &mut s.rule_name_input,
-                        )
-                        .grow(1.0),
-                    )
-                    .child(
-                        single_line_input(
-                            t,
-                            "rule-inst",
-                            "Cleanup instruction…",
-                            &s.rule_inst_input,
-                            |s| &mut s.rule_inst_input,
-                        )
-                        .grow(1.5),
-                    )
-                    .child(
-                        pill_button(t, "rule-add", "Add", Some(&icons::PLUS), true).on_press(
-                            |s: &mut AppState| {
-                                let name = s.rule_name_input.text.trim().to_string();
-                                let instruction = s.rule_inst_input.text.trim().to_string();
-                                if !name.is_empty()
-                                    && let Some(b) = s.backend.clone()
-                                {
-                                    b.upsert_cleanup_rule(UiCleanupRuleInput {
-                                        id: None,
-                                        name,
-                                        instruction,
-                                        source: "user".into(),
-                                        enabled: true,
-                                    });
-                                }
-                            },
-                        ),
-                    ),
-            );
-            for r in &s.cleanup_rules {
-                let id = r.id.clone();
-                c = c.child(
-                    row()
-                        .key(format!("rule-{}", r.id))
-                        .w_full()
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(9.0)
-                        .fill(t.field)
-                        .border(1.0, t.border)
-                        .center_y()
-                        .justify_between()
-                        .child(
-                            text(format!("{}: {}", r.name, r.instruction))
-                                .font(font(13.0, 500.0))
-                                .color(t.text)
-                                .truncate()
-                                .grow(1.0),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("rule-del-{id}"),
-                                "Delete",
-                                &icons::TRASH,
-                                t.red_text,
-                                26.0,
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.delete_cleanup_rule(id.clone());
-                                }
-                            }),
-                        ),
-                );
-            }
-            c
-        }
-    };
+                ),
+        );
+    }
 
-    page_wrap(
-        "Personalization",
-        "Teach OpenWhisper your vocabulary, voice snippets, per-app tones, and cleanup rules.",
-        t,
-    )
-    .child(tabs)
-    .child(body)
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(c)
+        .child(
+            card(t)
+                .gap(4.0)
+                .child(section_label(t, "HOW YOUR DICTIONARY IS USED"))
+                .child(setting_switch(
+                    t,
+                    "dict-steer-sw",
+                    "Steer the speech model",
+                    "Send up to 50 words (starred words first) as recognition hints to supported speech engines.",
+                    steer,
+                    move |s, _| {
+                        if let Some(b) = s.backend.clone() {
+                            b.patch_core_bool("dictionary_steer_recognition", !steer);
+                        }
+                    },
+                ))
+                .child(divider(t))
+                .child(setting_switch(
+                    t,
+                    "dict-learn-sw",
+                    "Learn from my corrections",
+                    "Automatically learn names and spellings you correct after pasting.",
+                    learn,
+                    move |s, _| {
+                        if let Some(b) = s.backend.clone() {
+                            b.patch_core_bool("dictionary_learn_enabled", !learn);
+                        }
+                    },
+                )),
+        )
+}
+
+fn snippets_tab_view(s: &AppState, t: &Theme) -> El {
+    let snippets_on = s.set_deep.core_bool("snippets_enabled", true);
+    let mut c = card(t)
+        .gap(10.0)
+        .child(setting_switch(
+            t,
+            "snip-en-sw",
+            "Expand snippets while dictating",
+            "Replace spoken voice triggers with saved templates during live dictation.",
+            snippets_on,
+            move |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    b.patch_core_bool("snippets_enabled", !snippets_on);
+                }
+            },
+        ))
+        .child(divider(t))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    single_line_input(
+                        t,
+                        "snip-trig",
+                        "Voice trigger…",
+                        &s.snippet_trigger_input,
+                        |s| &mut s.snippet_trigger_input,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    single_line_input(
+                        t,
+                        "snip-exp",
+                        "Expanded text…",
+                        &s.snippet_expand_input,
+                        |s| &mut s.snippet_expand_input,
+                    )
+                    .grow(1.5),
+                )
+                .child(
+                    pill_button(t, "snip-add", "Add", Some(&icons::PLUS), true).on_press(
+                        |s: &mut AppState| {
+                            let trigger = s.snippet_trigger_input.text.trim().to_string();
+                            let expansion = s.snippet_expand_input.text.trim().to_string();
+                            if !trigger.is_empty()
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.upsert_snippet(UiSnippetEntryInput {
+                                    allow_clipboard: false,
+                                    formatted: false,
+                                    id: None,
+                                    trigger,
+                                    expansion,
+                                    category: "General".into(),
+                                    enabled: true,
+                                });
+                            }
+                        },
+                    ),
+                ),
+        );
+    for sn in &s.snippets {
+        let id = sn.id.clone();
+        c = c.child(
+            row()
+                .key(format!("snip-{}", sn.id))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!("{}  →  {}", sn.trigger, sn.expansion))
+                        .font(font(13.0, 500.0))
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        format!("snip-del-{id}"),
+                        "Delete",
+                        &icons::TRASH,
+                        t.red_text,
+                        26.0,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.delete_snippet(id.clone());
+                        }
+                    }),
+                ),
+        );
+    }
+    c
+}
+
+fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
+    let app_aware = s.set_deep.core_bool("app_context_enabled", true);
+    let styles_on = s.set_deep.core_bool("app_styles_enabled", true);
+
+    let mut c = card(t)
+        .gap(10.0)
+        .child(setting_switch(
+            t,
+            "st-app-aware",
+            "Know which app I'm dictating into",
+            "Detect the active application window so OpenWhisper can match tone automatically.",
+            app_aware,
+            move |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    b.patch_core_bool("app_context_enabled", !app_aware);
+                }
+            },
+        ))
+        .child(divider(t))
+        .child(setting_switch(
+            t,
+            "st-match-tone",
+            "Match tone to each app",
+            "Shift automatically between formal email prose and casual chat replies.",
+            styles_on,
+            move |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    b.patch_core_bool("app_styles_enabled", !styles_on);
+                }
+            },
+        ))
+        .child(divider(t))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    single_line_input(
+                        t,
+                        "style-app",
+                        "App name (e.g. Slack)…",
+                        &s.style_app_input,
+                        |s| &mut s.style_app_input,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    single_line_input(
+                        t,
+                        "style-tone",
+                        "Tone (e.g. casual, concise)…",
+                        &s.style_tone_input,
+                        |s| &mut s.style_tone_input,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    pill_button(t, "style-add", "Add", Some(&icons::PLUS), true).on_press(
+                        |s: &mut AppState| {
+                            let app_name = s.style_app_input.text.trim().to_string();
+                            let tone = s.style_tone_input.text.trim().to_string();
+                            if !app_name.is_empty()
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.upsert_app_style(UiAppStyleRuleInput {
+                                    id: None,
+                                    app_name,
+                                    category: "custom".into(),
+                                    tone,
+                                    custom_instruction: String::new(),
+                                    enabled: true,
+                                });
+                            }
+                        },
+                    ),
+                ),
+        );
+    for st in &s.app_styles {
+        let id = st.id.clone();
+        c = c.child(
+            row()
+                .key(format!("style-{}", st.id))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!("{} · {}", st.app_name, st.tone))
+                        .font(font(13.0, 500.0))
+                        .color(t.text),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        format!("style-del-{id}"),
+                        "Delete",
+                        &icons::TRASH,
+                        t.red_text,
+                        26.0,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.delete_app_style(id.clone());
+                        }
+                    }),
+                ),
+        );
+    }
+    c
+}
+
+fn cleanup_rules_tab_view(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t).gap(10.0).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(
+                single_line_input(t, "rule-name", "Rule name…", &s.rule_name_input, |s| {
+                    &mut s.rule_name_input
+                })
+                .grow(1.0),
+            )
+            .child(
+                single_line_input(
+                    t,
+                    "rule-inst",
+                    "Cleanup instruction…",
+                    &s.rule_inst_input,
+                    |s| &mut s.rule_inst_input,
+                )
+                .grow(1.5),
+            )
+            .child(
+                pill_button(t, "rule-add", "Add", Some(&icons::PLUS), true).on_press(
+                    |s: &mut AppState| {
+                        let name = s.rule_name_input.text.trim().to_string();
+                        let instruction = s.rule_inst_input.text.trim().to_string();
+                        if !name.is_empty()
+                            && let Some(b) = s.backend.clone()
+                        {
+                            b.upsert_cleanup_rule(UiCleanupRuleInput {
+                                id: None,
+                                name,
+                                instruction,
+                                source: "user".into(),
+                                enabled: true,
+                            });
+                        }
+                    },
+                ),
+            ),
+    );
+    for r in &s.cleanup_rules {
+        let id = r.id.clone();
+        c = c.child(
+            row()
+                .key(format!("rule-{}", r.id))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!("{}: {}", r.name, r.instruction))
+                        .font(font(13.0, 500.0))
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        format!("rule-del-{id}"),
+                        "Delete",
+                        &icons::TRASH,
+                        t.red_text,
+                        26.0,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.delete_cleanup_rule(id.clone());
+                        }
+                    }),
+                ),
+        );
+    }
+    c
 }
 
 fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
@@ -1695,216 +2594,6 @@ fn call_rules_card(s: &AppState, t: &Theme) -> El {
     c
 }
 
-fn automation_page(s: &AppState, t: &Theme) -> El {
-    let mcp_on = s
-        .server_statuses
-        .as_ref()
-        .is_some_and(|st| st.mcp_server.running);
-    let api_on = s
-        .server_statuses
-        .as_ref()
-        .is_some_and(|st| st.history_api.running);
-    let write_tools = s.settings.mcp_allow_write_tools;
-    let hook_count = s
-        .hooks_state
-        .as_ref()
-        .map_or(0, |h| h.webhooks.len() + h.programs.len() + h.filters.len());
-    let plugin_count = s.plugins_state.as_ref().map_or(0, |p| p.plugins.len());
-
-    page_wrap(
-        "Automation, MCP & Plugins",
-        "Expose OpenWhisper history, meetings, and controls to local AI agents via MCP and hooks.",
-        t,
-    )
-    .child(
-        card(t)
-            .gap(4.0)
-            .child(section_label(t, "LOCAL AGENT SERVERS"))
-            .child(setting_switch(
-                t,
-                "set-mcp-srv",
-                "Local MCP Server",
-                "Allow Claude, Codex, and MCP clients to query transcripts and control OpenWhisper.",
-                mcp_on,
-                move |s, _| {
-                    if let Some(b) = s.backend.clone() {
-                        b.set_server_enabled("mcp".into(), !mcp_on);
-                    }
-                },
-            ))
-            .child(divider(t))
-            .child(setting_switch(
-                t,
-                "set-api-srv",
-                "Local History HTTP/SSE API",
-                "Serve live transcription events and search over localhost.",
-                api_on,
-                move |s, _| {
-                    if let Some(b) = s.backend.clone() {
-                        b.set_server_enabled("history_api".into(), !api_on);
-                    }
-                },
-            ))
-            .child(divider(t))
-            .child(setting_switch(
-                t,
-                "set-mcp-write",
-                "Allow MCP write & recording tools",
-                "Permit connected MCP clients to start recordings, edit notes, and adjust settings.",
-                write_tools,
-                move |s, _| {
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        mcp_allow_write_tools: Some(!write_tools),
-                        ..Default::default()
-                    });
-                },
-            )),
-    )
-    .child(actions_manager_card(s, t))
-    .child(
-        card(t)
-            .gap(8.0)
-            .child(section_label(t, "HOOKS & PLUGINS"))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(text("Configured event hooks & webhooks").font(font(13.0, 500.0)).color(t.body))
-                    .child(badge(format!("{hook_count} active"), t.accent_soft, t.tint)),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(text("Installed OpenWhisper plugins").font(font(13.0, 500.0)).color(t.body))
-                    .child(badge(format!("{plugin_count} installed"), t.green_text, t.green_wash)),
-            ),
-    )
-}
-
-fn actions_manager_card(s: &AppState, t: &Theme) -> El {
-    let mut c = card(t).gap(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "SAVED AUTOMATION ACTIONS"))
-            .child(
-                pill_button(t, "set-act-new", "New Action", Some(&icons::PLUS), true).on_press(
-                    |s: &mut AppState| {
-                        s.action_editor = Some(ActionEditorState::default());
-                    },
-                ),
-            ),
-    );
-    if s.automation_actions.is_empty() {
-        c = c.child(
-            text("Create voice-triggered or hotkey-triggered webhooks, CLI programs, and AI agent handoffs.")
-                .font(font(12.0, 420.0))
-                .color(t.muted)
-                .wrap()
-                .w_full(),
-        );
-    } else {
-        for act in &s.automation_actions {
-            let act_clone = act.clone();
-            let en_id = act.id.clone();
-            let en_cur = act.enabled;
-            let del_id = act.id.clone();
-            c = c.child(
-                row()
-                    .key(format!("set-act-{}", act.id))
-                    .w_full()
-                    .padding(10.0)
-                    .gap(8.0)
-                    .center_y()
-                    .justify_between()
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .center_y()
-                                    .child(
-                                        text(act.name.clone())
-                                            .font(font(13.0, 620.0))
-                                            .color(t.text),
-                                    )
-                                    .child(badge(act.kind.clone(), t.accent_soft, t.tint)),
-                            )
-                            .child(
-                                text(act.target.clone())
-                                    .font(font(11.5, 420.0))
-                                    .color(t.muted)
-                                    .truncate()
-                                    .w_full(),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .center_y()
-                            .child(switch(
-                                t,
-                                format!("act-en-{}", act.id),
-                                "Enable action",
-                                act.enabled,
-                                move |s, _| {
-                                    if let Some(b) = s.backend.clone() {
-                                        b.set_action_enabled(en_id.clone(), !en_cur);
-                                    } else if let Some(a) =
-                                        s.automation_actions.iter_mut().find(|a| a.id == en_id)
-                                    {
-                                        a.enabled = !en_cur;
-                                    }
-                                },
-                            ))
-                            .child(
-                                pill_button(
-                                    t,
-                                    format!("act-ed-{}", act.id),
-                                    "Edit",
-                                    Some(&icons::EDIT),
-                                    false,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState| {
-                                        s.action_editor = Some(edit_action_state(&act_clone));
-                                    },
-                                ),
-                            )
-                            .child(
-                                icon_button(
-                                    t,
-                                    format!("act-del-{}", act.id),
-                                    "Delete action",
-                                    &icons::TRASH,
-                                    t.red_text,
-                                    28.0,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState| {
-                                        if let Some(b) = s.backend.clone() {
-                                            b.delete_automation_action(del_id.clone());
-                                        } else {
-                                            s.automation_actions.retain(|a| a.id != del_id);
-                                        }
-                                    },
-                                ),
-                            ),
-                    ),
-            );
-        }
-    }
-    c
-}
-
 fn remote_page(s: &AppState, t: &Theme) -> El {
     let host_enabled = s
         .remote_status
@@ -1920,7 +2609,7 @@ fn remote_page(s: &AppState, t: &Theme) -> El {
         .as_ref()
         .map_or(0, |r| r.connected_clients.len());
 
-    page_wrap(
+    let mut page = page_wrap(
         "Remote Engine",
         "Offload heavy GPU speech & AI inference to a trusted desktop host over LAN or Tailscale.",
         t,
@@ -1963,159 +2652,351 @@ fn remote_page(s: &AppState, t: &Theme) -> El {
                     )
                     .child(badge(format!("{clients}"), t.muted, t.field)),
             ),
-    )
+    );
+    if let Some(extra) = crate::pages::remote_panels::settings_extra_cards(s, t) {
+        page = page.child(extra);
+    }
+    page
 }
 
-fn storage_updates_page(s: &AppState, t: &Theme) -> El {
+fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
     let st = &s.settings;
     let check_upd = st.check_for_updates;
     let dev_mode = st.developer_mode;
-    let storage_mb = s.stats.storage_used_mb;
 
-    page_wrap(
+    let mut page = page_wrap(
         "Storage, Backups & Updates",
-        "Manage local SQLite data, encrypted backups, audio retention, and desktop updates.",
+        "Manage save folders, scheduled backups, sanitized restore, data import, logs, and runtime updates.",
         t,
     )
-    .child(
-        card(t)
-            .gap(10.0)
-            .child(
+    .child(settings_automate::storage_tab_strip(s, t));
+
+    match s.set_deep.storage_tab {
+        StorageTab::StorageBackups => {
+            page = page
+                .child(card(t).gap(6.0).child(segmented_row(
+                    t,
+                    "set-retention",
+                    "Audio retention policy",
+                    "Control how long recorded WAV files are kept alongside transcripts.",
+                    &[
+                        ("unlimited", "Keep All"),
+                        ("count", "Max Count"),
+                        ("size", "Max Size"),
+                    ],
+                    &st.retention_mode,
+                    |s, v| {
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            retention_mode: Some(v.to_string()),
+                            ..Default::default()
+                        });
+                    },
+                )))
+                .child(settings_automate::storage_backups_deep_page(s, t, wide));
+        }
+        StorageTab::UpdatesRuntime => {
+            page = page
+                .child(
+                    card(t)
+                        .gap(6.0)
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .justify_between()
+                                .child(section_label(t, "UPDATES & DIAGNOSTICS"))
+                                .child(
+                                    row()
+                                        .gap(6.0)
+                                        .child(
+                                            pill_button(
+                                                t,
+                                                "set-open-upd-modal",
+                                                "Update Details",
+                                                Some(&icons::DOWNLOAD),
+                                                false,
+                                            )
+                                            .on_press(
+                                                |s: &mut AppState| s.update_modal.open = true,
+                                            ),
+                                        )
+                                        .child(
+                                            pill_button(
+                                                t,
+                                                "set-check-upd",
+                                                if s.update_checking {
+                                                    "Checking…"
+                                                } else {
+                                                    "Check for Updates"
+                                                },
+                                                Some(&icons::REFRESH),
+                                                false,
+                                            )
+                                            .on_press(
+                                                |s: &mut AppState| {
+                                                    s.update_modal.open = true;
+                                                    if let Some(b) = s.backend.clone() {
+                                                        s.update_checking = true;
+                                                        b.check_for_updates();
+                                                    }
+                                                },
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .child(setting_switch(
+                            t,
+                            "set-upd-auto",
+                            "Check for updates automatically",
+                            "Notify when a new signed OpenWhisper release is published.",
+                            check_upd,
+                            move |s, _| {
+                                s.dispatch_patch_settings(UiAppSettingsPatch {
+                                    check_for_updates: Some(!check_upd),
+                                    ..Default::default()
+                                });
+                            },
+                        ))
+                        .child(divider(t))
+                        .child(setting_switch(
+                            t,
+                            "set-dev-mode",
+                            "Developer diagnostics mode",
+                            "Show detailed timings, raw model diagnostics, and verbose logs.",
+                            dev_mode,
+                            move |s, _| {
+                                s.dispatch_patch_settings(UiAppSettingsPatch {
+                                    developer_mode: Some(!dev_mode),
+                                    ..Default::default()
+                                });
+                            },
+                        ))
+                        .child(divider(t))
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(8.0)
+                                .child(
+                                    pill_button(
+                                        t,
+                                        "upd-open-logs",
+                                        "Open Logs Folder",
+                                        Some(&icons::FOLDER),
+                                        false,
+                                    )
+                                    .on_press(
+                                        |s: &mut AppState| {
+                                            if let Some(b) = s.backend.clone() {
+                                                b.open_logs_folder();
+                                            }
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    pill_button(
+                                        t,
+                                        "upd-reveal-log",
+                                        "Reveal Log Export",
+                                        Some(&icons::EXTERNAL_LINK),
+                                        false,
+                                    )
+                                    .on_press(
+                                        |s: &mut AppState| {
+                                            let exp = s.set_deep.last_exported_log_path.clone();
+                                            if let Some(b) = s.backend.clone() {
+                                                b.reveal_log_export(exp);
+                                            }
+                                        },
+                                    ),
+                                ),
+                        ),
+                )
+                .child(about_diagnostics_card(s, t))
+                .child(components_manager_card(s, t));
+        }
+    }
+
+    page
+}
+
+fn about_diagnostics_card(s: &AppState, t: &Theme) -> El {
+    let diag = &s.set_deep.app_info;
+    let report_copy = diag.report_text();
+    let copied = s
+        .copied_key
+        .as_ref()
+        .is_some_and(|(k, _)| k == "app-info-diag");
+
+    let mut c = card(t)
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(8.0)
+                .child(section_label(t, "ABOUT & DIAGNOSTICS"))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            pill_button(
+                                t,
+                                "about-refresh-info",
+                                "Refresh",
+                                Some(&icons::REFRESH),
+                                false,
+                            )
+                            .on_press(|s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.get_app_info();
+                                }
+                            }),
+                        )
+                        .child(
+                            pill_button(
+                                t,
+                                "about-copy-diag",
+                                if copied { "Copied" } else { "Copy Diagnostics" },
+                                Some(&icons::COPY),
+                                false,
+                            )
+                            .on_press(
+                                move |s: &mut AppState, tx: &mut Tx| {
+                                    s.copy_text("app-info-diag", report_copy.clone(), tx);
+                                },
+                            ),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(10.0)
+                .gap(10.0)
+                .center_y()
+                .justify_between()
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(diag.info.name.clone())
+                                        .font(font(14.0, 650.0))
+                                        .color(t.text),
+                                )
+                                .child(badge(
+                                    format!("v{}", diag.info.version),
+                                    t.accent_soft,
+                                    t.tint,
+                                )),
+                        )
+                        .child(
+                            text(format!("Platform: {} ({})", diag.info.platform, diag.arch))
+                                .font(font(12.0, 450.0))
+                                .color(t.muted),
+                        ),
+                )
+                .child(badge(
+                    if diag.loaded {
+                        "Live Paths"
+                    } else {
+                        "Build Metadata"
+                    },
+                    if diag.loaded { t.green_text } else { t.muted },
+                    if diag.loaded { t.green_wash } else { t.surface },
+                )),
+        );
+
+    if let Some(paths) = &diag.paths {
+        let rows: [(&str, &str, String); 6] = [
+            ("data", "Data folder", paths.data_dir.display().to_string()),
+            (
+                "config",
+                "Config folder",
+                paths.config_dir.display().to_string(),
+            ),
+            ("logs", "Logs folder", paths.log_dir.display().to_string()),
+            (
+                "backups",
+                "Backups folder",
+                paths.backups_dir.display().to_string(),
+            ),
+            (
+                "models",
+                "Models folder",
+                paths.models_dir.display().to_string(),
+            ),
+            (
+                "runtimes",
+                "Runtimes folder",
+                paths.runtimes_dir.display().to_string(),
+            ),
+        ];
+        for (key, label, value) in rows {
+            let copy_id = format!("app-path-{key}");
+            let is_copied = s
+                .copied_key
+                .as_ref()
+                .is_some_and(|(k, _)| k == copy_id.as_str());
+            let val_copy = value.clone();
+            c = c.child(
                 row()
+                    .key(format!("app-info-path-{key}"))
                     .w_full()
+                    .px(10.0)
+                    .py(7.0)
+                    .gap(8.0)
                     .center_y()
                     .justify_between()
-                    .child(section_label(t, "LOCAL STORAGE & BACKUPS"))
-                    .child(badge(
-                        format!("{storage_mb} MB used"),
-                        t.accent_soft,
-                        t.tint,
-                    )),
-            )
-            .child(segmented_row(
-                t,
-                "set-retention",
-                "Audio retention policy",
-                "Control how long recorded WAV files are kept alongside transcripts.",
-                &[
-                    ("forever", "Keep All"),
-                    ("count", "Max Count"),
-                    ("size", "Max Size"),
-                ],
-                &st.retention_mode,
-                |s, v| {
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        retention_mode: Some(v.to_string()),
-                        ..Default::default()
-                    });
-                },
-            ))
-            .child(
-                row()
-                    .gap(8.0)
+                    .radius(8.0)
+                    .fill(t.field)
+                    .border(1.0, t.border)
                     .child(
-                        pill_button(
-                            t,
-                            "set-backup-now",
-                            "Create Backup Archive",
-                            Some(&icons::SAVE),
-                            true,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.create_backup_now();
-                            }
-                        }),
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(label).font(font(11.5, 600.0)).color(t.muted))
+                            .child(
+                                text(value)
+                                    .font(font(12.0, 460.0))
+                                    .color(t.text)
+                                    .truncate()
+                                    .w_full(),
+                            ),
                     )
                     .child(
                         pill_button(
                             t,
-                            "set-open-folder",
-                            "Open Data Folder",
-                            Some(&icons::FOLDER),
+                            format!("copy-app-path-{key}"),
+                            if is_copied { "Copied" } else { "Copy" },
+                            Some(&icons::COPY),
                             false,
                         )
-                        .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.open_data_dir();
-                            }
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.copy_text(copy_id.clone(), val_copy.clone(), tx);
                         }),
                     ),
-            ),
-    )
-    .child(
-        card(t)
-            .gap(6.0)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(section_label(t, "UPDATES & DIAGNOSTICS"))
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .child(
-                                pill_button(
-                                    t,
-                                    "set-open-upd-modal",
-                                    "Update Details",
-                                    Some(&icons::DOWNLOAD),
-                                    false,
-                                )
-                                .on_press(|s: &mut AppState| s.update_modal.open = true),
-                            )
-                            .child(
-                                pill_button(
-                                    t,
-                                    "set-check-upd",
-                                    if s.update_checking {
-                                        "Checking…"
-                                    } else {
-                                        "Check for Updates"
-                                    },
-                                    Some(&icons::REFRESH),
-                                    false,
-                                )
-                                .on_press(|s: &mut AppState| {
-                                    s.update_modal.open = true;
-                                    if let Some(b) = s.backend.clone() {
-                                        s.update_checking = true;
-                                        b.check_for_updates();
-                                    }
-                                }),
-                            ),
-                    ),
-            )
-            .child(setting_switch(
-                t,
-                "set-upd-auto",
-                "Check for updates automatically",
-                "Notify when a new signed OpenWhisper release is published.",
-                check_upd,
-                move |s, _| {
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        check_for_updates: Some(!check_upd),
-                        ..Default::default()
-                    });
-                },
-            ))
-            .child(divider(t))
-            .child(setting_switch(
-                t,
-                "set-dev-mode",
-                "Developer diagnostics mode",
-                "Show detailed timings, raw model diagnostics, and verbose logs.",
-                dev_mode,
-                move |s, _| {
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        developer_mode: Some(!dev_mode),
-                        ..Default::default()
-                    });
-                },
-            )),
-    )
-    .child(components_manager_card(s, t))
+            );
+        }
+    } else {
+        c = c.child(
+            text("Runtime directories populate automatically once the local backend finishes initializing.")
+                .font(font(11.5, 440.0))
+                .color(t.muted)
+                .wrap(),
+        );
+    }
+
+    c
 }
 
 fn components_manager_card(s: &AppState, t: &Theme) -> El {

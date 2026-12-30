@@ -2,6 +2,7 @@
 //! microphone / language / overlay look selectors, live GPU audio level meter, cleanup profile
 //! cards, audio file upload queue, live preview, result viewer, and recent recordings list.
 
+use crate::bridge::ProbedUploadInfo;
 use crate::icons;
 use crate::looks::{BAND_H, listen, look_label, meter};
 use crate::state::{AppState, DropdownMenu, OverlayPhase};
@@ -11,7 +12,7 @@ use crate::widgets::{
     badge, card, danger_button, empty_state, fmt_clock, fmt_duration_ms, heading, icon_button,
     panel, pill_button, ref_chip, section_label, short_timestamp, switch,
 };
-use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry};
+use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry, UiUploadFileInput};
 use rune::tok::motion;
 use rune::{
     Color, El, ScrollSpec, Shape, Transition, Tx, canvas_with, canvas_with_live, col, el, icon,
@@ -363,39 +364,226 @@ fn toggle_row(
         .child(switch(t, key, title, on, on_toggle))
 }
 
-fn upload_card(s: &AppState, t: &Theme) -> El {
-    let mut c = card(t).gap(10.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "TRANSCRIBE AUDIO FILES"))
-            .child(
-                pill_button(
-                    t,
-                    "qr-upload-pick",
-                    "Choose File",
-                    Some(&icons::UPLOAD),
-                    false,
-                )
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    let model = s.settings.selected_model_id.clone();
-                    if let Some(b) = s.backend.clone() {
-                        b.pick_and_enqueue_upload_files(model);
-                    } else {
-                        s.toast(
-                            "File upload requires a live backend session",
-                            crate::state::ToastTone::Info,
-                            tx,
-                        );
-                    }
-                }),
-            ),
+fn format_file_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_channels(channels: u16) -> String {
+    match channels {
+        0 => String::new(),
+        1 => "Mono".into(),
+        2 => "Stereo".into(),
+        n => format!("{n} ch"),
+    }
+}
+
+fn format_media_meta(
+    duration_sec: Option<f64>,
+    sample_rate: Option<u32>,
+    channels: Option<u16>,
+    file_size_bytes: u64,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(d) = duration_sec
+        && d.is_finite()
+        && d > 0.0
+    {
+        parts.push(fmt_duration_ms((d * 1000.0).round() as i64));
+    }
+    if let Some(sr) = sample_rate
+        && sr > 0
+    {
+        let khz = f64::from(sr) / 1000.0;
+        if (khz.fract()).abs() < 0.05 {
+            parts.push(format!("{:.0} kHz", khz));
+        } else {
+            parts.push(format!("{:.1} kHz", khz));
+        }
+    }
+    if let Some(ch) = channels {
+        let label = format_channels(ch);
+        if !label.is_empty() {
+            parts.push(label);
+        }
+    }
+    if file_size_bytes > 0 {
+        parts.push(format_file_size(file_size_bytes));
+    }
+    parts.join(" · ")
+}
+
+fn probed_preview_card(t: &Theme, info: &ProbedUploadInfo) -> El {
+    let meta = format_media_meta(
+        Some(info.duration_sec),
+        Some(info.sample_rate),
+        Some(info.channels),
+        info.file_size_bytes,
     );
+    let enqueue_input = UiUploadFileInput {
+        request_id: None,
+        file_name: info.file_name.clone(),
+        file_size_bytes: info.file_size_bytes,
+        file_path: Some(info.file_path.clone()),
+    };
+    let reprobe_path = info.file_path.clone();
+
+    col()
+        .key("qr-probed-upload-card")
+        .w_full()
+        .padding(10.0)
+        .gap(7.0)
+        .radius(10.0)
+        .fill(t.tint.alpha(0.6))
+        .border(1.0, t.accent.alpha(0.45))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .gap(6.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(icon(&icons::FILE_TEXT, 13.0).color(t.accent_soft))
+                        .child(
+                            text(info.file_name.clone())
+                                .font(font(12.5, 620.0))
+                                .color(t.text)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "qr-probed-dismiss",
+                        "Dismiss probed file",
+                        &icons::X,
+                        t.muted,
+                        22.0,
+                    )
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        if let Some(b) = s.backend.as_ref() {
+                            b.clear_last_probed_upload();
+                        }
+                        tx.wake_after(std::time::Duration::ZERO);
+                    }),
+                ),
+        )
+        .child(
+            text(if meta.is_empty() {
+                "Ready to transcribe locally".to_string()
+            } else {
+                meta
+            })
+            .font(font(11.5, 500.0))
+            .color(t.accent_soft),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    pill_button(
+                        t,
+                        "qr-probed-enqueue",
+                        "Transcribe",
+                        Some(&icons::PLAY),
+                        true,
+                    )
+                    .grow(1.0)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        let model = s.settings.selected_model_id.clone();
+                        if let Some(b) = s.backend.clone() {
+                            b.clear_last_probed_upload();
+                            b.enqueue_upload_files(vec![enqueue_input.clone()], model);
+                        }
+                        tx.wake_after(std::time::Duration::ZERO);
+                    }),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "qr-probed-reprobe",
+                        "Re-probe",
+                        Some(&icons::REFRESH),
+                        false,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.probe_upload_file(reprobe_path.clone());
+                        }
+                    }),
+                ),
+        )
+}
+
+fn upload_card(s: &AppState, t: &Theme) -> El {
+    let mut c = card(t)
+        .gap(10.0)
+        .child(section_label(t, "TRANSCRIBE AUDIO FILES"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    pill_button(
+                        t,
+                        "qr-upload-pick",
+                        "Choose File",
+                        Some(&icons::UPLOAD),
+                        false,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        let model = s.settings.selected_model_id.clone();
+                        if let Some(b) = s.backend.clone() {
+                            b.pick_and_enqueue_upload_files(model);
+                        } else {
+                            s.toast(
+                                "File upload requires a live backend session",
+                                crate::state::ToastTone::Info,
+                                tx,
+                            );
+                        }
+                    }),
+                )
+                .child(
+                    pill_button(t, "qr-upload-probe", "Probe", Some(&icons::SCAN), false)
+                        .help("Inspect audio duration, sample rate & channels before queuing")
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            if let Some(b) = s.backend.clone() {
+                                b.pick_and_probe_upload_file();
+                            } else {
+                                s.toast(
+                                    "Audio file probing requires a live backend session",
+                                    crate::state::ToastTone::Info,
+                                    tx,
+                                );
+                            }
+                        }),
+                ),
+        );
+
+    if let Some(probed) = s.backend.as_ref().and_then(|b| b.last_probed_upload()) {
+        c = c.child(probed_preview_card(t, &probed));
+    }
 
     if s.upload_jobs.is_empty() {
         c = c.child(
-            text("Transcribe WAV, MP3, M4A, FLAC, or MP4 recordings locally.")
+            text("Transcribe WAV, MP3, M4A, FLAC, or MP4 recordings locally. Use the probe icon to inspect duration & audio format first.")
                 .font(font(12.0, 400.0).lh(17.0))
                 .color(t.muted)
                 .wrap()
@@ -410,68 +598,83 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                 "failed" | "canceled" => t.red,
                 _ => t.accent,
             };
+            let probed = s
+                .backend
+                .as_ref()
+                .and_then(|b| b.probed_upload_for(&job.file_name));
+            let meta = format_media_meta(
+                job.duration_sec
+                    .or_else(|| probed.as_ref().map(|p| p.duration_sec)),
+                probed.as_ref().map(|p| p.sample_rate),
+                probed.as_ref().map(|p| p.channels),
+                job.file_size_bytes
+                    .max(probed.as_ref().map_or(0, |p| p.file_size_bytes)),
+            );
+
+            let mut row_card = col()
+                .key(format!("upload-{}", job.id))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(5.0)
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .gap(6.0)
+                        .child(
+                            text(job.file_name.clone())
+                                .font(font(12.5, 520.0))
+                                .color(t.text)
+                                .truncate()
+                                .grow(1.0),
+                        )
+                        .child(badge(
+                            format!("{} {}%", job.status, job.progress),
+                            t.accent_soft,
+                            t.tint,
+                        ))
+                        .child(
+                            icon_button(
+                                t,
+                                format!("upload-rm-{}", job.id),
+                                "Cancel or remove upload",
+                                &icons::X,
+                                t.muted,
+                                22.0,
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.remove_upload_job(jid.clone());
+                                } else {
+                                    s.upload_jobs.retain(|j| j.id != jid);
+                                }
+                            }),
+                        ),
+                );
+            if !meta.is_empty() {
+                row_card =
+                    row_card.child(text(meta).font(font(11.0, 460.0)).color(t.muted).truncate());
+            }
             c = c.child(
-                col()
-                    .key(format!("upload-{}", job.id))
-                    .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .gap(6.0)
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .justify_between()
-                            .gap(6.0)
-                            .child(
-                                text(job.file_name.clone())
-                                    .font(font(12.5, 520.0))
-                                    .color(t.text)
-                                    .truncate()
-                                    .grow(1.0),
-                            )
-                            .child(badge(
-                                format!("{} {}%", job.status, job.progress),
-                                t.accent_soft,
-                                t.tint,
-                            ))
-                            .child(
-                                icon_button(
-                                    t,
-                                    format!("upload-rm-{}", job.id),
-                                    "Cancel or remove upload",
-                                    &icons::X,
-                                    t.muted,
-                                    22.0,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState| {
-                                        if let Some(b) = s.backend.clone() {
-                                            b.remove_upload_job(jid.clone());
-                                        } else {
-                                            s.upload_jobs.retain(|j| j.id != jid);
-                                        }
-                                    },
-                                ),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .h(4.0)
-                            .radius(2.0)
-                            .fill(t.border)
-                            .child(
-                                el().grow(pct.max(0.03))
-                                    .h_full()
-                                    .radius(2.0)
-                                    .fill(bar_color),
-                            )
-                            .child(el().grow((1.0 - pct.max(0.03)).max(0.001))),
-                    ),
+                row_card.child(
+                    row()
+                        .w_full()
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(t.border)
+                        .child(
+                            el().grow(pct.max(0.03))
+                                .h_full()
+                                .radius(2.0)
+                                .fill(bar_color),
+                        )
+                        .child(el().grow((1.0 - pct.max(0.03)).max(0.001))),
+                ),
             );
         }
     }
@@ -575,7 +778,7 @@ fn speech_setup_banner(s: &AppState, t: &Theme) -> Option<El> {
         );
     }
 
-    let mut actions = row().w_full().gap(8.0).wrap();
+    let mut actions = row().w_full().gap(8.0).flex_wrap();
     if !offline {
         if let Some(first) = missing.first() {
             let pkg_id = first.id.clone();
@@ -1059,7 +1262,7 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
     ));
 
     // Restyle with profile pill strip
-    let mut restyle_row = row().w_full().gap(6.0).center_y().wrap().child(
+    let mut restyle_row = row().w_full().gap(6.0).center_y().flex_wrap().child(
         text(if s.quick_extra.restyle_busy {
             "Restyling…"
         } else {
@@ -1130,7 +1333,7 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
         .child(
             row()
                 .gap(8.0)
-                .wrap()
+                .flex_wrap()
                 .child(
                     pill_button(
                         t,
@@ -1389,5 +1592,19 @@ fn profile_icon(id: &str) -> &'static rune::Icon {
         &icons::BUG
     } else {
         &icons::WAND_SPARKLES
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_media_meta_renders_duration_rate_channels_and_size() {
+        let meta = format_media_meta(Some(102.4), Some(48_000), Some(2), 3_565_158);
+        assert_eq!(meta, "1:42 · 48 kHz · Stereo · 3.4 MB");
+
+        let mono = format_media_meta(Some(14.0), Some(44_100), Some(1), 512 * 1024);
+        assert_eq!(mono, "14s · 44.1 kHz · Mono · 512 KB");
     }
 }

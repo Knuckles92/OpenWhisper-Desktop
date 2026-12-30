@@ -655,7 +655,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
         row()
             .w_full()
             .gap(8.0)
-            .wrap()
+            .flex_wrap()
             .child(
                 pill_button(
                     t,

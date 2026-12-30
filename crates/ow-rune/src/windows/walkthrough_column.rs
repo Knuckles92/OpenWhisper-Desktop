@@ -1,7 +1,9 @@
-//! Floating edge-docked Walkthrough Capture Column (`324x640`), mirroring
+//! Floating edge-docked Walkthrough Capture Column (`328x648`), mirroring
 //! `ui/src/components/WalkthroughColumn.tsx` with native GPU voice-tick bars, live PNG
-//! screenshot thumbnails, split Snap Mode controls, Cancel -> Keep/Discard confirmation,
-//! and Live Ink overlay launch.
+//! screenshot thumbnails, split Snap Mode controls (`Region`/`Window`/`Screen`/`Delayed`) with
+//! cancellable countdown (`cancel_snap_countdown`), live Undo (`LiveBoardEdit::Undo`),
+//! Cancel -> Keep/Discard confirmation, cancellable AI Write-up status banner, real interactive
+//! `finish_walkthrough`, and backend-synced Live Ink overlay launch.
 
 use crate::app_models::{InkSessionState, SnapDestination, SnapSessionState};
 use crate::icons;
@@ -9,6 +11,7 @@ use crate::media::make_demo_screenshot;
 use crate::state::{AppState, ToastTone};
 use crate::theme::{Theme, font, theme};
 use crate::widgets::{badge, danger_button, divider, fmt_clock, icon_button, pill_button};
+use ow_core::WalkthroughSnapMode;
 use ow_walkthrough::desktop::LiveBoardEdit;
 use rune::{
     Color, Cx, El, ScrollSpec, Shape, SharedWindowSpec, SurfaceFit, Tx, WindowOptions, canvas_with,
@@ -70,6 +73,15 @@ fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(column_card(s, &t).w_full().h_full())
 }
 
+fn parse_snap_mode(mode: &str) -> WalkthroughSnapMode {
+    match mode {
+        "window" => WalkthroughSnapMode::Window,
+        "screen" | "full" => WalkthroughSnapMode::Screen,
+        "delayed" => WalkthroughSnapMode::Delayed,
+        _ => WalkthroughSnapMode::Region,
+    }
+}
+
 /// Reusable Walkthrough Column surface (rendered both in the native docked window and in
 /// headless visual verification scenes).
 #[must_use]
@@ -81,8 +93,10 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
         .as_ref()
         .or(s.selected_walkthrough.as_ref());
     let wt_id = detail.map(|d| d.id.clone()).unwrap_or_default();
+    let notes_enabled = detail.is_none_or(|d| d.notes_enabled) || s.backend.is_none();
     let shots = detail.map(|d| d.shots.as_slice()).unwrap_or(&[]);
     let shot_count = shots.len();
+    let countdown = s.wt_deep.snap_countdown_secs;
 
     let status_dot = if paused || note_held {
         t.amber
@@ -142,6 +156,12 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                         if s.ink_session.is_some() {
                             s.ink_session = None;
                             crate::windows::ink::close(s);
+                        } else if let Some(b) = s.backend.clone() {
+                            b.open_live_ink_session(
+                                ink_wt_id.clone(),
+                                s.walkthrough_ui.auto_mode,
+                                s.walkthrough_ui.capture_delay_secs,
+                            );
                         } else {
                             s.ink_session = Some(InkSessionState::new(
                                 ink_wt_id.clone(),
@@ -174,6 +194,51 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
     } else {
         t.accent_soft
     };
+    let mut voice_head = row().w_full().center_y().justify_between().child(
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(badge(format!("#{}", shot_count + 1), t.accent_soft, t.tint))
+            .child(
+                text(if paused {
+                    "Paused · Resume to narrate"
+                } else if note_held {
+                    "Note for agent · excluded from doc"
+                } else if s.walkthrough_ui.auto_mode {
+                    "Auto Mode · capturing clicks & ink"
+                } else {
+                    "Listening… Snap to close step"
+                })
+                .font(font(11.5, 550.0))
+                .color(if note_held { t.amber_text } else { t.muted }),
+            ),
+    );
+
+    if notes_enabled {
+        let note_id = wt_id.clone();
+        voice_head = voice_head.child(
+            icon_button(
+                t,
+                "wt-col-note-toggle",
+                "Toggle Agent Note",
+                &icons::STICKY_NOTE,
+                if note_held { t.amber } else { t.muted },
+                24.0,
+            )
+            .on_press(move |s: &mut AppState| {
+                if paused || s.wt_deep.finishing {
+                    return;
+                }
+                let next = !s.walkthrough_ui.note_held;
+                if let Some(b) = s.backend.clone() {
+                    b.hold_walkthrough_note(note_id.clone(), next);
+                } else {
+                    s.walkthrough_ui.note_held = next;
+                }
+            }),
+        );
+    }
+
     let voice_strip = col()
         .key("wt-col-voice")
         .w_full()
@@ -190,54 +255,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                 t.border
             },
         )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(badge(format!("#{}", shot_count + 1), t.accent_soft, t.tint))
-                        .child(
-                            text(if paused {
-                                "Paused · Resume to narrate"
-                            } else if note_held {
-                                "Note for agent · excluded from doc"
-                            } else if s.walkthrough_ui.auto_mode {
-                                "Auto Mode · capturing clicks & ink"
-                            } else {
-                                "Listening… Snap to close step"
-                            })
-                            .font(font(11.5, 550.0))
-                            .color(if note_held {
-                                t.amber_text
-                            } else {
-                                t.muted
-                            }),
-                        ),
-                )
-                .child({
-                    let note_id = wt_id.clone();
-                    icon_button(
-                        t,
-                        "wt-col-note-toggle",
-                        "Toggle Agent Note",
-                        &icons::STICKY_NOTE,
-                        if note_held { t.amber } else { t.muted },
-                        24.0,
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        let next = !s.walkthrough_ui.note_held;
-                        if let Some(b) = s.backend.clone() {
-                            b.hold_walkthrough_note(note_id.clone(), next);
-                        } else {
-                            s.walkthrough_ui.note_held = next;
-                        }
-                    })
-                }),
-        )
+        .child(voice_head)
         .child(
             canvas_with(move |_, _| {
                 let mut sh = Shape::new();
@@ -261,6 +279,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
     if shots.is_empty() {
         list = list.child(
             col()
+                .key("wt-col-empty-shots")
                 .w_full()
                 .py(28.0)
                 .px(12.0)
@@ -342,7 +361,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                                         .font(font(12.0, 600.0))
                                         .color(t.text)
                                         .truncate()
-                                        .max_w(130.0),
+                                        .max_w(118.0),
                                     ),
                             )
                             .child(
@@ -470,7 +489,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
         }
     }
 
-    // Snap mode split selector + Snap CTA + Pause / Cancel / Finish footer
+    // Snap mode selector (Region / Window / Screen / Delayed)
     let snap_mode_row = row()
         .w_full()
         .gap(4.0)
@@ -491,12 +510,84 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
             "screen",
             "Screen",
             &s.walkthrough_ui.snap_mode,
-        ));
+        ))
+        .child(mode_chip(t, "delayed", "3s", &s.walkthrough_ui.snap_mode));
 
     let snap_wt_id = wt_id.clone();
+    let undo_wt_id = wt_id.clone();
     let pause_wt_id = wt_id.clone();
     let cancel_wt_id = wt_id.clone();
     let finish_wt_id = wt_id;
+
+    let mut snap_row = row().w_full().gap(6.0).child(
+        pill_button(
+            t,
+            "wt-col-snap",
+            if countdown > 0 {
+                format!("Cancel · {countdown}s")
+            } else {
+                "Snap Step".to_owned()
+            },
+            Some(if countdown > 0 {
+                &icons::CLOCK
+            } else {
+                &icons::CAMERA
+            }),
+            true,
+        )
+        .grow(1.0)
+        .h(38.0)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            if paused || s.wt_deep.finishing {
+                return;
+            }
+            if s.wt_deep.snap_countdown_secs > 0 {
+                if let Some(b) = s.backend.clone() {
+                    b.cancel_snap_countdown(snap_wt_id.clone());
+                } else {
+                    s.wt_deep.snap_countdown_secs = 0;
+                }
+                return;
+            }
+            if let Some(b) = s.backend.clone() {
+                let mode = parse_snap_mode(&s.walkthrough_ui.snap_mode);
+                b.request_walkthrough_snap(snap_wt_id.clone(), Some(mode));
+            } else {
+                let frame = make_demo_screenshot(1, 1280, 800);
+                s.snap_session = Some(SnapSessionState::new(
+                    SnapDestination::WalkthroughShot {
+                        walkthrough_id: snap_wt_id.clone(),
+                        shot_id: None,
+                    },
+                    frame,
+                    false,
+                ));
+                crate::windows::snap::open(s, tx);
+            }
+        }),
+    );
+
+    if shot_count > 0 && !s.walkthrough_ui.cancel_confirming {
+        snap_row = snap_row.child(
+            icon_button(
+                t,
+                "wt-col-undo-shot",
+                "Undo last capture",
+                &icons::UNDO,
+                t.text,
+                38.0,
+            )
+            .fill(t.field)
+            .border(1.0, t.border)
+            .on_press(move |s: &mut AppState| {
+                if !s.wt_deep.finishing
+                    && let Some(b) = s.backend.clone()
+                {
+                    b.edit_walkthrough_board(undo_wt_id.clone(), LiveBoardEdit::Undo);
+                }
+            }),
+        );
+    }
 
     let mut footer = col()
         .w_full()
@@ -504,37 +595,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
         .py(10.0)
         .gap(8.0)
         .child(snap_mode_row)
-        .child(
-            pill_button(t, "wt-col-snap", "Snap Step", Some(&icons::CAMERA), true)
-                .w_full()
-                .h(40.0)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    if let Some(b) = s.backend.clone() {
-                        if s.walkthrough_ui.snap_mode == "region" {
-                            b.capture_snap_frame(
-                                SnapDestination::WalkthroughShot {
-                                    walkthrough_id: snap_wt_id.clone(),
-                                    shot_id: None,
-                                },
-                                false,
-                            );
-                        } else {
-                            b.snap_walkthrough(snap_wt_id.clone());
-                        }
-                    } else {
-                        let frame = make_demo_screenshot(1, 1280, 800);
-                        s.snap_session = Some(SnapSessionState::new(
-                            SnapDestination::WalkthroughShot {
-                                walkthrough_id: snap_wt_id.clone(),
-                                shot_id: None,
-                            },
-                            frame,
-                            false,
-                        ));
-                        crate::windows::snap::open(s, tx);
-                    }
-                }),
-        );
+        .child(snap_row);
 
     if s.walkthrough_ui.cancel_confirming {
         footer = footer.child(
@@ -587,16 +648,30 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                         .on_press(|s: &mut AppState| s.walkthrough_ui.cancel_confirming = true),
                 )
                 .child(
-                    pill_button(t, "wt-col-finish", "Finish", Some(&icons::CHECK), true)
-                        .grow(1.0)
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            if let Some(b) = s.backend.clone() {
-                                b.stop_walkthrough(finish_wt_id.clone());
-                            } else {
-                                s.walkthrough_recording = false;
-                                s.toast("Walkthrough saved", ToastTone::Success, tx);
-                            }
-                        }),
+                    pill_button(
+                        t,
+                        "wt-col-finish",
+                        if s.wt_deep.finishing {
+                            "Finishing…"
+                        } else {
+                            "Finish"
+                        },
+                        Some(&icons::CHECK),
+                        true,
+                    )
+                    .grow(1.0)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        if s.wt_deep.finishing {
+                            return;
+                        }
+                        if let Some(b) = s.backend.clone() {
+                            s.wt_deep.finishing = true;
+                            b.finish_walkthrough(finish_wt_id.clone());
+                        } else {
+                            s.walkthrough_recording = false;
+                            s.toast("Walkthrough saved", ToastTone::Success, tx);
+                        }
+                    }),
                 ),
         );
     }
@@ -609,12 +684,66 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
         .border(1.0, t.border_strong)
         .shadow(14.0, 36.0, t.shadow)
         .child(header)
-        .child(divider(t))
-        .child(col().w_full().px(10.0).pt(10.0).child(voice_strip));
+        .child(divider(t).key("wt-col-div-1"))
+        .child(
+            col()
+                .key("wt-col-voice-wrap")
+                .w_full()
+                .px(10.0)
+                .pt(10.0)
+                .child(voice_strip),
+        );
 
-    if let Some(label) = &s.walkthrough_ui.writing_label {
+    if let Some(job) = &s.wt_deep.writing_job {
+        let cancel_id = job.id.clone();
+        let cancel_op = job.operation.clone();
+        let stopping = job.stopping;
         card_col = card_col.child(
             row()
+                .key("wt-col-writing-job")
+                .mx(10.0)
+                .mt(8.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(7.0)
+                .center_y()
+                .radius(9.0)
+                .fill(t.purple_wash)
+                .border(1.0, t.purple.alpha(0.45))
+                .child(icon(&icons::WAND_SPARKLES, 13.0).color(t.purple))
+                .child(
+                    text(if stopping {
+                        "Stopping the write-up…"
+                    } else {
+                        "Writing your walkthrough…"
+                    })
+                    .font(font(11.5, 550.0))
+                    .color(t.purple_text)
+                    .truncate()
+                    .grow(1.0),
+                )
+                .child(if !stopping {
+                    icon_button(
+                        t,
+                        "wt-col-cancel-wu",
+                        "Cancel write-up",
+                        &icons::X,
+                        t.purple_text,
+                        22.0,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.cancel_walkthrough_writeup(cancel_id.clone(), cancel_op.clone());
+                        }
+                    })
+                } else {
+                    el().key("wt-col-stopping-ph")
+                }),
+        );
+    } else if let Some(label) = &s.walkthrough_ui.writing_label {
+        card_col = card_col.child(
+            row()
+                .key("wt-col-writing-lbl")
                 .mx(10.0)
                 .mt(8.0)
                 .px(10.0)
@@ -647,8 +776,8 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         )
-        .child(divider(t))
-        .child(footer)
+        .child(divider(t).key("wt-col-div-2"))
+        .child(footer.key("wt-col-footer"))
 }
 
 fn mode_chip(t: &Theme, value: &'static str, label: &'static str, current: &str) -> El {

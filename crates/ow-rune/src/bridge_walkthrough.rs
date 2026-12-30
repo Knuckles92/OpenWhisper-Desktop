@@ -1,6 +1,1910 @@
 //! BackendBridge extensions and event hooks for Walkthroughs, Snap, and Live Ink.
 
-use crate::state::AppState;
-use serde_json::Value;
+use crate::app_models::{InkSessionState, SnapDestination, SnapMark, SnapSessionState};
+use crate::bridge::BackendBridge;
+use crate::media::{CachedImage, RgbaSurface, decode_data_url};
+use crate::state::{AppState, Page, ToastTone};
+use crate::state_walkthrough::{
+    ReviewViewMode, SnapDisplayInfo, WalkthroughDraftAction, active_writeup_version,
+    copy_confirmation_message, copy_format_key, format_bytes,
+};
+use ow_app::controller::{AppController, ControllerError};
+use ow_app::phase8_dtos::CaptureRegionInput;
+use ow_automation::actions::t3_code;
+use ow_automation::actions::walkthrough::Destination as WalkthroughSendDestination;
+use ow_core::{WalkthroughCopyFormat, WalkthroughSnapMode};
+use ow_meeting::screenshots::ScreenshotTarget;
+use ow_platform::capture::CaptureRect;
+use ow_walkthrough::desktop::WalkthroughDocumentAction;
+use ow_walkthrough::library::{PromptEdit, RetentionPolicy, load_styles};
+use ow_walkthrough::live::Action as LiveDrawingAction;
+use ow_walkthrough::snap::{Point, Rect, WindowInfo, window_targets};
+use ow_walkthrough::snap_session::{Request as SnapRequest, Source as SnapSource, window_crop};
+use ow_walkthrough::write_up::WalkthroughWriting;
+use rune::TextEdit;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub fn on_event(_s: &mut AppState, _event_name: &str, _payload: &Value, _tx: &mut rune::Tx) {}
+static SNAP_COUNTDOWN_GEN: AtomicU64 = AtomicU64::new(1);
+static WRITEUP_OP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Follow-up action to run strictly after a dirty review save succeeds.
+#[derive(Clone, Debug)]
+pub enum AfterWalkthroughSave {
+    None,
+    Copy {
+        format: WalkthroughCopyFormat,
+        version: u32,
+    },
+    RegenerateWriteup {
+        style: String,
+        custom_prompt: Option<String>,
+    },
+    SendToAgent {
+        version: u32,
+        destination: WalkthroughSendDestination,
+        display_name: String,
+    },
+}
+
+/// Generate a unique operation identifier for `generate_walkthrough_writeup_with_operation`.
+#[must_use]
+pub fn next_writeup_operation_id() -> String {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let seq = WRITEUP_OP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("rune-wu-{ts}-{seq}")
+}
+
+fn capture_rect_to_snap(r: CaptureRect) -> Rect {
+    Rect::new(r.x, r.y, r.width as i32, r.height as i32)
+}
+
+fn snap_rect_to_region(r: Rect) -> CaptureRegionInput {
+    CaptureRegionInput {
+        x: r.x,
+        y: r.y,
+        width: r.width.max(1) as u32,
+        height: r.height.max(1) as u32,
+    }
+}
+
+fn collect_displays(ctrl: &AppController) -> Vec<SnapDisplayInfo> {
+    let mut monitors = ctrl.screen_capture.list_monitors().unwrap_or_default();
+    monitors.retain(|m| !m.bounds.is_empty());
+    monitors.sort_by_key(|m| if m.is_primary { 0 } else { 1 });
+    monitors
+        .into_iter()
+        .enumerate()
+        .map(|(index, m)| SnapDisplayInfo {
+            index,
+            name: m.name,
+            bounds: capture_rect_to_snap(m.bounds),
+            scale: if cfg!(target_os = "macos") {
+                1.0
+            } else {
+                m.scale_factor.clamp(0.5, 8.0)
+            },
+            is_primary: m.is_primary,
+        })
+        .collect()
+}
+
+fn collect_windows(ctrl: &AppController) -> Vec<WindowInfo> {
+    ctrl.screen_capture
+        .list_windows()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(ow_platform::capture::WindowInfo::is_pickable)
+        .map(|win| {
+            let ours = win.title == "OpenWhisper" || win.title.starts_with("OpenWhisper ");
+            WindowInfo {
+                id: win.handle as u64,
+                title: win.title,
+                frame: capture_rect_to_snap(win.bounds),
+                visible: true,
+                minimized: false,
+                cloaked: false,
+                is_own_window: ours,
+            }
+        })
+        .collect()
+}
+
+fn compute_window_targets(bounds: Rect, windows: &[WindowInfo]) -> Vec<Rect> {
+    window_targets(bounds, windows)
+        .into_iter()
+        .map(|r| {
+            let r = r.intersect(bounds);
+            Rect::new(r.x - bounds.x, r.y - bounds.y, r.width, r.height)
+        })
+        .collect()
+}
+
+/// Apply live backend events specific to Walkthroughs, Snap, and Live Ink.
+pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut rune::Tx) {
+    match event_name {
+        "walkthrough:writing" => {
+            if payload.is_null() {
+                s.wt_deep.writing_job = None;
+                s.wt_deep.local_writeup_op = None;
+                s.wt_deep.writing_error = None;
+                s.walkthrough_writing = false;
+                s.walkthrough_ui.writing_label = None;
+            } else if let (Some(id), Some(op)) = (
+                payload.get("id").and_then(Value::as_str),
+                payload.get("operation").and_then(Value::as_str),
+            ) {
+                let automatic = payload
+                    .get("automatic")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let stopping = payload
+                    .get("stopping")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                s.wt_deep.writing_job = Some(WalkthroughWriting {
+                    id: id.to_owned(),
+                    operation: op.to_owned(),
+                    automatic,
+                    stopping,
+                });
+                s.walkthrough_writing = true;
+                s.walkthrough_ui.writing_label = Some(if stopping {
+                    "Stopping the write-up…".to_owned()
+                } else {
+                    "Writing your walkthrough…".to_owned()
+                });
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "walkthrough:ready" => {
+            if payload.is_null() {
+                s.wt_deep.ready_hydrated_key = None;
+                s.wt_deep.ready_send_target = None;
+            } else if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let version = payload.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+                if let Some(b) = s.backend.clone() {
+                    b.hydrate_walkthrough_ready(id.to_owned(), version);
+                }
+            }
+        }
+        "walkthrough:removed" => {
+            if let Some(ids) = payload.get("ids").and_then(Value::as_array) {
+                let removed: Vec<String> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                s.walkthroughs.retain(|w| !removed.contains(&w.id));
+                if s.selected_walkthrough
+                    .as_ref()
+                    .is_some_and(|d| removed.contains(&d.id))
+                {
+                    s.selected_walkthrough = None;
+                    s.wt_deep.synced_detail_id = None;
+                }
+                if s.wt_deep
+                    .library_selected_id
+                    .as_ref()
+                    .is_some_and(|id| removed.contains(id))
+                {
+                    s.wt_deep.library_selected_id = s.walkthroughs.first().map(|w| w.id.clone());
+                }
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+        "walkthrough:updated" => {
+            let status = payload
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if matches!(status, "ready" | "completed" | "interrupted") {
+                s.wt_deep.finishing = false;
+                s.wt_deep.snap_countdown_secs = 0;
+                s.wt_deep.snap_countdown_id = None;
+            }
+            if let Some(id) = payload.get("walkthroughId").and_then(Value::as_str)
+                && let Some(b) = s.backend.clone()
+            {
+                let should_reload = s
+                    .selected_walkthrough
+                    .as_ref()
+                    .is_none_or(|d| d.id != id || !s.wt_deep.is_dirty(d));
+                if should_reload {
+                    b.load_walkthrough_detail_full(id.to_owned());
+                }
+            }
+        }
+        "walkthrough:panel" => {
+            if let Some(id) = payload.get("walkthroughId").and_then(Value::as_str) {
+                let auto_mode = payload
+                    .get("autoMode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                crate::windows::walkthrough_column::open(s, tx);
+                if auto_mode
+                    && s.ink_session.is_none()
+                    && let Some(b) = s.backend.clone()
+                {
+                    b.open_live_ink_session(
+                        id.to_owned(),
+                        true,
+                        s.walkthrough_ui.capture_delay_secs,
+                    );
+                }
+            }
+        }
+        "snap:requested" => {
+            if let Ok(req) = serde_json::from_value::<SnapRequest>(payload.clone())
+                && let Some(b) = s.backend.clone()
+            {
+                b.handle_snap_request(req);
+            }
+        }
+        "snap:countdown" => {
+            let secs = payload
+                .get("seconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(255) as u8;
+            s.wt_deep.snap_countdown_secs = secs;
+            s.wt_deep.snap_countdown_id = if secs > 0 {
+                payload.get("id").and_then(Value::as_str).map(str::to_owned)
+            } else {
+                None
+            };
+            if let Some(ink) = &mut s.ink_session {
+                ink.countdown_secs = f32::from(secs);
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "snap:error" => {
+            if let Some(msg) = payload.get("message").and_then(Value::as_str) {
+                s.wt_deep.ink_error = Some(msg.to_owned());
+                s.toast(msg.to_owned(), ToastTone::Warning, tx);
+            }
+        }
+        "openwhisper://settings-updated" => {
+            if let Some(b) = s.backend.clone() {
+                b.walkthrough_styles();
+            }
+        }
+        _ => {}
+    }
+}
+
+impl BackendBridge {
+    /// Start an interactive walkthrough passing the active AI write-up style (so held notes and
+    /// automatic finish write-up work identically to the Tauri shell).
+    pub fn start_walkthrough_with_style(
+        self: &Arc<Self>,
+        title: String,
+        auto_mode: bool,
+        writeup_style: Option<String>,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.start_interactive_walkthrough(title, auto_mode, writeup_style)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(detail) => {
+                    let wid = detail.id.clone();
+                    let auto = detail.auto_mode;
+                    s.walkthrough_recording = true;
+                    s.walkthrough_paused = false;
+                    s.wt_deep.finishing = false;
+                    s.walkthrough_ui.elapsed_secs = detail.duration_sec as f32;
+                    s.walkthrough_ui.cancel_confirming = false;
+                    s.active_walkthrough = Some(detail.clone());
+                    s.selected_walkthrough = Some(detail.clone());
+                    s.wt_deep.sync_from_detail(&detail, false);
+                    crate::windows::walkthrough_column::open(s, tx);
+                    if auto && let Some(b) = s.backend.clone() {
+                        b.open_live_ink_session(wid, true, s.walkthrough_ui.capture_delay_secs);
+                    }
+                    s.toast("Walkthrough capture started", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    /// Interactive finish (`stop_interactive_walkthrough`): transcribes narration, runs AI write-up
+    /// if enabled, copies/pastes according to settings, and presents the Walkthrough Ready card.
+    pub fn finish_walkthrough(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.stop_interactive_walkthrough(&id)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.wt_deep.finishing = false;
+                match res {
+                    Ok(detail_opt) => {
+                        s.walkthrough_recording = false;
+                        s.walkthrough_paused = false;
+                        s.active_walkthrough = None;
+                        s.walkthrough_ui.cancel_confirming = false;
+                        s.wt_deep.snap_countdown_secs = 0;
+                        s.wt_deep.snap_countdown_id = None;
+                        crate::windows::walkthrough_column::close(s);
+                        s.ink_session = None;
+                        crate::windows::ink::close(s);
+                        if let Some(detail) = detail_opt {
+                            let wid = detail.id.clone();
+                            let ver = active_writeup_version(&detail);
+                            let ids: Vec<String> =
+                                detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                            let copied = detail.copied;
+                            let fmt = detail.export_format.clone();
+                            s.selected_walkthrough = Some(detail.clone());
+                            s.wt_deep.sync_from_detail(&detail, true);
+                            if let Some(b) = s.backend.clone() {
+                                b.load_walkthrough_shot_thumbnails(wid.clone(), ids);
+                                if ver > 1 {
+                                    b.get_walkthrough_writeup_screenshots(wid, ver);
+                                }
+                                b.refresh_walkthroughs();
+                                b.refresh_walkthrough_ready_async();
+                            }
+                            if !(fmt == "agent_task" && s.settings.auto_paste) {
+                                if copied == Some(true) {
+                                    s.toast(
+                                        copy_confirmation_message(
+                                            crate::state_walkthrough::parse_copy_format(&fmt),
+                                        ),
+                                        ToastTone::Success,
+                                        tx,
+                                    );
+                                } else if copied == Some(false) {
+                                    s.toast(
+                                        "Walkthrough saved. Try Copy again from Review.",
+                                        ToastTone::Warning,
+                                        tx,
+                                    );
+                                } else {
+                                    s.toast("Walkthrough saved", ToastTone::Success, tx);
+                                }
+                            }
+                        } else if let Some(b) = s.backend.clone() {
+                            b.refresh_walkthroughs();
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_walkthroughs();
+                        }
+                        s.toast(
+                            format!("Could not finish walkthrough: {err}"),
+                            ToastTone::Danger,
+                            tx,
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    /// Save storyboard review edits or active write-up version/markdown edits via `update_walkthrough`.
+    pub fn update_walkthrough(
+        self: &Arc<Self>,
+        id: String,
+        patch: Value,
+        toast_msg: Option<&'static str>,
+        after: AfterWalkthroughSave,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.update_walkthrough(&id, patch)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, tx, res| {
+                s.wt_deep.saving = false;
+                match res {
+                    Ok(Some(detail)) => {
+                        let wid = detail.id.clone();
+                        let ver = active_writeup_version(&detail);
+                        s.selected_walkthrough = Some(detail.clone());
+                        s.wt_deep.sync_from_detail(&detail, false);
+                        s.wt_deep.last_export = None;
+                        if let Some(msg) = toast_msg {
+                            s.toast(msg, ToastTone::Success, tx);
+                        }
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_walkthroughs();
+                            if ver > 1 {
+                                b.get_walkthrough_writeup_screenshots(wid.clone(), ver);
+                            }
+                            match after {
+                                AfterWalkthroughSave::None => {}
+                                AfterWalkthroughSave::Copy { format, version } => {
+                                    s.wt_deep.copy_busy = true;
+                                    b.copy_walkthrough(wid, format, Some(version));
+                                }
+                                AfterWalkthroughSave::RegenerateWriteup {
+                                    style,
+                                    custom_prompt,
+                                } => {
+                                    let op = next_writeup_operation_id();
+                                    s.walkthrough_writing = true;
+                                    s.wt_deep.local_writeup_op = Some(op.clone());
+                                    b.generate_walkthrough_writeup_op(
+                                        wid,
+                                        style,
+                                        custom_prompt,
+                                        op,
+                                    );
+                                }
+                                AfterWalkthroughSave::SendToAgent {
+                                    version,
+                                    destination,
+                                    display_name,
+                                } => {
+                                    s.wt_deep.send_busy = true;
+                                    s.toast(
+                                        format!("Sending to {display_name}…"),
+                                        ToastTone::Info,
+                                        tx,
+                                    );
+                                    b.send_walkthrough_to_agent_checked(
+                                        wid,
+                                        version,
+                                        destination,
+                                        display_name,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        s.toast("Walkthrough not found.", ToastTone::Warning, tx);
+                    }
+                    Err(err) => s.toast(
+                        format!("Could not save walkthrough: {err}"),
+                        ToastTone::Danger,
+                        tx,
+                    ),
+                }
+            },
+        );
+    }
+
+    /// Execute an interrupted-draft recovery action (`Attach` WAV, `Resume`, or `Recover`).
+    pub fn walkthrough_draft(
+        self: &Arc<Self>,
+        id: String,
+        action: WalkthroughDraftAction,
+        auto_mode: bool,
+        writeup_style: Option<String>,
+    ) {
+        self.run_blocking(
+            move |ctrl| match action {
+                WalkthroughDraftAction::Attach => ow_app::adapters::pick_walkthrough_wav()?
+                    .map(|source| {
+                        ctrl.attach_walkthrough_audio(&id, &source)
+                            .map_err(|e| e.to_string())
+                    })
+                    .transpose(),
+                WalkthroughDraftAction::Resume => ctrl
+                    .resume_walkthrough(&id, auto_mode, writeup_style)
+                    .map(Some)
+                    .map_err(|e| e.to_string()),
+                WalkthroughDraftAction::Recover => {
+                    ctrl.recover_walkthrough(&id).map_err(|e| e.to_string())
+                }
+            },
+            move |s, tx, res| {
+                s.wt_deep.draft_busy = None;
+                match res {
+                    Ok(Some(detail)) => {
+                        s.wt_deep.draft_error = None;
+                        s.wt_deep.draft_delete_confirm = false;
+                        let wid = detail.id.clone();
+                        let ids: Vec<String> =
+                            detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                        let status = detail.status.clone();
+                        s.selected_walkthrough = Some(detail.clone());
+                        s.wt_deep.sync_from_detail(&detail, status == "ready");
+                        if status == "capturing" {
+                            s.walkthrough_recording = true;
+                            s.walkthrough_paused = false;
+                            s.active_walkthrough = Some(detail);
+                            s.wt_deep.library_open = false;
+                            s.page = Page::Walkthrough;
+                            crate::windows::walkthrough_column::open(s, tx);
+                            s.toast("Resumed walkthrough recording", ToastTone::Success, tx);
+                        } else if status == "ready" {
+                            s.toast("Walkthrough recovered", ToastTone::Success, tx);
+                        } else {
+                            s.toast("Recording WAV attached", ToastTone::Success, tx);
+                        }
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_walkthroughs();
+                            b.load_walkthrough_shot_thumbnails(wid, ids);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        s.wt_deep.draft_error = Some(err.clone());
+                        s.toast(err, ToastTone::Danger, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Generate a versioned AI write-up with an explicit cancellable operation ID.
+    pub fn generate_walkthrough_writeup_op(
+        self: &Arc<Self>,
+        id: String,
+        style: String,
+        custom_prompt: Option<String>,
+        operation: String,
+    ) {
+        let style_label = style.clone();
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.generate_walkthrough_writeup_with_operation(
+                    &id,
+                    style,
+                    custom_prompt,
+                    operation,
+                )
+                .map_err(|e| e.to_string())
+            },
+            move |s, tx, res| {
+                s.walkthrough_writing = false;
+                s.wt_deep.local_writeup_op = None;
+                s.wt_deep.writing_job = None;
+                match res {
+                    Ok(Some(detail)) => {
+                        let wid = detail.id.clone();
+                        let ver = active_writeup_version(&detail);
+                        s.selected_walkthrough = Some(detail.clone());
+                        s.wt_deep.sync_from_detail(&detail, false);
+                        s.wt_deep.review_mode = ReviewViewMode::Writeup;
+                        s.wt_deep.last_export = None;
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_walkthroughs();
+                            if ver > 1 {
+                                b.get_walkthrough_writeup_screenshots(wid, ver);
+                            }
+                        }
+                        s.toast(
+                            format!("Generated AI write-up ({style_label})"),
+                            ToastTone::Success,
+                            tx,
+                        );
+                    }
+                    Ok(None) => {
+                        s.toast("Walkthrough not found.", ToastTone::Warning, tx);
+                    }
+                    Err(err) => {
+                        if err == "canceled" {
+                            s.toast(
+                                "Write-up canceled. Your saved versions are unchanged.",
+                                ToastTone::Info,
+                                tx,
+                            );
+                        } else {
+                            s.wt_deep.writing_error = Some(err.clone());
+                            s.toast(format!("AI write-up failed: {err}"), ToastTone::Danger, tx);
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    /// Cancel an active AI write-up operation.
+    pub fn cancel_walkthrough_writeup(self: &Arc<Self>, id: String, operation: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.cancel_walkthrough_writeup(&id, &operation),
+            |s, tx, accepted| {
+                if accepted {
+                    if let Some(job) = &mut s.wt_deep.writing_job {
+                        job.stopping = true;
+                    }
+                    s.walkthrough_ui.writing_label = Some("Stopping the write-up…".to_owned());
+                    s.toast("Stopping AI write-up…", ToastTone::Info, tx);
+                }
+            },
+        );
+    }
+
+    /// Query the controller for any currently active AI write-up operation.
+    pub fn get_walkthrough_writing(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.walkthrough_writing(),
+            |s, _tx, job| {
+                s.walkthrough_writing = job.is_some();
+                s.walkthrough_ui.writing_label = job.as_ref().map(|j| {
+                    if j.stopping {
+                        "Stopping the write-up…".to_owned()
+                    } else {
+                        "Writing your walkthrough…".to_owned()
+                    }
+                });
+                s.wt_deep.writing_job = job;
+            },
+        );
+    }
+
+    /// Load saved + starter write-up styles and core walkthrough preferences.
+    pub fn walkthrough_styles(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                let prefs = ctrl.core_settings_snapshot().walkthroughs;
+                let styles = load_styles(&prefs);
+                (styles, prefs)
+            },
+            |s, _tx, (styles, prefs)| {
+                s.wt_deep.styles = styles;
+                s.wt_deep.styles_loaded = true;
+                s.walkthrough_ui.auto_mode = prefs.walkthrough_auto_mode;
+                s.walkthrough_ui.capture_delay_secs = prefs.walkthrough_capture_delay.min(30) as u8;
+                s.walkthrough_ui.minimize_to_tray = prefs.walkthrough_minimize_to_tray;
+                s.walkthrough_ui.follow_notes = prefs.walkthrough_write_up_notes;
+                s.walkthrough_ui.writer_agent = prefs.walkthrough_write_up_agent;
+                s.walkthrough_ui.writeup_prompt =
+                    TextEdit::new(&prefs.walkthrough_write_up_instructions);
+                s.walkthrough_ui.snap_mode =
+                    format!("{:?}", prefs.walkthrough_snap_mode).to_ascii_lowercase();
+            },
+        );
+    }
+
+    /// Apply a `PromptEdit` (`Use` / `Save` / `Delete`) and optionally trigger a one-off Redo write-up.
+    pub fn edit_walkthrough_prompt(
+        self: &Arc<Self>,
+        edit: PromptEdit,
+        close_modal: bool,
+        redo_run: Option<(String, String, String)>,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.edit_walkthrough_prompt(edit)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, tx, res| match res {
+                Ok(state) => {
+                    s.wt_deep.styles = state.styles;
+                    s.wt_deep.styles_loaded = true;
+                    s.walkthrough_ui.writeup_prompt = TextEdit::new(&state.instructions);
+                    if close_modal {
+                        s.wt_deep.prompt_modal = None;
+                    } else if let Some(pm) = &mut s.wt_deep.prompt_modal {
+                        pm.saving = false;
+                        pm.naming = false;
+                        pm.deleting_confirm = false;
+                        pm.error = None;
+                        pm.name_input = TextEdit::new("");
+                        pm.selected_style_id = crate::state_walkthrough::style_for_instructions(
+                            &pm.instructions_input.text,
+                            &s.wt_deep.styles,
+                        )
+                        .map(|st| st.id.clone());
+                    }
+                    if let Some((wid, style_name, custom_prompt)) = redo_run {
+                        if let Some(b) = s.backend.clone() {
+                            let op = next_writeup_operation_id();
+                            s.walkthrough_writing = true;
+                            s.wt_deep.local_writeup_op = Some(op.clone());
+                            b.generate_walkthrough_writeup_op(
+                                wid,
+                                style_name,
+                                Some(custom_prompt),
+                                op,
+                            );
+                        }
+                    } else {
+                        s.toast("Saved write-up instructions", ToastTone::Success, tx);
+                    }
+                }
+                Err(err) => {
+                    if let Some(pm) = &mut s.wt_deep.prompt_modal {
+                        pm.saving = false;
+                        pm.error = Some(err.clone());
+                    }
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    /// Read the active walkthrough retention policy from the captures folder.
+    pub fn walkthrough_retention(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.walkthrough_retention(),
+            |s, _tx, policy| {
+                s.wt_deep.retention = Some(policy);
+            },
+        );
+    }
+
+    /// Persist a new walkthrough retention policy and prune expired completed guides.
+    pub fn set_walkthrough_retention(self: &Arc<Self>, expected: RetentionPolicy, days: u32) {
+        self.run_blocking(
+            move |ctrl| {
+                let report = ctrl
+                    .prune_walkthroughs(Some((&expected, days)))
+                    .map_err(|e| e.to_string())?;
+                let next_policy = ctrl.walkthrough_retention();
+                let list = ctrl.list_walkthroughs();
+                Ok::<_, String>((report, next_policy, list))
+            },
+            |s, tx, res| {
+                s.wt_deep.library_loading = false;
+                match res {
+                    Ok((report, policy, list)) => {
+                        s.wt_deep.retention = Some(policy);
+                        s.walkthroughs = list;
+                        let removed = report.removed.len();
+                        let base = if removed > 0 {
+                            format!(
+                                "Removed {removed} expired walkthrough{}.",
+                                if removed == 1 { "" } else { "s" }
+                            )
+                        } else {
+                            "Retention updated.".to_owned()
+                        };
+                        let msg = if report.skipped > 0 {
+                            format!(
+                                "{base} Kept {} folders that could not be safely removed.",
+                                report.skipped
+                            )
+                        } else {
+                            base
+                        };
+                        let tone = if report.skipped > 0 {
+                            ToastTone::Warning
+                        } else {
+                            ToastTone::Success
+                        };
+                        s.toast(msg, tone, tx);
+                    }
+                    Err(err) => s.toast(
+                        format!("Could not update retention: {err}"),
+                        ToastTone::Danger,
+                        tx,
+                    ),
+                }
+            },
+        );
+    }
+
+    /// Load recent T3 Code threads (`ow_automation::actions::t3_code::recent_threads`) off the UI thread.
+    pub fn walkthrough_send_threads(self: &Arc<Self>) {
+        self.run_async(
+            async move {
+                let mut threads = t3_code::recent_threads().await?;
+                threads.truncate(8);
+                Ok::<_, String>(threads)
+            },
+            |s, _tx, res| {
+                s.wt_deep.send_loading_threads = false;
+                match res {
+                    Ok(threads) => {
+                        s.wt_deep.send_threads = threads;
+                        s.wt_deep.send_threads_error = None;
+                    }
+                    Err(err) => {
+                        s.wt_deep.send_threads.clear();
+                        s.wt_deep.send_threads_error = Some(err);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Refresh both send options (coding agents + T3 projects + recent folders) and T3 recent threads.
+    pub fn open_walkthrough_send_picker(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self.controller());
+        let bridge = Arc::clone(self);
+        self.run_async(
+            async move {
+                ctrl.walkthrough_send_options()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |s, tx, res| {
+                s.wt_deep.send_loading_options = false;
+                match res {
+                    Ok(opts) => {
+                        let has_t3 = opts.t3;
+                        s.walkthrough_ui.send_options = Some(opts);
+                        s.wt_deep.send_error = None;
+                        if has_t3 {
+                            s.wt_deep.send_loading_threads = true;
+                            bridge.walkthrough_send_threads();
+                        }
+                    }
+                    Err(err) => {
+                        s.wt_deep.send_error = Some(err.clone());
+                        s.toast(err, ToastTone::Warning, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Pick a project folder via the OS dialog and immediately send the walkthrough to `target`.
+    pub fn pick_walkthrough_send_folder(
+        self: &Arc<Self>,
+        target: String,
+        display_name: String,
+        id: String,
+        version: u32,
+    ) {
+        self.run_blocking(
+            |ctrl| ctrl.pick_folder().map_err(|e| e.to_string()),
+            move |s, tx, res| match res {
+                Ok(Some(folder)) => {
+                    s.walkthrough_ui.send_folder_input = TextEdit::new(&folder);
+                    if let Some(b) = s.backend.clone() {
+                        s.wt_deep.send_busy = true;
+                        s.toast(format!("Sending to {display_name}…"), ToastTone::Info, tx);
+                        b.send_walkthrough_to_agent_checked(
+                            id,
+                            version,
+                            WalkthroughSendDestination {
+                                target,
+                                folder,
+                                thread_id: String::new(),
+                                thread_title: String::new(),
+                                remember: true,
+                            },
+                            display_name,
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    /// Send a walkthrough version to a selected coding agent or T3 Code thread.
+    pub fn send_walkthrough_to_agent_checked(
+        self: &Arc<Self>,
+        id: String,
+        version: u32,
+        destination: WalkthroughSendDestination,
+        _display_name: String,
+    ) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move {
+                ctrl.send_walkthrough_to_agent(id, version, destination)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.wt_deep.send_busy = false;
+                s.wt_deep.send_selected_target = None;
+                s.wt_deep.ready_send_target = None;
+                s.walkthrough_ui.send_menu_open = false;
+                match res {
+                    Ok(msg) => {
+                        if let Some(r) = &mut s.walkthrough_ready {
+                            r.send_open = false;
+                            r.notice = Some((msg.clone(), false));
+                        }
+                        s.toast(msg, ToastTone::Success, tx);
+                    }
+                    Err(err) => {
+                        if let Some(r) = &mut s.walkthrough_ready {
+                            r.notice = Some((err.clone(), true));
+                        }
+                        s.toast(err, ToastTone::Danger, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Copy the walkthrough to the OS clipboard in the selected `WalkthroughCopyFormat`.
+    pub fn copy_walkthrough(
+        self: &Arc<Self>,
+        id: String,
+        format: WalkthroughCopyFormat,
+        version: Option<u32>,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.copy_walkthrough(&id, format, version)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, tx, res| {
+                s.wt_deep.copy_busy = false;
+                match res {
+                    Ok(()) => {
+                        let msg = copy_confirmation_message(format);
+                        if let Some(r) = &mut s.walkthrough_ready {
+                            r.copy_format = copy_format_key(format).to_owned();
+                            r.notice = Some((msg.clone(), false));
+                        }
+                        s.toast(msg, ToastTone::Success, tx);
+                    }
+                    Err(err) => {
+                        if let Some(r) = &mut s.walkthrough_ready {
+                            r.notice = Some((err.clone(), true));
+                        }
+                        s.toast(format!("Copy failed. {err}"), ToastTone::Warning, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Copy the Walkthrough Ready card reference (matching `copy_walkthrough_reference` / `copy_ready_reference`).
+    pub fn copy_walkthrough_reference(self: &Arc<Self>, id: String, version: u32) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.copy_ready_reference(&id, version)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(()) => {
+                    if let Some(r) = &mut s.walkthrough_ready {
+                        r.notice = Some(("Reference copied.".to_owned(), false));
+                    }
+                    s.toast("Reference copied.", ToastTone::Success, tx);
+                }
+                Err(err) => {
+                    if let Some(r) = &mut s.walkthrough_ready {
+                        r.notice = Some((err.clone(), true));
+                    }
+                    s.toast(err, ToastTone::Warning, tx);
+                }
+            },
+        );
+    }
+
+    /// Copy a specific walkthrough screenshot (full resolution image + file) to the OS clipboard.
+    pub fn copy_walkthrough_screenshot(
+        self: &Arc<Self>,
+        id: String,
+        version: u32,
+        shot_id: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.copy_walkthrough_screenshot(&id, version, &shot_id)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(()) => s.toast("Screenshot copied.", ToastTone::Success, tx),
+                Err(err) => s.toast(
+                    format!("Couldn't copy the screenshot. {err}"),
+                    ToastTone::Danger,
+                    tx,
+                ),
+            },
+        );
+    }
+
+    /// Open a saved walkthrough document (`OpenPdf` / `OpenWord` / `OpenMarkdown`) or `Reveal` in OS file manager.
+    pub fn open_walkthrough_document(
+        self: &Arc<Self>,
+        id: String,
+        version: u32,
+        action: WalkthroughDocumentAction,
+        dismiss_ready: bool,
+    ) {
+        let id_for_dismiss = id.clone();
+        self.run_blocking(
+            move |ctrl| {
+                let file = ctrl
+                    .walkthrough_document_path(&id, version, action)
+                    .map_err(|e| e.to_string())?;
+                match action {
+                    WalkthroughDocumentAction::Reveal => ow_app::logging::reveal(&file),
+                    WalkthroughDocumentAction::OpenPdf
+                    | WalkthroughDocumentAction::OpenWord
+                    | WalkthroughDocumentAction::OpenMarkdown => {
+                        ow_platform::launch::open_document(&file)
+                    }
+                }
+            },
+            move |s, tx, res| {
+                s.wt_deep.copy_busy = false;
+                match res {
+                    Ok(()) => {
+                        if dismiss_ready && let Some(b) = s.backend.clone() {
+                            b.dismiss_walkthrough_ready(id_for_dismiss, version);
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(r) = &mut s.walkthrough_ready {
+                            r.notice = Some((err.clone(), true));
+                        }
+                        s.toast(err, ToastTone::Danger, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Export a specific walkthrough version (`pdf`, `docx`, `markdown`) via `export_walkthrough_aligned`.
+    pub fn export_walkthrough_version(
+        self: &Arc<Self>,
+        id: String,
+        format: String,
+        version: Option<u32>,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.export_walkthrough_aligned(&id, &format, None, version)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.wt_deep.copy_busy = false;
+                match res {
+                    Ok(out) => {
+                        let msg = format!(
+                            "Exported {} ({}) to {}",
+                            out.format.to_uppercase(),
+                            format_bytes(out.bytes_written),
+                            out.file_name
+                        );
+                        s.wt_deep.last_export = Some(out);
+                        s.toast(msg, ToastTone::Success, tx);
+                    }
+                    Err(err) => s.toast(
+                        format!("Walkthrough export failed: {err}"),
+                        ToastTone::Danger,
+                        tx,
+                    ),
+                }
+            },
+        );
+    }
+
+    /// Load a single walkthrough preview screenshot off the UI thread and insert into `s.media`.
+    pub fn get_walkthrough_preview(
+        self: &Arc<Self>,
+        id: String,
+        shot_id: Option<String>,
+        thumbnail: bool,
+        media_key: Option<String>,
+    ) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move {
+                let wid = id.clone();
+                let sid = shot_id.clone();
+                let shot = tokio::task::spawn_blocking(move || {
+                    ctrl.walkthrough_preview_for_display(&wid, sid.as_deref(), thumbnail)
+                })
+                .await
+                .ok()
+                .flatten()?;
+                let key = media_key.unwrap_or_else(|| shot.id.clone());
+                let url = shot.image_data_url?;
+                let bytes = decode_data_url(&url)?;
+                let max_dim = if thumbnail { 640 } else { 1600 };
+                let (w, h, rgba) =
+                    rune::decode_rgba_scaled(bytes, max_dim, rune::ImageLimits::new())
+                        .await
+                        .ok()?;
+                Some((key, w, h, rgba))
+            },
+            |s, _tx, decoded| {
+                if let Some((key, w, h, rgba)) = decoded {
+                    s.media.insert_rgba(key, w, h, rgba);
+                }
+            },
+        );
+    }
+
+    /// Load a full-resolution walkthrough screenshot for the Screenshot Zoom Viewer modal.
+    pub fn get_walkthrough_screenshot(
+        self: &Arc<Self>,
+        id: String,
+        version: u32,
+        shot_id: String,
+        media_key: String,
+    ) {
+        let ctrl = Arc::clone(self.controller());
+        let wid_check = id.clone();
+        let sid_check = shot_id.clone();
+        self.run_async(
+            async move {
+                let url = tokio::task::spawn_blocking(move || {
+                    let detail = ctrl
+                        .get_walkthrough_detail(&id)
+                        .ok_or_else(|| "Walkthrough not found".to_owned())?;
+                    detail
+                        .screenshot_data_url(
+                            &ctrl.save_folders().captures,
+                            version,
+                            &shot_id,
+                            ow_app::adapters::encode_base64,
+                        )
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let bytes = decode_data_url(&url)
+                    .ok_or_else(|| "Invalid screenshot image data.".to_owned())?;
+                let (w, h, rgba) = rune::decode_rgba_scaled(bytes, 2400, rune::ImageLimits::new())
+                    .await
+                    .map_err(|e| format!("Screenshot decode failed: {e}"))?;
+                Ok::<_, String>((media_key, w, h, rgba))
+            },
+            move |s, _tx, res| match res {
+                Ok((key, w, h, rgba)) => {
+                    s.media.insert_rgba(key, w, h, rgba);
+                    if let Some(z) = &mut s.wt_deep.zoom_shot
+                        && z.walkthrough_id == wid_check
+                        && z.shot_id == sid_check
+                    {
+                        z.loading = false;
+                        z.error = None;
+                    }
+                }
+                Err(err) => {
+                    if let Some(z) = &mut s.wt_deep.zoom_shot
+                        && z.walkthrough_id == wid_check
+                        && z.shot_id == sid_check
+                    {
+                        z.loading = false;
+                        z.error = Some(err);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Resolve screenshots referenced by a write-up version (including archived markup thumbnails).
+    pub fn get_walkthrough_writeup_screenshots(self: &Arc<Self>, id: String, version: u32) {
+        let ctrl = Arc::clone(self.controller());
+        let id_out = id.clone();
+        self.run_async(
+            async move {
+                let wid = id.clone();
+                let shots = tokio::task::spawn_blocking(move || {
+                    ctrl.walkthrough_writeup_screenshots(&wid, version)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let mut decoded = Vec::new();
+                for shot in &shots {
+                    if let Some(url) = &shot.image_data_url
+                        && let Some(bytes) = decode_data_url(url)
+                        && let Ok((w, h, rgba)) =
+                            rune::decode_rgba_scaled(bytes, 640, rune::ImageLimits::new()).await
+                    {
+                        decoded.push((format!("wu:{id}:{version}:{}", shot.id), w, h, rgba));
+                    }
+                }
+                Ok::<_, String>((shots, decoded))
+            },
+            move |s, _tx, res| match res {
+                Ok((shots, decoded)) => {
+                    for (key, w, h, rgba) in decoded {
+                        s.media.insert_rgba(key, w, h, rgba);
+                    }
+                    s.wt_deep
+                        .writeup_screenshots
+                        .insert((id_out, version), shots);
+                    s.wt_deep.writeup_screenshots_error = None;
+                }
+                Err(err) => {
+                    s.wt_deep.writeup_screenshots_error = Some(err);
+                }
+            },
+        );
+    }
+
+    /// Load a walkthrough's full detail, sync review state, fetch thumbnails, write-up screenshots,
+    /// and write-up styles off the UI thread.
+    pub fn load_walkthrough_detail_full(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.get_walkthrough_detail(&id),
+            |s, _tx, detail_opt| {
+                if let Some(detail) = detail_opt {
+                    let wid = detail.id.clone();
+                    let ver = active_writeup_version(&detail);
+                    let ids: Vec<String> = detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                    let is_same = s.wt_deep.is_synced_with(&detail);
+                    let keep_edits = is_same && s.wt_deep.is_dirty(&detail);
+                    s.selected_walkthrough = Some(detail.clone());
+                    if !keep_edits {
+                        s.wt_deep.sync_from_detail(&detail, !is_same);
+                    }
+                    if let Some(b) = s.backend.clone() {
+                        b.load_walkthrough_shot_thumbnails(wid.clone(), ids);
+                        if ver > 1 {
+                            b.get_walkthrough_writeup_screenshots(wid, ver);
+                        }
+                        if !s.wt_deep.styles_loaded {
+                            b.walkthrough_styles();
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    /// Populate on-disk PDF/DOCX/MD paths (for native `El::drag_out`) and preview thumbnail for the
+    /// Walkthrough Ready floating card.
+    pub fn hydrate_walkthrough_ready(self: &Arc<Self>, id: String, version: u32) {
+        let ctrl = Arc::clone(self.controller());
+        let id_check = id.clone();
+        self.run_async(
+            async move {
+                let wid = id.clone();
+                let (pdf, docx, md, thumb_url) = tokio::task::spawn_blocking(move || {
+                    let pdf = ctrl
+                        .walkthrough_document_path(
+                            &wid,
+                            version,
+                            WalkthroughDocumentAction::OpenPdf,
+                        )
+                        .ok();
+                    let docx = ctrl
+                        .walkthrough_document_path(
+                            &wid,
+                            version,
+                            WalkthroughDocumentAction::OpenWord,
+                        )
+                        .ok();
+                    let md = ctrl
+                        .walkthrough_document_path(
+                            &wid,
+                            version,
+                            WalkthroughDocumentAction::OpenMarkdown,
+                        )
+                        .ok();
+                    let thumb_url = ctrl
+                        .walkthrough_preview_for_display(&wid, None, true)
+                        .and_then(|sh| sh.image_data_url);
+                    (pdf, docx, md, thumb_url)
+                })
+                .await
+                .unwrap_or((None, None, None, None));
+
+                let thumb = if let Some(url) = thumb_url
+                    && let Some(bytes) = decode_data_url(&url)
+                {
+                    rune::decode_rgba_scaled(bytes, 360, rune::ImageLimits::new())
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                (pdf, docx, md, thumb)
+            },
+            move |s, _tx, (pdf, docx, md, thumb)| {
+                if let Some((w, h, rgba)) = thumb {
+                    s.media.insert_rgba("wt-ready-thumb", w, h, rgba);
+                }
+                if let Some(r) = &mut s.walkthrough_ready
+                    && r.card.id == id_check
+                    && r.card.version == version
+                {
+                    r.pdf_path = pdf;
+                    r.docx_path = docx;
+                    r.md_path = md;
+                    s.wt_deep.ready_hydrated_key = Some((id_check, version));
+                }
+            },
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Backend-synced Snap & Live Ink Actions
+    // -------------------------------------------------------------------------
+
+    /// Trigger a walkthrough screenshot request through `AppController::request_snap`.
+    pub fn request_walkthrough_snap(
+        self: &Arc<Self>,
+        id: String,
+        mode: Option<WalkthroughSnapMode>,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.request_snap(SnapSource::Panel, Some(&id), mode)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Warning, tx);
+                }
+            },
+        );
+    }
+
+    /// Execute a `snap:requested` event natively in Rune (Region / Window / Screen / Delayed 3s).
+    pub fn handle_snap_request(self: &Arc<Self>, req: SnapRequest) {
+        let gen_token = SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let ctrl = Arc::clone(self.controller());
+        let bridge = Arc::clone(self);
+        let delayed = req.mode == WalkthroughSnapMode::Delayed;
+
+        self.run_async(
+            async move {
+                if delayed {
+                    for secs in (1..=3u8).rev() {
+                        if SNAP_COUNTDOWN_GEN.load(Ordering::SeqCst) != gen_token {
+                            return;
+                        }
+                        let wid = req.walkthrough_id.clone();
+                        bridge.update_ui(move |s, tx| {
+                            s.wt_deep.snap_countdown_secs = secs;
+                            s.wt_deep.snap_countdown_id = wid;
+                            if let Some(ink) = &mut s.ink_session {
+                                ink.countdown_secs = f32::from(secs);
+                            }
+                            tx.wake_after(Duration::ZERO);
+                        });
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    if SNAP_COUNTDOWN_GEN.load(Ordering::SeqCst) != gen_token {
+                        return;
+                    }
+                    bridge.update_ui(|s, tx| {
+                        s.wt_deep.snap_countdown_secs = 0;
+                        s.wt_deep.snap_countdown_id = None;
+                        if let Some(ink) = &mut s.ink_session {
+                            ink.countdown_secs = 0.0;
+                        }
+                        tx.wake_after(Duration::ZERO);
+                    });
+                }
+
+                // Direct Screen / Window walkthrough shots capture immediately without opening picker.
+                if let Some(wt_id) = req.walkthrough_id.clone()
+                    && matches!(
+                        req.mode,
+                        WalkthroughSnapMode::Screen | WalkthroughSnapMode::Window
+                    )
+                {
+                    let c = Arc::clone(&ctrl);
+                    let mode = req.mode;
+                    let src = req.source;
+                    let wid = wt_id.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        let displays = collect_displays(&c);
+                        let primary = displays
+                            .first()
+                            .ok_or_else(|| "No screen is available to capture.".to_owned())?;
+                        let rect = if mode == WalkthroughSnapMode::Window {
+                            let windows = collect_windows(&c);
+                            let pointer = Point::new(
+                                primary.bounds.x + primary.bounds.width / 2,
+                                primary.bounds.y + primary.bounds.height / 2,
+                            );
+                            window_crop(primary.bounds, pointer, src, &windows).ok_or_else(|| {
+                                "No window found on this screen. Choose Region to select an area."
+                                    .to_owned()
+                            })?
+                        } else {
+                            primary.bounds
+                        };
+                        c.capture_live_shot(&wid, Some(snap_rect_to_region(rect)))
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+
+                    bridge.update_ui(move |s, tx| match result {
+                        Ok(detail) => {
+                            let ids: Vec<String> =
+                                detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                            let wid_load = detail.id.clone();
+                            s.active_walkthrough = Some(detail.clone());
+                            s.selected_walkthrough = Some(detail.clone());
+                            s.wt_deep.sync_from_detail(&detail, false);
+                            if let Some(b) = s.backend.clone() {
+                                b.load_walkthrough_shot_thumbnails(wid_load, ids);
+                            }
+                            s.toast("Captured walkthrough step", ToastTone::Success, tx);
+                        }
+                        Err(err) => s.toast(err, ToastTone::Warning, tx),
+                    });
+                    return;
+                }
+
+                // Region / Delayed / Standalone: freeze primary screen + gather display/window metadata.
+                let c = Arc::clone(&ctrl);
+                let captured = tokio::task::spawn_blocking(move || {
+                    let displays = collect_displays(&c);
+                    let primary_bounds = displays.first().map(|d| d.bounds);
+                    let windows = collect_windows(&c);
+                    let targets = primary_bounds
+                        .map(|b| compute_window_targets(b, &windows))
+                        .unwrap_or_default();
+                    let region = primary_bounds.map(snap_rect_to_region);
+                    let img = c.capture_frame(region).map_err(|e| e.to_string())?;
+                    let snap_to_edges = c.core_settings_snapshot().walkthroughs.snap_to_edges;
+                    Ok::<_, String>((
+                        img.width,
+                        img.height,
+                        img.pixels,
+                        displays,
+                        targets,
+                        snap_to_edges,
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+
+                let destination = match req.walkthrough_id {
+                    Some(walkthrough_id) => SnapDestination::WalkthroughShot {
+                        walkthrough_id,
+                        shot_id: None,
+                    },
+                    None => SnapDestination::Standalone,
+                };
+                bridge.update_ui(move |s, tx| match captured {
+                    Ok((w, h, rgba, displays, targets, snap_to_edges)) => {
+                        let cached = CachedImage::from_rgba(w, h, rgba);
+                        let mut session = SnapSessionState::new(destination, cached, false);
+                        session.snapping = snap_to_edges;
+                        s.snap_session = Some(session);
+                        s.wt_deep.snap_displays = displays;
+                        s.wt_deep.snap_selected_display = 0;
+                        s.wt_deep.snap_window_targets = targets;
+                        s.wt_deep.snap_meeting_target = None;
+                        s.wt_deep.snap_ready_emitted = true;
+                        crate::windows::snap::open(s, tx);
+                    }
+                    Err(err) => s.toast(
+                        format!("Screen capture failed: {err}"),
+                        ToastTone::Danger,
+                        tx,
+                    ),
+                });
+            },
+            |_, _, ()| {},
+        );
+    }
+
+    /// Cancel any active 3-second Snap countdown.
+    pub fn cancel_snap_countdown(self: &Arc<Self>, _id: String) {
+        SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
+        self.update_ui(|s, tx| {
+            s.wt_deep.snap_countdown_secs = 0;
+            s.wt_deep.snap_countdown_id = None;
+            if let Some(ink) = &mut s.ink_session {
+                ink.countdown_secs = 0.0;
+            }
+            tx.wake_after(Duration::ZERO);
+        });
+    }
+
+    /// Start a real backend-tracked meeting screenshot capture in the interactive Snap picker
+    /// via `begin_meeting_screenshot`.
+    pub fn open_meeting_snap_picker(self: &Arc<Self>, meeting_id: String) {
+        let mid = meeting_id.clone();
+        self.run_blocking(
+            move |ctrl| {
+                let target = ctrl
+                    .begin_meeting_screenshot(&meeting_id)
+                    .map_err(|e| e.to_string())?;
+                let displays = collect_displays(&ctrl);
+                let primary_bounds = displays.first().map(|d| d.bounds);
+                let windows = collect_windows(&ctrl);
+                let targets = primary_bounds
+                    .map(|b| compute_window_targets(b, &windows))
+                    .unwrap_or_default();
+                let img = ctrl
+                    .capture_frame(primary_bounds.map(snap_rect_to_region))
+                    .map_err(|e| e.to_string())?;
+                let snap_to_edges = ctrl.core_settings_snapshot().walkthroughs.snap_to_edges;
+                Ok::<_, String>((
+                    target,
+                    img.width,
+                    img.height,
+                    img.pixels,
+                    displays,
+                    targets,
+                    snap_to_edges,
+                ))
+            },
+            move |s, tx, res| match res {
+                Ok((target, w, h, rgba, displays, targets, snap_to_edges)) => {
+                    let cached = CachedImage::from_rgba(w, h, rgba);
+                    let mut session = SnapSessionState::new(
+                        SnapDestination::MeetingScreenshot { meeting_id: mid },
+                        cached,
+                        false,
+                    );
+                    session.snapping = snap_to_edges;
+                    s.snap_session = Some(session);
+                    s.wt_deep.snap_meeting_target = Some(target);
+                    s.wt_deep.snap_displays = displays;
+                    s.wt_deep.snap_selected_display = 0;
+                    s.wt_deep.snap_window_targets = targets;
+                    s.wt_deep.snap_ready_emitted = true;
+                    crate::windows::snap::open(s, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    /// Switch the active display monitor inside the Snap picker and capture its frozen frame.
+    pub fn choose_snap_screen(self: &Arc<Self>, display_index: usize) {
+        self.run_blocking(
+            move |ctrl| {
+                let displays = collect_displays(&ctrl);
+                let picked = displays
+                    .get(display_index)
+                    .or_else(|| displays.first())
+                    .cloned()
+                    .ok_or_else(|| "Selected monitor is no longer available.".to_owned())?;
+                let windows = collect_windows(&ctrl);
+                let targets = compute_window_targets(picked.bounds, &windows);
+                let img = ctrl
+                    .capture_frame(Some(snap_rect_to_region(picked.bounds)))
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>((
+                    picked.index,
+                    img.width,
+                    img.height,
+                    img.pixels,
+                    displays,
+                    targets,
+                ))
+            },
+            |s, tx, res| match res {
+                Ok((idx, w, h, rgba, displays, targets)) => {
+                    let cached = CachedImage::from_rgba(w, h, rgba);
+                    if let Some(sn) = &mut s.snap_session {
+                        sn.frame = cached;
+                        sn.has_selection = false;
+                        sn.selection = [0.12, 0.12, 0.76, 0.74];
+                    }
+                    s.wt_deep.snap_displays = displays;
+                    s.wt_deep.snap_selected_display = idx;
+                    s.wt_deep.snap_window_targets = targets;
+                    tx.wake_after(Duration::ZERO);
+                }
+                Err(err) => s.toast(err, ToastTone::Warning, tx),
+            },
+        );
+    }
+
+    /// Synchronize snap picker readiness & `snap_to_edges` setting with `AppController`.
+    pub fn snap_ready(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.core_settings_snapshot().walkthroughs.snap_to_edges,
+            |s, _tx, snap_to_edges| {
+                s.wt_deep.snap_ready_emitted = true;
+                if let Some(sn) = &mut s.snap_session {
+                    sn.snapping = snap_to_edges;
+                }
+            },
+        );
+    }
+
+    /// Commit or cancel a Snap session (`keep_snap`, `save_walkthrough_shot_markup`,
+    /// `keep_meeting_screenshot`, or real OS image clipboard for Standalone).
+    pub fn close_snap(
+        self: &Arc<Self>,
+        destination: Option<SnapDestination>,
+        png_data_url: Option<String>,
+        summary: String,
+        meeting_target: Option<ScreenshotTarget>,
+    ) {
+        let Some(url) = png_data_url else {
+            self.update_ui(|s, _tx| {
+                s.wt_deep.snap_meeting_target = None;
+                s.wt_deep.snap_ready_emitted = false;
+            });
+            return;
+        };
+
+        match destination {
+            Some(SnapDestination::WalkthroughShot {
+                walkthrough_id,
+                shot_id: Some(shot_id),
+            }) => {
+                self.save_walkthrough_shot_markup(walkthrough_id, shot_id, url, summary);
+            }
+            Some(SnapDestination::WalkthroughShot {
+                walkthrough_id,
+                shot_id: None,
+            }) => {
+                self.run_blocking(
+                    move |ctrl| {
+                        ctrl.keep_snap(&walkthrough_id, &url)
+                            .map_err(|e| e.to_string())
+                    },
+                    |s, tx, res| {
+                        s.wt_deep.snap_ready_emitted = false;
+                        match res {
+                            Ok(detail) => {
+                                let ids: Vec<String> =
+                                    detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                                let wid = detail.id.clone();
+                                s.active_walkthrough = Some(detail.clone());
+                                s.selected_walkthrough = Some(detail.clone());
+                                s.wt_deep.sync_from_detail(&detail, false);
+                                if let Some(b) = s.backend.clone() {
+                                    b.load_walkthrough_shot_thumbnails(wid, ids);
+                                }
+                                s.toast("Kept walkthrough screenshot", ToastTone::Success, tx);
+                            }
+                            Err(err) => s.toast(err, ToastTone::Danger, tx),
+                        }
+                    },
+                );
+            }
+            Some(SnapDestination::MeetingScreenshot { meeting_id }) => {
+                self.run_blocking(
+                    move |ctrl| {
+                        let png = decode_data_url(&url)
+                            .ok_or_else(|| "Expected a PNG screenshot.".to_owned())?;
+                        let target = match meeting_target {
+                            Some(t) => t,
+                            None => ctrl
+                                .begin_meeting_screenshot(&meeting_id)
+                                .map_err(|e| e.to_string())?,
+                        };
+                        let shot = ctrl
+                            .keep_meeting_screenshot(&target, &png)
+                            .map_err(|e| e.to_string())?;
+                        Ok::<_, String>((meeting_id, shot))
+                    },
+                    |s, tx, res| {
+                        s.wt_deep.snap_meeting_target = None;
+                        s.wt_deep.snap_ready_emitted = false;
+                        match res {
+                            Ok((_mid, shot)) => {
+                                s.toast(
+                                    format!("Saved meeting screenshot ({})", shot.id),
+                                    ToastTone::Success,
+                                    tx,
+                                );
+                            }
+                            Err(err) => s.toast(err, ToastTone::Danger, tx),
+                        }
+                    },
+                );
+            }
+            Some(SnapDestination::Standalone) | None => {
+                self.run_blocking(
+                    move |ctrl| {
+                        let png = decode_data_url(&url)
+                            .ok_or_else(|| "Expected a PNG screenshot.".to_owned())?;
+                        let path = ow_walkthrough::storage::new_screenshot_path(
+                            &ctrl.save_folders().captures,
+                            chrono::Local::now(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        }
+                        ow_walkthrough::storage::atomic_write_bytes(&path, &png)
+                            .map_err(|e| e.to_string())?;
+                        let clip = ow_platform::clipboard::default_clipboard();
+                        clip.write_image_file(&path, &png)
+                            .map_err(|e| e.to_string())?;
+                        Ok::<_, String>(path)
+                    },
+                    |s, tx, res| {
+                        s.wt_deep.snap_ready_emitted = false;
+                        match res {
+                            Ok(_) => {
+                                s.toast("Snapshot copied to clipboard", ToastTone::Success, tx)
+                            }
+                            Err(err) => s.toast(err, ToastTone::Warning, tx),
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    /// Initialize Live Ink with real monitor bounds, window targets, and saved Ink preferences.
+    pub fn open_live_ink_session(
+        self: &Arc<Self>,
+        walkthrough_id: String,
+        auto_mode: bool,
+        delay_secs: u8,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                let prefs = ctrl.core_settings_snapshot().walkthroughs;
+                let displays = collect_displays(&ctrl);
+                let primary = displays.first().cloned();
+                let windows = collect_windows(&ctrl);
+                let targets = primary
+                    .as_ref()
+                    .map(|d| compute_window_targets(d.bounds, &windows))
+                    .unwrap_or_default();
+                (prefs, primary, targets)
+            },
+            move |s, tx, (prefs, primary, targets)| {
+                let mut ink = InkSessionState::new(
+                    walkthrough_id,
+                    auto_mode,
+                    prefs
+                        .walkthrough_capture_delay
+                        .min(30)
+                        .max(u16::from(delay_secs)) as u8,
+                );
+                ink.keep_marks = prefs.walkthrough_keep_marks;
+                ink.infill = prefs.snap_box_infill;
+                ink.snap_edges = prefs.snap_to_edges;
+                ink.redact_style = match prefs.snap_redact_style {
+                    ow_core::settings::SnapRedactStyle::Blur => "blur".to_owned(),
+                    ow_core::settings::SnapRedactStyle::Pixelate => "pixelate".to_owned(),
+                    ow_core::settings::SnapRedactStyle::Blackout => "blackout".to_owned(),
+                };
+                s.ink_session = Some(ink);
+                if let Some(d) = primary {
+                    s.wt_deep.ink_display_name = d.name;
+                    s.wt_deep.ink_display_bounds = Some(d.bounds);
+                    s.wt_deep.ink_display_scale = d.scale;
+                }
+                s.wt_deep.ink_window_targets = targets;
+                s.wt_deep.ink_error = None;
+                crate::windows::ink::open(s, tx);
+            },
+        );
+    }
+
+    /// Persist a Live Drawing toolbar setting (`Keep`, `Infill`, `RedactStyle`, `SnapEdges`, `Delay`)
+    /// through `AppController::commit_core_settings`.
+    pub fn live_drawing_action(self: &Arc<Self>, action: LiveDrawingAction) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.commit_core_settings(|current| {
+                    let mut next = current.clone();
+                    action
+                        .change_setting(&mut next.walkthroughs)
+                        .map_err(|e| ControllerError::InvalidInput(e.into()))?;
+                    Ok(next)
+                })
+                .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.wt_deep.ink_error = Some(err.clone());
+                    s.toast(err, ToastTone::Warning, tx);
+                }
+            },
+        );
+    }
+
+    /// Capture the active desktop (or Ink region), burn all live vector marks onto the RGBA image,
+    /// and commit it to the walkthrough via `keep_snap` (or OS clipboard when standalone).
+    pub fn capture_live_ink_snapshot(
+        self: &Arc<Self>,
+        walkthrough_id: String,
+        display_bounds: Option<Rect>,
+        region_norm: Option<[f32; 4]>,
+        marks: Vec<SnapMark>,
+        keep_marks: bool,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                let displays = collect_displays(&ctrl);
+                let bounds = display_bounds
+                    .or_else(|| displays.first().map(|d| d.bounds))
+                    .unwrap_or(Rect::new(0, 0, 1280, 720));
+                let img = ctrl
+                    .capture_frame(Some(snap_rect_to_region(bounds)))
+                    .map_err(|e| e.to_string())?;
+                let mut surf = RgbaSurface {
+                    width: img.width,
+                    height: img.height,
+                    data: img.pixels,
+                };
+                for m in &marks {
+                    m.rasterize(&mut surf);
+                }
+                if let Some([rx, ry, rw, rh]) = region_norm {
+                    let x = (rx * surf.width as f32).round() as u32;
+                    let y = (ry * surf.height as f32).round() as u32;
+                    let w = (rw * surf.width as f32).round().max(8.0) as u32;
+                    let h = (rh * surf.height as f32).round().max(8.0) as u32;
+                    surf = surf.crop(x, y, w, h);
+                }
+                let cached = surf.into_cached();
+                let data_url = cached.to_png_data_url()?;
+                if walkthrough_id != "standalone" && !walkthrough_id.is_empty() {
+                    let detail = ctrl
+                        .keep_snap(&walkthrough_id, &data_url)
+                        .map_err(|e| e.to_string())?;
+                    Ok::<_, String>(Some(detail))
+                } else {
+                    let png =
+                        decode_data_url(&data_url).ok_or_else(|| "PNG decode failed".to_owned())?;
+                    let path = ow_walkthrough::storage::new_screenshot_path(
+                        &ctrl.save_folders().captures,
+                        chrono::Local::now(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    ow_walkthrough::storage::atomic_write_bytes(&path, &png)
+                        .map_err(|e| e.to_string())?;
+                    ow_platform::clipboard::default_clipboard()
+                        .write_image_file(&path, &png)
+                        .map_err(|e| e.to_string())?;
+                    Ok(None)
+                }
+            },
+            move |s, tx, res| {
+                s.wt_deep.ink_busy = false;
+                match res {
+                    Ok(Some(detail)) => {
+                        let ids: Vec<String> =
+                            detail.shots.iter().map(|sh| sh.id.clone()).collect();
+                        let wid = detail.id.clone();
+                        s.active_walkthrough = Some(detail.clone());
+                        s.selected_walkthrough = Some(detail.clone());
+                        s.wt_deep.sync_from_detail(&detail, false);
+                        if !keep_marks && let Some(ink) = &mut s.ink_session {
+                            ink.marks.clear();
+                            ink.redo.clear();
+                        }
+                        if let Some(b) = s.backend.clone() {
+                            b.load_walkthrough_shot_thumbnails(wid, ids);
+                        }
+                        s.toast("Snapped live ink drawing", ToastTone::Success, tx);
+                    }
+                    Ok(None) => {
+                        if !keep_marks && let Some(ink) = &mut s.ink_session {
+                            ink.marks.clear();
+                            ink.redo.clear();
+                        }
+                        s.toast("Copied live ink snapshot", ToastTone::Success, tx);
+                    }
+                    Err(err) => {
+                        s.wt_deep.ink_error = Some(err.clone());
+                        s.toast(err, ToastTone::Danger, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Capture a downscaled blurred/pixelated desktop backdrop for Live Ink redaction previews.
+    pub fn live_redaction_backdrop(self: &Arc<Self>, display_bounds: Option<Rect>) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move {
+                let png = tokio::task::spawn_blocking(move || {
+                    let region = display_bounds.map(snap_rect_to_region);
+                    let frame = ctrl.capture_frame(region).map_err(|e| e.to_string())?;
+                    frame.redaction_preview_png().map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let (w, h, rgba) = rune::decode_rgba_scaled(png, 1280, rune::ImageLimits::new())
+                    .await
+                    .map_err(|e| format!("Redaction preview decode failed: {e}"))?;
+                Ok::<_, String>((w, h, rgba))
+            },
+            |s, _tx, res| {
+                if let Ok((w, h, rgba)) = res {
+                    s.media.insert_rgba("ink-redact-backdrop", w, h, rgba);
+                    s.wt_deep.ink_redaction_backdrop_key = Some("ink-redact-backdrop".to_owned());
+                }
+            },
+        );
+    }
+}
+
+/// Helper to build a JSON patch for switching the active write-up version.
+#[must_use]
+pub fn active_version_patch(version: u32) -> Value {
+    json!({ "activeWriteupVersion": version })
+}

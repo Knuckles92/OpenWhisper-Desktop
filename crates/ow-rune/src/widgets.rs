@@ -1,12 +1,13 @@
 //! Reusable OpenWhisper Rune UI components (panels, cards, buttons, switches,
-//! segmented controls, search bars, badges, modal containers, and formatters).
+//! segmented controls, search bars, badges, modal containers, markdown renderer, and formatters)
+//! crafted with Rune's `kit-gallery` & `rune-kit` elevation, focus-ring, and motion patterns.
 
 use crate::icons;
 use crate::state::AppState;
-use crate::theme::{Theme, font};
-use rune::tok::motion;
+use crate::theme::{MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font, mono};
 use rune::{
-    Color, El, Icon, ScrollSpec, TextEdit, Transition, Tx, col, el, icon, row, text, text_input,
+    Color, Cursor, El, Icon, ScrollSpec, Span, TextEdit, Transition, Tx, col, el, icon, rich, row,
+    text, text_input,
 };
 
 #[must_use]
@@ -15,7 +16,9 @@ pub fn panel(t: &Theme) -> El {
         .radius(16.0)
         .continuous_corners()
         .fill(t.sunken)
-        .border(1.0, t.border)
+        .border(t.hairline(), t.border)
+        .shadow(1.0, 2.0, t.card_shadow())
+        .shadow(6.0, 18.0, t.card_shadow_ambient())
 }
 
 #[must_use]
@@ -26,27 +29,38 @@ pub fn card(t: &Theme) -> El {
         .radius(14.0)
         .continuous_corners()
         .fill(t.surface)
-        .border(1.0, t.border)
+        .border(t.hairline(), t.border)
+        .shadow(1.0, 2.0, t.card_shadow())
+        .shadow(4.0, 14.0, t.card_shadow_ambient())
 }
 
 #[must_use]
 pub fn heading(t: &Theme, label: impl Into<String>) -> El {
-    text(label.into()).font(font(20.0, 650.0)).color(t.text)
+    text(label.into())
+        .font(font(20.0, 650.0).tracking(-0.25).lh(26.0))
+        .color(t.text)
 }
 
 #[must_use]
 pub fn subheading(t: &Theme, label: impl Into<String>) -> El {
-    text(label.into()).font(font(15.0, 600.0)).color(t.text)
+    text(label.into())
+        .font(font(15.0, 600.0).tracking(-0.1).lh(21.0))
+        .color(t.text)
 }
 
 #[must_use]
 pub fn section_label(t: &Theme, label: impl Into<String>) -> El {
-    text(label.into()).font(font(12.5, 600.0)).color(t.muted)
+    text(label.into())
+        .font(font(12.0, 600.0).lh(16.0))
+        .color(t.muted)
 }
 
 #[must_use]
 pub fn divider(t: &Theme) -> El {
-    el().w_full().h(1.0).fill(t.border)
+    el().w_full()
+        .h(t.hairline())
+        .fill(t.border_subtle())
+        .a11y_hidden()
 }
 
 #[must_use]
@@ -56,8 +70,14 @@ pub fn badge(label: impl Into<String>, fg: Color, bg: Color) -> El {
         .h(22.0)
         .center()
         .radius(11.0)
+        .continuous_corners()
         .fill(bg)
-        .child(text(label.into()).font(font(11.0, 600.0)).color(fg))
+        .border(1.0, fg.alpha(0.18))
+        .child(
+            text(label.into())
+                .font(font(11.0, 600.0).lh(14.0))
+                .color(fg),
+        )
 }
 
 /// Interactive reference chip (`R-042`, `M-014`, `W-007`) that copies the reference on click.
@@ -75,30 +95,42 @@ pub fn ref_chip(s: &AppState, t: &Theme, key_prefix: &str, reference: &str) -> E
         .key(copy_key.clone())
         .role("button")
         .label(format!("Copy reference {reference}"))
+        .help(if copied {
+            format!("Copied {reference}")
+        } else {
+            format!("Copy reference {reference}")
+        })
         .focusable(true)
-        .px(7.0)
-        .h(21.0)
+        .cursor(Cursor::Pointer)
+        .px(8.0)
+        .h(22.0)
         .gap(4.0)
         .center()
         .radius(7.0)
+        .continuous_corners()
         .fill(if copied { t.green_wash } else { t.field })
         .border(
-            1.0,
-            if copied {
-                t.green.alpha(0.45)
-            } else {
-                t.border
-            },
+            t.hairline(),
+            if copied { t.green.alpha(0.5) } else { t.border },
         )
-        .hover_fill(t.hover)
+        .hover_fill(if copied { t.green_wash } else { t.hover })
+        .hover_border(if copied {
+            t.green.alpha(0.7)
+        } else {
+            t.border_strong
+        })
+        .press_scale(0.95)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .motion(MOTION_SNAP)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             s.copy_text(copy_key.clone(), ref_owned.clone(), tx);
         })
-        .child(text(label).font(font(10.8, 620.0)).color(if copied {
-            t.green_text
-        } else {
-            t.muted
-        }))
+        .child(
+            text(label)
+                .font(mono(10.8, 600.0).lh(14.0))
+                .color(if copied { t.green_text } else { t.muted })
+                .a11y_hidden(),
+        )
 }
 
 /// Reusable inline audio playback bar with Play/Pause, Stop, interactive click-to-seek
@@ -135,7 +167,12 @@ pub fn audio_player_bar(
     });
 
     // 20-segment clickable seek track for instant scrubbing without native range slider quirks.
-    let mut track = row().w_full().h(16.0).gap(2.0).center_y();
+    let mut track = row()
+        .key(format!("{key_prefix}-track"))
+        .w_full()
+        .h(18.0)
+        .gap(2.5)
+        .center_y();
     let segments = 20u64;
     for i in 0..segments {
         let frac = (i as f32 + 0.5) / segments as f32;
@@ -146,12 +183,20 @@ pub fn audio_player_bar(
             el().key(format!("{key_prefix}-seg-{i}"))
                 .role("button")
                 .label(format!("Seek to {}", fmt_duration_ms(target_ms as i64)))
+                .help(format!("Seek to {}", fmt_duration_ms(target_ms as i64)))
                 .focusable(true)
+                .cursor(Cursor::Pointer)
                 .grow(1.0)
-                .h(if filled { 7.0 } else { 5.0 })
+                .h(if filled { 8.0 } else { 5.0 })
                 .radius(3.0)
-                .fill(if filled { t.accent } else { t.border_strong })
+                .fill(if filled {
+                    t.accent
+                } else {
+                    t.border_strong.alpha(0.7)
+                })
                 .hover_fill(t.accent_soft)
+                .focus_ring(1.5, 1.0, t.focus_ring_color())
+                .motion(MOTION_INSTANT)
                 .on_press(move |s: &mut AppState| {
                     if let Some(b) = s.backend.clone() {
                         if s.playback.path.as_deref() == Some(seek_path.as_str()) {
@@ -172,13 +217,26 @@ pub fn audio_player_bar(
         .gap(10.0)
         .center_y()
         .radius(12.0)
+        .continuous_corners()
         .fill(t.surface)
-        .border(1.0, t.border)
+        .border(
+            t.hairline(),
+            if playing_this {
+                t.accent.alpha(0.4)
+            } else {
+                t.border
+            },
+        )
+        .shadow(1.0, 3.0, t.card_shadow())
         .child(
             icon_button(
                 t,
                 format!("{key_prefix}-play"),
-                if playing_this { "Pause" } else { "Play" },
+                if playing_this {
+                    "Pause playback"
+                } else {
+                    "Play audio"
+                },
                 if playing_this {
                     &icons::PAUSE
                 } else {
@@ -188,7 +246,14 @@ pub fn audio_player_bar(
                 32.0,
             )
             .fill(if playing_this { t.tint } else { t.field })
-            .border(1.0, t.border)
+            .border(
+                t.hairline(),
+                if playing_this {
+                    t.accent.alpha(0.48)
+                } else {
+                    t.border
+                },
+            )
             .on_press(move |s: &mut AppState| {
                 if let Some(b) = s.backend.clone() {
                     if playing_this {
@@ -221,6 +286,7 @@ pub fn audio_player_bar(
         )
         .child(
             col()
+                .key(format!("{key_prefix}-meta"))
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(4.0)
@@ -229,14 +295,20 @@ pub fn audio_player_bar(
                         .w_full()
                         .center_y()
                         .justify_between()
+                        .gap(8.0)
                         .child(
                             row()
                                 .gap(6.0)
                                 .center_y()
-                                .child(icon(&icons::VOLUME, 13.0).color(t.muted))
+                                .min_w(0.0)
+                                .child(
+                                    icon(&icons::VOLUME, 13.0)
+                                        .color(if playing_this { t.accent_soft } else { t.muted })
+                                        .a11y_hidden(),
+                                )
                                 .child(
                                     text(display_label)
-                                        .font(font(12.0, 540.0))
+                                        .font(font(12.0, 560.0).lh(16.0))
                                         .color(t.text)
                                         .truncate(),
                                 ),
@@ -247,7 +319,7 @@ pub fn audio_player_bar(
                                 fmt_duration_ms(pos_ms as i64),
                                 fmt_duration_ms(dur_ms as i64)
                             ))
-                            .font(font(11.5, 520.0))
+                            .font(mono(11.0, 520.0).lh(15.0))
                             .color(t.muted),
                         ),
                 )
@@ -270,22 +342,43 @@ pub fn pill_button(
         .role("button")
         .label(label_str.clone())
         .focusable(true)
+        .cursor(Cursor::Pointer)
         .h(34.0)
-        .px(12.0)
+        .px(13.0)
         .gap(7.0)
         .center()
         .radius(9.0)
+        .continuous_corners()
         .fill(if accent { t.accent } else { t.surface })
-        .press_scale(0.97);
-    if !accent {
-        b = b.border(1.0, t.border).hover_fill(t.hover);
+        .press_scale(0.975)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .motion(MOTION_SNAP);
+    if accent {
+        let [sheen_top, sheen_bottom] = t.accent_sheen();
+        b = b
+            .gradient(sheen_top, sheen_bottom)
+            .border(t.hairline(), t.accent.mix(Color::WHITE, 0.12))
+            .shadow(1.0, 3.0, t.control_edge())
+            .hover_brightness(1.08)
+            .press_brightness(0.92);
     } else {
-        b = b.hover_brightness(1.08);
+        b = b
+            .border(t.hairline(), t.border)
+            .shadow(1.0, 2.0, t.card_shadow())
+            .hover_fill(t.hover)
+            .hover_border(t.border_strong)
+            .press_fill(t.pressed_surface());
     }
     if let Some(ic) = mark {
-        b = b.child(icon(ic, 14.0).color(fg));
+        b = b.child(icon(ic, 14.0).key("icon").color(fg).a11y_hidden());
     }
-    b.child(text(label_str).font(font(12.5, 550.0)).color(fg))
+    b.child(
+        text(label_str)
+            .key("label")
+            .font(font(12.5, 560.0).lh(16.0))
+            .color(fg)
+            .a11y_hidden(),
+    )
 }
 
 #[must_use]
@@ -301,19 +394,32 @@ pub fn danger_button(
         .role("button")
         .label(label_str.clone())
         .focusable(true)
+        .cursor(Cursor::Pointer)
         .h(34.0)
-        .px(12.0)
+        .px(13.0)
         .gap(7.0)
         .center()
         .radius(9.0)
+        .continuous_corners()
         .fill(t.red_wash)
-        .border(1.0, t.red.alpha(0.45))
-        .hover_brightness(1.1)
-        .press_scale(0.97);
+        .border(t.hairline(), t.red.alpha(0.45))
+        .shadow(1.0, 2.0, t.card_shadow())
+        .hover_border(t.red.alpha(0.72))
+        .hover_brightness(1.08)
+        .press_brightness(0.92)
+        .press_scale(0.975)
+        .focus_ring(2.0, 1.5, t.danger_focus_ring())
+        .motion(MOTION_SNAP);
     if let Some(ic) = mark {
-        b = b.child(icon(ic, 14.0).color(t.red_text));
+        b = b.child(icon(ic, 14.0).key("icon").color(t.red_text).a11y_hidden());
     }
-    b.child(text(label_str).font(font(12.5, 550.0)).color(t.red_text))
+    b.child(
+        text(label_str)
+            .key("label")
+            .font(font(12.5, 560.0).lh(16.0))
+            .color(t.red_text)
+            .a11y_hidden(),
+    )
 }
 
 #[must_use]
@@ -325,16 +431,23 @@ pub fn icon_button(
     tone: Color,
     size: f32,
 ) -> El {
+    let label_str = label.into();
     el().key(key.into())
         .role("button")
-        .label(label.into())
+        .label(label_str.clone())
+        .help(label_str)
         .focusable(true)
+        .cursor(Cursor::Pointer)
         .size(size, size)
         .center()
         .radius(8.0)
+        .continuous_corners()
         .hover_fill(t.hover)
-        .press_scale(0.92)
-        .child(icon(mark, size * 0.5).color(tone))
+        .press_fill(t.pressed_surface())
+        .press_scale(0.93)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .motion(MOTION_SNAP)
+        .child(icon(mark, size * 0.5).key("icon").color(tone).a11y_hidden())
 }
 
 #[must_use]
@@ -351,19 +464,33 @@ pub fn switch(
         .label(label.into())
         .checked(on)
         .focusable(true)
+        .cursor(Cursor::Pointer)
         .size(44.0, 25.0)
-        .radius(13.0)
+        .radius(12.5)
         .fill(if on { t.accent } else { t.off })
-        .motion(motion::SNAPPY)
+        .border(
+            t.hairline(),
+            if on {
+                t.accent.mix(Color::WHITE, 0.14)
+            } else {
+                t.border_strong.alpha(0.65)
+            },
+        )
+        .hover_brightness(if on { 1.06 } else { 1.08 })
+        .press_scale(0.96)
+        .focus_ring(2.0, 2.0, t.focus_ring_color())
+        .motion(MOTION_SNAP)
         .on_press(on_toggle)
         .child(
             el().key(format!("{key_str}-knob"))
                 .size(19.0, 19.0)
                 .absolute(if on { 22.0 } else { 3.0 }, 3.0)
-                .radius(10.0)
+                .radius(9.5)
                 .fill(Color::WHITE)
                 .shadow(1.0, 3.0, Color::BLACK.alpha(0.28))
-                .motion(motion::SNAPPY),
+                .shadow(0.0, 0.5, t.control_edge())
+                .motion(MOTION_SNAP)
+                .a11y_hidden(),
         )
 }
 
@@ -376,21 +503,35 @@ pub fn search_field(
     lens: fn(&mut AppState) -> &mut TextEdit,
     on_clear: Option<fn(&mut AppState, &mut Tx)>,
 ) -> El {
+    let clear_key = format!("{key}-clear");
     let mut bar = row()
+        .key(format!("{key}-box"))
         .w_full()
         .h(36.0)
-        .px(10.0)
+        .px(11.0)
         .gap(8.0)
         .center_y()
         .radius(10.0)
+        .continuous_corners()
         .fill(t.field)
-        .border(1.0, t.border)
-        .child(icon(&icons::SEARCH, 15.0).color(t.muted))
+        .border(t.hairline(), t.border)
+        .hover_border(t.border_strong)
+        .focus_within_ring(2.0, -1.0, t.focus_ring_color())
+        .focus_within_ring_except(clear_key.clone())
+        .focus_within_flat()
+        .motion(MOTION_INSTANT)
         .child(
-            text_input(edit, font(13.0, 430.0).lh(20.0))
+            icon(&icons::SEARCH, 15.0)
+                .key(format!("{key}-icon"))
+                .color(t.muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text_input(edit, font(13.0, 440.0).lh(20.0))
                 .key(key)
                 .label(hint)
                 .single_line()
+                .no_focus_ring()
                 .grow(1.0)
                 .min_w(0.0)
                 .color(t.text)
@@ -401,15 +542,7 @@ pub fn search_field(
         && let Some(clear_fn) = on_clear
     {
         bar = bar.child(
-            icon_button(
-                t,
-                format!("{key}-clear"),
-                "Clear search",
-                &icons::X,
-                t.muted,
-                24.0,
-            )
-            .on_press(clear_fn),
+            icon_button(t, clear_key, "Clear search", &icons::X, t.muted, 24.0).on_press(clear_fn),
         );
     }
     bar
@@ -423,19 +556,27 @@ pub fn single_line_input(
     edit: &TextEdit,
     lens: fn(&mut AppState) -> &mut TextEdit,
 ) -> El {
+    let key_str = key.into();
     row()
+        .key(format!("{key_str}-box"))
         .w_full()
         .h(36.0)
-        .px(10.0)
+        .px(11.0)
         .center_y()
         .radius(9.0)
+        .continuous_corners()
         .fill(t.field)
-        .border(1.0, t.border)
+        .border(t.hairline(), t.border)
+        .hover_border(t.border_strong)
+        .focus_within_ring(2.0, -1.0, t.focus_ring_color())
+        .focus_within_flat()
+        .motion(MOTION_INSTANT)
         .child(
-            text_input(edit, font(13.0, 430.0).lh(20.0))
-                .key(key.into())
+            text_input(edit, font(13.0, 440.0).lh(20.0))
+                .key(key_str)
                 .label(hint)
                 .single_line()
+                .no_focus_ring()
                 .grow(1.0)
                 .min_w(0.0)
                 .color(t.text)
@@ -463,32 +604,43 @@ pub fn modal_shell(
         .continuous_corners()
         .clip_rounded(16.0)
         .fill(t.sunken)
-        .border(1.0, t.border_strong)
-        .shadow(20.0, 60.0, t.shadow)
+        .border(t.hairline(), t.border_strong)
+        .shadow(20.0, 56.0, t.shadow)
+        .shadow(2.0, 8.0, t.card_shadow())
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition_motion(MOTION_POP, MOTION_SNAP)
         .child(
             row()
+                .key(format!("{key}-header"))
                 .w_full()
                 .h(54.0)
                 .px(20.0)
                 .center_y()
                 .justify_between()
                 .fill(t.rail)
-                .child(text(title_str).font(font(16.5, 650.0)).color(t.text))
                 .child(
-                    icon_button(t, format!("{key}-close"), "Close", &icons::X, t.muted, 32.0)
+                    text(title_str)
+                        .key(format!("{key}-title"))
+                        .font(font(16.0, 650.0).tracking(-0.15).lh(22.0))
+                        .color(t.text),
+                )
+                .child(
+                    icon_button(t, format!("{key}-close"), "Close", &icons::X, t.muted, 30.0)
+                        .help("Close (Esc)")
                         .on_press(on_close),
                 ),
         )
-        .child(divider(t))
+        .child(divider(t).key(format!("{key}-rule")))
         .child(body.grow(1.0).min_h(0.0).w_full());
 
     col()
         .key(format!("{key}-scrim"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .fill(Color::BLACK.alpha(if t.dark { 0.55 } else { 0.30 }))
+        .fill(Color::BLACK.alpha(if t.dark { 0.58 } else { 0.32 }))
         .backdrop_blur(10.0)
         .transition(Transition::opacity())
+        .transition_motion(MOTION_SNAP, MOTION_INSTANT)
         .child(dialog)
 }
 
@@ -507,29 +659,31 @@ pub fn scroll_area(key: impl Into<String>, child: El) -> El {
 pub fn empty_state(t: &Theme, mark: &'static Icon, title: &str, detail: &str) -> El {
     col()
         .w_full()
-        .py(42.0)
+        .py(44.0)
         .px(24.0)
         .items_center()
-        .gap(8.0)
+        .gap(10.0)
         .child(
-            el().size(44.0, 44.0)
-                .radius(12.0)
+            el().size(48.0, 48.0)
+                .radius(14.0)
+                .continuous_corners()
                 .center()
                 .fill(t.surface)
-                .border(1.0, t.border)
-                .child(icon(mark, 20.0).color(t.muted)),
+                .border(t.hairline(), t.border)
+                .shadow(2.0, 8.0, t.card_shadow())
+                .child(icon(mark, 21.0).color(t.muted).a11y_hidden()),
         )
         .child(
             text(title.to_string())
-                .font(font(14.5, 600.0))
+                .font(font(14.5, 620.0).lh(20.0))
                 .color(t.text),
         )
         .child(
             text(detail.to_string())
-                .font(font(12.5, 400.0).lh(18.0))
+                .font(font(12.5, 420.0).lh(19.0))
                 .color(t.muted)
                 .wrap()
-                .w(320.0),
+                .w(340.0),
         )
 }
 
@@ -538,12 +692,565 @@ pub fn stat_card(t: &Theme, label: &str, value: String, sub: String, accent: Col
     card(t)
         .gap(6.0)
         .child(
+            el().w(28.0)
+                .h(3.0)
+                .radius(1.5)
+                .fill(accent.alpha(0.9))
+                .a11y_hidden(),
+        )
+        .child(
             text(label.to_string())
-                .font(font(12.0, 500.0))
+                .font(font(12.0, 520.0).lh(16.0))
                 .color(t.muted),
         )
-        .child(text(value).font(font(24.0, 700.0)).color(accent))
-        .child(text(sub).font(font(11.5, 400.0)).color(t.faint))
+        .child(
+            text(value)
+                .font(font(25.0, 700.0).tracking(-0.4).lh(30.0))
+                .color(accent),
+        )
+        .child(text(sub).font(font(11.5, 420.0).lh(16.0)).color(t.faint))
+}
+
+/// Clean reusable Markdown renderer for Meeting Notes, AI Summaries, and Walkthrough write-ups.
+///
+/// Supports `#`/`##`/`###`/`####` headings, bullet & task lists, numbered lists, inline formatting
+/// (`**bold**`, `*italic*`, `` `inline code` ``), fenced code blocks (```` ``` ```` / `~~~`),
+/// blockquotes (`>`), horizontal rules (`---`), and wrapped selectable paragraphs. Every block
+/// carries a deterministic key derived from `key` so dynamic updates never cause unkeyed shifts.
+#[must_use]
+pub fn markdown_view(t: &Theme, key: impl Into<String>, md: &str) -> El {
+    let root_key = key.into();
+    let blocks = parse_markdown_blocks(md);
+    let mut stack = col().key(root_key.clone()).w_full().gap(9.0);
+
+    for (idx, block) in blocks.into_iter().enumerate() {
+        let bk = format!("{root_key}-b-{idx}");
+        let node = match block {
+            MdBlock::Heading { level, text: raw } => {
+                let (size, weight, lh, color) = match level {
+                    1 => (17.5, 680.0, 24.0, t.text),
+                    2 => (15.2, 640.0, 21.0, t.text),
+                    3 => (13.6, 620.0, 19.0, t.text),
+                    _ => (12.8, 600.0, 18.0, t.muted),
+                };
+                let style =
+                    font(size, weight)
+                        .lh(lh)
+                        .tracking(if level <= 2 { -0.18 } else { 0.0 });
+                let heading_el = render_inline_text(t, &raw, style, color);
+                if level == 1 {
+                    col()
+                        .key(bk)
+                        .w_full()
+                        .pt(if idx == 0 { 0.0 } else { 4.0 })
+                        .gap(6.0)
+                        .child(heading_el.key("h"))
+                        .child(divider(t).key("rule"))
+                } else {
+                    col()
+                        .key(bk)
+                        .w_full()
+                        .pt(if idx == 0 { 0.0 } else { 4.0 })
+                        .child(heading_el.key("h"))
+                }
+            }
+            MdBlock::Rule => el()
+                .key(bk)
+                .w_full()
+                .my(4.0)
+                .h(t.hairline())
+                .fill(t.border)
+                .a11y_hidden(),
+            MdBlock::Code { lang, body } => {
+                let mut box_el = col()
+                    .key(bk)
+                    .w_full()
+                    .radius(10.0)
+                    .continuous_corners()
+                    .fill(t.code_bg())
+                    .border(t.hairline(), t.border)
+                    .clip_rounded(10.0);
+                if !lang.is_empty() {
+                    box_el = box_el
+                        .child(
+                            row()
+                                .key("code-hdr")
+                                .w_full()
+                                .px(12.0)
+                                .py(5.0)
+                                .fill(t.rail.alpha(0.65))
+                                .child(text(lang).font(mono(10.5, 600.0).lh(14.0)).color(t.muted)),
+                        )
+                        .child(divider(t).key("code-rule"));
+                }
+                box_el.child(
+                    text(body)
+                        .key("code-body")
+                        .w_full()
+                        .px(12.0)
+                        .py(10.0)
+                        .font(mono(12.0, 420.0).lh(18.0))
+                        .color(t.body)
+                        .wrap()
+                        .selectable(true),
+                )
+            }
+            MdBlock::Quote(lines) => {
+                let joined = lines.join("\n");
+                row()
+                    .key(bk)
+                    .w_full()
+                    .radius(9.0)
+                    .continuous_corners()
+                    .fill(t.quote_bg())
+                    .border(t.hairline(), t.accent.alpha(0.22))
+                    .clip_rounded(9.0)
+                    .child(
+                        el().key("q-bar")
+                            .w(3.0)
+                            .h_full()
+                            .fill(t.accent.alpha(0.85))
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        col()
+                            .key("q-body")
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .px(12.0)
+                            .py(8.0)
+                            .child(render_inline_text(
+                                t,
+                                &joined,
+                                font(13.0, 430.0).lh(20.0).italic(),
+                                t.muted,
+                            )),
+                    )
+            }
+            MdBlock::BulletList(items) => {
+                let mut list = col().key(bk.clone()).w_full().gap(5.0);
+                for (item_idx, item) in items.into_iter().enumerate() {
+                    let marker = match item.checked {
+                        Some(done) => el()
+                            .key("chk")
+                            .mt(3.0)
+                            .size(14.0, 14.0)
+                            .radius(4.0)
+                            .continuous_corners()
+                            .center()
+                            .fill(if done { t.green_wash } else { t.field })
+                            .border(
+                                t.hairline(),
+                                if done {
+                                    t.green.alpha(0.6)
+                                } else {
+                                    t.border_strong
+                                },
+                            )
+                            .child(
+                                icon(&icons::CHECK, 10.0)
+                                    .color(t.green_text)
+                                    .opacity(if done { 1.0 } else { 0.0 })
+                                    .a11y_hidden(),
+                            ),
+                        None => el()
+                            .key("dot")
+                            .mt(7.5)
+                            .size(5.0, 5.0)
+                            .radius(2.5)
+                            .fill(t.accent_soft)
+                            .a11y_hidden(),
+                    };
+                    list = list.child(
+                        row()
+                            .key(format!("{bk}-i-{item_idx}"))
+                            .w_full()
+                            .gap(9.0)
+                            .items_start()
+                            .pl(4.0)
+                            .child(marker)
+                            .child(
+                                render_inline_text(
+                                    t,
+                                    &item.text,
+                                    font(13.0, 430.0).lh(20.0),
+                                    if item.checked == Some(true) {
+                                        t.muted
+                                    } else {
+                                        t.body
+                                    },
+                                )
+                                .key("txt")
+                                .grow(1.0)
+                                .min_w(0.0),
+                            ),
+                    );
+                }
+                list
+            }
+            MdBlock::OrderedList(items) => {
+                let mut list = col().key(bk.clone()).w_full().gap(5.0);
+                for (item_idx, (num, item_text)) in items.into_iter().enumerate() {
+                    list = list.child(
+                        row()
+                            .key(format!("{bk}-o-{item_idx}"))
+                            .w_full()
+                            .gap(6.0)
+                            .items_start()
+                            .pl(2.0)
+                            .child(
+                                text(format!("{num}."))
+                                    .key("num")
+                                    .min_w(22.0)
+                                    .font(mono(12.0, 600.0).lh(20.0))
+                                    .color(t.accent_soft),
+                            )
+                            .child(
+                                render_inline_text(
+                                    t,
+                                    &item_text,
+                                    font(13.0, 430.0).lh(20.0),
+                                    t.body,
+                                )
+                                .key("txt")
+                                .grow(1.0)
+                                .min_w(0.0),
+                            ),
+                    );
+                }
+                list
+            }
+            MdBlock::Paragraph(body) => {
+                render_inline_text(t, &body, font(13.0, 430.0).lh(20.0), t.body).key(bk)
+            }
+        };
+        stack = stack.child(node);
+    }
+
+    stack
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MdListItem {
+    checked: Option<bool>,
+    text: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MdBlock {
+    Heading { level: u8, text: String },
+    Rule,
+    Code { lang: String, body: String },
+    Quote(Vec<String>),
+    BulletList(Vec<MdListItem>),
+    OrderedList(Vec<(String, String)>),
+    Paragraph(String),
+}
+
+fn parse_heading(line: &str) -> Option<(u8, &str)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = &trimmed[hashes..];
+        if rest.starts_with(' ') || rest.starts_with('\t') {
+            return Some((hashes as u8, rest.trim()));
+        }
+    }
+    None
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let first = trimmed.as_bytes()[0];
+    if !matches!(first, b'-' | b'*' | b'_') {
+        return false;
+    }
+    let mut count = 0usize;
+    for &b in trimmed.as_bytes() {
+        if b == first {
+            count += 1;
+        } else if b != b' ' && b != b'\t' {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+fn parse_fence_start(line: &str) -> Option<(u8, usize, &str)> {
+    let trimmed = line.trim_start();
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let len = trimmed.bytes().take_while(|&b| b == first).count();
+    if len >= 3 {
+        Some((first, len, trimmed[len..].trim()))
+    } else {
+        None
+    }
+}
+
+fn is_fence_end(line: &str, ch: u8, min_len: usize) -> bool {
+    let trimmed = line.trim();
+    let len = trimmed.bytes().take_while(|&b| b == ch).count();
+    len >= min_len && trimmed[len..].trim().is_empty()
+}
+
+fn parse_bullet_item(line: &str) -> Option<MdListItem> {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))?;
+    if let Some(task) = rest.strip_prefix("[ ] ") {
+        Some(MdListItem {
+            checked: Some(false),
+            text: task.trim().to_string(),
+        })
+    } else if let Some(task) = rest
+        .strip_prefix("[x] ")
+        .or_else(|| rest.strip_prefix("[X] "))
+    {
+        Some(MdListItem {
+            checked: Some(true),
+            text: task.trim().to_string(),
+        })
+    } else {
+        Some(MdListItem {
+            checked: None,
+            text: rest.trim().to_string(),
+        })
+    }
+}
+
+fn parse_ordered_item(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim_start();
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || digits > 6 {
+        return None;
+    }
+    let after = &trimmed[digits..];
+    let rest = after
+        .strip_prefix(". ")
+        .or_else(|| after.strip_prefix(") "))?;
+    Some((trimmed[..digits].to_string(), rest.trim().to_string()))
+}
+
+fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
+    let lines: Vec<&str> = md.lines().collect();
+    let mut blocks = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        if line.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        if let Some((fence_ch, fence_len, lang)) = parse_fence_start(line) {
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() && !is_fence_end(lines[i], fence_ch, fence_len) {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            blocks.push(MdBlock::Code {
+                lang: lang.to_string(),
+                body: code_lines.join("\n"),
+            });
+            continue;
+        }
+        if let Some((level, heading_text)) = parse_heading(line) {
+            blocks.push(MdBlock::Heading {
+                level,
+                text: heading_text.to_string(),
+            });
+            i += 1;
+            continue;
+        }
+        if is_horizontal_rule(line) {
+            blocks.push(MdBlock::Rule);
+            i += 1;
+            continue;
+        }
+        if line.trim_start().starts_with('>') {
+            let mut quote_lines = Vec::new();
+            while i < lines.len() {
+                let tline = lines[i].trim_start();
+                if let Some(rest) = tline.strip_prefix('>') {
+                    quote_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(MdBlock::Quote(quote_lines));
+            continue;
+        }
+        if parse_bullet_item(line).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(item) = parse_bullet_item(lines[i]) {
+                    items.push(item);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(MdBlock::BulletList(items));
+            continue;
+        }
+        if parse_ordered_item(line).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(item) = parse_ordered_item(lines[i]) {
+                    items.push(item);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(MdBlock::OrderedList(items));
+            continue;
+        }
+
+        let mut para = Vec::new();
+        while i < lines.len() {
+            let cur = lines[i];
+            if cur.trim().is_empty()
+                || parse_fence_start(cur).is_some()
+                || parse_heading(cur).is_some()
+                || is_horizontal_rule(cur)
+                || cur.trim_start().starts_with('>')
+                || parse_bullet_item(cur).is_some()
+                || parse_ordered_item(cur).is_some()
+            {
+                break;
+            }
+            para.push(cur.trim());
+            i += 1;
+        }
+        if !para.is_empty() {
+            blocks.push(MdBlock::Paragraph(para.join(" ")));
+        }
+    }
+
+    blocks
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineKind {
+    Code,
+    Bold,
+    Italic,
+}
+
+fn parse_inline_spans(input: &str) -> (String, Vec<(usize, usize, InlineKind)>) {
+    let mut out = String::with_capacity(input.len());
+    let mut spans = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let rest = &input[i..];
+
+        // Inline code: `...`
+        if bytes[i] == b'`'
+            && let Some(end_rel) = rest[1..].find('`')
+            && end_rel > 0
+        {
+            let content = &rest[1..1 + end_rel];
+            let start = out.len();
+            out.push_str(content);
+            let end = out.len();
+            spans.push((start, end, InlineKind::Code));
+            i += end_rel + 2;
+            continue;
+        }
+
+        // Bold: **...** or __...__
+        if (rest.starts_with("**") || rest.starts_with("__")) && rest.len() > 4 {
+            let delim = &rest[..2];
+            if let Some(end_rel) = rest[2..].find(delim)
+                && end_rel > 0
+            {
+                let content = &rest[2..2 + end_rel];
+                let start = out.len();
+                out.push_str(content);
+                let end = out.len();
+                spans.push((start, end, InlineKind::Bold));
+                i += end_rel + 4;
+                continue;
+            }
+        }
+
+        // Italic: *...* or _..._ (avoid breaking snake_case mid-word underscores)
+        let prev_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+        if (bytes[i] == b'*' || (bytes[i] == b'_' && !prev_alnum)) && rest.len() > 2 {
+            let delim = bytes[i] as char;
+            if let Some(end_rel) = rest[1..].find(delim)
+                && end_rel > 0
+                && !rest[1..1 + end_rel].starts_with(' ')
+                && !rest[1..1 + end_rel].ends_with(' ')
+            {
+                let content = &rest[1..1 + end_rel];
+                let start = out.len();
+                out.push_str(content);
+                let end = out.len();
+                spans.push((start, end, InlineKind::Italic));
+                i += end_rel + 2;
+                continue;
+            }
+        }
+
+        let ch = rest.chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, spans)
+}
+
+fn render_inline_text(t: &Theme, raw: &str, style: rune::TextStyle, color: Color) -> El {
+    let (plain, raw_spans) = parse_inline_spans(raw);
+    if raw_spans.is_empty() {
+        return text(plain)
+            .w_full()
+            .font(style)
+            .color(color)
+            .wrap()
+            .selectable(true);
+    }
+
+    let code_size = (style.size - 0.8).max(10.5);
+    let spans: Vec<Span> = raw_spans
+        .into_iter()
+        .map(|(start, end, kind)| match kind {
+            InlineKind::Code => {
+                let mut sp = Span::new(start, end)
+                    .mono()
+                    .size(code_size)
+                    .color(t.accent_soft);
+                sp.bg = Some(t.code_bg());
+                sp.bg_pad = 3.0;
+                sp
+            }
+            InlineKind::Bold => Span::new(start, end).bold().color(t.text),
+            InlineKind::Italic => Span::new(start, end).italic(),
+        })
+        .collect();
+
+    rich(plain, spans)
+        .w_full()
+        .font(style)
+        .color(color)
+        .selectable(true)
 }
 
 #[must_use]
@@ -594,5 +1301,88 @@ pub fn short_timestamp(iso: &str) -> String {
         iso[..10].to_string()
     } else {
         iso.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::theme;
+
+    #[test]
+    fn markdown_parser_handles_headings_lists_quotes_code_and_paragraphs() {
+        let sample = "\
+# Meeting Summary
+## Decisions
+- Ship **Rune GPU** UI
+- [x] Verify `cargo clippy`
+- [ ] Run *benchmarks*
+
+1. Open Settings
+2. Pick `Parakeet V3`
+
+> Keep the main thread non-blocking at all times.
+> Dispatch disk and network work to background workers.
+
+```rust
+let ok = true;
+```
+
+---
+
+Final paragraph with `inline_code`, **bold**, and *italic* plus snake_case_name.";
+
+        let blocks = parse_markdown_blocks(sample);
+        assert_eq!(blocks.len(), 8);
+        assert_eq!(
+            blocks[0],
+            MdBlock::Heading {
+                level: 1,
+                text: "Meeting Summary".into()
+            }
+        );
+        assert_eq!(
+            blocks[1],
+            MdBlock::Heading {
+                level: 2,
+                text: "Decisions".into()
+            }
+        );
+        assert!(
+            matches!(blocks[2], MdBlock::BulletList(ref items) if items.len() == 3 && items[1].checked == Some(true) && items[2].checked == Some(false))
+        );
+        assert!(
+            matches!(blocks[3], MdBlock::OrderedList(ref items) if items.len() == 2 && items[0].0 == "1")
+        );
+        assert!(matches!(blocks[4], MdBlock::Quote(ref lines) if lines.len() == 2));
+        assert_eq!(
+            blocks[5],
+            MdBlock::Code {
+                lang: "rust".into(),
+                body: "let ok = true;".into()
+            }
+        );
+        assert_eq!(blocks[6], MdBlock::Rule);
+        assert!(matches!(blocks[7], MdBlock::Paragraph(_)));
+
+        let (plain, spans) =
+            parse_inline_spans("Run `cargo test` with **bold** and *italic* and snake_case_id");
+        assert_eq!(
+            plain,
+            "Run cargo test with bold and italic and snake_case_id"
+        );
+        assert_eq!(spans.len(), 3);
+        assert_eq!(&plain[spans[0].0..spans[0].1], "cargo test");
+        assert_eq!(spans[0].2, InlineKind::Code);
+        assert_eq!(&plain[spans[1].0..spans[1].1], "bold");
+        assert_eq!(spans[1].2, InlineKind::Bold);
+        assert_eq!(&plain[spans[2].0..spans[2].1], "italic");
+        assert_eq!(spans[2].2, InlineKind::Italic);
+
+        for dark in [true, false] {
+            let t = theme(dark);
+            let _ = markdown_view(&t, "md-sample", sample);
+            let _ = markdown_view(&t, "md-unclosed", "Unclosed **bold and `code — 日本語");
+        }
     }
 }
