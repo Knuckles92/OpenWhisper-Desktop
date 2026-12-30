@@ -156,6 +156,16 @@ fn bundled_ui_ready(index: Option<&[u8]>, has_asset: impl Fn(&str) -> bool) -> b
     script && style && html.contains("id=\"root\"")
 }
 
+/// The builder for every desktop window.
+///
+/// Tao otherwise registers the process for raw keyboard input while one of its windows is
+/// focused, and Windows can then skip the process's own low-level keyboard hook. Shortcuts
+/// would go unheard while OpenWhisper is in front. Nothing here reads raw device events.
+#[must_use]
+pub fn desktop_builder() -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut startup = StartupProfiler::default();
@@ -260,7 +270,7 @@ pub fn run() {
         inbox.push(invite);
     }
     launch.loading();
-    let app = tauri::Builder::default()
+    let app = desktop_builder()
         .manage(inbox)
         .manage(installed)
         .manage(reader_window::ReaderWindows::default())
