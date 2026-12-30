@@ -172,11 +172,16 @@ fn settings_page_content(s: &AppState, t: &Theme, wide: bool) -> El {
 }
 
 fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
-    let mut out = col().w_full().padding(22.0).gap(12.0).child(
-        text(format!("Matching settings for \"{q}\""))
-            .font(font(16.0, 650.0))
-            .color(t.text),
-    );
+    let mut out = col()
+        .key("settings-search-results")
+        .w_full()
+        .padding(22.0)
+        .gap(12.0)
+        .child(
+            text(format!("Matching settings for \"{q}\""))
+                .font(font(16.0, 650.0))
+                .color(t.text),
+        );
 
     let mut matched = false;
     for group in SettingsGroup::ALL {
@@ -247,12 +252,17 @@ fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
 }
 
 fn page_wrap(title: &'static str, subtitle: &'static str, t: &Theme) -> El {
-    col().w_full().padding(22.0).gap(14.0).child(
-        col()
-            .gap(4.0)
-            .child(text(title).font(font(18.0, 650.0)).color(t.text))
-            .child(text(subtitle).font(font(12.5, 420.0)).color(t.muted)),
-    )
+    col()
+        .key(format!("settings-page-{title}"))
+        .w_full()
+        .padding(22.0)
+        .gap(14.0)
+        .child(
+            col()
+                .gap(4.0)
+                .child(text(title).font(font(18.0, 650.0)).color(t.text))
+                .child(text(subtitle).font(font(12.5, 420.0)).color(t.muted)),
+        )
 }
 
 fn setting_switch(
@@ -1080,9 +1090,9 @@ fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
         );
 
     let per_row = if wide { 4 } else { 2 };
-    let mut grid = col().w_full().gap(10.0);
-    for chunk in ALL_LOOKS.chunks(per_row) {
-        let mut r = row().w_full().gap(10.0);
+    let mut grid = col().key("look-grid").w_full().gap(10.0);
+    for (row_idx, chunk) in ALL_LOOKS.chunks(per_row).enumerate() {
+        let mut r = row().key(format!("look-row-{row_idx}")).w_full().gap(10.0);
         for &(look, key, name) in chunk {
             let on = s.look == look;
             let dark = t.dark;
@@ -2026,9 +2036,8 @@ fn storage_updates_page(s: &AppState, t: &Theme) -> El {
                             false,
                         )
                         .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.as_ref() {
-                                let _ =
-                                    ow_app::logging::open_folder(&b.controller().paths().data_dir);
+                            if let Some(b) = s.backend.clone() {
+                                b.open_data_dir();
                             }
                         }),
                     ),

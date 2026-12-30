@@ -9,30 +9,118 @@ use crate::app_models::{
 };
 use crate::media::{CachedImage, decode_data_url};
 use crate::overlay;
-use crate::state::{AppState, ConsentDialogState, OverlayPhase, ToastTone};
+use crate::state::{AppState, ConsentDialogState, LogEntryRow, OverlayPhase, ToastTone};
 use crate::voice::Voice;
 use ow_ai::text::profiles::CleanupProfile;
 use ow_app::bootstrap::{BootstrapOptions, run_bootstrap_with_invite};
+use ow_app::call_watch::{CallAppRule, CallCard};
 use ow_app::controller::{
-    AppController, AutomationActionInput, EventEmitter, UiAppSettingsPatch, UiAppStyleRuleInput,
-    UiCleanupRuleInput, UiDictionaryEntryInput, UiHistoryEntryPatch, UiHistoryQuery,
-    UiSnippetEntryInput, UiUploadFileInput,
+    ApiKeyStatus, AppController, AudioPlaybackState, AutomationActionInput, AutomationActionItem,
+    CleanupProfileLibrary, EventEmitter, UiAppSettings, UiAppSettingsPatch, UiAppStyleRule,
+    UiAppStyleRuleInput, UiAudioDevice, UiBackupStatus, UiCleanupRule, UiCleanupRuleInput,
+    UiDictionaryEntry, UiDictionaryEntryInput, UiHistoryEntry, UiHistoryEntryPatch, UiHistoryQuery,
+    UiMeetingDetail, UiMeetingSummary, UiRuntimeStatus, UiSnippetEntry, UiSnippetEntryInput,
+    UiSpeechModelInfo, UiStatsSummary, UiUploadFileInput, UiUploadJob, WalkthroughReady,
 };
-use ow_app::phase8_dtos::{MeetingSpeakerRename, MeetingUpdatePatch};
+use ow_app::controller_hooks::HooksState;
+use ow_app::controller_plugins::PluginsState;
+use ow_app::controller_storage::SaveFoldersState;
+use ow_app::phase8_dtos::{
+    DiagnosticsSummary, InstalledAgentInfo, MeetingSpeakerRename, MeetingUpdatePatch,
+    RemoteStatusSummary, UiAppUsageBreakdown,
+};
 use ow_app::runtime::{TokioSpawner, install_spawner};
+use ow_app::runtime_discovery::UiComponentInfo;
+use ow_app::servers::ServerStatuses;
 use ow_automation::actions::walkthrough::Destination as WalkthroughSendDestination;
 use ow_core::{AppPaths, DictationState, WalkthroughSnapMode};
 use ow_platform::diagnostics::Diagnostics;
 use ow_platform::logs::{
     Kind as PrivacyKind, KnownNames, LogFilter, LogReview, ReviewOptions, ReviewStore, save_review,
 };
-use ow_walkthrough::desktop::LiveBoardEdit;
+use ow_walkthrough::desktop::{LiveBoardEdit, UiWalkthroughDetail, UiWalkthroughSummary};
 use rune::AppHandle;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tracing::{info, warn};
+
+/// Full initial backend state gathered off the UI thread during startup so the main window
+/// opens immediately and applies the snapshot in under 1 ms.
+pub struct InitialBackendSnapshot {
+    pub settings: UiAppSettings,
+    pub profiles: Vec<CleanupProfile>,
+    pub selected_profile_id: String,
+    pub devices: Vec<UiAudioDevice>,
+    pub models: Vec<UiSpeechModelInfo>,
+    pub runtime_status: UiRuntimeStatus,
+    pub dictation_state: DictationState,
+    pub history: Vec<UiHistoryEntry>,
+    pub meetings: Vec<UiMeetingSummary>,
+    pub selected_meeting: Option<UiMeetingDetail>,
+    pub walkthroughs: Vec<UiWalkthroughSummary>,
+    pub selected_walkthrough: Option<UiWalkthroughDetail>,
+    pub dictionary: Vec<UiDictionaryEntry>,
+    pub snippets: Vec<UiSnippetEntry>,
+    pub app_styles: Vec<UiAppStyleRule>,
+    pub cleanup_rules: Vec<UiCleanupRule>,
+    pub api_keys: Vec<ApiKeyStatus>,
+    pub stats: Option<UiStatsSummary>,
+    pub app_breakdown: Vec<UiAppUsageBreakdown>,
+    pub backup_status: Option<UiBackupStatus>,
+    pub save_folders: SaveFoldersState,
+    pub server_statuses: ServerStatuses,
+    pub hooks_state: HooksState,
+    pub plugins_state: PluginsState,
+    pub remote_status: RemoteStatusSummary,
+    pub diagnostics: DiagnosticsSummary,
+    pub installed_agents: Vec<InstalledAgentInfo>,
+    pub upload_jobs: Vec<UiUploadJob>,
+    pub playback: AudioPlaybackState,
+    pub automation_actions: Vec<AutomationActionItem>,
+    pub call_app_rules: Vec<CallAppRule>,
+    pub components: Vec<UiComponentInfo>,
+    pub gpu_crash_offer_message: Option<String>,
+    pub walkthrough_auto_mode: bool,
+    pub walkthrough_capture_delay_secs: u8,
+    pub walkthrough_minimize_to_tray: bool,
+    pub walkthrough_follow_notes: bool,
+    pub walkthrough_writer_agent: String,
+    pub walkthrough_writeup_instructions: String,
+    pub walkthrough_snap_mode: String,
+    pub walkthrough_ready: Option<WalkthroughReady>,
+    pub call_card: Option<CallCard>,
+    pub log_lines: Vec<LogEntryRow>,
+}
+
+pub fn read_recent_log_lines(paths: &AppPaths) -> Vec<LogEntryRow> {
+    let path = ow_app::logging::log_file(paths);
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .rev()
+        .take(250)
+        .map(|line| {
+            let level = if line.contains(" ERROR ") {
+                "ERROR"
+            } else if line.contains(" WARN ") {
+                "WARN"
+            } else if line.contains(" DEBUG ") {
+                "DEBUG"
+            } else {
+                "INFO"
+            }
+            .to_string();
+            LogEntryRow {
+                level,
+                line: line.to_string(),
+            }
+        })
+        .collect()
+}
 
 /// Receives every `AppController` UI event and forwards it straight onto Rune's UI thread.
 pub struct RuneEventEmitter {
@@ -1893,6 +1981,210 @@ impl BackendBridge {
             },
         );
     }
+    pub fn collect_initial_snapshot(&self) -> InitialBackendSnapshot {
+        let ctrl = &self.controller;
+        let settings = ctrl.get_settings();
+        let profile_lib: CleanupProfileLibrary = ctrl.list_cleanup_profiles();
+        let devices = ctrl.list_audio_devices().unwrap_or_default();
+        let models = ctrl.list_speech_models();
+        let runtime_status = ctrl.get_runtime_status();
+        let dictation_state = ctrl.get_dictation_state();
+        let history = ctrl
+            .query_history(UiHistoryQuery {
+                limit: Some(150),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+        let meetings = ctrl.list_meetings().unwrap_or_default();
+        let selected_meeting = meetings
+            .first()
+            .and_then(|first| ctrl.get_meeting_detail(&first.id).ok().flatten());
+        let walkthroughs = ctrl.list_walkthroughs();
+        let selected_walkthrough = walkthroughs
+            .first()
+            .and_then(|first| ctrl.get_walkthrough_detail(&first.id));
+        let dictionary = ctrl.list_dictionary().unwrap_or_default();
+        let snippets = ctrl.list_snippets().unwrap_or_default();
+        let app_styles = ctrl.list_app_styles().unwrap_or_default();
+        let cleanup_rules = ctrl.list_cleanup_rules().unwrap_or_default();
+        let api_keys = ctrl.list_api_key_status();
+        let stats = ctrl.get_stats_summary().ok();
+        let app_breakdown = ctrl.get_app_breakdown_stats().unwrap_or_default();
+        let backup_status = ctrl.backup_status().ok();
+        let save_folders = ctrl.describe_save_folders();
+        let server_statuses = ctrl.get_server_statuses();
+        let hooks_state = ctrl.hooks_state();
+        let plugins_state = ctrl.plugins_state();
+        let remote_status = ctrl.get_remote_status();
+        let diagnostics = ctrl.get_diagnostics();
+        let installed_agents = ctrl.list_installed_agents();
+        let upload_jobs = ctrl.list_upload_jobs();
+        let playback = ctrl.audio_playback_state();
+        let automation_actions = ctrl.list_automation_actions();
+        let call_app_rules = ctrl.list_call_apps();
+        let components = ctrl.list_components();
+        let gpu_crash_offer_message = ctrl.check_gpu_crash_offer().map(|o| o.message);
+        let core = ctrl.core_settings_snapshot();
+        let walkthrough_ready = ctrl.walkthrough_ready();
+        let call_card = ctrl.call_card();
+        let log_lines = read_recent_log_lines(ctrl.paths());
+
+        InitialBackendSnapshot {
+            settings,
+            profiles: profile_lib.profiles,
+            selected_profile_id: profile_lib.selected_id,
+            devices,
+            models,
+            runtime_status,
+            dictation_state,
+            history,
+            meetings,
+            selected_meeting,
+            walkthroughs,
+            selected_walkthrough,
+            dictionary,
+            snippets,
+            app_styles,
+            cleanup_rules,
+            api_keys,
+            stats,
+            app_breakdown,
+            backup_status,
+            save_folders,
+            server_statuses,
+            hooks_state,
+            plugins_state,
+            remote_status,
+            diagnostics,
+            installed_agents,
+            upload_jobs,
+            playback,
+            automation_actions,
+            call_app_rules,
+            components,
+            gpu_crash_offer_message,
+            walkthrough_auto_mode: core.walkthroughs.walkthrough_auto_mode,
+            walkthrough_capture_delay_secs: core.walkthroughs.walkthrough_capture_delay.min(30)
+                as u8,
+            walkthrough_minimize_to_tray: core.walkthroughs.walkthrough_minimize_to_tray,
+            walkthrough_follow_notes: core.walkthroughs.walkthrough_write_up_notes,
+            walkthrough_writer_agent: core.walkthroughs.walkthrough_write_up_agent,
+            walkthrough_writeup_instructions: core.walkthroughs.walkthrough_write_up_instructions,
+            walkthrough_snap_mode: format!("{:?}", core.walkthroughs.walkthrough_snap_mode)
+                .to_ascii_lowercase(),
+            walkthrough_ready,
+            call_card,
+            log_lines,
+        }
+    }
+
+    pub fn refresh_logs(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| read_recent_log_lines(ctrl.paths()),
+            |s, _, lines| {
+                s.log_lines = lines;
+            },
+        );
+    }
+
+    pub fn open_log_file(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                let f = ow_app::logging::log_file(ctrl.paths());
+                ow_app::logging::reveal(&f).map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn open_data_dir(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ow_app::logging::open_folder(&ctrl.paths().data_dir).map_err(|e| e.to_string()),
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn refresh_settings_async(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.get_settings(),
+            |s, _, next| {
+                s.look = ow_app::controller::parse_recording_overlay_look(&next.overlay_look);
+                s.settings = next;
+                s.apply_theme_from_settings();
+            },
+        );
+    }
+
+    pub fn refresh_walkthrough_ready_async(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.walkthrough_ready(),
+            |s, tx, card_opt| {
+                if let Some(card) = card_opt {
+                    let wid = card.id.clone();
+                    s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
+                    crate::windows::walkthrough_ready::open(s, tx);
+                    if let Some(bridge) = s.backend.clone() {
+                        bridge.load_walkthrough_shot_thumbnails(wid, Vec::new());
+                    }
+                } else {
+                    s.walkthrough_ready = None;
+                    crate::windows::walkthrough_ready::close(s);
+                }
+                tx.wake_after(Duration::ZERO);
+            },
+        );
+    }
+
+    pub fn refresh_call_card_async(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.call_card(),
+            |s, tx, card_opt| {
+                if let Some(card) = card_opt {
+                    s.call_card = Some(CallCardUiState::new(card));
+                    crate::windows::call_card::open(s, tx);
+                } else {
+                    s.call_card = None;
+                    crate::windows::call_card::close(s);
+                }
+                tx.wake_after(Duration::ZERO);
+            },
+        );
+    }
+
+    pub fn refresh_playback_async(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.audio_playback_state(),
+            |s, _, playback| {
+                s.playback = playback;
+            },
+        );
+    }
+
+    pub fn refresh_remote_status_async(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.get_remote_status(),
+            |s, _, status| {
+                s.remote_status = Some(status);
+            },
+        );
+    }
+
+    pub fn refresh_backup_async(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.backup_status().ok(),
+            |s, _, status| {
+                s.backup_status = status;
+            },
+        );
+    }
 }
 
 /// Translates live `AppController` events into immediate `AppState` updates on Rune's UI thread.
@@ -1979,10 +2271,7 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
         }
         "openwhisper://settings-updated" => {
             if let Some(bridge) = s.backend.clone() {
-                let next = bridge.controller().get_settings();
-                s.look = ow_app::controller::parse_recording_overlay_look(&next.overlay_look);
-                s.settings = next;
-                s.apply_theme_from_settings();
+                bridge.refresh_settings_async();
             }
         }
         "speech:status" => {
@@ -2044,15 +2333,10 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
             if payload.is_null() {
                 s.walkthrough_ready = None;
                 crate::windows::walkthrough_ready::close(s);
-            } else if let Some(bridge) = s.backend.clone()
-                && let Some(card) = bridge.controller().walkthrough_ready()
-            {
-                let wid = card.id.clone();
-                s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
-                crate::windows::walkthrough_ready::open(s, tx);
-                bridge.load_walkthrough_shot_thumbnails(wid, Vec::new());
+                tx.wake_after(Duration::ZERO);
+            } else if let Some(bridge) = s.backend.clone() {
+                bridge.refresh_walkthrough_ready_async();
             }
-            tx.wake_after(Duration::ZERO);
         }
         "walkthrough:writing" => {
             if payload.is_null() {
@@ -2070,15 +2354,8 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
         }
         "call:card" => {
             if let Some(bridge) = s.backend.clone() {
-                if let Some(card) = bridge.controller().call_card() {
-                    s.call_card = Some(CallCardUiState::new(card));
-                    crate::windows::call_card::open(s, tx);
-                } else {
-                    s.call_card = None;
-                    crate::windows::call_card::close(s);
-                }
+                bridge.refresh_call_card_async();
             }
-            tx.wake_after(Duration::ZERO);
         }
         "snap:countdown" => {
             if let Some(secs) = payload.get("seconds").and_then(Value::as_u64)
@@ -2096,17 +2373,17 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
         }
         "audio:playback" => {
             if let Some(bridge) = s.backend.clone() {
-                s.playback = bridge.controller().audio_playback_state();
+                bridge.refresh_playback_async();
             }
         }
         "remote:status_changed" => {
             if let Some(bridge) = s.backend.clone() {
-                s.remote_status = Some(bridge.controller().get_remote_status());
+                bridge.refresh_remote_status_async();
             }
         }
         "backup:changed" => {
             if let Some(bridge) = s.backend.clone() {
-                s.backup_status = bridge.controller().backup_status().ok();
+                bridge.refresh_backup_async();
             }
         }
         "consent:request" => {

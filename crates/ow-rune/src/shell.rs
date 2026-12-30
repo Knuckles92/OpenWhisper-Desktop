@@ -277,11 +277,17 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
         .child(badge("Rune GPU", t.accent_soft, t.tint));
 
     if wide {
-        left = left.child(badge(
-            format!("{model_label} · {}", s.runtime_status.device_active),
-            status_fg,
-            status_bg,
-        ));
+        if s.booting {
+            left = left.child(badge("Starting OpenWhisper…", t.amber_text, t.amber_wash));
+        } else if s.boot_error.is_some() {
+            left = left.child(badge("Startup error", t.red_text, t.red_wash));
+        } else {
+            left = left.child(badge(
+                format!("{model_label} · {}", s.runtime_status.device_active),
+                status_fg,
+                status_bg,
+            ));
+        }
         if s.settings.remote_connected {
             left = left.child(badge("Remote", t.purple_text, t.purple_wash));
         }

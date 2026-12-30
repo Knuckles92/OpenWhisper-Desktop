@@ -30,8 +30,7 @@ use ow_app::controller::WalkthroughReady;
 use ow_core::RecordingOverlayLook;
 use rune::{App, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, QuitResponse, Tx};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{error, info};
 
 #[derive(Clone, Debug, Default)]
@@ -49,12 +48,32 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
-    let dt = if s.clock == 0.0 {
-        1.0 / 60.0
+    let dt = if rune::is_headless() {
+        let delta = if s.clock == 0.0 {
+            1.0 / 60.0
+        } else {
+            ((now - s.clock) as f32).clamp(0.0, 0.1)
+        };
+        s.clock = now;
+        delta
     } else {
-        (now - s.clock) as f32
+        let instant = Instant::now();
+        let delta = match s.last_poll_instant {
+            Some(prev) => {
+                let elapsed = instant.duration_since(prev).as_secs_f32();
+                if elapsed < 0.008 {
+                    if let Some(interval) = s.next_wake_interval() {
+                        tx.wake_after(interval);
+                    }
+                    return false;
+                }
+                elapsed.min(0.1)
+            }
+            None => 1.0 / 60.0,
+        };
+        s.last_poll_instant = Some(instant);
+        delta
     };
-    s.clock = now;
 
     // Trigger live history search whenever the search text edits.
     if s.history_query.text != s.history_last_query {
@@ -71,8 +90,8 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let changed = s.step(dt);
     overlay::close_overlay_when_idle(s);
     windows::sync_secondary_windows(s);
-    if s.needs_animation_frame() {
-        tx.wake_after(Duration::from_millis(16));
+    if let Some(interval) = s.next_wake_interval() {
+        tx.wake_after(interval);
     }
     changed
 }
@@ -506,24 +525,14 @@ fn make_spec() -> AppSpec<AppState> {
 
 /// Launch the OpenWhisper Rune desktop application.
 pub fn run(config: LaunchConfig) {
-    let backend = if config.demo_mode || config.headless_snap {
-        None
-    } else {
-        match BackendBridge::boot(config.data_dir) {
-            Ok(bridge) => Some(bridge),
-            Err(err) => {
-                error!("{err}");
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-        }
-    };
-
+    let offline = config.demo_mode || config.headless_snap;
     let spec = make_spec();
-    let init_backend = backend.clone();
-    let demo_mode = config.demo_mode;
     let mut app = App::new_with(spec, move || {
-        AppState::new_with_backend(init_backend.clone(), demo_mode)
+        if offline {
+            AppState::new_with_backend(None, true)
+        } else {
+            AppState::new_booting()
+        }
     })
     .on_key_capture(on_key_capture)
     .on_close_request(on_close_request)
@@ -531,18 +540,58 @@ pub fn run(config: LaunchConfig) {
     .on_quit(on_quit);
 
     let handle = app.handle();
-    let _tray_guard = if let Some(bridge) = backend.clone() {
-        bridge.attach_and_start_services(handle.clone());
-        let tray = tray::install_tray(handle.clone(), Arc::clone(&bridge));
+    let _tray_guard = if !offline {
+        let tray = tray::install_tray(handle.clone());
         if tray.is_some() {
             app = app.keep_running();
             handle.update(|s, _| s.tray_available = true);
         }
-        info!("OpenWhisper Rune desktop UI ready");
         tray
     } else {
         None
     };
+
+    if !offline {
+        let data_dir = config.data_dir;
+        let boot_handle = handle.clone();
+        let mut started = false;
+        app = app.on_ready(move |_| {
+            if started {
+                return;
+            }
+            started = true;
+            let data_dir = data_dir.clone();
+            let boot_handle = boot_handle.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("ow-rune-boot".into())
+                .spawn(move || match BackendBridge::boot(data_dir) {
+                    Ok(bridge) => {
+                        let snap = bridge.collect_initial_snapshot();
+                        bridge.attach_and_start_services(boot_handle.clone());
+                        boot_handle.update(move |s, tx| {
+                            s.apply_initial_snapshot(bridge, snap, tx);
+                        });
+                        info!("OpenWhisper Rune desktop UI ready");
+                    }
+                    Err(err) => {
+                        error!("{err}");
+                        if err.to_ascii_lowercase().contains("already running") {
+                            boot_handle.quit();
+                        } else {
+                            let msg = err.clone();
+                            boot_handle.update(move |s, tx| {
+                                s.booting = false;
+                                s.boot_error = Some(msg.clone());
+                                s.toast(msg, state::ToastTone::Danger, tx);
+                            });
+                        }
+                    }
+                })
+            {
+                error!("failed to spawn OpenWhisper boot thread: {err}");
+            }
+        });
+    }
 
     app.run();
 }

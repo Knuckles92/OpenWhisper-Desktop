@@ -7,7 +7,7 @@ use crate::app_models::{
     ProfileEditorState, RemoteExtraState, SnapSessionState, WalkthroughReadyUiState,
     WalkthroughUiState, WindowMode,
 };
-use crate::bridge::BackendBridge;
+use crate::bridge::{BackendBridge, InitialBackendSnapshot};
 use crate::looks::{listen, smooth, tidy, verdict, work};
 use crate::media::{MediaCache, make_demo_screenshot};
 use crate::theme::theme;
@@ -35,7 +35,7 @@ use rune::{LiveRev, LiveShape, Shape, TextEdit, Tx};
 use std::cell::Cell;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const OVERLAY_PILL_W: f32 = 300.0;
 
@@ -158,9 +158,12 @@ pub struct LogEntryRow {
 }
 
 pub struct AppState {
-    // Live backend bridge (None only in pure offline --snap scene mode)
+    // Live backend bridge (None while booting or in pure offline --demo/--snap mode)
     pub backend: Option<Arc<BackendBridge>>,
     pub demo_mode: bool,
+    pub booting: bool,
+    pub boot_error: Option<String>,
+    pub last_poll_instant: Option<Instant>,
 
     // Navigation & layout
     pub page: Page,
@@ -331,10 +334,22 @@ pub struct AppState {
 
 impl AppState {
     #[must_use]
+    pub fn new_booting() -> Self {
+        Self::new_internal(None, false, true)
+    }
+
+    #[must_use]
     pub fn new_with_backend(backend: Option<Arc<BackendBridge>>, demo_mode: bool) -> Self {
+        Self::new_internal(backend, demo_mode, false)
+    }
+
+    fn new_internal(backend: Option<Arc<BackendBridge>>, demo_mode: bool, booting: bool) -> Self {
         let mut s = Self {
             backend,
             demo_mode,
+            booting,
+            boot_error: None,
+            last_poll_instant: None,
             page: Page::QuickRecord,
             window_mode: WindowMode::Normal,
             dark_override: None,
@@ -496,10 +511,76 @@ impl AppState {
         };
         if s.backend.is_some() {
             s.sync_initial_from_backend();
-        } else {
+        } else if !s.booting {
             s.seed_snapshot_samples();
         }
         s
+    }
+
+    pub fn apply_initial_snapshot(
+        &mut self,
+        bridge: Arc<BackendBridge>,
+        snap: InitialBackendSnapshot,
+        tx: &mut Tx,
+    ) {
+        self.backend = Some(bridge);
+        self.booting = false;
+        self.boot_error = None;
+        self.settings = snap.settings;
+        self.apply_theme_from_settings();
+        self.look = ow_app::controller::parse_recording_overlay_look(&self.settings.overlay_look);
+        self.custom_prompt_input = TextEdit::new(&self.settings.cleanup_custom_prompt);
+        self.profiles = snap.profiles;
+        self.selected_profile_id = snap.selected_profile_id;
+        self.devices = snap.devices;
+        self.models = snap.models;
+        self.runtime_status = snap.runtime_status;
+        self.dictation_state = snap.dictation_state;
+        self.history = snap.history;
+        self.meetings = snap.meetings;
+        self.selected_meeting = snap.selected_meeting;
+        self.walkthroughs = snap.walkthroughs;
+        self.selected_walkthrough = snap.selected_walkthrough;
+        self.dictionary = snap.dictionary;
+        self.snippets = snap.snippets;
+        self.app_styles = snap.app_styles;
+        self.cleanup_rules = snap.cleanup_rules;
+        self.api_keys = snap.api_keys;
+        if let Some(stats) = snap.stats {
+            self.stats = stats;
+        }
+        self.app_breakdown = snap.app_breakdown;
+        self.backup_status = snap.backup_status;
+        self.save_folders = Some(snap.save_folders);
+        self.server_statuses = Some(snap.server_statuses);
+        self.hooks_state = Some(snap.hooks_state);
+        self.plugins_state = Some(snap.plugins_state);
+        self.remote_status = Some(snap.remote_status);
+        self.diagnostics = Some(snap.diagnostics);
+        self.installed_agents = snap.installed_agents;
+        self.upload_jobs = snap.upload_jobs;
+        self.playback = snap.playback;
+        self.automation_actions = snap.automation_actions;
+        self.call_app_rules = snap.call_app_rules;
+        self.remote_extra.components = snap.components;
+        self.remote_extra.gpu_crash_offer_message = snap.gpu_crash_offer_message;
+        self.walkthrough_ui.auto_mode = snap.walkthrough_auto_mode;
+        self.walkthrough_ui.capture_delay_secs = snap.walkthrough_capture_delay_secs;
+        self.walkthrough_ui.minimize_to_tray = snap.walkthrough_minimize_to_tray;
+        self.walkthrough_ui.follow_notes = snap.walkthrough_follow_notes;
+        self.walkthrough_ui.writer_agent = snap.walkthrough_writer_agent;
+        self.walkthrough_ui.writeup_prompt = TextEdit::new(&snap.walkthrough_writeup_instructions);
+        self.walkthrough_ui.snap_mode = snap.walkthrough_snap_mode;
+        self.log_lines = snap.log_lines;
+        if let Some(card) = snap.walkthrough_ready {
+            self.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
+            crate::windows::walkthrough_ready::open(self, tx);
+        }
+        if let Some(card) = snap.call_card {
+            self.call_card = Some(CallCardUiState::new(card));
+            crate::windows::call_card::open(self, tx);
+        }
+        tx.wake_after(Duration::ZERO);
     }
 
     pub fn sync_initial_from_backend(&mut self) {
@@ -1034,20 +1115,34 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn needs_animation_frame(&self) -> bool {
-        self.overlay_phase != OverlayPhase::Idle
+    pub fn next_wake_interval(&self) -> Option<Duration> {
+        if self.overlay_phase != OverlayPhase::Idle
             || self.mic_test_active
-            || self.toast.is_some()
+            || (self.settings_open && self.settings_group == SettingsGroup::Appearance)
+        {
+            return Some(Duration::from_millis(16));
+        }
+        if self.walkthrough_recording && !self.walkthrough_paused {
+            return Some(Duration::from_millis(90));
+        }
+        if self.toast.is_some()
             || self.copied_key.is_some()
             || self.meeting_recording
-            || self.walkthrough_recording
             || self.walkthrough_ready.is_some()
             || self.call_card.is_some()
             || self
                 .ink_session
                 .as_ref()
                 .is_some_and(|i| i.countdown_secs > 0.0)
-            || (self.settings_open && self.settings_group == SettingsGroup::Appearance)
+        {
+            return Some(Duration::from_millis(250));
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn needs_animation_frame(&self) -> bool {
+        self.next_wake_interval().is_some()
     }
 
     /// Advance timers, smooth live voice levels, and repaint live GPU shapes.
@@ -1218,33 +1313,8 @@ impl AppState {
     }
 
     pub fn refresh_logs_from_disk(&mut self) {
-        let Some(bridge) = self.backend.as_ref() else {
-            return;
-        };
-        let path = ow_app::logging::log_file(bridge.controller().paths());
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let lines: Vec<LogEntryRow> = content
-                .lines()
-                .rev()
-                .take(250)
-                .map(|line| {
-                    let level = if line.contains(" ERROR ") {
-                        "ERROR"
-                    } else if line.contains(" WARN ") {
-                        "WARN"
-                    } else if line.contains(" DEBUG ") {
-                        "DEBUG"
-                    } else {
-                        "INFO"
-                    }
-                    .to_string();
-                    LogEntryRow {
-                        level,
-                        line: line.to_string(),
-                    }
-                })
-                .collect();
-            self.log_lines = lines;
+        if let Some(bridge) = self.backend.clone() {
+            bridge.refresh_logs();
         }
     }
 

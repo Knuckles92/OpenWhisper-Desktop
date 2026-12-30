@@ -2,11 +2,9 @@
 //! `NSStatusItem` on macOS, StatusNotifierItem / D-Bus on Linux).
 
 use crate::app_models::{SnapDestination, WindowMode};
-use crate::bridge::BackendBridge;
 use crate::state::{AppState, Page};
 use rune::AppHandle;
 use rune::tray::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
-use std::sync::Arc;
 use tracing::warn;
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../src-tauri/icons/32x32.png");
@@ -22,7 +20,7 @@ const ID_HOST: &str = "openwhisper.host";
 const ID_SETTINGS: &str = "openwhisper.settings";
 const ID_QUIT: &str = "openwhisper.quit";
 
-pub fn install_tray(handle: AppHandle<AppState>, bridge: Arc<BackendBridge>) -> Option<Tray> {
+pub fn install_tray(handle: AppHandle<AppState>) -> Option<Tray> {
     if rune::is_headless() {
         return None;
     }
@@ -102,18 +100,24 @@ pub fn install_tray(handle: AppHandle<AppState>, bridge: Arc<BackendBridge>) -> 
                 handle.update(|s, _| s.settings_open = true);
             }
             ID_QUIT => {
-                let busy = bridge.controller().busy_reasons();
-                if busy.is_empty() {
-                    bridge.shutdown();
-                    handle.quit();
-                } else {
-                    handle.show();
-                    handle.focus();
-                    let reasons: Vec<String> = busy.into_iter().map(str::to_string).collect();
-                    handle.update(move |s, _| {
-                        s.quit_confirm = Some(crate::state::QuitConfirmState { reasons });
-                    });
-                }
+                let h = handle.clone();
+                handle.update(move |s, _| {
+                    if let Some(bridge) = s.backend.clone() {
+                        let busy = bridge.controller().busy_reasons();
+                        if busy.is_empty() {
+                            bridge.shutdown();
+                            h.quit();
+                        } else {
+                            h.show();
+                            h.focus();
+                            let reasons: Vec<String> =
+                                busy.into_iter().map(str::to_string).collect();
+                            s.quit_confirm = Some(crate::state::QuitConfirmState { reasons });
+                        }
+                    } else {
+                        h.quit();
+                    }
+                });
             }
             _ => {}
         },

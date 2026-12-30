@@ -158,9 +158,8 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(
             pill_button(t, "logs-reveal", "Open File", Some(&icons::FOLDER), false).on_press(
                 |s: &mut AppState| {
-                    if let Some(b) = s.backend.as_ref() {
-                        let f = ow_app::logging::log_file(b.controller().paths());
-                        let _ = ow_app::logging::reveal(&f);
+                    if let Some(b) = s.backend.clone() {
+                        b.open_log_file();
                     }
                 },
             ),
