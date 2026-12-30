@@ -4,12 +4,16 @@
 use crate::app_models::{
     ActionEditorState, AppUpdateModalState, CallCardUiState, HistoryCalendarState,
     HistoryExportState, HotkeyCaptureState, InkSessionState, LogReviewUiState, MeetingExtraState,
-    ProfileEditorState, RemoteExtraState, SnapSessionState, WalkthroughReadyUiState,
-    WalkthroughUiState, WindowMode,
+    ProfileEditorState, QuickRecordExtra, RemoteExtraState, SetupWizardState, SnapSessionState,
+    WalkthroughReadyUiState, WalkthroughUiState, WindowMode,
 };
 use crate::bridge::{BackendBridge, InitialBackendSnapshot};
 use crate::looks::{listen, smooth, tidy, verdict, work};
 use crate::media::{MediaCache, make_demo_screenshot};
+use crate::state_meeting::MeetingDeepState;
+use crate::state_remote::RemoteDeepState;
+use crate::state_settings::SettingsDeepState;
+use crate::state_walkthrough::WalkthroughDeepState;
 use crate::theme::theme;
 use crate::voice::{self, Voice};
 use chrono::Datelike as _;
@@ -209,8 +213,14 @@ pub struct AppState {
     pub history_day_filter: Option<(i32, u32, u32)>,
     pub history_export: Option<HistoryExportState>,
     pub update_modal: AppUpdateModalState,
+    pub setup_wizard: SetupWizardState,
+    pub quick_extra: QuickRecordExtra,
     pub meeting_extra: MeetingExtraState,
     pub remote_extra: RemoteExtraState,
+    pub wt_deep: WalkthroughDeepState,
+    pub mtg_deep: MeetingDeepState,
+    pub set_deep: SettingsDeepState,
+    pub rem_deep: RemoteDeepState,
     pub headless_surface_preview: Option<&'static str>,
 
     // Real backend snapshots
@@ -256,6 +266,8 @@ pub struct AppState {
     pub viewing_raw_tab: bool,
     pub editing_title: TextEdit,
     pub editing_notes: TextEdit,
+    pub editing_summary: TextEdit,
+    pub editing_tags: TextEdit,
     pub copied_key: Option<(String, f32)>,
     pub playback: AudioPlaybackState,
 
@@ -387,8 +399,14 @@ impl AppState {
             history_day_filter: None,
             history_export: None,
             update_modal: AppUpdateModalState::default(),
+            setup_wizard: SetupWizardState::default(),
+            quick_extra: QuickRecordExtra::default(),
             meeting_extra: MeetingExtraState::default(),
             remote_extra: RemoteExtraState::default(),
+            wt_deep: WalkthroughDeepState::default(),
+            mtg_deep: MeetingDeepState::default(),
+            set_deep: SettingsDeepState::default(),
+            rem_deep: RemoteDeepState::default(),
             headless_surface_preview: None,
             settings: default_ui_settings(),
             profiles: Vec::new(),
@@ -437,6 +455,8 @@ impl AppState {
             viewing_raw_tab: false,
             editing_title: TextEdit::new(""),
             editing_notes: TextEdit::new(""),
+            editing_summary: TextEdit::new(""),
+            editing_tags: TextEdit::new(""),
             copied_key: None,
             playback: AudioPlaybackState {
                 playing: false,
@@ -564,6 +584,8 @@ impl AppState {
         self.call_app_rules = snap.call_app_rules;
         self.remote_extra.components = snap.components;
         self.remote_extra.gpu_crash_offer_message = snap.gpu_crash_offer_message;
+        self.quick_extra.voice_routing = Some(snap.voice_routing);
+        self.quick_extra.recording_profile = snap.recording_profile;
         self.walkthrough_ui.auto_mode = snap.walkthrough_auto_mode;
         self.walkthrough_ui.capture_delay_secs = snap.walkthrough_capture_delay_secs;
         self.walkthrough_ui.minimize_to_tray = snap.walkthrough_minimize_to_tray;

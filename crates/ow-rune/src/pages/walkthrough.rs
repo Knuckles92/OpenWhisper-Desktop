@@ -18,6 +18,11 @@ use ow_walkthrough::desktop::{LiveBoardEdit, UiWalkthroughDetail, UiWalkthroughS
 use rune::{Color, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text, text_input};
 
 #[must_use]
+pub fn overlay_modal(_s: &AppState, _t: &Theme, _size: [f32; 2]) -> Option<El> {
+    None
+}
+
+#[must_use]
 pub fn view(s: &AppState, t: &Theme, wide: bool, _content_w: f32) -> El {
     let board = storyboard_pane(s, t);
     if wide {

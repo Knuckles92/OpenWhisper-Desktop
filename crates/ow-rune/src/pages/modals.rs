@@ -1,13 +1,19 @@
 //! Auxiliary modals: Scratchpad, Logs Viewer, Consent Prompt, Safe Quit Confirmation,
 //! and First-run Setup Wizard — all wired directly to `AppController`.
 
+use crate::app_models::{SetupWizardRole, SetupWizardStep};
 use crate::icons;
-use crate::state::{AppState, ConsentDialogState, QuitConfirmState};
+use crate::looks::meter;
+use crate::state::{AppState, ConsentDialogState, DropdownMenu, QuitConfirmState, SettingsGroup};
 use crate::theme::{Theme, font};
+use crate::voice::Voice;
 use crate::widgets::{
-    badge, card, danger_button, empty_state, modal_shell, pill_button, scroll_area, search_field,
+    badge, card, danger_button, divider, empty_state, modal_shell, pill_button, scroll_area,
+    search_field, section_label, single_line_input, switch,
 };
-use rune::{El, TextEdit, Tx, col, el, row, text, text_input};
+use ow_app::controller::UiAppSettingsPatch;
+use rune::{El, Shape, TextEdit, Tx, canvas_with_live, col, el, icon, row, text, text_input};
+use std::sync::Arc;
 
 #[must_use]
 pub fn scratchpad_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
@@ -352,52 +358,897 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState) -> El {
 
 #[must_use]
 pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
-    let body = col()
-        .w_full()
-        .padding(24.0)
-        .gap(16.0)
-        .child(
-            card(t)
-                .gap(8.0)
-                .child(text("Welcome to OpenWhisper (Rune GPU Edition)").font(font(16.0, 650.0)).color(t.text))
-                .child(
-                    text("Everything runs natively on your machine: local speech recognition, dual-channel meeting transcripts, narrated walkthroughs, and private SQLite history.")
-                        .font(font(13.0, 420.0).lh(19.0))
-                        .color(t.body)
-                        .wrap()
-                        .w_full(),
+    let wiz = &s.setup_wizard;
+    let step = wiz.step;
+
+    // Step indicator rail
+    let mut stepper = row().w_full().px(20.0).py(12.0).gap(6.0).center_y();
+    for st in SetupWizardStep::ALL {
+        let on = st == step;
+        let done = st.index() < step.index();
+        stepper = stepper.child(
+            row()
+                .key(format!("wiz-step-{}", st.label()))
+                .role("tab")
+                .label(st.label())
+                .focusable(true)
+                .grow(1.0)
+                .h(30.0)
+                .px(8.0)
+                .gap(6.0)
+                .center()
+                .radius(8.0)
+                .fill(if on {
+                    t.tint
+                } else if done {
+                    t.green_wash
+                } else {
+                    t.surface
+                })
+                .border(
+                    1.0,
+                    if on {
+                        t.accent.alpha(0.6)
+                    } else if done {
+                        t.green.alpha(0.35)
+                    } else {
+                        t.border
+                    },
                 )
-                .child(badge(
-                    format!("Speech engine: {}", s.runtime_status.runtime_name),
-                    t.accent_soft,
-                    t.tint,
-                )),
+                .on_press(move |s: &mut AppState| s.setup_wizard.step = st)
+                .child(
+                    text(format!("{}. {}", st.index() + 1, st.label()))
+                        .font(font(12.0, if on { 650.0 } else { 500.0 }))
+                        .color(if on {
+                            t.accent_soft
+                        } else if done {
+                            t.green_text
+                        } else {
+                            t.muted
+                        }),
+                ),
+        );
+    }
+
+    let step_body = match step {
+        SetupWizardStep::Welcome => wizard_welcome_step(s, t),
+        SetupWizardStep::Record => wizard_record_step(s, t),
+        SetupWizardStep::Cleanup => wizard_cleanup_step(s, t),
+        SetupWizardStep::Output => wizard_output_step(s, t),
+        SetupWizardStep::Ready => wizard_ready_step(s, t),
+    };
+
+    let footer = row()
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .center_y()
+        .justify_between()
+        .fill(t.rail)
+        .child(
+            row().gap(8.0).child(
+                pill_button(
+                    t,
+                    "wiz-all-settings",
+                    "All Settings",
+                    Some(&icons::SLIDERS_HORIZONTAL),
+                    false,
+                )
+                .on_press(|s: &mut AppState| {
+                    s.setup_wizard_open = false;
+                    s.settings_open = true;
+                    s.settings_group = SettingsGroup::AudioSpeech;
+                }),
+            ),
         )
         .child(
             row()
-                .w_full()
-                .justify_end()
-                .gap(10.0)
-                .child(
-                    pill_button(t, "wiz-settings", "Open Speech Settings", Some(&icons::SLIDERS_HORIZONTAL), false)
+                .gap(8.0)
+                .child(if let Some(prev) = step.prev() {
+                    pill_button(t, "wiz-prev", "Back", Some(&icons::ARROW_LEFT), false)
+                        .on_press(move |s: &mut AppState| s.setup_wizard.step = prev)
+                } else {
+                    el()
+                })
+                .child(if let Some(next) = step.next() {
+                    pill_button(t, "wiz-next", "Continue", None, true)
+                        .on_press(move |s: &mut AppState| s.setup_wizard.step = next)
+                } else {
+                    pill_button(t, "wiz-finish", "Finish Setup", Some(&icons::CHECK), true)
                         .on_press(|s: &mut AppState| {
+                            if s.mic_test_active
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.toggle_mic_test(false, None);
+                            }
+                            if s.setup_wizard.record_check_active
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.cancel_record_check();
+                            }
                             s.setup_wizard_open = false;
-                            s.settings_open = true;
-                            s.settings_group = crate::state::SettingsGroup::AudioSpeech;
-                        }),
-                )
-                .child(
-                    pill_button(t, "wiz-done", "Start Using OpenWhisper", Some(&icons::CHECK), true)
-                        .on_press(|s: &mut AppState| s.setup_wizard_open = false),
-                ),
+                        })
+                }),
         );
+
+    let body = col()
+        .w_full()
+        .h_full()
+        .child(stepper)
+        .child(divider(t))
+        .child(scroll_area("wiz-body-scroll", step_body))
+        .child(divider(t))
+        .child(footer);
 
     modal_shell(
         t,
         "setup-wizard",
-        "Get Started",
-        ((w - 56.0).min(560.0), (h - 56.0).min(360.0)),
-        |s, _| s.setup_wizard_open = false,
+        "Set up OpenWhisper",
+        ((w - 48.0).min(760.0), (h - 48.0).min(640.0)),
+        |s, _| {
+            if s.setup_wizard.record_check_active
+                && let Some(b) = s.backend.clone()
+            {
+                b.cancel_record_check();
+            }
+            s.setup_wizard_open = false;
+        },
         body,
     )
+}
+
+fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
+    let wiz = &s.setup_wizard;
+    let role_card = |role: SetupWizardRole,
+                     key: &'static str,
+                     title: &'static str,
+                     detail: &'static str,
+                     mark: &'static rune::Icon| {
+        let on = wiz.role == role;
+        col()
+            .key(key)
+            .role("radio")
+            .label(title)
+            .checked(on)
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(14.0)
+            .gap(6.0)
+            .radius(12.0)
+            .fill(if on { t.tint } else { t.field })
+            .border(
+                if on { 2.0 } else { 1.0 },
+                if on { t.accent } else { t.border },
+            )
+            .hover_fill(if on { t.tint } else { t.hover })
+            .on_press(move |s: &mut AppState| {
+                s.setup_wizard.role = role;
+                match role {
+                    SetupWizardRole::Local => {
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            selected_backend: Some("parakeet".into()),
+                            ..Default::default()
+                        });
+                    }
+                    SetupWizardRole::Client => {
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            selected_backend: Some("remote".into()),
+                            ..Default::default()
+                        });
+                    }
+                    SetupWizardRole::Host => {
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            selected_backend: Some("parakeet".into()),
+                            ..Default::default()
+                        });
+                        if let Some(b) = s.backend.clone() {
+                            b.set_remote_host_mode(true);
+                        }
+                    }
+                }
+            })
+            .child(icon(mark, 18.0).color(if on { t.accent_soft } else { t.muted }))
+            .child(text(title).font(font(13.5, 620.0)).color(t.text))
+            .child(
+                text(detail)
+                    .font(font(11.5, 420.0).lh(16.0))
+                    .color(t.muted)
+                    .wrap()
+                    .w_full(),
+            )
+    };
+
+    let missing_pkgs: Vec<_> = s
+        .remote_extra
+        .components
+        .iter()
+        .filter(|c| {
+            c.status != "installed" && (c.id == s.settings.selected_model_id || c.kind == "runtime")
+        })
+        .take(4)
+        .cloned()
+        .collect();
+
+    let mut speech_card = card(t).gap(10.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(section_label(t, "SPEECH ENGINE & MODELS"))
+            .child(badge(
+                if s.runtime_status.ready {
+                    format!(
+                        "Ready · {}",
+                        s.runtime_status
+                            .loaded_model_name
+                            .as_deref()
+                            .unwrap_or(&s.runtime_status.runtime_name)
+                    )
+                } else {
+                    s.runtime_status.message.clone()
+                },
+                if s.runtime_status.ready {
+                    t.green_text
+                } else {
+                    t.amber_text
+                },
+                if s.runtime_status.ready {
+                    t.green_wash
+                } else {
+                    t.amber_wash
+                },
+            )),
+    );
+
+    for pkg in &missing_pkgs {
+        let pid = pkg.id.clone();
+        let mb = pkg.size_bytes / (1024 * 1024);
+        let dl = s.quick_extra.downloads.get(&pkg.id);
+        speech_card = speech_card.child(
+            row()
+                .key(format!("wiz-pkg-{}", pkg.id))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .center_y()
+                .justify_between()
+                .radius(9.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text(pkg.name.clone()).font(font(12.5, 580.0)).color(t.text))
+                        .child(
+                            text(if let Some(d) = dl {
+                                format!("{} ({}%)", d.message, d.percent)
+                            } else {
+                                format!("{mb} MB · {}", pkg.kind)
+                            })
+                            .font(font(11.5, 420.0))
+                            .color(t.muted),
+                        ),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        format!("wiz-dl-{}", pkg.id),
+                        if dl.is_some() {
+                            "Installing…"
+                        } else {
+                            "Download"
+                        },
+                        Some(&icons::DOWNLOAD),
+                        true,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.download_component(pid.clone());
+                        }
+                    }),
+                ),
+        );
+    }
+
+    speech_card = speech_card.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .wrap()
+            .child(
+                pill_button(
+                    t,
+                    "wiz-adopt-btn",
+                    if wiz.adopt_busy {
+                        "Scanning…"
+                    } else {
+                        "Adopt Existing Models"
+                    },
+                    Some(&icons::FOLDER),
+                    false,
+                )
+                .on_press(|s: &mut AppState| {
+                    s.setup_wizard.adopt_busy = true;
+                    if let Some(b) = s.backend.clone() {
+                        b.adopt_existing_models(None);
+                    }
+                }),
+            )
+            .child(
+                pill_button(
+                    t,
+                    "wiz-reload-btn",
+                    "Reload Speech Engine",
+                    Some(&icons::REFRESH),
+                    false,
+                )
+                .on_press(|s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        b.reload_runtime();
+                    }
+                }),
+            ),
+    );
+    if let Some(st) = &wiz.adopt_status {
+        speech_card = speech_card.child(
+            text(st.clone())
+                .font(font(12.0, 480.0))
+                .color(t.muted)
+                .wrap(),
+        );
+    }
+
+    let mut import_card = card(t).gap(10.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(section_label(t, "IMPORT FROM EXISTING OPENWHISPER"))
+            .child(
+                pill_button(
+                    t,
+                    "wiz-toggle-import",
+                    if wiz.import_open {
+                        "Hide"
+                    } else {
+                        "Import Data"
+                    },
+                    Some(&icons::FOLDER),
+                    false,
+                )
+                .on_press(|s: &mut AppState| {
+                    s.setup_wizard.import_open = !s.setup_wizard.import_open;
+                }),
+            ),
+    );
+    if wiz.import_open {
+        import_card = import_card.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    single_line_input(
+                        t,
+                        "wiz-import-path",
+                        "Path to OpenWhisper data folder…",
+                        &wiz.import_path,
+                        |s| &mut s.setup_wizard.import_path,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    pill_button(t, "wiz-import-pick", "Browse…", Some(&icons::FOLDER), false)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.pick_and_inspect_import_folder();
+                            }
+                        }),
+                )
+                .child(
+                    pill_button(t, "wiz-import-inspect", "Inspect", None, false).on_press(
+                        |s: &mut AppState| {
+                            let p = s.setup_wizard.import_path.text.trim().to_string();
+                            if !p.is_empty()
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.inspect_openwhisper_import(p);
+                            }
+                        },
+                    ),
+                ),
+        );
+        if let Some(status) = &wiz.import_status {
+            import_card = import_card.child(
+                text(status.clone())
+                    .font(font(12.0, 500.0))
+                    .color(t.accent_soft)
+                    .wrap(),
+            );
+        }
+        if wiz.import_preview_entries.is_some() {
+            import_card = import_card.child(
+                pill_button(
+                    t,
+                    "wiz-import-run",
+                    if wiz.import_busy {
+                        "Importing…"
+                    } else {
+                        "Start Import"
+                    },
+                    Some(&icons::CHECK),
+                    true,
+                )
+                .on_press(|s: &mut AppState| {
+                    let path = s.setup_wizard.import_path.text.trim().to_string();
+                    let folders = s
+                        .setup_wizard
+                        .import_suggested_folders
+                        .clone()
+                        .unwrap_or_default();
+                    if !path.is_empty()
+                        && let Some(b) = s.backend.clone()
+                    {
+                        s.setup_wizard.import_busy = true;
+                        b.import_openwhisper_data(path, folders);
+                    }
+                }),
+            );
+        }
+    }
+
+    col()
+        .w_full()
+        .padding(20.0)
+        .gap(14.0)
+        .child(
+            text("Choose how this computer uses OpenWhisper")
+                .font(font(15.5, 650.0))
+                .color(t.text),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(role_card(
+                    SetupWizardRole::Local,
+                    "wiz-role-local",
+                    "This Computer",
+                    "Run local GPU/CPU speech recognition directly on this machine.",
+                    &icons::MIC,
+                ))
+                .child(role_card(
+                    SetupWizardRole::Client,
+                    "wiz-role-client",
+                    "Connect to Host",
+                    "Stream audio securely to another OpenWhisper desktop GPU.",
+                    &icons::WIFI,
+                ))
+                .child(role_card(
+                    SetupWizardRole::Host,
+                    "wiz-role-host",
+                    "Share as Host",
+                    "Run locally and share your GPU engine with paired devices.",
+                    &icons::SERVER,
+                )),
+        )
+        .child(speech_card)
+        .child(import_card)
+}
+
+fn wizard_record_step(s: &AppState, t: &Theme) -> El {
+    let mic_name = s
+        .settings
+        .audio_input_device_id
+        .as_deref()
+        .and_then(|id| {
+            s.devices
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| d.name.as_str())
+        })
+        .unwrap_or("System Default Microphone");
+    let mic_testing = s.mic_test_active;
+    let checking = s.setup_wizard.record_check_active;
+    let voice_arc = Arc::clone(&s.meter_voice);
+    let colors = [t.accent, t.green, t.amber, t.border];
+
+    let mode_btn = |val: &'static str, label: &'static str| {
+        let on = s.settings.record_mode.eq_ignore_ascii_case(val);
+        pill_button(t, format!("wiz-mode-{val}"), label, None, on).on_press(
+            move |s: &mut AppState| {
+                s.dispatch_patch_settings(UiAppSettingsPatch {
+                    record_mode: Some(val.to_string()),
+                    ..Default::default()
+                });
+            },
+        )
+    };
+
+    col()
+        .w_full()
+        .padding(20.0)
+        .gap(14.0)
+        .child(
+            card(t)
+                .gap(10.0)
+                .child(section_label(t, "MICROPHONE & LIVE LEVEL"))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            text(mic_name.to_string())
+                                .font(font(13.5, 580.0))
+                                .color(t.text),
+                        )
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .child(
+                                    pill_button(
+                                        t,
+                                        "wiz-pick-mic",
+                                        "Change Mic",
+                                        Some(&icons::MIC),
+                                        false,
+                                    )
+                                    .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::Mic)),
+                                )
+                                .child(
+                                    pill_button(
+                                        t,
+                                        "wiz-mic-test",
+                                        if mic_testing { "Stop Test" } else { "Test Mic" },
+                                        Some(&icons::VOLUME),
+                                        mic_testing,
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState| {
+                                            let dev = s.settings.audio_input_device_id.clone();
+                                            if let Some(b) = s.backend.clone() {
+                                                b.toggle_mic_test(!mic_testing, dev);
+                                            } else {
+                                                s.mic_test_active = !mic_testing;
+                                            }
+                                        },
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    el().w_full()
+                        .h(34.0)
+                        .px(6.0)
+                        .py(4.0)
+                        .radius(9.0)
+                        .fill(t.field)
+                        .border(1.0, t.border)
+                        .child(
+                            canvas_with_live(&s.meter_rev, move |[mw, mh], _, shape: Shape| {
+                                let v = voice_arc
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_else(|_| Voice::new());
+                                meter(shape, &v, mw, mh, colors)
+                            })
+                            .w_full()
+                            .h_full()
+                            .a11y_hidden(),
+                        ),
+                ),
+        )
+        .child(
+            card(t)
+                .gap(10.0)
+                .child(section_label(t, "RECORD SHORTCUT & TRIGGER MODE"))
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text("Record hotkey:")
+                                        .font(font(13.0, 520.0))
+                                        .color(t.muted),
+                                )
+                                .child(badge(
+                                    if s.settings.record_toggle_hotkey.is_empty() {
+                                        "Unassigned".into()
+                                    } else {
+                                        s.settings.record_toggle_hotkey.clone()
+                                    },
+                                    t.accent_soft,
+                                    t.tint,
+                                )),
+                        )
+                        .child(
+                            pill_button(
+                                t,
+                                "wiz-check-hotkey",
+                                if checking {
+                                    "Cancel Hotkey Check"
+                                } else {
+                                    "Test Record Hotkey"
+                                },
+                                Some(&icons::ZAP),
+                                checking,
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    if checking {
+                                        b.cancel_record_check();
+                                    } else {
+                                        s.setup_wizard.record_check_active = true;
+                                        s.setup_wizard.record_check_result = Some(
+                                            "Press your record hotkey now (10s window)…".into(),
+                                        );
+                                        b.check_record_shortcut();
+                                    }
+                                }
+                            }),
+                        ),
+                )
+                .child(if let Some(res) = &s.setup_wizard.record_check_result {
+                    text(res.clone())
+                        .font(font(12.0, 520.0))
+                        .color(t.accent_soft)
+                } else {
+                    el()
+                })
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(mode_btn("toggle", "Press to start / stop"))
+                        .child(mode_btn("hold", "Hold while speaking")),
+                ),
+        )
+}
+
+fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
+    let cleanup_on = s.settings.cleanup_enabled;
+    let level_card =
+        |lvl: &'static str, title: &'static str, said: &'static str, got: &'static str| {
+            let on = s.settings.cleanup_level.eq_ignore_ascii_case(lvl);
+            col()
+                .key(format!("wiz-lvl-{lvl}"))
+                .role("radio")
+                .label(title)
+                .checked(on)
+                .focusable(true)
+                .w_full()
+                .padding(12.0)
+                .gap(4.0)
+                .radius(10.0)
+                .fill(if on { t.tint } else { t.field })
+                .border(
+                    if on { 2.0 } else { 1.0 },
+                    if on { t.accent } else { t.border },
+                )
+                .on_press(move |s: &mut AppState| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        cleanup_enabled: Some(true),
+                        cleanup_level: Some(lvl.to_string()),
+                        ..Default::default()
+                    });
+                })
+                .child(text(title).font(font(13.5, 620.0)).color(t.text))
+                .child(
+                    text(format!("Said: \"{said}\""))
+                        .font(font(12.0, 420.0))
+                        .color(t.muted),
+                )
+                .child(
+                    text(format!("Result: \"{got}\""))
+                        .font(font(12.0, 540.0))
+                        .color(t.green_text),
+                )
+        };
+
+    col()
+        .w_full()
+        .padding(20.0)
+        .gap(12.0)
+        .child(
+            card(t).child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .child(
+                                text("AI Text Cleanup")
+                                    .font(font(14.0, 620.0))
+                                    .color(t.text),
+                            )
+                            .child(
+                                text("Remove filler words, fix punctuation, and tidy phrasing.")
+                                    .font(font(12.0, 420.0))
+                                    .color(t.muted),
+                            ),
+                    )
+                    .child(switch(
+                        t,
+                        "wiz-cleanup-sw",
+                        "Enable AI cleanup",
+                        cleanup_on,
+                        move |s, _| {
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                cleanup_enabled: Some(!cleanup_on),
+                                ..Default::default()
+                            });
+                        },
+                    )),
+            ),
+        )
+        .child(level_card(
+            "light",
+            "Light",
+            "um meet at two, actually three",
+            "Meet at two, actually three.",
+        ))
+        .child(level_card(
+            "standard",
+            "Standard",
+            "Meet at two, actually three.",
+            "Meet at 3.",
+        ))
+        .child(level_card(
+            "thorough",
+            "Thorough",
+            "hey could you maybe send over the Q3 deck when you get a chance today",
+            "Could you send the Q3 deck today?",
+        ))
+}
+
+fn wizard_output_step(s: &AppState, t: &Theme) -> El {
+    let auto_paste = s.settings.auto_paste;
+    let copy_clip = s.settings.copy_to_clipboard;
+    let restore_clip = s.settings.restore_clipboard;
+    let tray = s.settings.minimize_to_tray;
+    let login = s.settings.launch_at_login;
+
+    type ToggleFn = Box<dyn Fn(&mut AppState, &mut Tx)>;
+    let row_sw =
+        |key: &'static str, title: &'static str, detail: &'static str, on: bool, f: ToggleFn| {
+            row()
+                .w_full()
+                .py(8.0)
+                .center_y()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text(title).font(font(13.5, 550.0)).color(t.text))
+                        .child(text(detail).font(font(12.0, 420.0)).color(t.muted)),
+                )
+                .child(switch(t, key, title, on, f))
+        };
+
+    col().w_full().padding(20.0).gap(12.0).child(
+        card(t)
+            .gap(4.0)
+            .child(section_label(t, "HOW DICTATED TEXT IS DELIVERED"))
+            .child(row_sw(
+                "wiz-auto-paste",
+                "Auto-paste at cursor",
+                "Automatically paste transcribed text into whichever app has focus.",
+                auto_paste,
+                Box::new(move |s, _| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        auto_paste: Some(!auto_paste),
+                        ..Default::default()
+                    });
+                }),
+            ))
+            .child(divider(t))
+            .child(row_sw(
+                "wiz-copy-clip",
+                "Copy to clipboard",
+                "Keep the finished transcript on the clipboard.",
+                copy_clip,
+                Box::new(move |s, _| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        copy_to_clipboard: Some(!copy_clip),
+                        ..Default::default()
+                    });
+                }),
+            ))
+            .child(divider(t))
+            .child(row_sw(
+                "wiz-restore-clip",
+                "Restore previous clipboard after pasting",
+                "Preserve whatever you had copied before dictating.",
+                restore_clip,
+                Box::new(move |s, _| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        restore_clipboard: Some(!restore_clip),
+                        ..Default::default()
+                    });
+                }),
+            ))
+            .child(divider(t))
+            .child(row_sw(
+                "wiz-tray",
+                "Minimize to system tray on close",
+                "Stay ready in the background for global hotkeys.",
+                tray,
+                Box::new(move |s, _| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        minimize_to_tray: Some(!tray),
+                        ..Default::default()
+                    });
+                }),
+            ))
+            .child(divider(t))
+            .child(row_sw(
+                "wiz-login",
+                "Launch OpenWhisper at login",
+                "Start automatically when you sign in to Windows.",
+                login,
+                Box::new(move |s, _| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        launch_at_login: Some(!login),
+                        ..Default::default()
+                    });
+                }),
+            )),
+    )
+}
+
+fn wizard_ready_step(s: &AppState, t: &Theme) -> El {
+    col()
+        .w_full()
+        .padding(20.0)
+        .gap(14.0)
+        .child(
+            card(t)
+                .gap(8.0)
+                .child(
+                    text("You're ready to dictate!")
+                        .font(font(16.0, 650.0))
+                        .color(t.text),
+                )
+                .child(
+                    text(format!(
+                        "Click the box below and press {} (or click Start Recording) to try a live dictation right here.",
+                        if s.settings.record_toggle_hotkey.is_empty() {
+                            "your record hotkey"
+                        } else {
+                            &s.settings.record_toggle_hotkey
+                        }
+                    ))
+                    .font(font(13.0, 430.0).lh(19.0))
+                    .color(t.body)
+                    .wrap()
+                    .w_full(),
+                )
+                .child(
+                    el().w_full()
+                        .min_h(110.0)
+                        .padding(12.0)
+                        .radius(10.0)
+                        .fill(t.field)
+                        .border(1.0, t.border)
+                        .child(
+                            text_input(&s.setup_wizard.try_text, font(14.0, 430.0).lh(21.0))
+                                .key("wiz-try-input")
+                                .label("Try dictating here")
+                                .w_full()
+                                .color(t.text)
+                                .placeholder("Try speaking a sentence here…", t.faint)
+                                .on_edit(|s: &mut AppState| &mut s.setup_wizard.try_text),
+                        ),
+                ),
+        )
 }

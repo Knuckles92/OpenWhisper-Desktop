@@ -5,7 +5,8 @@
 //! onto Rune's UI thread via `AppHandle::update`.
 
 use crate::app_models::{
-    CallCardUiState, LogReviewUiState, SnapDestination, SnapSessionState, WalkthroughReadyUiState,
+    CallCardUiState, DownloadProgressRow, LogReviewUiState, SnapDestination, SnapSessionState,
+    WalkthroughReadyUiState,
 };
 use crate::media::{CachedImage, decode_data_url};
 use crate::overlay;
@@ -82,6 +83,8 @@ pub struct InitialBackendSnapshot {
     pub call_app_rules: Vec<CallAppRule>,
     pub components: Vec<UiComponentInfo>,
     pub gpu_crash_offer_message: Option<String>,
+    pub voice_routing: ow_automation::actions::routing::RoutingStatus,
+    pub recording_profile: Option<ow_app::controller::UiRecordingProfile>,
     pub walkthrough_auto_mode: bool,
     pub walkthrough_capture_delay_secs: u8,
     pub walkthrough_minimize_to_tray: bool,
@@ -467,9 +470,13 @@ impl BackendBridge {
     }
 
     pub fn play_audio_file(self: &Arc<Self>, path: String) {
+        self.play_audio_at(path, 0);
+    }
+
+    pub fn play_audio_at(self: &Arc<Self>, path: String, start_ms: u64) {
         self.run_blocking(
             move |ctrl| {
-                ctrl.audio_playback_play(&path, 0)
+                ctrl.audio_playback_play(&path, start_ms)
                     .map_err(|e| e.to_string())
             },
             |s, tx, res| match res {
@@ -482,6 +489,324 @@ impl BackendBridge {
                     };
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn stop_audio_playback(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                let _ = ctrl.audio_playback_stop();
+                ctrl.audio_playback_state()
+            },
+            |s, _tx, st| {
+                s.playback = st;
+            },
+        );
+    }
+
+    pub fn restyle_dictation(
+        self: &Arc<Self>,
+        entry_id: String,
+        profile_id: String,
+        profile_name: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.restyle_dictation(&entry_id, &profile_id)
+                    .map(|text| (entry_id, profile_name, text))
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.quick_extra.restyle_busy = false;
+                match res {
+                    Ok((eid, pname, text)) => {
+                        s.quick_extra.restyled_preview = Some((eid, pname.clone(), text));
+                        s.toast(format!("Restyled with {pname}"), ToastTone::Success, tx);
+                    }
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
+    pub fn copy_last_raw_dictation(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.copy_last_raw_dictation().map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(Some(raw)) => {
+                    tx.copy(raw);
+                    s.toast("Copied original raw dictation", ToastTone::Success, tx);
+                }
+                Ok(None) => s.toast("No raw dictation available yet", ToastTone::Info, tx),
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn refresh_recording_profile(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.recording_profile(),
+            |s, _, profile| s.quick_extra.recording_profile = profile,
+        );
+    }
+
+    pub fn retitle_history_entry(self: &Arc<Self>, id: String, title: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.retitle_history_entry(&id, &title)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(Some(updated)) => {
+                    if let Some(row) = s.history.iter_mut().find(|r| r.id == updated.id) {
+                        *row = updated.clone();
+                    }
+                    if s.viewing_entry.as_ref().is_some_and(|v| v.id == updated.id) {
+                        s.viewing_entry = Some(updated);
+                    }
+                    s.toast("Updated recording title", ToastTone::Success, tx);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn annotate_history_entry(
+        self: &Arc<Self>,
+        id: String,
+        summary: Option<String>,
+        notes: Option<String>,
+        tags: Option<Vec<String>>,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.annotate_history_entry(&id, summary, notes, tags)
+                    .map_err(|e| e.to_string())?;
+                ctrl.get_history_entry(&id).map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(Some(updated)) => {
+                    if let Some(row) = s.history.iter_mut().find(|r| r.id == updated.id) {
+                        *row = updated.clone();
+                    }
+                    if s.viewing_entry.as_ref().is_some_and(|v| v.id == updated.id) {
+                        s.viewing_entry = Some(updated);
+                    }
+                    s.toast("Saved recording annotations", ToastTone::Success, tx);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn remove_upload_job(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                let _ = ctrl.remove_upload_job(&id);
+                ctrl.list_upload_jobs()
+            },
+            |s, _tx, jobs| {
+                s.upload_jobs = jobs;
+            },
+        );
+    }
+
+    pub fn refresh_upload_jobs(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.list_upload_jobs(),
+            |s, _, jobs| s.upload_jobs = jobs,
+        );
+    }
+
+    pub fn adopt_existing_models(self: &Arc<Self>, source_dir: Option<String>) {
+        self.run_blocking(
+            move |ctrl| {
+                let src = match source_dir {
+                    Some(s) if !s.trim().is_empty() => s,
+                    _ => String::new(),
+                };
+                let res = ctrl.adopt_existing_models(&src);
+                let models = ctrl.list_speech_models();
+                let components = ctrl.list_components();
+                let status = ctrl.get_runtime_status();
+                (res, models, components, status)
+            },
+            |s, tx, (res, models, components, status)| {
+                s.setup_wizard.adopt_busy = false;
+                s.models = models;
+                s.remote_extra.components = components;
+                s.runtime_status = status;
+                let summary = if res.adopted_models > 0 || res.adopted_runtimes > 0 {
+                    format!(
+                        "Adopted {} runtime(s) and {} speech model(s)",
+                        res.adopted_runtimes, res.adopted_models
+                    )
+                } else if let Some(w) = res.warnings.first() {
+                    w.clone()
+                } else {
+                    "No existing OpenWhisper models found in that location".into()
+                };
+                s.setup_wizard.adopt_status = Some(summary.clone());
+                let tone = if res.adopted_models > 0 || res.adopted_runtimes > 0 {
+                    ToastTone::Success
+                } else {
+                    ToastTone::Info
+                };
+                s.toast(summary, tone, tx);
+            },
+        );
+    }
+
+    pub fn pick_and_inspect_import_folder(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                let picked = ctrl.pick_folder().map_err(|e| e.to_string())?;
+                let Some(path) = picked else {
+                    return Ok::<_, String>(None);
+                };
+                let source =
+                    ow_db::inspect_import_source(&path, ow_core::AppIdentity::openwhisper())
+                        .ok_or_else(|| {
+                            "Selected folder does not contain OpenWhisper data.".to_string()
+                        })?;
+                Ok(Some((
+                    path,
+                    source.history_entries,
+                    source.suggested_folders,
+                )))
+            },
+            |s, tx, res| match res {
+                Ok(Some((path, entries, folders))) => {
+                    s.setup_wizard.import_path = rune::TextEdit::new(&path);
+                    s.setup_wizard.import_preview_entries = Some(entries);
+                    s.setup_wizard.import_suggested_folders = Some(folders);
+                    s.setup_wizard.import_status =
+                        Some(format!("Found {entries} recordings ready to import"));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    s.setup_wizard.import_status = Some(err.clone());
+                    s.toast(err, ToastTone::Warning, tx);
+                }
+            },
+        );
+    }
+
+    pub fn inspect_openwhisper_import(self: &Arc<Self>, source_path: String) {
+        self.run_blocking(
+            move |_ctrl| {
+                let source =
+                    ow_db::inspect_import_source(&source_path, ow_core::AppIdentity::openwhisper())
+                        .ok_or_else(|| {
+                            "Choose a folder containing OpenWhisper data.".to_string()
+                        })?;
+                Ok::<_, String>((source.history_entries, source.suggested_folders))
+            },
+            |s, tx, res| match res {
+                Ok((entries, folders)) => {
+                    s.setup_wizard.import_preview_entries = Some(entries);
+                    s.setup_wizard.import_suggested_folders = Some(folders);
+                    s.setup_wizard.import_status =
+                        Some(format!("Found {entries} recordings ready to import"));
+                }
+                Err(err) => {
+                    s.setup_wizard.import_preview_entries = None;
+                    s.setup_wizard.import_status = Some(err.clone());
+                    s.toast(err, ToastTone::Warning, tx);
+                }
+            },
+        );
+    }
+
+    pub fn import_openwhisper_data(
+        self: &Arc<Self>,
+        source_path: String,
+        folders: ow_db::import::ImportFolders,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                let path = PathBuf::from(&source_path);
+                let out = ctrl
+                    .import_openwhisper_data(&path, folders)
+                    .map_err(|e| e.to_string())?;
+                let history = ctrl
+                    .query_history(UiHistoryQuery {
+                        limit: Some(150),
+                        ..Default::default()
+                    })
+                    .unwrap_or_default();
+                let meetings = ctrl.list_meetings().unwrap_or_default();
+                let dictionary = ctrl.list_dictionary().unwrap_or_default();
+                Ok::<_, String>((out, history, meetings, dictionary))
+            },
+            |s, tx, res| {
+                s.setup_wizard.import_busy = false;
+                match res {
+                    Ok((out, history, meetings, dictionary)) => {
+                        s.history = history;
+                        s.meetings = meetings;
+                        s.dictionary = dictionary;
+                        let msg = format!(
+                            "Imported {} recordings, {} meetings, {} dictionary terms",
+                            out.imported_entries, out.imported_meetings, out.imported_dictionary
+                        );
+                        s.setup_wizard.import_status = Some(msg.clone());
+                        s.toast(msg, ToastTone::Success, tx);
+                    }
+                    Err(err) => {
+                        s.setup_wizard.import_status = Some(err.clone());
+                        s.toast(err, ToastTone::Danger, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn check_record_shortcut(self: &Arc<Self>) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move { ctrl.hotkey_runtime().check_record_shortcut(&ctrl).await },
+            |s, tx, res| {
+                s.setup_wizard.record_check_active = false;
+                match res {
+                    Ok(Some(ow_app::hotkeys_runtime::RecordingShortcut::RecordToggle)) => {
+                        s.setup_wizard.record_check_result = Some("Record hotkey detected!".into());
+                        s.toast("Record hotkey works!", ToastTone::Success, tx);
+                    }
+                    Ok(Some(ow_app::hotkeys_runtime::RecordingShortcut::Cancel)) => {
+                        s.setup_wizard.record_check_result = Some("Cancel hotkey detected!".into());
+                        s.toast("Cancel hotkey works!", ToastTone::Success, tx);
+                    }
+                    Ok(None) => {
+                        s.setup_wizard.record_check_result =
+                            Some("Timed out waiting for hotkey press.".into());
+                    }
+                    Err(err) => {
+                        s.setup_wizard.record_check_result = Some(err.clone());
+                        s.toast(err, ToastTone::Warning, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn cancel_record_check(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.hotkey_runtime().cancel_record_check(),
+            |s, _, ()| {
+                s.setup_wizard.record_check_active = false;
+            },
+        );
+    }
+
+    pub fn refresh_voice_routing_status(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.voice_routing_status(),
+            |s, _, status| {
+                s.quick_extra.voice_routing = Some(status);
             },
         );
     }
@@ -2024,6 +2349,8 @@ impl BackendBridge {
         let call_app_rules = ctrl.list_call_apps();
         let components = ctrl.list_components();
         let gpu_crash_offer_message = ctrl.check_gpu_crash_offer().map(|o| o.message);
+        let voice_routing = ctrl.voice_routing_status();
+        let recording_profile = ctrl.recording_profile();
         let core = ctrl.core_settings_snapshot();
         let walkthrough_ready = ctrl.walkthrough_ready();
         let call_card = ctrl.call_card();
@@ -2063,6 +2390,8 @@ impl BackendBridge {
             call_app_rules,
             components,
             gpu_crash_offer_message,
+            voice_routing,
+            recording_profile,
             walkthrough_auto_mode: core.walkthroughs.walkthrough_auto_mode,
             walkthrough_capture_delay_secs: core.walkthroughs.walkthrough_capture_delay.min(30)
                 as u8,
@@ -2076,6 +2405,15 @@ impl BackendBridge {
             call_card,
             log_lines,
         }
+    }
+
+    pub fn refresh_components(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.list_components(),
+            |s, _, list| {
+                s.remote_extra.components = list;
+            },
+        );
     }
 
     pub fn refresh_logs(self: &Arc<Self>) {
@@ -2215,6 +2553,9 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     s.live_preview_text.clear();
                     s.voice = Voice::new();
                     overlay::open_overlay(s, tx);
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_recording_profile();
+                    }
                 }
                 "transcribing" | "processing" => {
                     s.dictation_state = DictationState::Transcribing;
@@ -2365,6 +2706,89 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                 tx.wake_after(Duration::ZERO);
             }
         }
+        "download:progress" => {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let status = payload
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("downloading")
+                    .to_string();
+                let percent = payload
+                    .get("percent")
+                    .or_else(|| payload.get("progress"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(100) as u8;
+                let message = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let finished = matches!(
+                    status.as_str(),
+                    "installed" | "error" | "canceled" | "staged"
+                );
+                s.quick_extra.downloads.insert(
+                    id.to_string(),
+                    DownloadProgressRow {
+                        id: id.to_string(),
+                        status: status.clone(),
+                        percent,
+                        message: message.clone(),
+                    },
+                );
+                if finished && let Some(bridge) = s.backend.clone() {
+                    bridge.refresh_models_and_runtime();
+                    bridge.refresh_components();
+                    if status == "installed" {
+                        s.quick_extra.downloads.remove(id);
+                        s.toast(
+                            if message.is_empty() {
+                                format!("Installed {id}")
+                            } else {
+                                message
+                            },
+                            ToastTone::Success,
+                            tx,
+                        );
+                    }
+                }
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+        "upload:progress" => {
+            if let Some(job_id) = payload.get("jobId").and_then(Value::as_str) {
+                let status = payload
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("transcribing")
+                    .to_string();
+                let progress = payload
+                    .get("progress")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(100) as u8;
+                if let Some(job) = s.upload_jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = status.clone();
+                    job.progress = progress;
+                }
+                if matches!(status.as_str(), "completed" | "failed" | "canceled")
+                    && let Some(bridge) = s.backend.clone()
+                {
+                    bridge.refresh_upload_jobs();
+                    if status == "completed" {
+                        let q = s.history_query.text.clone();
+                        bridge.query_history(
+                            q,
+                            s.history_starred_only,
+                            s.history_source_filter.clone(),
+                        );
+                        bridge.refresh_stats();
+                    }
+                }
+                tx.wake_after(Duration::ZERO);
+            }
+        }
         "update:progress" => {
             if let Some(pct) = payload.get("percent").and_then(Value::as_u64) {
                 s.update_modal.progress_pct = pct.min(100) as u8;
@@ -2425,4 +2849,8 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
         }
         _ => {}
     }
+    crate::bridge_walkthrough::on_event(s, event_name, payload, tx);
+    crate::bridge_meeting::on_event(s, event_name, payload, tx);
+    crate::bridge_settings::on_event(s, event_name, payload, tx);
+    crate::bridge_remote::on_event(s, event_name, payload, tx);
 }

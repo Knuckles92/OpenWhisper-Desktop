@@ -9,8 +9,9 @@ use crate::shell::HISTORY_WIDTH;
 use crate::state::AppState;
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    badge, danger_button, divider, empty_state, fmt_duration_ms, icon_button, modal_shell,
-    pill_button, scroll_area, search_field, short_timestamp, single_line_input,
+    audio_player_bar, badge, danger_button, divider, empty_state, fmt_duration_ms, icon_button,
+    modal_shell, pill_button, ref_chip, scroll_area, search_field, short_timestamp,
+    single_line_input,
 };
 use chrono::Datelike as _;
 use ow_app::controller::{UiHistoryEntry, UiHistoryEntryPatch};
@@ -285,7 +286,7 @@ fn history_row(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
         );
 
     if let Some(r) = &entry.reference {
-        top = top.child(badge(r.clone(), t.muted, t.field));
+        top = top.child(ref_chip(s, t, &format!("hrow-{id}"), r));
     }
 
     let snippet: String = entry.text.replace('\n', " ").chars().take(120).collect();
@@ -306,6 +307,8 @@ fn history_row(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
         .on_press(move |s: &mut AppState| {
             s.editing_title = TextEdit::new(&open_entry.title);
             s.editing_notes = TextEdit::new(open_entry.annotations.as_deref().unwrap_or(""));
+            s.editing_summary = TextEdit::new("");
+            s.editing_tags = TextEdit::new(open_entry.tags.join(", "));
             s.viewing_raw_tab = false;
             s.viewing_entry = Some(open_entry.clone());
         })
@@ -393,20 +396,24 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
     let id = entry.id.clone();
     let copy_key = format!("viewer-copy-{id}");
     let copied = s.copied_key.as_ref().is_some_and(|(k, _)| k == &copy_key);
+    let restyled = s
+        .quick_extra
+        .restyled_preview
+        .as_ref()
+        .filter(|(eid, _, _)| eid == &entry.id);
     let shown_text = if s.viewing_raw_tab && !entry.raw_text.is_empty() {
         entry.raw_text.clone()
+    } else if let Some((_, _, txt)) = restyled {
+        txt.clone()
     } else {
         entry.text.clone()
     };
     let copy_payload = shown_text.clone();
     let save_id = entry.id.clone();
+    let ann_id = entry.id.clone();
     let retry_id = entry.id.clone();
     let del_id = entry.id.clone();
     let audio_path = entry.audio_path.clone();
-    let playing_this = s.playback.playing
-        && audio_path
-            .as_deref()
-            .is_some_and(|p| s.playback.path.as_deref() == Some(p));
 
     let tabs = row()
         .gap(8.0)
@@ -441,21 +448,27 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                 .center_y()
                 .justify_between()
                 .child(tabs)
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(badge(
-                            format!("{} words", entry.word_count),
-                            t.muted,
-                            t.surface,
-                        ))
-                        .child(badge(
-                            fmt_duration_ms(entry.duration_ms),
-                            t.muted,
-                            t.surface,
-                        ))
-                        .child(badge(entry.model_id.clone(), t.accent_soft, t.tint)),
-                ),
+                .child({
+                    let mut meta = row().gap(6.0).center_y();
+                    if let Some(r) = &entry.reference {
+                        meta = meta.child(ref_chip(s, t, "viewer", r));
+                    }
+                    meta.child(badge(
+                        format!("{} words", entry.word_count),
+                        t.muted,
+                        t.surface,
+                    ))
+                    .child(badge(
+                        fmt_duration_ms(entry.duration_ms),
+                        t.muted,
+                        t.surface,
+                    ))
+                    .child(badge(
+                        entry.model_id.clone(),
+                        t.accent_soft,
+                        t.tint,
+                    ))
+                }),
         )
         .child(
             col()
@@ -487,64 +500,51 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                 ),
         );
 
-    if let Some(path) = audio_path {
-        let play_path = path.clone();
-        let pos_ms = if playing_this {
-            s.playback.position_ms
-        } else {
-            0
-        };
-        let dur_ms = if s.playback.duration_ms > 0 {
-            s.playback.duration_ms
-        } else {
-            entry.duration_ms.max(1) as u64
-        };
-        content = content.child(
-            row()
-                .w_full()
-                .px(14.0)
-                .py(10.0)
-                .gap(12.0)
-                .center_y()
-                .radius(12.0)
-                .fill(t.surface)
-                .border(1.0, t.border)
-                .child(
-                    pill_button(
-                        t,
-                        "viewer-play-audio",
-                        if playing_this {
-                            "Pause Audio"
-                        } else {
-                            "Play Recording"
-                        },
-                        Some(if playing_this {
-                            &icons::PAUSE
-                        } else {
-                            &icons::PLAY
-                        }),
-                        true,
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            if playing_this {
-                                b.toggle_pause_audio();
-                            } else {
-                                b.play_audio_file(play_path.clone());
-                            }
-                        }
-                    }),
-                )
-                .child(
-                    text(format!(
-                        "{} / {}",
-                        fmt_duration_ms(pos_ms as i64),
-                        fmt_duration_ms(dur_ms as i64)
-                    ))
-                    .font(font(12.5, 500.0))
-                    .color(t.muted),
-                ),
+    if !s.profiles.is_empty() {
+        let mut restyle_strip = row().w_full().gap(6.0).center_y().wrap().child(
+            text(if s.quick_extra.restyle_busy {
+                "Restyling…"
+            } else {
+                "Restyle:"
+            })
+            .font(font(12.0, 560.0))
+            .color(t.muted),
         );
+        for p in s.profiles.iter().take(6) {
+            let eid = entry.id.clone();
+            let pid = p.id.clone();
+            let pname = p.name.clone();
+            let active = restyled.is_some_and(|(_, rn, _)| rn == &p.name);
+            restyle_strip = restyle_strip.child(
+                pill_button(
+                    t,
+                    format!("viewer-restyle-{}", p.id),
+                    p.name.clone(),
+                    Some(&icons::WAND_SPARKLES),
+                    active,
+                )
+                .on_press(move |s: &mut AppState| {
+                    s.quick_extra.restyle_busy = true;
+                    if let Some(b) = s.backend.clone() {
+                        b.restyle_dictation(eid.clone(), pid.clone(), pname.clone());
+                    } else {
+                        s.quick_extra.restyle_busy = false;
+                    }
+                }),
+            );
+        }
+        content = content.child(restyle_strip);
+    }
+
+    if let Some(path) = audio_path {
+        content = content.child(audio_player_bar(
+            s,
+            t,
+            "viewer-audio",
+            path,
+            entry.duration_ms,
+            Some(entry.title.clone()),
+        ));
     }
 
     content = content
@@ -556,6 +556,41 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                     text("Notes / Annotations")
                         .font(font(12.0, 550.0))
                         .color(t.muted),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .gap(4.0)
+                                .child(text("Summary").font(font(11.5, 540.0)).color(t.muted))
+                                .child(single_line_input(
+                                    t,
+                                    "viewer-summary-edit",
+                                    "Short summary (optional)…",
+                                    &s.editing_summary,
+                                    |s| &mut s.editing_summary,
+                                )),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .gap(4.0)
+                                .child(
+                                    text("Tags (comma separated)")
+                                        .font(font(11.5, 540.0))
+                                        .color(t.muted),
+                                )
+                                .child(single_line_input(
+                                    t,
+                                    "viewer-tags-edit",
+                                    "architecture, meeting, idea…",
+                                    &s.editing_tags,
+                                    |s| &mut s.editing_tags,
+                                )),
+                        ),
                 )
                 .child(
                     el().w_full()
@@ -601,21 +636,32 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                             pill_button(
                                 t,
                                 "viewer-save-btn",
-                                "Save Edits",
+                                "Save Title & Notes",
                                 Some(&icons::SAVE),
                                 false,
                             )
                             .on_press(move |s: &mut AppState| {
                                 let title = s.editing_title.text.clone();
-                                let notes = s.editing_notes.text.clone();
+                                let summary = s.editing_summary.text.trim().to_string();
+                                let notes = s.editing_notes.text.trim().to_string();
+                                let tags: Vec<String> = s
+                                    .editing_tags
+                                    .text
+                                    .split(',')
+                                    .map(|p| p.trim().to_string())
+                                    .filter(|p| !p.is_empty())
+                                    .collect();
                                 if let Some(b) = s.backend.clone() {
-                                    b.update_history_entry(
-                                        save_id.clone(),
-                                        UiHistoryEntryPatch {
-                                            title: Some(title),
-                                            annotations: Some(notes),
-                                            ..Default::default()
+                                    b.retitle_history_entry(save_id.clone(), title);
+                                    b.annotate_history_entry(
+                                        ann_id.clone(),
+                                        if summary.is_empty() {
+                                            None
+                                        } else {
+                                            Some(summary)
                                         },
+                                        if notes.is_empty() { None } else { Some(notes) },
+                                        if tags.is_empty() { None } else { Some(tags) },
                                     );
                                 }
                             }),

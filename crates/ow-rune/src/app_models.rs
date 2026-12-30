@@ -714,3 +714,132 @@ pub struct RemoteExtraState {
     pub components: Vec<UiComponentInfo>,
     pub gpu_crash_offer_message: Option<String>,
 }
+
+/// Live component / model download progress row updated by `"download:progress"` events.
+#[derive(Clone, Debug, Default)]
+pub struct DownloadProgressRow {
+    pub id: String,
+    pub status: String,
+    pub percent: u8,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SetupWizardStep {
+    #[default]
+    Welcome,
+    Record,
+    Cleanup,
+    Output,
+    Ready,
+}
+
+impl SetupWizardStep {
+    pub const ALL: [Self; 5] = [
+        Self::Welcome,
+        Self::Record,
+        Self::Cleanup,
+        Self::Output,
+        Self::Ready,
+    ];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Welcome => 0,
+            Self::Record => 1,
+            Self::Cleanup => 2,
+            Self::Output => 3,
+            Self::Ready => 4,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Welcome => "Welcome",
+            Self::Record => "Record",
+            Self::Cleanup => "Cleanup",
+            Self::Output => "Output",
+            Self::Ready => "Ready",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Option<Self> {
+        match self {
+            Self::Welcome => Some(Self::Record),
+            Self::Record => Some(Self::Cleanup),
+            Self::Cleanup => Some(Self::Output),
+            Self::Output => Some(Self::Ready),
+            Self::Ready => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn prev(self) -> Option<Self> {
+        match self {
+            Self::Welcome => None,
+            Self::Record => Some(Self::Welcome),
+            Self::Cleanup => Some(Self::Record),
+            Self::Output => Some(Self::Cleanup),
+            Self::Ready => Some(Self::Output),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SetupWizardRole {
+    #[default]
+    Local,
+    Client,
+    Host,
+}
+
+/// Full 5-step Guided Setup Wizard state (mirrors `ui/src/pages/SetupWizard.tsx`).
+pub struct SetupWizardState {
+    pub step: SetupWizardStep,
+    pub role: SetupWizardRole,
+    pub try_text: TextEdit,
+    pub record_check_active: bool,
+    pub record_check_result: Option<String>,
+    pub import_open: bool,
+    pub import_path: TextEdit,
+    pub import_preview_entries: Option<u64>,
+    pub import_suggested_folders: Option<ow_db::import::ImportFolders>,
+    pub import_busy: bool,
+    pub import_status: Option<String>,
+    pub adopt_busy: bool,
+    pub adopt_status: Option<String>,
+}
+
+impl Default for SetupWizardState {
+    fn default() -> Self {
+        Self {
+            step: SetupWizardStep::Welcome,
+            role: SetupWizardRole::Local,
+            try_text: TextEdit::new(""),
+            record_check_active: false,
+            record_check_result: None,
+            import_open: false,
+            import_path: TextEdit::new(""),
+            import_preview_entries: None,
+            import_suggested_folders: None,
+            import_busy: false,
+            import_status: None,
+            adopt_busy: false,
+            adopt_status: None,
+        }
+    }
+}
+
+/// Quick Record extended state (active recording profile, restyle preview, voice routing,
+/// and live component download progress).
+#[derive(Default)]
+pub struct QuickRecordExtra {
+    pub recording_profile: Option<ow_app::controller::UiRecordingProfile>,
+    pub restyled_preview: Option<(String, String, String)>, // (entry_id, profile_name, text)
+    pub restyle_busy: bool,
+    pub voice_routing: Option<ow_automation::actions::routing::RoutingStatus>,
+    pub downloads: std::collections::BTreeMap<String, DownloadProgressRow>,
+}

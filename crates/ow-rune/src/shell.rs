@@ -203,6 +203,18 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     if s.setup_wizard_open {
         root = root.child(pages::modals::setup_wizard_modal(s, t, size));
     }
+    if let Some(el) = pages::walkthrough::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    if let Some(el) = pages::meeting_setup::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    if let Some(el) = pages::settings_automate::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    if let Some(el) = pages::remote_panels::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
     if let Some(consent) = &s.consent_prompt {
         root = root.child(pages::modals::consent_modal(t, consent));
     }

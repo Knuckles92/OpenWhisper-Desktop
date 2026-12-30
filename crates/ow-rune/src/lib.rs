@@ -4,6 +4,10 @@
 
 pub mod app_models;
 pub mod bridge;
+pub mod bridge_meeting;
+pub mod bridge_remote;
+pub mod bridge_settings;
+pub mod bridge_walkthrough;
 pub mod icons;
 pub mod looks;
 pub mod media;
@@ -11,6 +15,10 @@ pub mod overlay;
 pub mod pages;
 pub mod shell;
 pub mod state;
+pub mod state_meeting;
+pub mod state_remote;
+pub mod state_settings;
+pub mod state_walkthrough;
 pub mod theme;
 pub mod tray;
 pub mod voice;

@@ -60,6 +60,201 @@ pub fn badge(label: impl Into<String>, fg: Color, bg: Color) -> El {
         .child(text(label.into()).font(font(11.0, 600.0)).color(fg))
 }
 
+/// Interactive reference chip (`R-042`, `M-014`, `W-007`) that copies the reference on click.
+#[must_use]
+pub fn ref_chip(s: &AppState, t: &Theme, key_prefix: &str, reference: &str) -> El {
+    let copy_key = format!("{key_prefix}-ref-{reference}");
+    let copied = s.copied_key.as_ref().is_some_and(|(k, _)| k == &copy_key);
+    let ref_owned = reference.to_string();
+    let label = if copied {
+        format!("{reference} ✓")
+    } else {
+        reference.to_string()
+    };
+    row()
+        .key(copy_key.clone())
+        .role("button")
+        .label(format!("Copy reference {reference}"))
+        .focusable(true)
+        .px(7.0)
+        .h(21.0)
+        .gap(4.0)
+        .center()
+        .radius(7.0)
+        .fill(if copied { t.green_wash } else { t.field })
+        .border(
+            1.0,
+            if copied {
+                t.green.alpha(0.45)
+            } else {
+                t.border
+            },
+        )
+        .hover_fill(t.hover)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.copy_text(copy_key.clone(), ref_owned.clone(), tx);
+        })
+        .child(text(label).font(font(10.8, 620.0)).color(if copied {
+            t.green_text
+        } else {
+            t.muted
+        }))
+}
+
+/// Reusable inline audio playback bar with Play/Pause, Stop, interactive click-to-seek
+/// scrubber segments, and position / duration readout (mirrors `AudioPlayerBar.tsx`).
+#[must_use]
+pub fn audio_player_bar(
+    s: &AppState,
+    t: &Theme,
+    key_prefix: &str,
+    audio_path: String,
+    fallback_duration_ms: i64,
+    label: Option<String>,
+) -> El {
+    let is_this_path = s.playback.path.as_deref() == Some(audio_path.as_str());
+    let playing_this = s.playback.playing && is_this_path;
+    let pos_ms = if is_this_path {
+        s.playback.position_ms
+    } else {
+        0
+    };
+    let dur_ms = if is_this_path && s.playback.duration_ms > 0 {
+        s.playback.duration_ms
+    } else {
+        fallback_duration_ms.max(1000) as u64
+    };
+    let pct = (pos_ms as f32 / dur_ms.max(1) as f32).clamp(0.0, 1.0);
+    let play_path = audio_path.clone();
+    let display_label = label.unwrap_or_else(|| {
+        std::path::Path::new(&audio_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Recording audio")
+            .to_string()
+    });
+
+    // 20-segment clickable seek track for instant scrubbing without native range slider quirks.
+    let mut track = row().w_full().h(16.0).gap(2.0).center_y();
+    let segments = 20u64;
+    for i in 0..segments {
+        let frac = (i as f32 + 0.5) / segments as f32;
+        let filled = frac <= pct;
+        let target_ms = (dur_ms * i) / segments;
+        let seek_path = audio_path.clone();
+        track = track.child(
+            el().key(format!("{key_prefix}-seg-{i}"))
+                .role("button")
+                .label(format!("Seek to {}", fmt_duration_ms(target_ms as i64)))
+                .focusable(true)
+                .grow(1.0)
+                .h(if filled { 7.0 } else { 5.0 })
+                .radius(3.0)
+                .fill(if filled { t.accent } else { t.border_strong })
+                .hover_fill(t.accent_soft)
+                .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        if s.playback.path.as_deref() == Some(seek_path.as_str()) {
+                            b.seek_audio(target_ms);
+                        } else {
+                            b.play_audio_at(seek_path.clone(), target_ms);
+                        }
+                    }
+                }),
+        );
+    }
+
+    row()
+        .key(format!("{key_prefix}-player"))
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(12.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(
+            icon_button(
+                t,
+                format!("{key_prefix}-play"),
+                if playing_this { "Pause" } else { "Play" },
+                if playing_this {
+                    &icons::PAUSE
+                } else {
+                    &icons::PLAY
+                },
+                if playing_this { t.accent_soft } else { t.text },
+                32.0,
+            )
+            .fill(if playing_this { t.tint } else { t.field })
+            .border(1.0, t.border)
+            .on_press(move |s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    if playing_this {
+                        b.toggle_pause_audio();
+                    } else if is_this_path && pos_ms > 0 && pos_ms + 250 < dur_ms {
+                        b.play_audio_at(play_path.clone(), pos_ms);
+                    } else {
+                        b.play_audio_file(play_path.clone());
+                    }
+                }
+            }),
+        )
+        .child(
+            icon_button(
+                t,
+                format!("{key_prefix}-stop"),
+                "Stop playback",
+                &icons::SQUARE,
+                t.muted,
+                30.0,
+            )
+            .on_press(|s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.stop_audio_playback();
+                } else {
+                    s.playback.playing = false;
+                    s.playback.position_ms = 0;
+                }
+            }),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(icon(&icons::VOLUME, 13.0).color(t.muted))
+                                .child(
+                                    text(display_label)
+                                        .font(font(12.0, 540.0))
+                                        .color(t.text)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            text(format!(
+                                "{} / {}",
+                                fmt_duration_ms(pos_ms as i64),
+                                fmt_duration_ms(dur_ms as i64)
+                            ))
+                            .font(font(11.5, 520.0))
+                            .color(t.muted),
+                        ),
+                )
+                .child(track),
+        )
+}
+
 #[must_use]
 pub fn pill_button(
     t: &Theme,
