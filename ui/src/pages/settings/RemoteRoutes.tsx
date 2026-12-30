@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Box, Ellipsis, FileText, Laptop, MessageSquareText, Mic, Server, Users, WandSparkles, Zap,
 } from "lucide-react";
-import { Modal, SegmentedControl } from "../../components";
+import { Modal, SegmentedControl, useConfirm } from "../../components";
 import { RemoteLinkWire, useRemoteActivity } from "../../components/RemoteLinkWire";
 import { RecordTransfer } from "../../components/RecordTransfer";
 import {
@@ -26,8 +26,11 @@ export function ComputerName({ ctx, name, clientId, close }: {
   const [value, setValue] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  return <Modal open title={`Rename ${name}`} onClose={() => { if (!busy) close(); }}>
-    <form className="ow-remote-stack" onSubmit={async e => {
+  return <Modal open title={`Rename ${name}`} onClose={() => { if (!busy) close(); }} footer={<>
+    <button type="button" className="ow-btn ow-btn--neutral" onClick={close} disabled={busy}>Cancel</button>
+    <button form="ow-computer-name" className="ow-btn ow-btn--primary" disabled={busy || (!!clientId && !value.trim())}>Save name</button>
+  </>}>
+    <form id="ow-computer-name" className="ow-remote-stack" onSubmit={async e => {
       e.preventDefault();
       if (busy) return;
       setBusy(true);
@@ -41,10 +44,6 @@ export function ComputerName({ ctx, name, clientId, close }: {
       </label>
       {!clientId && <small>Leave the name blank to restore the original.</small>}
       {error && <span role="alert">{error}</span>}
-      <div className="ow-row ow-row--wrap">
-        <button type="button" className="ow-btn ow-btn--neutral" onClick={close} disabled={busy}>Cancel</button>
-        <button className="ow-btn ow-btn--primary" disabled={busy || (!!clientId && !value.trim())}>Save name</button>
-      </div>
     </form>
   </Modal>;
 }
@@ -55,6 +54,7 @@ export function RemoteRoutes({ ctx, host }: {
   host: string;
 }) {
   const { remoteStatus: status, settings, core, setRemoteStatus } = ctx;
+  const { ask, confirmation } = useConfirm();
   const [state, setState] = useState<RemoteJobs>();
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -163,7 +163,8 @@ export function RemoteRoutes({ ctx, host }: {
   }
 
   async function forget() {
-    if (!window.confirm(`Forget ${host}? You’ll need to pair again. Saved records stay in place.`)) return;
+    if (!await ask({ title: `Forget ${host}?`, message: "To use it again, you’ll need to pair again. Saved records stay in place.",
+      action: "Forget computer", danger: true })) return;
     setBusy(true);
     try {
       if (dictating) await moveRemoteRoutes({fingerprint, toHost:false, dictation:true, meetings:false, ai:[]});
@@ -173,6 +174,7 @@ export function RemoteRoutes({ ctx, host }: {
   }
 
   return <>
+    {confirmation}
     <section className="ow-route-card ow-route-link" aria-label="Paired computer">
       <div className="ow-link-end"><Laptop size={25}/><div><strong>This computer</strong><small>{state?.localName}</small></div></div>
       <div className={`ow-route-wire ${connected ? "is-online" : ""}`}>

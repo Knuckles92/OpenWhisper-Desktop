@@ -79,7 +79,7 @@ export function RecoverHostRecords({ disabled, onRefresh }: RecoverHostRecordsPr
         <Modal open title="Recover stored records" onClose={() => { if (!busy) { setChoices(null); setError(""); } }}
           footer={
             <>
-              <button type="button" className="ow-btn ow-btn--ghost" disabled={busy}
+              <button type="button" className="ow-btn ow-btn--neutral" disabled={busy}
                 onClick={() => { setChoices(null); setError(""); }}>
                 {paired.length && former.length ? "Cancel" : "Close"}
               </button>

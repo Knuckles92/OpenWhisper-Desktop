@@ -56,7 +56,7 @@ export function ExportModal({ open, selectedEntry, allEntries, onClose, onNotify
     return <HistoryExportForm open={open} selectedEntry={selectedEntry} allEntries={loaded}
       onClose={onClose} onNotify={onNotify} />;
   }
-  return <Modal title="Export Transcripts" open={open} onClose={onClose}>
+  return <Modal title="Export transcripts" open={open} onClose={onClose}>
     {loadError ? <>
       <p role="alert">History could not be loaded. {loadError}</p>
       <button className="ow-btn ow-btn--primary" onClick={() => setAttempt(n => n + 1)}>Retry</button>
@@ -153,7 +153,7 @@ function HistoryExportForm({
     }
   };
 
-  return <Modal open={open} title="Export Transcripts" wide onClose={close}
+  return <Modal open={open} title="Export transcripts" wide onClose={close}
     subtitle={rows.length + " of " + (selected ? entries : allEntries).length + (selected ? " selected" : " match export filters")}
     footer={progress ? <>
       <div className="ow-meeting-export__progress" role="status">

@@ -599,7 +599,7 @@ export function TranscriptViewerModal({
 
       {/* Bottom footer */}
       <div className="ow-viewer-dialog__foot">
-        <span className="ow-muted" style={{ fontSize: "12px" }}>
+        <span className="ow-muted" style={{ fontSize: "12px", marginRight: "8px" }}>
           {wordCount ? wordCount.toLocaleString() + (wordCount === 1 ? " word" : " words") + " · ~" + Math.max(1, Math.round(wordCount / 220)) + " min read" : "Empty"}
         </span>
         <button type="button" className="ow-viewer-tool-btn" aria-label="Scroll to Top" title="Scroll to Top"

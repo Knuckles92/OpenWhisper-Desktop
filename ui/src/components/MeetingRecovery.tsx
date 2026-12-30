@@ -154,7 +154,7 @@ export function MeetingRecoveryDialog({ recovery, notify, onChanged }: {
           </button> : <div className="ow-row" style={{ gap: "8px" }}>
             <button type="button" className="ow-btn ow-btn--primary" disabled={!!pending}
               onClick={() => void resolve(rec.id, "recover")}>{busy === "recover" ? "Finalizing…" : "Finalize"}</button>
-            <button type="button" className="ow-btn ow-btn--danger" disabled={!!pending}
+            <button type="button" className="ow-btn ow-btn--danger-outline" disabled={!!pending}
               onClick={() => setDiscardId(rec.id)}>{busy === "discard" ? "Discarding…" : "Discard"}</button>
           </div>}
         </div>;

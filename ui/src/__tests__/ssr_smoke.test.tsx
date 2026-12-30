@@ -73,7 +73,7 @@ describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overl
         />
       </ThemeProvider>
     );
-    expect(exportHtml).toContain("Export Transcripts");
+    expect(exportHtml).toContain("Export transcripts");
     expect(exportHtml).toContain("Selected transcriptions");
     expect(exportHtml).toContain("1 of 1 selected");
     expect(exportHtml).toContain("Include raw transcript");
@@ -117,7 +117,7 @@ describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overl
         <RemotePairModal open onClose={noop} onNotify={noop} />
       </ThemeProvider>
     );
-    expect(pairHtml).toContain("Remote Engine");
+    expect(pairHtml).toContain("Pair another computer");
   });
 
   it.each(["header", "footer"] as const)("shows %s live words during ordinary recording", (layout) => {

@@ -796,8 +796,7 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
       {/* Paired-Host MCP Confirmation Modal */}
       <Modal
         open={hostMcpConfirmOpen}
-        title={`Authorize MCP Session on ${pairedHost || "Paired Host"}?`}
-        subtitle="Starts a read-only, 15-minute host MCP session for saved content."
+        title={`Allow a read-only session on ${pairedHost || "the paired computer"}?`}
         onClose={() => setHostMcpConfirmOpen(false)}
         footer={
           <>
@@ -825,14 +824,14 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
                 }
               }}
             >
-              Authorize 15m session
+              Allow for 15 minutes
             </button>
           </>
         }
       >
         <StatusBanner
           tone="info"
-          message="The paired host session is read-only and expires automatically after 15 minutes. Live microphone capture and settings writes remain blocked."
+          message="Assistants on this computer can read what is saved there for 15 minutes. They can’t use its microphone or change its settings."
         />
       </Modal>
     </>

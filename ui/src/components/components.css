@@ -609,12 +609,16 @@ dialog:is(.ow-modal-backdrop, .ow-sd-backdrop)::backdrop { background: none; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
-  padding: 1rem 1.2rem;
-  border-bottom: 1px solid var(--ow-border-subtle);
+  padding: 1rem 1.2rem 0.35rem;
 }
 
+/* Line the close button up with the title without making the header taller. */
+.ow-modal__header > .ow-btn--icon { margin: -0.3rem -0.4rem 0 0; }
+
 .ow-modal__title {
-  font-size: 1.05rem;
+  font-size: 1.1rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
   font-weight: 700;
   color: var(--ow-text-heading);
 }
@@ -622,24 +626,36 @@ dialog:is(.ow-modal-backdrop, .ow-sd-backdrop)::backdrop { background: none; }
 .ow-modal__subtitle {
   font-size: 0.83rem;
   color: var(--ow-text-secondary);
-  margin-top: 2px;
+  line-height: 1.45;
+  margin-top: 4px;
 }
 
 .ow-modal__body {
-  padding: 1.1rem 1.2rem;
+  padding: 0.55rem 1.2rem 1.2rem;
   overflow-y: auto;
   flex: 1;
+  line-height: 1.5;
 }
+
+/* One rhythm for every popup: paragraphs, lists and controls never touch. */
+.ow-modal__body > * + * { margin-top: 0.75rem; }
+.ow-modal__body > label.ow-row { gap: 8px; align-items: flex-start; }
+.ow-modal__body > label.ow-row > input[type="checkbox"] { flex: none; margin-top: 0.2em; }
 
 .ow-modal__footer {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 0.55rem;
   padding: 0.85rem 1.2rem;
   border-top: 1px solid var(--ow-border-subtle);
   background: var(--ow-surface-sunken);
 }
+
+.ow-modal__footer .ow-btn { min-width: 5rem; }
+/* The choice that sits apart from the main ones, such as Remove or Keep as is. */
+.ow-modal__footer > .ow-modal__aside { margin-right: auto; }
 
 /* ---------------------------------------------------------------------------
    GPU Crash Recovery Banner Slot
@@ -1686,6 +1702,7 @@ dialog:is(.ow-modal-backdrop, .ow-sd-backdrop)::backdrop { background: none; }
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  margin-top: 10px;
 }
 
 .ow-entry-modal__transcript-head {

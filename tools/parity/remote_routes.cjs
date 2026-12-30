@@ -111,8 +111,8 @@ async function run(browser, width, height, font, deviceScaleFactor) {
     assert.equal(await job(title,false).getAttribute("aria-checked"), "true");
   }
   await area.getByLabel("Paired computer options").click();
-  page.once("dialog", dialog => dialog.accept());
   await button("Forget host…").click();
+  await page.getByRole("dialog",{name:"Forget " + dev + "?"}).getByRole("button",{name:"Forget computer"}).click();
   await area.getByText("No code needed",{exact:true}).waitFor();
   await area.getByPlaceholder("Host address",{exact:false}).fill(host + ":47821");
   await area.getByPlaceholder("6-digit code",{exact:false}).fill("123456");
@@ -160,11 +160,11 @@ async function run(browser, width, height, font, deviceScaleFactor) {
   await button("Add a computer").waitFor();
   const grant = area.getByRole("switch",{name:"Read-only MCP session"});
   await grant.click();
-  const dialog = page.getByRole("dialog",{name:"Grant a read-only MCP session?"});
+  const dialog = page.getByRole("dialog",{name:"Allow a read-only MCP session?"});
   await dialog.getByRole("button",{name:"Cancel",exact:true}).click();
   assert.equal(await grant.getAttribute("aria-checked"),"false");
   await grant.click();
-  await button("Grant 15 minutes").click();
+  await button("Allow for 15 minutes").click();
   await grant.and(page.locator('[aria-checked="true"]')).waitFor();
   await grant.click();
   await area.locator("summary").filter({hasText:/Connection/}).click();

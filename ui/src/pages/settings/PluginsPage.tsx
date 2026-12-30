@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Puzzle } from "lucide-react";
-import { Badge, EmptyState, Modal, SettingTile, StatusBanner, Switch } from "../../components";
+import { Badge, EmptyState, Modal, SettingTile, StatusBanner, Switch, useConfirm } from "../../components";
 import { formatRelativeTime } from "../../lib/format";
 import {
   addPlugin,
@@ -39,6 +39,7 @@ export function PluginsPage({ ctx }: { ctx: SettingsSharedContext }) {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
+  const { ask, confirmation } = useConfirm();
   const [trusting, setTrusting] = useState<InstalledPlugin | null>(null);
   const filePicker = useRef<HTMLInputElement>(null);
 
@@ -237,12 +238,14 @@ export function PluginsPage({ ctx }: { ctx: SettingsSharedContext }) {
             }
           }}
           onRemove={async () => {
-            if (!window.confirm(`Remove ${details.name} and its options?`)) return;
+            if (!await ask({ title: `Remove ${details.name}?`, message: "This removes the plugin and its saved options.",
+              action: "Remove plugin", danger: true })) return;
             if (await change(details, { kind: "remove" })) setDetailsId(null);
           }}
         />
       )}
 
+      {confirmation}
       <Modal
         open={trusting !== null}
         title={`Turn on ${trusting?.name ?? ""}?`}
@@ -264,7 +267,7 @@ export function PluginsPage({ ctx }: { ctx: SettingsSharedContext }) {
                 setTrusting(null);
               }}
             >
-              I trust this code. Turn on
+              Trust and turn on
             </button>
           </>
         }
@@ -306,7 +309,7 @@ function PluginDetails({
         <>
           <button
             type="button"
-            className="ow-btn ow-btn--danger-outline"
+            className="ow-btn ow-btn--danger-outline ow-modal__aside"
             onClick={() => void onRemove()}
           >
             Remove

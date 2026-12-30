@@ -338,13 +338,13 @@ impl MeetingConsentGate for DesktopConsentGate {
             request_id: format!("consent-{}", Uuid::new_v4()),
             kind: "openai_speaker_pass".to_owned(),
             title: format!("Identify speakers for \"{}\"?", request.meeting_title),
-            destination: "OpenAI Speech API (system audio only)".to_owned(),
+            destination: "OpenAI".to_owned(),
             detail: format!(
-                "Upload ONLY the system-audio track ({} s) from \"{}\" to OpenAI for speaker labeling. \
-                 Your microphone track, transcript, and participant names stay local.",
+                "Send only the call audio ({} s) from \"{}\" to label who is speaking. \
+                 Your microphone audio, transcript and participant names stay on this computer.",
                 request.system_audio_duration_s, request.meeting_title
             ),
-            allow_label: "Upload system audio once".to_owned(),
+            allow_label: "Send call audio once".to_owned(),
             deny_label: "Cancel".to_owned(),
         };
 

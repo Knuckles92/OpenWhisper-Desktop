@@ -14,7 +14,7 @@ export function LocalMcpConfirmation({ open, port, onClose, onStart }: Props) {
   return createPortal(
     <Modal
       open
-      title="Start Local MCP Server Session?"
+      title="Start the local MCP server?"
       subtitle={`Only this computer can connect at http://127.0.0.1:${port}/mcp.`}
       onClose={onClose}
       footer={<>
@@ -22,7 +22,7 @@ export function LocalMcpConfirmation({ open, port, onClose, onStart }: Props) {
           Cancel
         </button>
         <button type="button" className="ow-btn ow-btn--primary" onClick={() => { onClose(); onStart(); }}>
-          Start session
+          Start server
         </button>
       </>}
     >

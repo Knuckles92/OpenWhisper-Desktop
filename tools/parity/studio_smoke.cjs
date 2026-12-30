@@ -789,7 +789,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         window.sendEvent("openwhisper://navigate", {destination: "updates"});
       }, packageKind);
     };
-    const dialog = page.getByRole("dialog", {name:"Software Updates"});
+    const dialog = page.getByRole("dialog", {name:"Software updates"});
     const install = dialog.getByRole("button", {name:"Download and install"});
     await show(null);
     await dialog.getByText(/No verified package/).waitFor();
@@ -1113,7 +1113,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     const menu = name => page.getByRole("menuitem", {name, exact:typeof name === "string"}).click();
     await menu("File");
     await menu(/Export History/);
-    const exporter = page.getByRole("dialog", {name:"Export Transcripts"});
+    const exporter = page.getByRole("dialog", {name:"Export transcripts"});
     await exporter.waitFor();
     await page.keyboard.press("Escape");
     await exporter.waitFor({state:"hidden"});
@@ -1407,7 +1407,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+h");
     await tray("updates");
-    const updates = page.getByRole("dialog", {name:"Software Updates"});
+    const updates = page.getByRole("dialog", {name:"Software updates"});
     await updates.waitFor();
     await updates.getByRole("button", {name:"Close update dialog"}).click();
     await updates.waitFor({state:"hidden"});
@@ -2000,9 +2000,9 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await port.press("Tab");
     await address.filter({ hasText: "127.0.0.1:9887/mcp" }).waitFor();
     await toggle.click();
-    const confirm = page.getByRole("dialog", {name:"Start Local MCP Server Session?"});
+    const confirm = page.getByRole("dialog", {name:"Start the local MCP server?"});
     await confirm.getByText(/127.0.0.1:9887/).waitFor();
-    await confirm.getByRole("button",{name:"Start session"}).click();
+    await confirm.getByRole("button",{name:"Start server"}).click();
     await preview.filter({ hasText: "127.0.0.1:9887/mcp" }).waitFor();
     await button("Copy ChatGPT config").click();
     assert((await page.evaluate(() => window.lastSetup)).includes("127.0.0.1:9887/mcp"));
@@ -2126,7 +2126,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.locator(".ow-entry-modal__footer").getByRole("button", {name:"Copy", exact:true}).click();
     assert.equal(await page.evaluate(() => window.copiedPreview), rawVersion);
     await modal.getByRole("button", { name: "Export…" }).click();
-    const exporter = page.getByRole("dialog", { name: "Export Transcripts" });
+    const exporter = page.getByRole("dialog", { name: "Export transcripts" });
     const scope = name => exporter.getByRole("radio", {name});
     const flag = name => exporter.getByRole("checkbox", {name});
     const preview = exporter.locator(".ow-export-preview");
@@ -3456,7 +3456,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         const draft = page.getByPlaceholder(/Rewrite it as concise prose/);
         await level(/^High/).click();
         await level(/^Custom/).click();
-        const editor = page.getByRole("dialog", {name: "Custom Cleanup Prompt Editor"});
+        const editor = page.getByRole("dialog", {name: "Custom cleanup prompt"});
         await editor.getByRole("textbox").fill("Keep command names verbatim.");
         await editor.getByRole("button", {name: "Save prompt"}).click();
         await page.waitForFunction(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")).cleanupCustomPrompt === "Keep command names verbatim.");
@@ -3501,7 +3501,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await confirm.waitFor({state:"hidden"});
         await invite.fill("");
         await button("Full pairing dialog").click();
-        const pairing = page.getByRole("dialog").filter({hasText: "Remote Engine & Host Mode"}).last();
+        const pairing = page.getByRole("dialog").filter({hasText: "Connect two of your computers"}).last();
         const remote = pairing.getByText("devbox.tailnet.ts.net", {exact: true});
         await remote.waitFor();
         await remote.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -3540,7 +3540,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
           .evaluate((el) => el.parentElement.parentElement.scrollIntoView({block:"center"}));
         await check("record-picker", ".ow-modal-backdrop");
         await paired.getByRole("button", {name:"Cancel",exact:true}).click();
-        await paired.getByRole("button", {name:"Forget Host", exact:true}).click();
+        await paired.getByRole("button", {name:"Forget computer", exact:true}).click();
         await paired.waitFor({state:"hidden"});
         await pairing.getByRole("button", {name:"Done", exact:true}).click();
         await pairing.waitFor({state:"hidden"});
@@ -3937,11 +3937,11 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   const hostCopy = button("Copy prompt with access token");
   assert(await hostCopy.isDisabled());
   await hostMcp.getByRole("button", {name:"Turn on"}).click();
-  const consent = page.getByRole("dialog", {name:"Start Local MCP Server Session?"});
+  const consent = page.getByRole("dialog", {name:"Start the local MCP server?"});
   await consent.getByRole("button", {name:"Cancel"}).click();
   assert(await hostCopy.isDisabled());
   await hostMcp.getByRole("button", {name:"Turn on"}).click();
-  await consent.getByRole("button", {name:"Start session"}).click();
+  await consent.getByRole("button", {name:"Start server"}).click();
   await hostMcp.getByText(/127\.0\.0\.1:\d+\/mcp/).waitFor();
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", { configurable: true,

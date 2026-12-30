@@ -45,13 +45,10 @@ impl AppController {
         &self,
         path: &Path,
     ) -> ControllerResult<StageBackupRestoreResponse> {
-        let outcome = self.stage_restore(path)?;
+        self.stage_restore(path)?;
         Ok(StageBackupRestoreResponse {
             staged: true,
-            message: format!(
-                "Staged sanitized restore '{}' into {}. Restart OpenWhisper to apply atomically.",
-                outcome.stage_name, outcome.stage_dir
-            ),
+            message: "Restart OpenWhisper to restore this backup.".to_owned(),
         })
     }
 
