@@ -14,6 +14,7 @@ import type { HostViewMode } from "./HostDashboard";
 export type ActiveMainTab = "quick_record" | "walkthrough" | "meeting";
 
 export interface CustomTitleBarProps {
+  clientOnly?: boolean;
   activeTab: ActiveMainTab;
   compactMode: boolean;
   hostMode: boolean;
@@ -22,6 +23,8 @@ export interface CustomTitleBarProps {
   availableUpdateVersion?: string | null;
   onOpenSettings: (destination?: string) => void;
   onOpenGuidedSetup: () => void;
+  onExportHistory: () => void;
+  onOpenWalkthroughLibrary: () => void;
   onMinimizeToTray: () => void;
   onQuit: () => void;
   onToggleSidebar: () => void;
@@ -36,6 +39,7 @@ export interface CustomTitleBarProps {
   onExportLogs: () => void;
   onOpenLogsFolder: () => void;
   onCheckForUpdates: () => void;
+  onOpenWhatsNew: () => void;
   onOpenAbout: () => void;
   onNotify?: (kind: "info" | "success" | "warning" | "error", message: string) => void;
 }
@@ -49,6 +53,7 @@ const HOST_VIEW_LABELS: ReadonlyArray<{ id: HostViewMode; label: string }> = [
 ];
 
 export function CustomTitleBar({
+  clientOnly = false,
   activeTab,
   compactMode,
   hostMode,
@@ -57,6 +62,8 @@ export function CustomTitleBar({
   availableUpdateVersion,
   onOpenSettings,
   onOpenGuidedSetup,
+  onExportHistory,
+  onOpenWalkthroughLibrary,
   onMinimizeToTray,
   onQuit,
   onToggleSidebar,
@@ -71,6 +78,7 @@ export function CustomTitleBar({
   onExportLogs,
   onOpenLogsFolder,
   onCheckForUpdates,
+  onOpenWhatsNew,
   onOpenAbout,
   onNotify,
 }: CustomTitleBarProps) {
@@ -134,6 +142,8 @@ export function CustomTitleBar({
         : "History";
 
   const runAction = (fn: () => void) => {
+    // The chosen row is about to disappear. A pop-up it opens returns focus to the menu button.
+    menuBarRef.current?.querySelector<HTMLElement>(".ow-menubar-trigger--open")?.focus();
     setOpenMenu(null);
     setHostSubmenuOpen(false);
     fn();
@@ -209,13 +219,17 @@ export function CustomTitleBar({
                 <span className="ow-menu-row__check" />
                 <span className="ow-menu-row__label">Guided setup…</span>
               </button>
-              <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(() => onOpenSettings("voice_model"))}>
+              <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(() => onOpenSettings("downloads"))}>
                 <span className="ow-menu-row__check" />
                 <span className="ow-menu-row__label">Models &amp; engines...</span>
               </button>
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(() => onOpenSettings("hotkeys"))}>
                 <span className="ow-menu-row__check" />
                 <span className="ow-menu-row__label">Hotkeys</span>
+              </button>
+              <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onExportHistory)}>
+                <span className="ow-menu-row__check" />
+                <span className="ow-menu-row__label">Export History…</span>
               </button>
               <div className="ow-menu-sep" role="separator" />
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onMinimizeToTray)}>
@@ -269,6 +283,7 @@ export function CustomTitleBar({
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={compactMode}
+                disabled={hostMode}
                 className="ow-menu-row"
                 onClick={() => runAction(onToggleCompactMode)}
               >
@@ -276,7 +291,7 @@ export function CustomTitleBar({
                 <span className="ow-menu-row__label">Compact Mode</span>
                 <span className="ow-menu-row__shortcut">Ctrl+Shift+C</span>
               </button>
-              <button
+              {!clientOnly && <><button
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={hostMode}
@@ -330,7 +345,7 @@ export function CustomTitleBar({
                     ))}
                   </div>
                 )}
-              </div>
+              </div></>}
 
               <div className="ow-menu-sep" role="separator" />
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenScratchpad)}>
@@ -340,6 +355,10 @@ export function CustomTitleBar({
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenStats)}>
                 <span className="ow-menu-row__check" />
                 <span className="ow-menu-row__label">Stats</span>
+              </button>
+              <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenWalkthroughLibrary)}>
+                <span className="ow-menu-row__check" />
+                <span className="ow-menu-row__label">Walkthrough Library</span>
               </button>
               <div className="ow-menu-sep" role="separator" />
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenMeetingDashboard)}>
@@ -384,6 +403,10 @@ export function CustomTitleBar({
                 <span className="ow-menu-row__check" />
                 <span className="ow-menu-row__label">Check for Updates...</span>
               </button>
+              <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenWhatsNew)}>
+                <span className="ow-menu-row__check" />
+                <span className="ow-menu-row__label">What's New…</span>
+              </button>
               <button type="button" role="menuitem" className="ow-menu-row" onClick={() => runAction(onOpenAbout)}>
                 <span className="ow-menu-row__check" />
                 <span className="ow-menu-row__label">About</span>
@@ -421,7 +444,7 @@ export function CustomTitleBar({
           </button>
         )}
 
-        {!compactMode && (
+        {!compactMode && !clientOnly && (
           <button
             id="titleHostModeButton"
             type="button"

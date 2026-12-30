@@ -11,11 +11,6 @@ use flate2::{Compression, write::ZlibEncoder};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::sync::{LazyLock, Mutex};
-
-// Discovery takes time on machines with lots of fonts. Only initialize for
-// multilingual exports, then reuse the installed font database across guides.
-static FONTS: LazyLock<Mutex<FontSystem>> = LazyLock::new(|| Mutex::new(FontSystem::new()));
 const PER_FACE: usize = 100; // Maximum entries per beginbfchar block
 const EM: f32 = 1000.0;
 
@@ -88,7 +83,7 @@ impl Row {
 
 impl Subset {
     pub fn layout(&mut self, text: &str, width: f64, size: f64, font: PdfFont) -> Result<Vec<Row>> {
-        let mut fonts = FONTS
+        let mut fonts = crate::FONTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let family = if matches!(font, PdfFont::Mono) {

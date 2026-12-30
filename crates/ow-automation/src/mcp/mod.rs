@@ -24,7 +24,7 @@ pub use events::{
     ORIGIN_TAILSCALE, REQUEST_TIMEOUT_SECS, ROTATION_WINDOW_SECS, SECRET_MAX_BYTES,
     SECRET_MIN_BYTES, SystemHostResolver, VERIFY_CACHE_SECS, check_peer_ssrf,
     mcp_event_secret_name, normalize_event_arguments, parse_granted_ttl_ms, parse_mcp_iso,
-    status_category, subscription_id, validate_callback_url,
+    profile_event_secret_name, status_category, subscription_id, validate_callback_url,
 };
 pub use protocol::{
     CLIENT_CAPABILITIES_META_KEY, HANDSHAKE_VERSIONS, LATEST_HANDSHAKE_VERSION, MAX_MCP_BODY_BYTES,

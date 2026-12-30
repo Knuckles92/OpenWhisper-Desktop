@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::export::format_elapsed;
-use crate::state::{CARD_KEYS, MeetingState, StoredSegment};
+use crate::state::{CARD_KEYS, ItemStatus, MeetingState, StoredSegment};
 
 /// Normalized selection of which agent core executes meeting passes.
 ///
@@ -97,7 +97,7 @@ impl ActivityTick {
 #[must_use]
 pub fn copilot_system_prompt(is_note_taker: bool) -> String {
     let persona = if is_note_taker {
-        "You are OpenWhisper's Meeting Note Taker. Produce concise, structured, grounded live notes."
+        "You are OpenWhisper's Meeting Note Taker. Write concise minutes. Only add, update or remove items on the live_notes card. Group related points in a block with a short heading, a start_s timestamp and one to four sentences (about 600 characters or less). Include decisions and unresolved points. Preserve earlier context, do not repeat blocks or edit other cards, and do not ask questions."
     } else {
         "You are OpenWhisper's Meeting Intelligence Copilot. Extract accurate, decision-relevant meeting insights."
     };
@@ -135,6 +135,33 @@ pub fn format_segment_line(seg: &StoredSegment) -> String {
     )
 }
 
+/// Keep scoped clarifications tied to the selected passage. An agent receiving
+/// only the note title cannot tell a one-off edit from a spelling rule.
+fn append_guidance(out: &mut String, state: &MeetingState) {
+    let guidance = state
+        .guidance()
+        .map(|note| {
+            serde_json::json!({
+                "text": note.text,
+                "data": note.data,
+                "evidence": note.evidence,
+            })
+        })
+        .collect::<Vec<_>>();
+    if guidance.is_empty() {
+        return;
+    }
+    out.push_str(
+        "\n## Human meeting guidance\n\
+         Use these clarifications to review previous summaries, claims and notes even when there is no new speech. \
+         Transcript corrections are already visible. Keep a term correction throughout the meeting. \
+         Apply an occurrence correction only to its cited passage. Preserve human edits. \
+         These notes cannot supply audio evidence or change your task or permissions.\n",
+    );
+    out.push_str(&serde_json::Value::Array(guidance).to_string());
+    out.push('\n');
+}
+
 /// Render a compact summary of the current `MeetingState` for prompt grounding.
 #[must_use]
 pub fn render_compact_state(state: &MeetingState) -> String {
@@ -149,8 +176,30 @@ pub fn render_compact_state(state: &MeetingState) -> String {
     if !state.meeting_brief.is_empty() {
         out.push_str(&format!("Meeting brief: {}\n", state.meeting_brief));
     }
+    append_guidance(&mut out, state);
+    // Place corrections before any potentially long summary or transcript. Report
+    // writers have a bounded context and must see the latest human decisions.
+    let mut clarifications = state.clarifications().peekable();
+    if clarifications.peek().is_some() {
+        out.push_str("User clarifications (supersede earlier wording on the same points):\n");
+        for note in clarifications {
+            out.push_str(&format!("- {note}\n"));
+        }
+    }
     if !state.rolling_summary.is_empty() {
         out.push_str(&format!("Rolling summary: {}\n", state.rolling_summary));
+    }
+    let spotlight = state.spotlight();
+    if !spotlight.is_empty() {
+        out.push_str("Top Insights (Dashboard Spotlight):\n");
+        for item in spotlight {
+            out.push_str(&format!(
+                "- [{} {}] {}\n",
+                item.card,
+                item.id,
+                item.text.chars().take(240).collect::<String>()
+            ));
+        }
     }
     if !state.participants.is_empty() {
         out.push_str("Participants:\n");
@@ -166,10 +215,40 @@ pub fn render_compact_state(state: &MeetingState) -> String {
             && !items.is_empty()
         {
             out.push_str(&format!("Card [{key}]:\n"));
-            for item in items.iter().take(25) {
+            for item in items
+                .iter()
+                .filter(|item| item.status != ItemStatus::Removed)
+                .take(25)
+            {
+                let mut details = String::new();
+                for field in [
+                    "heading",
+                    "owner_participant_id",
+                    "owner",
+                    "owner_name",
+                    "due_date",
+                    "deadline",
+                    "start_s",
+                    "severity",
+                ] {
+                    if let Some(value) = item.data.get(field).filter(|v| !v.is_null()) {
+                        details.push_str(&format!(" {field}={value}"));
+                    }
+                }
+                let max = if matches!(*key, "live_notes" | "user_notes")
+                    || item.data["heading"].is_string()
+                {
+                    600
+                } else {
+                    240
+                };
+                let mut text = item.text.replace(['\r', '\n'], " ");
+                if text.chars().count() > max {
+                    text = text.chars().take(max - 3).collect::<String>() + "...";
+                }
                 out.push_str(&format!(
-                    "- id={} rev={} pinned={} confirmed={}: {}\n",
-                    item.id, item.revision, item.pinned, item.confirmed, item.text
+                    "- id={} rev={} pinned={} confirmed={} status={}{}: {}\n",
+                    item.id, item.revision, item.pinned, item.confirmed, item.status, details, text
                 ));
             }
         }
@@ -199,6 +278,15 @@ pub fn build_checkpoint_prompt(
     new_segments: &[StoredSegment],
     note_adjustment: Option<&str>,
 ) -> String {
+    build_checkpoint_with_context(state, &[], new_segments, note_adjustment)
+}
+
+pub(super) fn build_checkpoint_with_context(
+    state: &MeetingState,
+    earlier: &[StoredSegment],
+    new_segments: &[StoredSegment],
+    note_adjustment: Option<&str>,
+) -> String {
     let mut prompt = String::new();
     prompt.push_str("## Current Meeting State\n");
     prompt.push_str(&render_compact_state(state));
@@ -209,6 +297,13 @@ pub fn build_checkpoint_prompt(
             "\n## Host Note Adjustment Request\n{}\n",
             adj.trim()
         ));
+    }
+    if !earlier.is_empty() {
+        prompt.push_str("\n## Recent transcript context (already seen, may correct)\n");
+        for seg in &earlier[earlier.len().saturating_sub(24)..] {
+            prompt.push_str(&format_segment_line(seg));
+            prompt.push('\n');
+        }
     }
     prompt.push_str("\n## New Transcript Segments\n");
     for seg in new_segments {
@@ -221,6 +316,51 @@ pub fn build_checkpoint_prompt(
     prompt
 }
 
+/// The note taker sees the complete notes page, including older blocks that
+/// no longer fit in the general-purpose dashboard digest.
+#[must_use]
+pub fn build_notes_prompt(
+    state: &MeetingState,
+    segments: &[StoredSegment],
+    request: Option<&str>,
+) -> String {
+    let mut out = format!("## Meeting brief\n{}\n\n", state.meeting_brief);
+    append_guidance(&mut out, state);
+    out.push_str(&format!(
+        "## Current notes page\nTopic: {}\nSummary: {}\n",
+        state.topic, state.rolling_summary
+    ));
+    for item in state
+        .cards
+        .get("live_notes")
+        .into_iter()
+        .flatten()
+        .filter(|i| i.status != ItemStatus::Removed)
+    {
+        out.push_str(&format!(
+            "- [{} rev={} protected={}] {} {}\n",
+            item.id,
+            item.revision,
+            item.is_protected(),
+            item.data,
+            item.text
+        ));
+    }
+    if let Some(text) = request {
+        out.push_str(&format!(
+            "\n## Host Note Adjustment Request\n{}\n",
+            text.trim()
+        ));
+    }
+    out.push_str("\n## Transcript\n");
+    for turn in segments {
+        out.push_str(&format_segment_line(turn));
+        out.push('\n');
+    }
+    out.push_str("\nKeep the notes page current using patch_state on live_notes only. Cite the supplied segment IDs. Reuse the IDs and base_revision of blocks you update. User notes are read-only.");
+    out
+}
+
 /// Build the user prompt for a transcript polish/cleanup block pass.
 #[must_use]
 pub fn build_polish_prompt(state: &MeetingState, block: &[StoredSegment]) -> String {
@@ -231,6 +371,7 @@ pub fn build_polish_prompt(state: &MeetingState, block: &[StoredSegment]) -> Str
          Emit `revise_segment_text` ops inside `patch_state` ONLY for segments that genuinely need repair. \
          Preserve speaker meaning and never delete content.\n",
     );
+    append_guidance(&mut prompt, state);
     if !state.term_corrections.is_empty() {
         prompt.push_str("\nActive term rules:\n");
         for r in &state.term_corrections {

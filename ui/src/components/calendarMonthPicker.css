@@ -1,0 +1,63 @@
+.ow-picker-year,
+.ow-picker-today {
+  width: 100%;
+}
+
+.ow-picker-year {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr) 3em;
+  align-items: center;
+  gap: 6px;
+}
+
+.ow-picker-bars {
+  display: flex;
+  height: 16px;
+  gap: 2px;
+  align-items: end;
+}
+
+.ow-picker-bars i {
+  flex: 1;
+  background: var(--ow-accent);
+  border-radius: 1px;
+}
+
+.ow-picker-count {
+  padding: 1px 4px;
+  border-radius: 6px;
+  background: rgba(var(--ow-accent-rgb), 0.2);
+  margin-left: 3px;
+}
+
+.ow-cal-month-popover__btn:focus-visible {
+  outline: 2px solid var(--ow-accent);
+  outline-offset: 1px;
+}
+
+.ow-cal-month-popover .ow-cal-month-popover__grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ow-cal-month-popover .ow-cal-month-popover__btn {
+  padding-inline: 2px;
+}
+
+.ow-sd-cal .ow-sd-cal__head {
+  flex-wrap: wrap;
+}
+
+.ow-sd-cal .ow-sd-cal__month {
+  font-size: 14px;
+}
+
+.ow-sd-cal .ow-sd-cal__cell--planned .ow-sd-cal__dot {
+  border: 1px solid var(--ow-accent);
+  width: 6px;
+  height: 6px;
+}
+
+.ow-sd-cal .ow-sd-cal__cell--latest .ow-sd-cal__dot {
+  background: var(--ow-success);
+  border: 0;
+}

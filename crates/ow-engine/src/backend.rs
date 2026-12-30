@@ -187,6 +187,16 @@ pub struct TranscribeOptions {
     pub cancel: CancellationToken,
 }
 
+/// A backend actually splitting the decoded audio for its upload limit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitProgress {
+    /// PCM16 WAV size in MiB before splitting or adding any overlap.
+    pub size_mb: f64,
+    /// Unknown until the backend has located the chunk boundaries.
+    pub chunks: Option<usize>,
+}
+
 /// Progress notification emitted during a transcription job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +204,8 @@ pub struct ProgressUpdate {
     pub message: String,
     pub fraction: Option<f32>,
     pub transcribing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitProgress>,
 }
 
 /// Thread-safe progress callback type passed to [`SpeechBackend::transcribe`].
@@ -329,7 +341,7 @@ pub trait LocalDecoder {
 }
 
 /// Parameters passed to a [`DecoderFactory`] on the dedicated speech worker thread.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecoderLaunchParams {
     pub engine: EngineKind,
     pub runtime_dir: PathBuf,
@@ -392,7 +404,7 @@ impl LocalDecoder for NemoDecoderAdapter {
     }
 }
 
-fn default_nemo_factory() -> DecoderFactory {
+pub(crate) fn default_nemo_factory() -> DecoderFactory {
     Arc::new(|params: &DecoderLaunchParams| {
         if params.engine == EngineKind::TranscribeCpp {
             return Ok(Box::new(crate::runtime::transcribe::Decoder::new(params)?));
@@ -601,6 +613,30 @@ struct WorkerConfig {
 }
 
 impl ParakeetBackend {
+    /// Each loaded model owns a fresh native process. The executable must
+    /// dispatch native_worker::run_if_requested before initializing the app.
+    #[must_use]
+    pub fn isolated(executable: PathBuf) -> Self {
+        Self::with_worker_executable(move || Ok(executable.clone()))
+    }
+
+    /// Resolve the path on the speech thread. A missing executable should
+    /// leave the rest of the app (including paired and cloud speech) usable.
+    #[must_use]
+    pub fn isolated_current_exe() -> Self {
+        Self::with_worker_executable(std::env::current_exe)
+    }
+
+    fn with_worker_executable(
+        resolve: impl Fn() -> std::io::Result<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_worker(WorkerConfig {
+            factory: Arc::new(move |params| crate::native_worker::launch(&resolve()?, params)),
+            validate_runtime_folder: true,
+            warm_after_load: true,
+        })
+    }
+
     /// Creates a production [`ParakeetBackend`] backed by dynamically loaded `NeMo-Speech.cpp`.
     ///
     /// Spawns the dedicated `"ow-speech"` worker thread immediately.
@@ -1202,6 +1238,7 @@ fn handle_worker_transcribe(
             message: "Transcribing audio...".to_owned(),
             fraction: Some(0.0),
             transcribing: true,
+            split: None,
         });
     }
 
@@ -1239,6 +1276,7 @@ fn handle_worker_transcribe(
                 message: "Transcribing audio...".to_owned(),
                 fraction: Some(fraction),
                 transcribing: true,
+                split: None,
             });
         }
     }
@@ -1248,6 +1286,7 @@ fn handle_worker_transcribe(
             message: "Transcription complete".to_owned(),
             fraction: Some(1.0),
             transcribing: false,
+            split: None,
         });
     }
 
@@ -1559,6 +1598,7 @@ impl SpeechBackend for FakeSpeechBackend {
                     message: format!("Transcribing step {}/{}", step + 1, steps),
                     fraction: Some(step as f32 / steps as f32),
                     transcribing: true,
+                    split: None,
                 });
             }
             if !slice_delay.is_zero() {
@@ -1572,6 +1612,7 @@ impl SpeechBackend for FakeSpeechBackend {
                 message: "Transcription complete".to_owned(),
                 fraction: Some(1.0),
                 transcribing: false,
+                split: None,
             });
         }
 

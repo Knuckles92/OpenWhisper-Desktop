@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
+import { Dialog } from "./Dialog";
+import { UpdateInstaller } from "./UpdateInstaller";
 import {
   checkForUpdates,
-  downloadAndApplyUpdate,
+  updateReleasePage,
   type AppSettings,
   type UpdateCheckResult,
 } from "../lib/ipc";
@@ -24,12 +26,11 @@ export function AppUpdateModal({
   onUpdateSettings,
   onResultChange,
   onClose,
-  onNotify,
 }: AppUpdateModalProps) {
   const [result, setResult] = useState<UpdateCheckResult | null>(initialResult);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [hasReleasePage, setHasReleasePage] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const runCheck = useCallback(async () => {
@@ -48,50 +49,16 @@ export function AppUpdateModal({
 
   useEffect(() => {
     if (!open) return;
+    void updateReleasePage(false).then(setHasReleasePage).catch(() => setHasReleasePage(false));
     if (initialResult) {
       setResult(initialResult);
+      setError(null);
     } else {
       void runCheck();
     }
   }, [open, initialResult, runCheck]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !installing) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, installing, onClose]);
-
   if (!open) return null;
-
-  const handleInstall = async () => {
-    if (!result || installing) return;
-    setInstalling(true);
-    setProgress(25);
-    setError(null);
-    try {
-      const out = await downloadAndApplyUpdate(
-        result.downloadUrl ?? "",
-        result.sha256 ?? "",
-        result.latestVersion
-      );
-      setProgress(100);
-      onNotify?.(
-        "success",
-        out.message || (out.started ? "Update staged — restart to finish" : "Update applied")
-      );
-    } catch (err) {
-      setError(String(err));
-      onNotify?.("error", `Update failed: ${String(err)}`);
-    } finally {
-      setInstalling(false);
-    }
-  };
 
   const titleText = checking
     ? "Checking for updates..."
@@ -112,7 +79,7 @@ export function AppUpdateModal({
         : "Checking installed version…";
 
   return (
-    <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label="Software Updates" onClick={() => !installing && onClose()}>
+    <Dialog label="Software Updates" onClose={() => !installing && onClose()}>
       <div className="ow-update-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="ow-update-dialog__head">
           <div>
@@ -138,22 +105,11 @@ export function AppUpdateModal({
               ? result.releaseNotes
               : checking
                 ? "Fetching release notes…"
-                : "Performance, stability, and desktop parity improvements across dictation, walkthroughs, and Meeting Mode."}
+                : "No release notes available."}
           </div>
         </div>
 
-        {/* Download progress panel */}
-        {installing && (
-          <div className="ow-update-progress">
-            <div className="ow-row ow-row--between" style={{ fontSize: "12px" }}>
-              <span>Downloading &amp; verifying update…</span>
-              <span>{progress}%</span>
-            </div>
-            <div className="ow-update-progress__track">
-              <div className="ow-update-progress__fill" style={{ width: `${progress}%` }} />
-            </div>
-          </div>
-        )}
+        <UpdateInstaller result={result} checking={checking} onBusy={setInstalling} />
 
         {/* Preference checkboxes matching app_update_dialog/available PNG */}
         <div className="ow-update-checks">
@@ -179,6 +135,8 @@ export function AppUpdateModal({
 
         {/* Footer */}
         <div className="ow-update-dialog__foot">
+          {hasReleasePage && <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm"
+            onClick={() => void updateReleasePage(true).catch(err => setError(String(err)))}>View releases</button>}
           <button
             type="button"
             className="ow-btn ow-btn--ghost ow-btn--sm"
@@ -198,20 +156,9 @@ export function AppUpdateModal({
             >
               {result?.updateAvailable ? "Later" : "Close"}
             </button>
-            {result?.updateAvailable && (
-              <button
-                id="primaryButton"
-                type="button"
-                className="ow-btn ow-btn--primary"
-                disabled={installing}
-                onClick={() => void handleInstall()}
-              >
-                {installing ? "Downloading..." : "Download and install"}
-              </button>
-            )}
           </div>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

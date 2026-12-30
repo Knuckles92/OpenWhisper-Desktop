@@ -247,6 +247,11 @@ impl AppController {
             paired_host_name,
             paired_host_address,
             paired_fingerprint: settings.paired_fingerprint().map(str::to_owned),
+            paired_scope: ow_remote::pairing::load_client_pairing(
+                &json!({"remote_engine_client":settings.remote.remote_engine_client}),
+            )
+            .as_ref()
+            .map(ow_remote::record_browser::pairing_scope),
             tailscale_fallback,
             link_engine: link.engine_label,
             link_device: link.device,
@@ -520,6 +525,26 @@ impl AppController {
     pub fn forget_remote_host(&self) -> ControllerResult<RemoteStatusSummary> {
         let mut saves = self.pairing_attempts();
         saves.forget();
+        // Keep the existing host and credential usable if the profile write fails
+        // so the user can retry Forget.
+        let legacy = {
+            let mut settings = self
+                .settings
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let legacy = settings
+                .remote
+                .remote_engine_client
+                .as_ref()
+                .is_some_and(|client| client.contains_key("via_tailscale"));
+            let mut next = settings.clone();
+            next.replace_paired_client(None);
+            if self.persist_settings {
+                save_settings_atomic(&self.paths.settings_file(), &next)?;
+            }
+            *settings = next;
+            legacy
+        };
         self.speech_router.clear_remote_pairing();
         self.meetings.speech.speech.revoke_host();
         self.peers.history.close_session();
@@ -535,27 +560,12 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let service = AppIdentity::openwhisper().credential_service;
-        let legacy = self
-            .core_settings_snapshot()
-            .remote
-            .remote_engine_client
-            .is_some_and(|client| client.contains_key("via_tailscale"));
         let key = if legacy {
             "remote_engine_token".to_owned()
         } else {
             profile_credential(&self.paths)
         };
         let _ = self.credential_store.remove(service, &key);
-        {
-            let mut s = self
-                .settings
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            s.replace_paired_client(None);
-            if self.persist_settings {
-                save_settings_atomic(&self.paths.settings_file(), &s)?;
-            }
-        }
         drop(saves);
         let settings = self.get_settings();
         self.emit_ui_event("openwhisper://settings-updated", json!(settings));
@@ -579,7 +589,7 @@ impl AppController {
 
     /// Share again if this computer was sharing when it last closed.
     pub fn resume_sharing(self: &Arc<Self>) {
-        if !self.core_settings_snapshot().remote.remote_host_enabled {
+        if self.client_only() || !self.core_settings_snapshot().remote.remote_host_enabled {
             return;
         }
         let app = Arc::clone(self);
@@ -882,6 +892,7 @@ impl AppController {
             let word_count = text.split_whitespace().count() as i64;
             out.push(UiHistoryEntry {
                 dictation_stats: None,
+                details: None,
                 source_name: item
                     .get("source_name")
                     .and_then(Value::as_str)
@@ -922,6 +933,16 @@ impl AppController {
         kind: &str,
         include_audio: bool,
     ) -> ControllerResult<TransferRemoteRecordsResult> {
+        self.transfer_remote_records_for(None, record_ids, kind, include_audio)
+    }
+
+    pub fn transfer_remote_records_for(
+        &self,
+        scope: Option<&str>,
+        record_ids: Vec<String>,
+        kind: &str,
+        include_audio: bool,
+    ) -> ControllerResult<TransferRemoteRecordsResult> {
         let _guard = match self
             .backup_gate
             .try_acquire_activity(GateActivity::RemoteHostTransfer)
@@ -943,6 +964,13 @@ impl AppController {
                 message: "No paired remote host configured.".to_owned(),
             });
         };
+        if scope
+            .is_some_and(|expected| ow_remote::record_browser::pairing_scope(&pairing) != expected)
+        {
+            return Err(ControllerError::InvalidInput(
+                "The paired computer changed. Select the records again.".into(),
+            ));
+        }
         let host_name = pairing.host_name.clone();
         let kind_norm = match kind.trim().to_ascii_lowercase().as_str() {
             "walkthrough" | "walkthroughs" => "walkthrough",
@@ -1045,6 +1073,13 @@ impl AppController {
     pub fn bring_back_remote_dictations(
         &self,
     ) -> ControllerResult<BringBackRemoteDictationsResult> {
+        self.bring_back_remote_dictations_for(None)
+    }
+
+    pub fn bring_back_remote_dictations_for(
+        &self,
+        scope: Option<&str>,
+    ) -> ControllerResult<BringBackRemoteDictationsResult> {
         let _guard = self
             .backup_gate
             .try_acquire_activity(GateActivity::RemoteHostTransfer)?;
@@ -1055,6 +1090,13 @@ impl AppController {
             });
         };
 
+        if scope
+            .is_some_and(|expected| ow_remote::record_browser::pairing_scope(&pairing) != expected)
+        {
+            return Err(ControllerError::InvalidInput(
+                "The paired computer changed. Check the connection again.".into(),
+            ));
+        }
         let sync = Arc::clone(&self.manual_record_sync);
         let repo = self.history_repo.clone();
         let recordings = self.save_folders().recordings;

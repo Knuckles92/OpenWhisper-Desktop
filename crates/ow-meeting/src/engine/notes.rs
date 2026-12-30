@@ -35,6 +35,80 @@ pub(super) struct FinalRoute {
 }
 
 impl LiveNotes {
+    /// A spoken recap uses this meeting's existing note destination. The reply
+    /// runs independently from ASR and contains no provider error text.
+    pub(super) fn voice_recap(
+        self: &Arc<Self>,
+        external: Option<Arc<ExternalNotes>>,
+        events: Option<crate::state::MeetingEventListener>,
+        activity: Arc<dyn Fn(ActivityTick) + Send + Sync>,
+    ) -> Arc<dyn Fn(String) -> bool + Send + Sync> {
+        let notes = Arc::downgrade(self);
+        Arc::new(move |request| {
+            let Some(live) = notes.upgrade() else {
+                return false;
+            };
+            let state = live.store.snapshot();
+            if state.status != "active" {
+                return false;
+            }
+            let text = format!(
+                "Add a concise live note headed Recap covering the requested scope. Cite the supporting transcript segments, distinguish proposals from agreements and preserve unrelated notes. The spoken request was {request}"
+            );
+            let queued = if state.cloud_enabled {
+                let Some(scheduler) = live.scheduler().filter(|s| s.health().online) else {
+                    return false;
+                };
+                QueuedNote::Builtin {
+                    scheduler,
+                    text,
+                    activity: activity.clone(),
+                }
+            } else if let Some(external) = &external {
+                let Ok((request_id, done)) = external.ask(&text) else {
+                    return false;
+                };
+                if let Some(publish) = &events {
+                    publish(ow_core::AppEvent::MeetingNoteAdjustmentRequested {
+                        meeting_id: state.meeting_id,
+                        request_id,
+                        text,
+                    });
+                }
+                QueuedNote::External(done)
+            } else {
+                return false;
+            };
+            let store = Arc::downgrade(&live.store);
+            tokio::spawn(async move {
+                let result = queued.finish().await;
+                let Some(store) = store.upgrade() else {
+                    return;
+                };
+                if store.snapshot().status != "active" {
+                    return;
+                }
+                let (phase, message) = match result {
+                    Ok(reply) if reply.ok && reply.applied > 0 => {
+                        ("saved", "Recap added to the live notes.")
+                    }
+                    Ok(_) => (
+                        "error",
+                        "The recap produced no saved notes. Try the notes request box.",
+                    ),
+                    Err(_) => (
+                        "error",
+                        "The recap could not finish. Try the notes request box.",
+                    ),
+                };
+                store.apply(ActorType::System, Some("voice_command"), &[json!({
+                    "op":"voice_feedback","feedback":{"command":"recap","phase":phase,"message":message}
+                })]);
+            });
+            true
+        })
+    }
+
     pub fn new(
         store: Arc<MeetingStateStore>,
         deps: &MeetingEngineDeps,
@@ -84,7 +158,7 @@ impl LiveNotes {
         capture.captured_end_s = capture.captured_end_s.max(end_s);
     }
 
-    fn captured_through(&self) -> f64 {
+    pub(super) fn captured_through(&self) -> f64 {
         let capture = self.capture();
         capture.captured_end_s.max(capture.clock.elapsed_s())
     }
@@ -122,21 +196,28 @@ impl LiveNotes {
             core.shutdown();
             return Err(err);
         }
-        Ok(Arc::new(CheckpointScheduler::new(
-            self.store.clone(),
-            core,
-            self.sources.clone(),
-            self.judge.clone(),
-            self.config.clone(),
-        )))
+        Ok(Arc::new(
+            CheckpointScheduler::new(
+                self.store.clone(),
+                core,
+                self.sources.clone(),
+                self.judge.clone(),
+                self.config.clone(),
+            )
+            .with_installed_agent(dest.kind == "installed_agent"),
+        ))
     }
 
     fn record_agent(&self, dest: &ConsentDestination) {
         let id = self.store.snapshot().meeting_id;
-        if let Err(err) = self
-            .repo
-            .set_note_taker(&id, &dest.provider_id, &dest.model)
-        {
+        if let Err(err) = self.repo.set_note_taker_endpoint(
+            &id,
+            &dest.provider_id,
+            &dest.model,
+            dest.text_endpoint
+                .as_ref()
+                .map(|snapshot| snapshot.to_json().to_string()),
+        ) {
             tracing::warn!(%err, "Could not save the meeting note taker");
         }
     }

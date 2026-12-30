@@ -10,9 +10,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use ow_core::AppInfo;
+use ow_db::agent_search::{AgentSearch, TranscriptEdits, search_records};
+use ow_db::refs::{RecordKind, RefRepository};
 use ow_db::{
-    HistoryEntry, HistoryFilter, HistoryRepository, Meeting, MeetingFilter, MeetingSearchOptions,
-    MeetingSegment, MeetingsRepository, StatsFilter, StatsRepository,
+    Database, HistoryEntry, HistoryFilter, HistoryRepository, Meeting, MeetingFilter,
+    MeetingSegment, MeetingsRepository, OriginFilter, StatsFilter, StatsRepository,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,7 +65,10 @@ pub fn decode_cursor(raw: &str, expected_scope: &str) -> Result<usize, ApiError>
         .get("offset")
         .and_then(Value::as_u64)
         .ok_or_else(|| ApiError::invalid_query("Invalid cursor."))?;
-    usize::try_from(offset).map_err(|_| ApiError::invalid_query("Invalid cursor."))
+    usize::try_from(offset)
+        .ok()
+        .filter(|n| *n <= isize::MAX as usize)
+        .ok_or_else(|| ApiError::invalid_query("Invalid cursor."))
 }
 
 fn scope_fingerprint(scope: &str) -> String {
@@ -188,21 +193,30 @@ fn meeting_json(m: &Meeting) -> Value {
     )
 }
 
-fn segment_json(s: &MeetingSegment) -> Value {
-    json!({
+pub(crate) fn segment_json(s: &MeetingSegment, edits: &TranscriptEdits) -> Value {
+    let (original, corrected) = edits.wording(&s.id, &s.text);
+    let mut value = json!(s);
+    let fields = json!({
         "id": s.id,
         "meeting_id": s.meeting_id,
         "seq": s.seq,
         "channel": s.channel,
         "start_s": s.start_ms as f64 / 1000.0,
         "end_s": s.end_ms as f64 / 1000.0,
-        "text": s.text,
+        "text": original,
+        "corrected_text": corrected,
+        "is_corrected": corrected.is_some(),
+        "state_seq": edits.seq,
         "speaker": s.speaker_label,
         "speaker_id": s.speaker_id,
         "speaker_pinned": s.speaker_pinned,
         "confidence": s.confidence,
         "created_at": s.created_at.to_rfc3339(),
-    })
+    });
+    if let (Value::Object(item), Value::Object(fields)) = (&mut value, fields) {
+        item.extend(fields);
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +264,8 @@ pub async fn get_capabilities(State(state): State<Arc<ApiState>>) -> Json<Value>
         "mcp_events": settings.automation.mcp_events_enabled && settings.automation.api_live_events,
         "retitle_transcriptions": settings.automation.mcp_retitle_transcriptions,
         "retitle_meetings": settings.automation.mcp_retitle_meetings,
+        "manage_annotations": settings.automation.mcp_manage_annotations,
+        "writable_settings": ow_core::mcp_preferences::writable(&settings),
         "settings_access": settings.automation.mcp_settings_access,
         "permissions": describe_permissions(&settings),
     }))
@@ -372,6 +388,60 @@ pub async fn get_transcription(
     Ok(Json(transcription_detail_json(&entry, annotation)))
 }
 
+/// Match a title, generated topic or reference before limiting a page. Scan
+/// in bounded chunks so older meetings remain reachable on either interface.
+pub(crate) fn matching_meetings(
+    db: &Database,
+    mut filter: MeetingFilter,
+    origin: OriginFilter<'_>,
+    query: Option<&str>,
+) -> ow_db::DbResult<Vec<Meeting>> {
+    let repo = MeetingsRepository::new(db.clone());
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return repo.list_by_origin(&filter, origin);
+    };
+    let needle = query.to_lowercase();
+    let target = RefRepository::new(db.clone()).resolve(RecordKind::Meeting, query)?;
+    let mut skip = filter.offset;
+    let wanted = filter.limit;
+    let mut results = Vec::new();
+    filter.offset = 0;
+    filter.limit = 100;
+    loop {
+        let rows = repo.list_by_origin(&filter, origin)?;
+        let fetched = rows.len();
+        for meeting in rows {
+            let matched = target.as_ref() == Some(&meeting.id)
+                || meeting.title.to_lowercase().contains(&needle)
+                || meeting
+                    .state_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .is_some_and(|state| {
+                        state["topic"]
+                            .as_str()
+                            .or_else(|| state["topic"]["text"].as_str())
+                            .or_else(|| state["topic"]["current"].as_str())
+                            .is_some_and(|topic| topic.to_lowercase().contains(&needle))
+                    });
+            if matched {
+                if skip > 0 {
+                    skip -= 1;
+                } else {
+                    results.push(meeting);
+                    if results.len() == wanted {
+                        return Ok(results);
+                    }
+                }
+            }
+        }
+        if fetched < filter.limit {
+            return Ok(results);
+        }
+        filter.offset += fetched;
+    }
+}
+
 /// `GET /v1/meetings`
 pub async fn list_meetings(
     State(state): State<Arc<ApiState>>,
@@ -405,28 +475,19 @@ pub async fn list_meetings(
         None => 0,
     };
 
-    let repo = MeetingsRepository::new(state.db.clone());
-    let mut rows = repo
-        .list_by_origin(
-            &MeetingFilter {
-                status,
-                from,
-                to,
-                limit: if q.is_some() { 1000 } else { limit + 1 },
-                offset: if q.is_some() { 0 } else { offset },
-            },
-            origin,
-        )
-        .map_err(|_| ApiError::database_unavailable())?;
-
-    if let Some(ref needle) = q {
-        rows.retain(|m| m.title.to_lowercase().contains(needle));
-        if offset >= rows.len() {
-            rows.clear();
-        } else {
-            rows = rows.into_iter().skip(offset).take(limit + 1).collect();
-        }
-    }
+    let mut rows = matching_meetings(
+        &state.db,
+        MeetingFilter {
+            status,
+            from,
+            to,
+            limit: limit + 1,
+            offset,
+        },
+        origin,
+        q.as_deref(),
+    )
+    .map_err(|_| ApiError::database_unavailable())?;
 
     let has_more = rows.len() > limit;
     if has_more {
@@ -496,13 +557,11 @@ pub async fn list_meeting_segments(
     };
 
     let repo = MeetingsRepository::new(state.db.clone());
-    if repo
+    let meeting = repo
         .get_by_origin(&meeting_id, origin)
         .map_err(|_| ApiError::database_unavailable())?
-        .is_none()
-    {
-        return Err(ApiError::not_found("Record not found."));
-    }
+        .ok_or_else(|| ApiError::not_found("Record not found."))?;
+    let edits = TranscriptEdits::load(meeting.state_json.as_deref());
 
     let mut segs = repo
         .list_segments(&meeting_id)
@@ -522,7 +581,7 @@ pub async fn list_meeting_segments(
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|s| segment_json(&s))
+        .map(|s| segment_json(&s, &edits))
         .collect();
     let next_cursor = if has_more {
         Some(encode_cursor(&scope, offset + page.len()))
@@ -544,13 +603,11 @@ pub async fn get_meeting_segment(
 ) -> Result<Json<Value>, ApiError> {
     let origin = super::origin::query(&state, &params)?;
     let repo = MeetingsRepository::new(state.db.clone());
-    if repo
+    let meeting = repo
         .get_by_origin(&meeting_id, origin)
         .map_err(|_| ApiError::database_unavailable())?
-        .is_none()
-    {
-        return Err(ApiError::not_found("Record not found."));
-    }
+        .ok_or_else(|| ApiError::not_found("Record not found."))?;
+    let edits = TranscriptEdits::load(meeting.state_json.as_deref());
     let segs = repo
         .list_segments(&meeting_id)
         .map_err(|_| ApiError::database_unavailable())?;
@@ -558,7 +615,7 @@ pub async fn get_meeting_segment(
         .into_iter()
         .find(|s| s.id == segment_id)
         .ok_or_else(|| ApiError::not_found("Record not found."))?;
-    Ok(Json(segment_json(&seg)))
+    Ok(Json(segment_json(&seg, &edits)))
 }
 
 /// `GET /v1/meetings/{id}/insights`
@@ -568,30 +625,11 @@ pub async fn get_meeting_insights(
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let origin = super::origin::query(&state, &params)?;
-    let repo = MeetingsRepository::new(state.db.clone());
-    let meeting = repo
-        .get_by_origin(&meeting_id, origin)
+    let id = RefRepository::new(state.db.clone())
+        .resolve(RecordKind::Meeting, &meeting_id)
         .map_err(|_| ApiError::database_unavailable())?
         .ok_or_else(|| ApiError::not_found("Record not found."))?;
-    let insights = repo
-        .list_insights(&meeting_id, None)
-        .map_err(|_| ApiError::database_unavailable())?;
-    let cards = repo
-        .list_cards(&meeting_id)
-        .map_err(|_| ApiError::database_unavailable())?;
-    let questions = repo
-        .list_questions(&meeting_id, None)
-        .map_err(|_| ApiError::database_unavailable())?;
-
-    Ok(Json(json!({
-        "meeting_id": meeting.id,
-        "title": meeting.title,
-        "summary": meeting.summary,
-        "notes": meeting.notes,
-        "insights": insights,
-        "cards": cards,
-        "questions": questions,
-    })))
+    super::insights::saved_insights(&state.db, &id, origin).map(Json)
 }
 
 /// `GET /v1/search`
@@ -600,6 +638,14 @@ pub async fn search_history(
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let origin = super::origin::query(&state, &params)?;
+    search_page(&state.db, &params, origin).map(Json)
+}
+
+pub(crate) fn search_page(
+    db: &Database,
+    params: &BTreeMap<String, String>,
+    origin: OriginFilter<'_>,
+) -> Result<Value, ApiError> {
     let raw_q = params
         .get("q")
         .ok_or_else(ApiError::default_invalid_parameters)?;
@@ -631,74 +677,50 @@ pub async fn search_history(
         None => 0,
     };
 
-    let mut combined: Vec<Value> = Vec::new();
-    if kind == "all" || kind == "transcription" {
-        let hist_repo = HistoryRepository::new(state.db.clone());
-        let hits = hist_repo
-            .search_by_origin(
-                q,
-                &HistoryFilter {
-                    from,
-                    to,
-                    limit: offset + limit + 1,
-                    offset: 0,
-                    ..Default::default()
-                },
-                true,
-                origin,
+    let mut page = search_records(
+        db,
+        AgentSearch {
+            text: q,
+            kind,
+            origin,
+            from,
+            to,
+            limit: limit + 1,
+            offset,
+        },
+    )
+    .map_err(|_| ApiError::database_unavailable())?;
+    let has_more = page.len() > limit;
+    page.truncate(limit);
+    for item in &mut page {
+        let encode = |field: &str| {
+            percent_encoding::utf8_percent_encode(
+                item[field].as_str().unwrap_or_default(),
+                percent_encoding::NON_ALPHANUMERIC,
             )
-            .map_err(|_| ApiError::database_unavailable())?;
-        for hit in hits {
-            combined.push(json!({
-                "kind": "transcription",
-                "record_id": hit.entry.id,
-                "title": hit.entry.title,
-                "timestamp": hit.entry.created_at.to_rfc3339(),
-                "excerpt": hit.snippet,
-                "rank": hit.rank,
-            }));
+            .to_string()
+        };
+        let id = encode("id");
+        let mut resource = match item["kind"].as_str() {
+            Some("segment") => format!("/v1/meetings/{}/segments/{id}", encode("meeting_id")),
+            Some("meeting") => format!("/v1/meetings/{id}"),
+            _ => format!("/v1/transcriptions/{id}"),
+        };
+        if item["device_id"].is_string() {
+            resource.push_str("?include_remote=true");
         }
+        item["resource"] = json!(resource);
     }
-
-    if kind == "all" || kind == "meeting" {
-        let meet_repo = MeetingsRepository::new(state.db.clone());
-        let hits = meet_repo
-            .search_all_by_origin(
-                q,
-                &MeetingSearchOptions {
-                    limit: offset + limit + 1,
-                    prefix_last: true,
-                    ..Default::default()
-                },
-                origin,
-            )
-            .map_err(|_| ApiError::database_unavailable())?;
-        for hit in hits {
-            combined.push(json!({
-                "kind": "meeting",
-                "meeting_id": hit.meeting_id,
-                "meeting_title": hit.meeting_title,
-                "item_id": hit.item_id,
-                "speaker": hit.speaker_label,
-                "start_s": hit.start_ms.map(|ms| ms as f64 / 1000.0),
-                "excerpt": hit.snippet,
-                "rank": hit.rank,
-            }));
-        }
-    }
-
-    let has_more = combined.len().saturating_sub(offset) > limit;
-    let page: Vec<Value> = combined.into_iter().skip(offset).take(limit).collect();
     let next_cursor = if has_more {
         Some(encode_cursor(&scope, offset + page.len()))
     } else {
         None
     };
 
-    Ok(Json(json!({
+    Ok(json!({
         "items": page,
         "next_cursor": next_cursor,
-    })))
+    }))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -761,6 +783,7 @@ pub async fn get_openapi(State(state): State<Arc<ApiState>>) -> Json<Value> {
         paths.insert(path.to_owned(), json!({ "get": { "operationId": op_id } }));
     }
     if state.config.enable_live_api {
+        super::app_routes::describe(&mut paths);
         for (path, method, op_id) in [
             ("/v1/live/state", "get", "get_live_state"),
             ("/v1/events", "get", "stream_events"),

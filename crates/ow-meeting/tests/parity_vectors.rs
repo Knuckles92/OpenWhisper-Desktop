@@ -180,11 +180,20 @@ impl FastJudge for FixedJudge {
     async fn judge(
         &self,
         _state: &Value,
-        _questions: &Value,
+        questions: &Value,
         _timeout_s: Option<f64>,
         _cancel: &CancelToken,
     ) -> Option<Value> {
-        Some(json!({ "q": self.score, "answer": self.score }))
+        if questions["q"]["type"] == "choice" {
+            return Some(json!({"q":{"choice":"supported","confidence":self.score}}));
+        }
+        Some(Value::Object(
+            questions
+                .as_object()?
+                .keys()
+                .map(|key| (key.clone(), json!(self.score)))
+                .collect(),
+        ))
     }
 
     fn model(&self) -> String {
@@ -277,7 +286,9 @@ fn state_patches_text_data_evidence_similarity_and_card_protection_parity() {
         0.6,
         0.75
     ));
-    assert!(item_text_too_similar(
+    // Python 59407954 requires at least four distinct tokens on both sides
+    // before containment alone can reject a more specific claim.
+    assert!(!item_text_too_similar(
         "Budget approved",
         "Budget approved for hiring",
         0.6,
@@ -582,7 +593,7 @@ fn state_patches_op_script_validation_edges_parity() {
     // Agent add_item: duplicate & fuzzy similarity, timeline start_s edges, text & data limits
     assert!(apply_single_op(&mut state, &mut segs, ActorType::Agent, Some("a"), &json!({"op": "add_item", "card": "key_points", "text": "Budget approved for the Q3 launch", "evidence": ["sg_1"]})).ok);
     assert!(!apply_single_op(&mut state, &mut segs, ActorType::Agent, Some("a"), &json!({"op": "add_item", "card": "key_points", "text": "budget APPROVED for the q3 launch!!", "evidence": ["sg_1"]})).ok);
-    assert!(!apply_single_op(&mut state, &mut segs, ActorType::Agent, Some("a"), &json!({"op": "add_item", "card": "key_points", "text": "Budget approved", "evidence": ["sg_1"]})).ok);
+    assert!(apply_single_op(&mut state, &mut segs, ActorType::Agent, Some("a"), &json!({"op": "add_item", "card": "key_points", "text": "Budget approved", "evidence": ["sg_1"]})).ok);
     // Host can still add even when agent already proposed similar text
     assert!(apply_single_op(&mut state, &mut segs, ActorType::Host, Some("h"), &json!({"op": "add_item", "card": "key_points", "text": "Budget approved for the Q3 launch"})).ok);
 
@@ -1086,7 +1097,7 @@ fn corrections_fingerprint_simultaneous_terms_scoped_occurrence_and_vocabulary_p
         vocabulary_terms(&vocab_rules, 12, 160),
         vec!["Anthropic", "Claude"]
     );
-    assert_eq!(vocabulary_hint(&vocab_rules), "Anthropic, Claude");
+    assert_eq!(vocabulary_hint(&vocab_rules), "Anthropic, Claude.");
     assert_eq!(
         vocabulary_terms(
             &[
@@ -1182,6 +1193,7 @@ async fn agent_drivers_tool_policy_prompts_and_scheduler_parity() {
                 CheckpointPayload {
                     request_id: "r1".to_owned(),
                     state_snapshot: store.snapshot(),
+                    recent_segments: Vec::new(),
                     new_segments: vec![],
                     is_polish: false,
                     is_consolidation: false,
@@ -1676,8 +1688,8 @@ fn export_clock_demote_headings_markdown_txt_sanitize_and_bulk_zip_parity() {
     assert!(!md.contains("[00:09]"));
 
     let txt = export_meeting(ExportFormat::Txt, &state, &segs).expect("txt");
-    assert!(txt.contains("[00:05] Me: Welcome everyone"));
-    assert!(!txt.contains("[00:09]"));
+    assert!(txt.contains("[00:00:05] Me: Welcome everyone"));
+    assert!(!txt.contains("[00:00:09]"));
 
     let tmp = tempdir().expect("tmp");
     let zip_path = tmp.path().join("bulk.zip");
@@ -2015,7 +2027,7 @@ async fn knowledge_folder_recall_and_local_semantic_search_parity() {
         .await
         .expect("local semantic");
     assert!(local_sem.used_semantic);
-    assert!(local_sem.message.is_none());
+    assert!(local_sem.message.unwrap().contains("on this computer"));
 }
 
 // ============================================================================
@@ -2972,6 +2984,20 @@ fn meeting_voice_help_guide_and_wake_patterns_parity() {
 
     // Empty / blank -> default OpenWhisper wake names with "OpenWhisper" collapsed once
     let default_guide = voice_command_guide(&[]);
+    assert_eq!(default_guide["primary"], "Assistant");
+    assert_eq!(
+        default_guide["names"],
+        json!(["Assistant", "Note taker", "OpenWhisper"])
+    );
+    let custom = voice_command_guide(&["cleo".into()]);
+    assert_eq!(custom["primary"], "Cleo");
+    assert!(
+        custom["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["phrase"].as_str().unwrap().starts_with("Cleo, "))
+    );
     let default_names: Vec<&str> = default_guide["wake_names"]
         .as_array()
         .unwrap()
@@ -3346,7 +3372,7 @@ async fn meeting_agent_typesafe_signals_complete_parity() {
         }
     }
 
-    // Topic shift detection: threshold 0.72, empty segments false, cloud judge strictly ignored
+    // Topic shift detection: threshold 0.50, empty segments false, cloud judge strictly ignored
     let store = Arc::new(MeetingStateStore::new(
         MeetingState::new("m_sig", "Signals"),
         None,
@@ -3375,7 +3401,7 @@ async fn meeting_agent_typesafe_signals_complete_parity() {
         Arc::new(DisabledReadSources),
         Some(Arc::new(FixedJudge {
             local: true,
-            score: 0.70,
+            score: 0.49,
         })),
         SchedulerConfig::default(),
     );
@@ -3432,7 +3458,7 @@ async fn meeting_agent_typesafe_signals_complete_parity() {
         VOICE_NEEDS_LOCAL_JUDGE
     );
 
-    // Local mark_decision (0.93 >= 0.65)
+    // Local mark_decision with a reliable classification.
     let vl_dec = VoiceCommandListener::new(
         Arc::clone(&store),
         Some(Arc::new(ScriptedChoiceJudge {
@@ -3454,7 +3480,7 @@ async fn meeting_agent_typesafe_signals_complete_parity() {
     assert_eq!(dec_out.command, "mark_decision");
     assert_eq!(dec_out.applied_ops, 1);
 
-    // Local fix_transcript (0.71 >= 0.65)
+    // Local fix_transcript requires evidence of the misheard term.
     let vl_fix = VoiceCommandListener::new(
         Arc::clone(&store),
         Some(Arc::new(ScriptedChoiceJudge {
@@ -3473,9 +3499,42 @@ async fn meeting_agent_typesafe_signals_complete_parity() {
         ))
         .await;
     assert_eq!(fix_out.command, "fix_transcript");
-    assert_eq!(fix_out.applied_ops, 1);
+    assert_eq!(fix_out.applied_ops, 0);
+    assert_eq!(fix_out.feedback.unwrap().phase, "uncertain");
+    store
+        .append_segments(vec![seg("sg_term", "mic", 6., 7., "Acme will ship.")])
+        .unwrap();
+    let fix = vl_fix
+        .observe(&seg(
+            "sg_fix",
+            "mic",
+            7.,
+            9.,
+            "Note taker, I said Acme Labs, not Acme please.",
+        ))
+        .await;
+    assert_eq!(fix.applied_ops, 1);
+    let spoken = store.snapshot().cards["user_notes"][0].clone();
+    assert_eq!(spoken.data["kind"], "term_correction");
+    assert_eq!(spoken.evidence, ["sg_term", "sg_fix"]);
+    assert_eq!(
+        store.get_segment("sg_term").unwrap().text,
+        "Acme Labs will ship."
+    );
+    assert!(
+        store.apply(
+            ActorType::Host,
+            None,
+            &[json!({"op":"remove_item","id":spoken.id})]
+        )[0]
+        .ok
+    );
+    assert_eq!(
+        store.get_segment("sg_term").unwrap().text,
+        "Acme will ship."
+    );
 
-    // Local low confidence set_topic (0.60 < 0.65) -> ignored as "none"
+    // Python accepts exactly 0.60.
     let vl_low = VoiceCommandListener::new(
         Arc::clone(&store),
         Some(Arc::new(ScriptedChoiceJudge {
@@ -3493,8 +3552,8 @@ async fn meeting_agent_typesafe_signals_complete_parity() {
             "Assistant, new topic: hiring",
         ))
         .await;
-    assert_eq!(low_out.command, "none");
-    assert_eq!(low_out.applied_ops, 0);
+    assert_eq!(low_out.command, "set_topic");
+    assert_eq!(low_out.applied_ops, 1);
 
     // Local None response -> no crash, "none"
     let vl_none = VoiceCommandListener::new(
@@ -3577,7 +3636,9 @@ async fn perf_agent_loop_ttft_and_pass_overhead_over_loopback_sse() {
         NativeAgentConfig {
             profile,
             api_key: "sk-loopback-perf".to_owned(),
-            model: "gpt-4o-mini".to_owned(),
+            // The synthetic server above implements Chat Completions SSE.
+            // GPT-4o and newer models use the Responses protocol.
+            model: "gpt-4".to_owned(),
             reasoning_level: None,
             budgets: PassBudgets::default(),
         },
@@ -3617,6 +3678,7 @@ async fn perf_agent_loop_ttft_and_pass_overhead_over_loopback_sse() {
                 CheckpointPayload {
                     request_id: format!("perf_{iter}"),
                     state_snapshot: store.snapshot(),
+                    recent_segments: Vec::new(),
                     new_segments: store.segments(),
                     is_polish: false,
                     is_consolidation: false,

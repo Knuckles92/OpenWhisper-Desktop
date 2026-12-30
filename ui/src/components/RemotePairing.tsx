@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { IS_MAC } from "../lib/platform";
 import {
   confirmRemotePair,
   getRemoteStatus,
+  macAccess,
   requestRemotePair,
   resolvePairingSave,
   type RemotePairingSave,
@@ -29,13 +31,16 @@ export function PairingRecovery({ pending, currentHost, disabled, onResolved }: 
   return <div className="ow-remote-paired-card">
     <strong>Finish pairing with {pending.hostName}</strong>
     <p>{pending.address} · {pending.fingerprint}</p>
-    <p>The host approved this computer. Unlock your credential store and allow access if prompted.
-      You can retry here until you quit OpenWhisper.</p>
+    <p>The host approved this computer. {IS_MAC
+      ? "Retry Keychain access and allow OpenWhisper to save the connection key. If no prompt appears, unlock the login keychain and check Access Control for the OpenWhisper item in Keychain Access."
+      : "Unlock your credential store and allow access if prompted."} You can retry here until you quit OpenWhisper.</p>
     {currentHost && <p>Saving this key will replace your pairing with {currentHost}.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="ow-row ow-row--wrap">
       <button type="button" className="ow-btn ow-btn--primary ow-btn--sm" disabled={busy || disabled}
-        onClick={() => void resolve(true)}>{busy ? "Working…" : "Retry saving key"}</button>
+        onClick={() => void resolve(true)}>{busy ? "Working…" : IS_MAC ? "Retry Keychain access" : "Retry saving key"}</button>
+      {IS_MAC && <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm" disabled={busy || disabled}
+        onClick={() => void macAccess("open_keychain").catch(err => setError(String(err)))}>Open Keychain Access</button>}
       <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm" disabled={busy || disabled}
         onClick={() => void resolve(false)}>Discard key</button>
     </div>

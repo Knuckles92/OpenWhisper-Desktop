@@ -392,6 +392,69 @@ pub fn preview_meeting(doc: &Value) -> DbResult<(Meeting, MeetingsRepository)> {
     Ok((m, repo))
 }
 
+/// A checkout belongs to a specific pairing. Keep its local ID independent
+/// so a later ordinary upload cannot replace the source or its recordings.
+fn checked_out(conn: &Connection, scope: &str, record: &str) -> DbResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM meetings WHERE CASE WHEN json_valid(metadata_json)
+         THEN json_extract(metadata_json,'$.paired_checkout') END = ?1 LIMIT 1",
+            [format!("{scope}:{record}")],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub fn existing_checkout(db: &Database, scope: &str, record: &str) -> DbResult<Option<String>> {
+    db.with_conn(|conn| checked_out(conn, scope, record))
+}
+
+/// Import the displayed content and selected media. Never adopt a
+/// remote path, runtime state, AI destination, grant, ID or agent annotation.
+pub fn checkout_meeting(
+    db: &Database,
+    scope: &str,
+    record: &str,
+    doc: &Value,
+    staged: Option<tempfile::TempDir>,
+) -> DbResult<String> {
+    if scope.is_empty()
+        || !ow_core::host_records::valid_record_id(record)
+        || doc["kind"] != "meeting"
+        || doc["session"]["id"] != record
+    {
+        return Err(DbError::Validation("Mismatched meeting copy.".into()));
+    }
+    let spool = staged
+        .as_ref()
+        .map(|d| d.path().to_string_lossy().into_owned());
+    let id = staged
+        .as_ref()
+        .and_then(|d| d.path().file_name())
+        .and_then(|s| s.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("m_{}", Uuid::new_v4().simple()));
+    let metadata = json!({"paired_checkout":format!("{scope}:{record}")}).to_string();
+    let now = format_utc(Utc::now());
+    db.with_tx(|tx| {
+        if checked_out(tx, scope, record)?.is_some() {
+            return Err(DbError::Validation(
+                "An editable copy already exists. Refresh the reader to open it.".into(),
+            ));
+        }
+        meeting(tx, &id, doc, &metadata, &now)?;
+        tx.execute(
+            "UPDATE meetings SET spool_dir=?1, agent_provider=NULL, agent_model=NULL WHERE id=?2",
+            params![spool, id],
+        )?;
+        Ok(())
+    })?;
+    if let Some(dir) = staged {
+        let _ = dir.keep();
+    }
+    Ok(id)
+}
+
 fn meeting(tx: &Transaction<'_>, id: &str, doc: &Value, meta: &str, now: &str) -> DbResult<()> {
     let m = preview_card(id, doc)?;
     let start = format_utc(m.started_at);
@@ -415,11 +478,19 @@ fn meeting(tx: &Transaction<'_>, id: &str, doc: &Value, meta: &str, now: &str) -
     }
     let mut insert=tx.prepare("INSERT INTO meeting_segments(id,meeting_id,seq,channel,start_ms,end_ms,text,speaker_id,speaker_label,speaker_pinned,created_at)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?;
+    // Apply the transcript corrections before assigning fresh segment IDs.
+    let corrections = doc["session"]["state_json"]
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .map(|value| ow_core::term_corrections::TranscriptCorrections::from_state(&value))
+        .unwrap_or_default();
     for (n, seg) in rows(doc, "segments").enumerate() {
         let speaker = seg["speaker_participant_id"]
             .as_str()
             .and_then(|k| speakers.get(k));
         let from = millis(&seg["start_s"]);
+        let mut text = seg["text"].as_str().unwrap_or_default().to_owned();
+        corrections.project(seg["id"].as_str().unwrap_or_default(), &mut text);
         insert.execute(params![
             Uuid::new_v4().to_string(),
             id,
@@ -427,7 +498,7 @@ fn meeting(tx: &Transaction<'_>, id: &str, doc: &Value, meta: &str, now: &str) -
             seg["channel"].as_str().unwrap_or("mixed"),
             from,
             millis(&seg["end_s"]).max(from),
-            seg["text"].as_str().unwrap_or_default(),
+            text,
             speaker.map(|(uid, _)| uid),
             speaker
                 .map(|(_, name)| *name)

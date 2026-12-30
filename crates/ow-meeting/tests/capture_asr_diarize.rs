@@ -201,6 +201,64 @@ fn fbank_online_diarizer_clustering_pins_and_onnx_loader_error() {
 }
 
 #[test]
+fn recovery_rechecks_the_drive_after_scanning_before_finalizing_or_discarding() {
+    use ow_db::storage::MeetingFolders;
+    use ow_meeting::recovery::{
+        delete_local_meeting, recover_with_optional_speech, scan_profile_meetings,
+    };
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("recordings");
+    let default = tmp.path().join("profile").join("meetings");
+    let detached = tmp.path().join("detached");
+    let db = Database::in_memory().unwrap();
+    let repo = Arc::new(MeetingsRepository::new(db.clone()));
+    let id = "stale";
+    let dir = root.join(id);
+    drop(MeetingSpool::open(&root, id, "Draft", false).unwrap());
+    let row = repo
+        .create(ow_db::NewMeeting {
+            id: Some(id.into()),
+            title: "Draft".into(),
+            status: Some("needs_recovery".into()),
+            spool_dir: Some(dir.display().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let folders = MeetingFolders::load(&db, &root, &default).unwrap();
+    let target = scan_profile_meetings(&folders, &repo, None)
+        .unwrap()
+        .remove(0);
+    assert!(!target.unavailable);
+    std::fs::rename(&root, &detached).unwrap();
+    let cancel = CancellationToken::none();
+    assert!(recover_with_optional_speech(&target, Arc::clone(&repo), None, &cancel).is_err());
+    assert!(delete_local_meeting(&folders, &repo, id, Some(&dir)).is_err());
+    assert_eq!(repo.get(id).unwrap().unwrap().status, row.status);
+    assert!(!root.exists());
+    assert!(
+        scan_profile_meetings(&folders, &repo, Some(id))
+            .unwrap()
+            .is_empty()
+    );
+    let placeholder = scan_profile_meetings(&folders, &repo, None)
+        .unwrap()
+        .remove(0);
+    assert!(placeholder.unavailable);
+    std::fs::rename(&detached, &root).unwrap();
+    // Even after reconnection we must rescan, since the stale placeholder
+    // could never establish the recording format or the audio it owns.
+    assert!(recover_with_optional_speech(&placeholder, Arc::clone(&repo), None, &cancel).is_err());
+    let moved_out = tmp.path().join("removed");
+    std::fs::rename(&dir, &moved_out).unwrap();
+    assert!(
+        scan_profile_meetings(&folders, &repo, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(moved_out.join("manifest.json").is_file());
+}
+
+#[test]
 fn recovery_survives_a_failed_commit_and_keeps_the_original_stop_time() {
     let tmp = tempdir().unwrap();
     let root = tmp.path().join("meetings");

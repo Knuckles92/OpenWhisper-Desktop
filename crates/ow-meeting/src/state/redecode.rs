@@ -200,21 +200,26 @@ impl MeetingStateStore {
         guard.card_item_json_cache.clear();
         // Snapshots captured against the draft may point at deleted lines.
         guard.undo_stack.clear();
-        if self.transcript_tx.receiver_count() > 0 {
+        let mut removed_count = 0;
+        if self.transcript_tx.receiver_count() > 0 || self.events.is_some() {
             let final_ids: HashSet<_> = fresh.iter().map(|s| s.id.as_str()).collect();
-            let removed_ids = guard
+            let removed_ids: Vec<_> = guard
                 .segments
                 .iter()
                 .filter(|s| !final_ids.contains(s.id.as_str()))
                 .map(|s| s.id.clone())
                 .collect();
-            let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
-                kind: "segments",
-                items: fresh.clone(),
-                removed_ids: Some(removed_ids),
-            }));
+            removed_count = removed_ids.len();
+            if self.transcript_tx.receiver_count() > 0 {
+                let _ = self.transcript_tx.send(Arc::new(TranscriptBatch {
+                    kind: "segments",
+                    items: guard.state.project(fresh.clone()),
+                    removed_ids: Some(removed_ids),
+                }));
+            }
         }
-        guard.segments = fresh.clone();
+        guard.segments = fresh;
+        let fresh = guard.state.project(guard.segments.clone());
         if self.patch_tx.receiver_count() > 0 {
             let _ = self.patch_tx.send(StatePatchEvent {
                 seq: guard.state.seq,
@@ -224,6 +229,19 @@ impl MeetingStateStore {
                 results: vec![],
                 state: guard.state.clone(),
                 timestamp: now,
+            });
+        }
+        let id = guard.state.meeting_id.clone();
+        let status = guard.state.status.clone();
+        drop(guard);
+        if let Some(committed) = &self.committed {
+            committed(&id, &status, &fresh);
+        }
+        if let Some(events) = &self.events {
+            events(ow_core::AppEvent::MeetingRedecoded {
+                meeting_id: id,
+                segment_count: fresh.len() as u64,
+                removed_count: removed_count as u64,
             });
         }
         Ok(fresh)

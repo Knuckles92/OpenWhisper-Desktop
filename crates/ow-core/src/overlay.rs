@@ -74,7 +74,7 @@ impl OverlayLifetime {
             _ => None,
         };
         self.phase = match state {
-            "Processing" | "CleaningUp" => Phase::Working,
+            "Processing" | "CleaningUp" | "MomentLargeFileSplit" => Phase::Working,
             "MomentLanguage" => Phase::Language,
             _ if ms.is_some() => Phase::Moment,
             _ => Phase::Listening,

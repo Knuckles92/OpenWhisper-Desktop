@@ -2,6 +2,7 @@
 //! response parser, and mockable transport layer.
 
 use std::collections::VecDeque;
+mod inline_audio;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -10,7 +11,7 @@ use serde_json::Value;
 
 use crate::backend::{
     BackendCapabilities, ModelLoadConfig, ProgressCallback, ProgressUpdate, ReadyState,
-    RecognitionSupport, RuntimeInfo, SpeechBackend, TranscribeOptions,
+    RecognitionSupport, RuntimeInfo, SpeechBackend, SplitProgress, TranscribeOptions,
 };
 use crate::{
     CancellationToken, DevicePreference, EngineError, EngineKind, TARGET_SAMPLE_RATE, Transcript,
@@ -67,6 +68,9 @@ pub struct CloudEndpointConfig {
     pub response_format: CloudResponseFormat,
     /// Optional explicit auto-detect language token required by certain compatible servers.
     pub auto_language: Option<String>,
+    /// Cohere's clean transcript mode. False leaves its default verbatim mode intact.
+    #[serde(default)]
+    pub clean_transcript: bool,
 }
 
 impl Default for CloudEndpointConfig {
@@ -79,6 +83,7 @@ impl Default for CloudEndpointConfig {
             timeout_s: 120.0,
             response_format: CloudResponseFormat::Json,
             auto_language: None,
+            clean_transcript: true,
         }
     }
 }
@@ -890,6 +895,8 @@ pub enum CloudSpeechProtocol {
     AssemblyAiDictation,
     Cohere,
     Gemini,
+    Responses,
+    GeminiTranscribe,
 }
 
 impl CloudSpeechProtocol {
@@ -902,6 +909,8 @@ impl CloudSpeechProtocol {
             "assemblyai_dictation" | "assemblyai" => Some(Self::AssemblyAiDictation),
             "cohere" => Some(Self::Cohere),
             "gemini" | "google" => Some(Self::Gemini),
+            "responses" => Some(Self::Responses),
+            "gemini_transcribe" => Some(Self::GeminiTranscribe),
             _ => None,
         }
     }
@@ -913,6 +922,39 @@ impl CloudSpeechProtocol {
             Self::AssemblyAiDictation => "assemblyai_dictation",
             Self::Cohere => "cohere",
             Self::Gemini => "gemini",
+            Self::Responses => "responses",
+            Self::GeminiTranscribe => "gemini_transcribe",
+        }
+    }
+
+    /// A model name on an OpenAI-compatible server must never change its protocol.
+    #[must_use]
+    pub fn for_destination(id: &str, model: &str) -> Self {
+        match (id, model) {
+            ("openai", "gpt-6.3-astra") => Self::Responses,
+            ("assemblyai", _) => Self::AssemblyAiDictation,
+            ("cohere", _) => Self::Cohere,
+            ("gemini", "gemini-transcribe-1") => Self::GeminiTranscribe,
+            ("gemini", _) => Self::Gemini,
+            _ => Self::OpenAi,
+        }
+    }
+
+    fn inline_audio(self) -> bool {
+        matches!(
+            self,
+            Self::Responses | Self::Gemini | Self::GeminiTranscribe
+        )
+    }
+
+    /// Inline requests carry a 16-bit mono WAV inside JSON. Python limits
+    /// these to five minutes and avoids transcribing an overlap twice.
+    fn upload_limits(self, sample_rate: u32) -> (f64, f64) {
+        if self.inline_audio() {
+            let wav_bytes = 300.0 * f64::from(sample_rate) * 2.0 + 44.0;
+            (wav_bytes / (1024.0 * 1024.0), 0.0)
+        } else {
+            (DEFAULT_CLOUD_SPLIT_OVER_MB, 2.0)
         }
     }
 }
@@ -920,6 +962,9 @@ impl CloudSpeechProtocol {
 /// Infers a [`CloudSpeechProtocol`] from endpoint URL, provider name, or model name.
 #[must_use]
 pub fn detect_cloud_protocol(base_url: &str, name: &str, model: &str) -> CloudSpeechProtocol {
+    if is_openai_endpoint(base_url) && model == "gpt-6.3-astra" {
+        return CloudSpeechProtocol::Responses;
+    }
     let url_lower = base_url.to_ascii_lowercase();
     let name_lower = name.to_ascii_lowercase();
     let model_lower = model.to_ascii_lowercase();
@@ -937,7 +982,7 @@ pub fn detect_cloud_protocol(base_url: &str, name: &str, model: &str) -> CloudSp
         || name_lower.contains("gemini")
         || model_lower.starts_with("gemini-")
     {
-        return CloudSpeechProtocol::Gemini;
+        return CloudSpeechProtocol::for_destination("gemini", model);
     }
     CloudSpeechProtocol::OpenAi
 }
@@ -1149,15 +1194,24 @@ pub fn build_cohere_transcription_request(
 
     let mut body = Vec::with_capacity(audio_bytes.len() + 512);
     push_form_field(&mut body, boundary, "model", &endpoint.model);
-    if let Some(lang) = hints
+    // Cohere requires a language from its 14-language set, or "auto".
+    // Neither the language nor the requested style is a droppable vocabulary hint.
+    let language = hints
         .language
         .as_deref()
         .or_else(|| hints.languages.first().map(String::as_str))
-    {
-        push_form_field(&mut body, boundary, "language", lang);
-    }
-    if let Some(prompt) = &hints.prompt {
-        push_form_field(&mut body, boundary, "prompt", prompt);
+        .and_then(normalize_language_code)
+        .filter(|code| {
+            ow_core::catalog::accepted_languages("cohere_transcribe", None).contains(&code.as_str())
+        });
+    push_form_field(
+        &mut body,
+        boundary,
+        "language",
+        language.as_deref().unwrap_or("auto"),
+    );
+    if endpoint.clean_transcript {
+        push_form_field(&mut body, boundary, "transcript_mode", "clean");
     }
 
     let safe_filename = sanitize_header_filename(filename);
@@ -1188,6 +1242,14 @@ pub fn parse_cohere_transcription_response(
     response: &HttpResponse,
     api_key: Option<&str>,
 ) -> Result<Transcript, EngineError> {
+    // The provider may include part of the rejected key in its error body.
+    if matches!(response.status, 401 | 403) {
+        return Err(EngineError::CloudApi {
+            status: Some(response.status),
+            code: None,
+            message: format!("Cohere rejected the API key (HTTP {}).", response.status),
+        });
+    }
     let raw_body = String::from_utf8_lossy(&response.body);
     if !(200..300).contains(&response.status) {
         let (code, message) = parse_error_envelope(response.status, raw_body.trim(), api_key);
@@ -1234,111 +1296,20 @@ pub fn build_gemini_transcription_request(
     content_type: &str,
     hints: &CloudTranscriptionHints,
 ) -> HttpRequest {
-    let base = endpoint.base_url.trim_end_matches('/');
-    let model = endpoint.model.trim();
-    let url = format!("{base}/models/{model}:generateContent");
-
-    let mut headers = Vec::new();
-    if let Some(key) = endpoint.api_key.as_deref().filter(|k| !k.is_empty()) {
-        headers.push(("x-goog-api-key".to_owned(), key.to_owned()));
-    }
-    headers.push(("Accept".to_owned(), "application/json".to_owned()));
-    headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
-
-    let mut instruction =
-        String::from("Transcribe the audio verbatim. Output only the spoken transcript.");
-    if let Some(lang) = hints
-        .language
-        .as_deref()
-        .or_else(|| hints.languages.first().map(String::as_str))
-    {
-        instruction.push_str(&format!(" Primary language: {lang}."));
-    }
-    if let Some(prompt) = &hints.prompt {
-        instruction.push_str(&format!(" Vocabulary: {prompt}"));
-    } else if !hints.keywords.is_empty() {
-        instruction.push_str(&format!(" Vocabulary: {}.", hints.keywords.join(", ")));
-    }
-
-    let payload = serde_json::json!({
-        "contents": [{
-            "parts": [
-                { "text": instruction },
-                {
-                    "inline_data": {
-                        "mime_type": sanitize_header_value(content_type),
-                        "data": encode_base64(audio_bytes),
-                    }
-                }
-            ]
-        }],
-        "generationConfig": {
-            "temperature": 0.0
-        }
-    });
-    let body = serde_json::to_vec(&payload).unwrap_or_default();
-
-    HttpRequest {
-        method: "POST".to_owned(),
-        url,
-        headers,
-        body,
-        timeout_s: endpoint.timeout_s,
-    }
+    inline_audio::request(
+        CloudSpeechProtocol::Gemini,
+        endpoint,
+        audio_bytes,
+        content_type,
+        hints,
+    )
 }
 
-/// Parses a Google Gemini `generateContent` JSON response into a [`Transcript`].
 pub fn parse_gemini_transcription_response(
     response: &HttpResponse,
-    api_key: Option<&str>,
+    _api_key: Option<&str>,
 ) -> Result<Transcript, EngineError> {
-    let raw_body = String::from_utf8_lossy(&response.body);
-    if !(200..300).contains(&response.status) {
-        let (code, message) = parse_error_envelope(response.status, raw_body.trim(), api_key);
-        return Err(EngineError::CloudApi {
-            status: Some(response.status),
-            code,
-            message,
-        });
-    }
-    let value: Value = serde_json::from_str(&raw_body).map_err(|err| {
-        EngineError::Inference(format!(
-            "Invalid JSON in Gemini transcription response: {err}"
-        ))
-    })?;
-    if value.get("text").is_some() {
-        return transcript_from_json(&value);
-    }
-    let parts = value
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|cands| cands.first())
-        .and_then(|cand| cand.get("content"))
-        .and_then(|content| content.get("parts"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            EngineError::Inference(
-                "Gemini transcription JSON response is missing candidates[0].content.parts."
-                    .to_owned(),
-            )
-        })?;
-    let mut chunks = Vec::new();
-    for part in parts {
-        if let Some(t) = part.get("text").and_then(Value::as_str) {
-            let trimmed = crate::trim_py(t);
-            if !trimmed.is_empty() {
-                chunks.push(trimmed);
-            }
-        }
-    }
-    let text = chunks.join(" ");
-    let segments = segments_from_words(&text, &[], 0.0);
-    Ok(Transcript {
-        text,
-        words: Vec::new(),
-        segments,
-        audio_processed_s: 0.0,
-    })
+    inline_audio::parse(CloudSpeechProtocol::Gemini, response)
 }
 
 /// Dispatches request building for any supported [`CloudSpeechProtocol`].
@@ -1380,6 +1351,9 @@ pub fn build_cloud_transcription_request(
         CloudSpeechProtocol::Gemini => {
             build_gemini_transcription_request(endpoint, audio_bytes, content_type, hints)
         }
+        CloudSpeechProtocol::Responses | CloudSpeechProtocol::GeminiTranscribe => {
+            inline_audio::request(protocol, endpoint, audio_bytes, content_type, hints)
+        }
     }
 }
 
@@ -1400,6 +1374,9 @@ pub fn parse_cloud_transcription_response(
         }
         CloudSpeechProtocol::Cohere => parse_cohere_transcription_response(response, api_key),
         CloudSpeechProtocol::Gemini => parse_gemini_transcription_response(response, api_key),
+        CloudSpeechProtocol::Responses | CloudSpeechProtocol::GeminiTranscribe => {
+            inline_audio::parse(protocol, response)
+        }
     }
 }
 
@@ -1411,6 +1388,113 @@ pub trait CloudTransport: Send + Sync {
         request: &HttpRequest,
         cancel: &CancellationToken,
     ) -> Result<HttpResponse, EngineError>;
+}
+
+/// Check speech-only hosted keys without sending a recording. Only fixed
+/// provider routes may receive these credentials, and response bodies can
+/// contain an echoed key so callers only get a status-derived message.
+pub fn verify_hosted_speech_key(
+    provider: &str,
+    key: &str,
+    transport: &impl CloudTransport,
+) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Save an API key first.".into());
+    }
+    let (method, url, authorization) = match provider {
+        "assemblyai" => (
+            "POST",
+            "https://dictation.assemblyai.com/v1/transcribe",
+            key.to_owned(),
+        ),
+        "cohere" => (
+            "GET",
+            "https://api.cohere.com/v1/models?page_size=1",
+            format!("Bearer {key}"),
+        ),
+        _ => return Err("Unsupported speech key verification service.".into()),
+    };
+    let response = transport
+        .send(
+            &HttpRequest {
+                method: method.into(),
+                url: url.into(),
+                headers: vec![("Authorization".into(), authorization)],
+                timeout_s: 5.0,
+                body: Vec::new(),
+            },
+            &CancellationToken::none(),
+        )
+        .map_err(|_| "Could not reach the speech service.".to_owned())?;
+    match response.status {
+        200 => Ok(()),
+        // AssemblyAI authenticates before validating the empty audio payload.
+        400 | 415 | 422 if provider == "assemblyai" => Ok(()),
+        401 => Err("The speech service rejected the key (HTTP 401).".into()),
+        403 => Err("The speech service denied access (HTTP 403).".into()),
+        status => Err(format!("The speech service returned HTTP {status}.")),
+    }
+}
+
+/// Query the catalog of the explicitly selected self-hosted speech service.
+/// Its model endpoint shares the same origin and credential as transcription.
+pub fn list_server_models(
+    endpoint: &ow_core::speech_endpoints::SpeechEndpoint,
+    api_key: Option<&str>,
+    transport: &impl CloudTransport,
+) -> Result<Vec<String>, String> {
+    use ow_core::speech_endpoints::{is_speech_model, valid_server_url};
+    let Some(path) = endpoint
+        .models_path
+        .as_deref()
+        .filter(|_| endpoint.configurable)
+    else {
+        return Err("This speech service does not offer model discovery.".into());
+    };
+    let url = valid_server_url(endpoint.base_url.as_deref().unwrap_or_default())?;
+    let mut headers = Vec::new();
+    if !endpoint.api_key_env.is_empty() {
+        let key = api_key
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| format!("Set {} before listing models.", endpoint.api_key_env))?;
+        headers.push(("Authorization".into(), format!("Bearer {key}")));
+    }
+    let response = transport
+        .send(
+            &HttpRequest {
+                method: "GET".into(),
+                url: format!("{url}{path}"),
+                headers,
+                timeout_s: 5.0,
+                body: Vec::new(),
+            },
+            &CancellationToken::none(),
+        )
+        .map_err(|_| "Could not reach the speech server.".to_owned())?;
+    if response.status == 404 {
+        return Ok(Vec::new());
+    }
+    if !(200..300).contains(&response.status) {
+        return Err(format!(
+            "Could not list speech models (HTTP {}).",
+            response.status
+        ));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "The speech server returned an invalid model list.".to_owned())?;
+    let mut ids = body["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| is_speech_model(item))
+        .filter_map(|item| item["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// Cloud-specific transcription interface supporting direct encoded audio uploads.
@@ -1432,6 +1516,7 @@ pub trait CloudTranscriptionBackend: SpeechBackend {
 /// Dictation, Cohere Transcribe, and Google Gemini speech protocols.
 pub struct OpenAiCompatibleBackend<T: CloudTransport> {
     transport: T,
+    key_optional: bool,
     config: Mutex<CloudEndpointConfig>,
     protocol: Mutex<Option<CloudSpeechProtocol>>,
     boundary: String,
@@ -1442,10 +1527,17 @@ impl<T: CloudTransport> OpenAiCompatibleBackend<T> {
     pub fn new(transport: T, config: CloudEndpointConfig) -> Self {
         Self {
             transport,
+            key_optional: false,
             config: Mutex::new(config),
             protocol: Mutex::new(None),
             boundary: "----OpenWhisperFormBoundary7MA4YWxkTrZu0gW".to_owned(),
         }
+    }
+
+    #[must_use]
+    pub fn with_optional_key(mut self, optional: bool) -> Self {
+        self.key_optional = optional;
+        self
     }
 
     /// Overrides the wire protocol instead of auto-detecting from `CloudEndpointConfig`.
@@ -1556,6 +1648,7 @@ impl<T: CloudTransport> OpenAiCompatibleBackend<T> {
             Ok(transcript) => Ok(transcript),
             Err(err)
                 if !hints.is_empty()
+                    && self.resolved_protocol(cfg) != CloudSpeechProtocol::Cohere
                     && !is_model_gone_engine_error(&err)
                     && matches!(
                         err,
@@ -1611,7 +1704,7 @@ impl<T: CloudTransport> CloudTranscriptionBackend for OpenAiCompatibleBackend<T>
     ) -> Result<Transcript, EngineError> {
         options.cancel.check()?;
         let cfg = self.endpoint_config();
-        if cfg.api_key.as_deref().is_none_or(|k| k.trim().is_empty()) {
+        if !self.key_optional && cfg.api_key.as_deref().is_none_or(|k| k.trim().is_empty()) {
             return Err(EngineError::NotLoaded(NEEDS_API_KEY_MESSAGE.to_owned()));
         }
 
@@ -1620,17 +1713,22 @@ impl<T: CloudTransport> CloudTranscriptionBackend for OpenAiCompatibleBackend<T>
                 message: format!("Uploading audio to {}...", cfg.name),
                 fraction: Some(0.1),
                 transcribing: true,
+                split: None,
             });
         }
 
         let is_openai = is_openai_endpoint(&cfg.base_url);
-        let hints = build_transcription_hints_for_endpoint(
+        let mut hints = build_transcription_hints_for_endpoint(
             is_openai,
             &cfg.model,
             options.language.as_deref(),
             &options.phrases,
             cfg.auto_language.as_deref(),
         );
+        if self.resolved_protocol(&cfg).inline_audio() {
+            hints.keywords = build_keywords(&options.phrases);
+            hints.prompt = None;
+        }
 
         let result = match self.send_with_hint_fallback(
             &cfg,
@@ -1676,6 +1774,7 @@ impl<T: CloudTransport> CloudTranscriptionBackend for OpenAiCompatibleBackend<T>
                 message: "Transcription complete".to_owned(),
                 fraction: Some(1.0),
                 transcribing: false,
+                split: None,
             });
         }
 
@@ -1703,15 +1802,10 @@ impl<T: CloudTransport> SpeechBackend for OpenAiCompatibleBackend<T> {
         options: &TranscribeOptions,
         progress_cb: Option<ProgressCallback>,
     ) -> Result<Transcript, EngineError> {
-        let chunks = split_pcm_for_cloud_upload(
-            pcm_16k,
-            TARGET_SAMPLE_RATE,
-            DEFAULT_CLOUD_SPLIT_OVER_MB,
-            2.0,
-            30.0,
-            0.5,
-        );
-        if chunks.len() <= 1 {
+        options.cancel.check()?;
+        let (limit_mb, overlap_s) = self.protocol().upload_limits(TARGET_SAMPLE_RATE);
+        let limits = cloud_chunk_limits(TARGET_SAMPLE_RATE, limit_mb, overlap_s);
+        if pcm_16k.len() <= limits.max_samples {
             let wav = encode_pcm16_wav(pcm_16k, TARGET_SAMPLE_RATE);
             let mut transcript =
                 self.transcribe_audio_bytes(&wav, "dictation.wav", options, progress_cb)?;
@@ -1721,12 +1815,32 @@ impl<T: CloudTransport> SpeechBackend for OpenAiCompatibleBackend<T> {
             return Ok(transcript);
         }
 
+        let size_mb = (pcm_16k.len() as f64 * 2.0 + 44.0) / (1024.0 * 1024.0);
+        if let Some(cb) = &progress_cb {
+            cb(ProgressUpdate {
+                message: format!("Splitting large file ({size_mb:.1} MB)..."),
+                fraction: Some(0.0),
+                transcribing: false,
+                split: Some(SplitProgress {
+                    size_mb,
+                    chunks: None,
+                }),
+            });
+            options.cancel.check()?;
+        }
+        let chunks =
+            split_pcm_for_cloud_upload(pcm_16k, TARGET_SAMPLE_RATE, limit_mb, overlap_s, 30.0, 0.5);
         let total_chunks = chunks.len();
+        let split = Some(SplitProgress {
+            size_mb,
+            chunks: Some(total_chunks),
+        });
         if let Some(cb) = &progress_cb {
             cb(ProgressUpdate {
                 message: format!("Transcribing {total_chunks} chunks..."),
                 fraction: Some(0.0),
                 transcribing: true,
+                split,
             });
         }
 
@@ -1755,6 +1869,7 @@ impl<T: CloudTransport> SpeechBackend for OpenAiCompatibleBackend<T> {
                     message: format!("Transcribing {total_chunks} chunks..."),
                     fraction: Some((idx + 1) as f32 / total_chunks as f32),
                     transcribing: idx + 1 < total_chunks,
+                    split,
                 });
             }
         }
@@ -1787,13 +1902,14 @@ impl<T: CloudTransport> SpeechBackend for OpenAiCompatibleBackend<T> {
             max_window_s: 0.0,
             recognition_support: RecognitionSupport::Model,
             languages: vec!["auto".to_owned()],
-            split_over_mb: Some(DEFAULT_CLOUD_SPLIT_OVER_MB),
+            split_over_mb: Some(self.protocol().upload_limits(TARGET_SAMPLE_RATE).0),
         }
     }
 
     fn runtime_info(&self) -> RuntimeInfo {
         let cfg = self.endpoint_config();
-        let configured = cfg.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+        let configured =
+            self.key_optional || cfg.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
         let label = format!("{} ({})", cfg.name, cfg.model);
         RuntimeInfo {
             backend_id: "api".to_owned(),
@@ -1832,6 +1948,7 @@ impl ReqwestCloudTransport {
     pub fn new() -> Result<Self, EngineError> {
         let client = reqwest::blocking::Client::builder()
             .user_agent("OpenWhisper/1.0")
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| EngineError::CloudApi {
                 status: None,
@@ -1858,6 +1975,28 @@ impl Default for ReqwestCloudTransport {
         Self::new().unwrap_or_else(|_| Self {
             client: reqwest::blocking::Client::new(),
         })
+    }
+}
+
+/// Changing a speech route can run on an async runtime. Only create the
+/// blocking HTTP pool on the speech worker that sends the first request.
+#[derive(Default)]
+pub struct DeferredCloudTransport(std::sync::OnceLock<ReqwestCloudTransport>);
+
+impl CloudTransport for DeferredCloudTransport {
+    fn send(
+        &self,
+        request: &HttpRequest,
+        cancel: &CancellationToken,
+    ) -> Result<HttpResponse, EngineError> {
+        cancel.check()?;
+        if self.0.get().is_none() {
+            let _ = self.0.set(ReqwestCloudTransport::new()?);
+        }
+        self.0
+            .get()
+            .expect("initialized transport")
+            .send(request, cancel)
     }
 }
 
@@ -1990,6 +2129,109 @@ mod tests {
     use crate::CancellationSource;
 
     #[test]
+    fn inline_requests_stop_at_five_minutes_without_duplicating_audio() {
+        for protocol in [
+            CloudSpeechProtocol::Responses,
+            CloudSpeechProtocol::Gemini,
+            CloudSpeechProtocol::GeminiTranscribe,
+        ] {
+            let (limit, overlap) = protocol.upload_limits(16_000);
+            let limits = cloud_chunk_limits(16_000, limit, overlap);
+            assert_eq!(limits.max_samples, 300 * 16_000);
+            assert_eq!(limits.overlap_samples, 0);
+            // Exercise the same boundary logic at a reduced fixture sample rate.
+            let (limit, overlap) = protocol.upload_limits(100);
+            let chunks =
+                split_pcm_for_cloud_upload(&vec![0.3; 60_001], 100, limit, overlap, 30.0, 0.5);
+            assert_eq!(chunks, [(0, 30_000), (30_000, 60_000), (60_000, 60_001)]);
+        }
+        assert_eq!(
+            CloudSpeechProtocol::OpenAi.upload_limits(16_000),
+            (23.0, 2.0)
+        );
+    }
+
+    #[test]
+    fn hosted_speech_key_checks_use_no_audio_and_hide_provider_errors() {
+        let mock = MockCloudTransport::new();
+        for (provider, method, url, auth) in [
+            (
+                "assemblyai",
+                "POST",
+                "https://dictation.assemblyai.com/v1/transcribe",
+                "fake-key",
+            ),
+            (
+                "cohere",
+                "GET",
+                "https://api.cohere.com/v1/models?page_size=1",
+                "Bearer fake-key",
+            ),
+        ] {
+            for status in [200, 400, 401, 403, 415, 422, 500] {
+                mock.push_response(Ok(HttpResponse::text(status, "echo fake-key")));
+                let result = verify_hosted_speech_key(provider, "fake-key", &mock);
+                let accepted = status == 200
+                    || (provider == "assemblyai" && matches!(status, 400 | 415 | 422));
+                assert_eq!(result.is_ok(), accepted);
+                if let Err(error) = result {
+                    assert!(error.contains(&status.to_string()));
+                    assert!(!error.contains("fake-key"));
+                }
+                let sent = mock.captured_requests().pop().unwrap();
+                assert_eq!(sent.url, url);
+                assert_eq!(sent.method, method);
+                assert!(sent.body.is_empty());
+                assert_eq!(sent.header("authorization"), Some(auth));
+            }
+        }
+        assert!(verify_hosted_speech_key("custom", "fake-key", &mock).is_err());
+        assert!(verify_hosted_speech_key("cohere", "", &mock).is_err());
+        assert_eq!(mock.captured_requests().len(), 14);
+    }
+
+    #[test]
+    fn server_catalog_uses_only_the_selected_origin_and_speech_capabilities() {
+        use ow_core::speech_endpoints::configured_endpoint;
+        let mock = MockCloudTransport::new();
+        let ep = configured_endpoint("localai", &serde_json::json!({}));
+        mock.push_response(Ok(HttpResponse::json(
+            200,
+            br#"{"data":[
+            {"id":"whisper","capabilities":["transcript"]},
+            {"id":"text","capabilities":["chat"]},
+            {"id":"tts","task":"text-to-speech"},
+            {"id":"asr","task":"automatic-speech-recognition"},
+            {"id":"whisper"}, {"name":"other"}]}"#
+                .to_vec(),
+        )));
+        assert_eq!(
+            list_server_models(&ep, Some("unrelated"), &mock).unwrap(),
+            ["asr", "whisper"]
+        );
+        let sent = &mock.captured_requests()[0];
+        assert_eq!(sent.url, "http://127.0.0.1:8080/v1/models/capabilities");
+        assert_eq!(sent.method, "GET");
+        assert_eq!(sent.header("authorization"), None);
+        let mut ep = configured_endpoint("speaches", &serde_json::json!({}));
+        ep.api_key_env = "TEST_SPEECH_TOKEN".into();
+        assert!(list_server_models(&ep, None, &mock).is_err());
+        mock.push_response(Ok(HttpResponse::text(404, "missing")));
+        assert!(
+            list_server_models(&ep, Some("fake"), &mock)
+                .unwrap()
+                .is_empty()
+        );
+        let sent = &mock.captured_requests()[1];
+        assert_eq!(sent.url, "http://127.0.0.1:8000/v1/models");
+        assert_eq!(sent.header("authorization"), Some("Bearer fake"));
+        mock.push_response(Ok(HttpResponse::text(500, "sensitive server error")));
+        let error = list_server_models(&ep, Some("fake"), &mock).unwrap_err();
+        assert!(error.contains("500"));
+        assert!(!error.contains("sensitive"));
+    }
+
+    #[test]
     fn multipart_builder_formats_openai_fields_headers_and_file() {
         let cfg = CloudEndpointConfig {
             name: "Groq".to_owned(),
@@ -1999,6 +2241,7 @@ mod tests {
             timeout_s: 45.0,
             response_format: CloudResponseFormat::Json,
             auto_language: None,
+            clean_transcript: true,
         };
         let hints = build_transcription_hints(
             &cfg.model,
@@ -2072,6 +2315,41 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn only_audio_over_the_upload_limit_reports_its_size_and_chunks() {
+        let transport = MockCloudTransport::new();
+        for _ in 0..3 {
+            transport.push_response(Ok(HttpResponse::json(200, br#"{"text":"part"}"#)));
+        }
+        let backend = OpenAiCompatibleBackend::new(
+            transport,
+            CloudEndpointConfig {
+                api_key: Some("sk-test".to_owned()),
+                ..CloudEndpointConfig::default()
+            },
+        );
+        let splits = |samples: usize| {
+            let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let sink = std::sync::Arc::clone(&seen);
+            backend
+                .transcribe(
+                    &vec![0.1; samples],
+                    &TranscribeOptions::default(),
+                    Some(std::sync::Arc::new(move |update| {
+                        sink.lock().unwrap().extend(update.split);
+                    })),
+                )
+                .unwrap();
+            seen.lock().unwrap().clone()
+        };
+        assert!(splits(16_000).is_empty());
+        let limit = cloud_chunk_limits(TARGET_SAMPLE_RATE, DEFAULT_CLOUD_SPLIT_OVER_MB, 2.0);
+        let reports = splits(limit.max_samples + 16_000);
+        assert!((reports[0].size_mb - 23.0).abs() < 0.1);
+        let chunks: Vec<_> = reports.iter().map(|split| split.chunks).collect();
+        assert_eq!(chunks, [None, Some(2), Some(2), Some(2)]);
     }
 
     #[test]
@@ -2192,6 +2470,7 @@ mod tests {
                 timeout_s: 60.0,
                 response_format: CloudResponseFormat::Json,
                 auto_language: None,
+                clean_transcript: true,
             },
         )
         .with_boundary("AAI_BOUND");
@@ -2258,6 +2537,7 @@ mod tests {
                 timeout_s: 60.0,
                 response_format: CloudResponseFormat::Json,
                 auto_language: None,
+                clean_transcript: true,
             },
         )
         .with_boundary("COHERE_BOUND");
@@ -2295,7 +2575,71 @@ mod tests {
         let body = String::from_utf8_lossy(&captured[0].body);
         assert!(body.contains("name=\"model\"\r\n\r\ncohere-transcribe-2.0\r\n"));
         assert!(body.contains("name=\"language\"\r\n\r\nfr\r\n"));
+        assert!(body.contains("name=\"transcript_mode\"\r\n\r\nclean\r\n"));
+        assert!(!body.contains("Bonjour"));
+        assert!(!body.contains("name=\"prompt\""));
+        assert!(
+            String::from_utf8_lossy(&captured[1].body)
+                .contains("name=\"language\"\r\n\r\nauto\r\n")
+        );
         assert!(body.contains("Content-Type: audio/flac"));
+    }
+
+    #[test]
+    fn cohere_required_fields_survive_unsupported_languages_and_do_not_retry_bad_requests() {
+        for (language, expected) in [
+            ("de-DE", "de"),
+            ("ja", "ja"),
+            ("ru", "auto"),
+            ("auto", "auto"),
+        ] {
+            let transport = MockCloudTransport::new();
+            transport.push_response(Ok(HttpResponse::json(422, br#"{"message":"bad file"}"#)));
+            let backend = OpenAiCompatibleBackend::new(
+                transport,
+                CloudEndpointConfig {
+                    name: "Cohere".into(),
+                    base_url: "https://api.cohere.com/v2".into(),
+                    api_key: Some("fake-only".into()),
+                    model: "cohere-transcribe-2.0-nano".into(),
+                    clean_transcript: false,
+                    ..Default::default()
+                },
+            );
+            let result = backend.transcribe_audio_bytes(
+                b"AUDIO",
+                "input.wav",
+                &TranscribeOptions {
+                    language: Some(language.into()),
+                    phrases: vec!["Private word".into()],
+                    ..Default::default()
+                },
+                None,
+            );
+            assert!(matches!(
+                result,
+                Err(EngineError::CloudApi {
+                    status: Some(422),
+                    ..
+                })
+            ));
+            let requests = backend.transport().captured_requests();
+            assert_eq!(requests.len(), 1);
+            let body = String::from_utf8_lossy(&requests[0].body);
+            assert!(body.contains(&format!("name=\"language\"\r\n\r\n{expected}\r\n")));
+            assert!(!body.contains("transcript_mode"));
+            assert!(!body.contains("Private word"));
+        }
+        for status in [401, 403] {
+            let error = parse_cohere_transcription_response(
+                &HttpResponse::json(status, br#"{"message":"rejected key ending in EXAMPLE"}"#),
+                Some("fake-EXAMPLE"),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(!error.contains("EXAMPLE"));
+            assert!(error.contains("rejected"));
+        }
     }
 
     #[test]
@@ -2303,7 +2647,7 @@ mod tests {
         let transport = MockCloudTransport::new();
         transport.push_response(Ok(HttpResponse::json(
             200,
-            br#"{"candidates":[{"content":{"parts":[{"text":"Gemini transcribed"},{"text":"this clip."}]}}]}"#,
+            br#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Gemini transcribed "},{"text":"this clip."}]}}]}"#,
         )));
         transport.push_response(Ok(HttpResponse::json(
             403,
@@ -2316,10 +2660,11 @@ mod tests {
                 name: "Google Gemini".to_owned(),
                 base_url: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
                 api_key: Some("AIzaSecret123".to_owned()),
-                model: "gemini-transcribe-1".to_owned(),
+                model: "gemini-4-hydrogen".to_owned(),
                 timeout_s: 60.0,
                 response_format: CloudResponseFormat::Json,
                 auto_language: None,
+                clean_transcript: true,
             },
         );
 
@@ -2341,17 +2686,17 @@ mod tests {
         let captured = backend.transport().captured_requests();
         assert_eq!(
             captured[0].url,
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
         );
         assert_eq!(captured[0].header("x-goog-api-key"), Some("AIzaSecret123"));
         assert!(!captured[0].url.contains("AIzaSecret123"));
         let payload: Value = serde_json::from_slice(&captured[0].body).expect("valid json");
         assert_eq!(
-            payload["contents"][0]["parts"][1]["inline_data"]["mime_type"],
+            payload["contents"][0]["parts"][0]["inline_data"]["mime_type"],
             "audio/wav"
         );
         assert_eq!(
-            payload["contents"][0]["parts"][1]["inline_data"]["data"],
+            payload["contents"][0]["parts"][0]["inline_data"]["data"],
             "aGVsbG8="
         );
 
@@ -2365,9 +2710,9 @@ mod tests {
                 message,
             } => {
                 assert_eq!(status, Some(403));
-                assert_eq!(code.as_deref(), Some("PERMISSION_DENIED"));
+                assert!(code.is_none());
                 assert!(!message.contains("AIzaSecret123"));
-                assert!(message.contains("[redacted]"));
+                assert!(!message.contains("denied"));
             }
             other => panic!("unexpected error: {other:?}"),
         }
@@ -2404,6 +2749,7 @@ mod tests {
                 timeout_s: 5.0,
                 response_format: CloudResponseFormat::Json,
                 auto_language: None,
+                clean_transcript: true,
             },
         );
         let transcript = backend

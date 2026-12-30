@@ -17,6 +17,11 @@ pub mod storage;
 pub mod word;
 pub mod write_up;
 
+// Both live capture and PDF export use installed fonts. Avoid a second
+// discovery pass when exporting a guide with annotated screenshots.
+static FONTS: std::sync::LazyLock<std::sync::Mutex<cosmic_text::FontSystem>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(cosmic_text::FontSystem::new()));
+
 // Preserve top-level re-exports used across workspace crates.
 pub use document::{
     PdfLayoutReport, encode_pdf_metadata_string, encode_pdf_text_winansi, page_dimensions_pt,

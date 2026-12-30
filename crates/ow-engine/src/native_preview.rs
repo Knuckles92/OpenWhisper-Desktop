@@ -15,7 +15,7 @@ const QUEUE: usize = (RATE * 10).div_ceil(UPDATE);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Original NeMo events for peers that consume per-utterance timing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreamUtterance {
     pub text: String,
     pub is_final: bool,
@@ -24,7 +24,7 @@ pub struct StreamUtterance {
 }
 
 /// An entire revision. The seam may be in the middle of a word.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreamUpdate {
     pub committed: String,
     pub tentative: String,

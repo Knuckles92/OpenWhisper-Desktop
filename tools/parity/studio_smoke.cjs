@@ -6,7 +6,8 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 
 const root = path.resolve(__dirname, "../..");
-const dist = path.join(root, "ui", "dist");
+// A copied build lets a long preview pass finish while Vite rebuilds ui/dist.
+const dist = process.env.OW_UI_DIST || path.join(root, "ui", "dist");
 const screenshots = process.argv.includes("--screenshots");
 
 // Exercise the real Python widgets beside the Rust app's browser preview.
@@ -88,6 +89,21 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.close();
     return;
   }
+  const recordingInputs = process.argv.includes("--recording-inputs");
+  if (recordingInputs) await page.addInitScript(() => {
+    // Keep all choices synthetic. Record the menu produced by React without
+    // letting Chromium invoke an OS picker, capture audio or use the clipboard.
+    window.micMenus = [];
+    HTMLSelectElement.prototype.showPicker = function () {
+      window.micMenus.push(Array.from(this.options, item => [item.value, item.textContent]));
+    };
+    const key = "openwhisper.ui.mock.settings.v1";
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+      guidedSetupState: "completed", selectedBackend: "parakeet", selectedModelId: "parakeet-v3",
+      language: "fr", engineLanguage: "fr", activeLanguage: "", languageOptions: ["en", "ru", "es", "fr", "pt"],
+      audioInputDeviceId: JSON.stringify(["MME", "Desk & USB"]), audioInputPriority: ["mic-shure-mv7"],
+    }));
+  });
   if (process.argv.includes("--profile-import")) {
     await page.addInitScript(() => {
       localStorage.setItem("openwhisper.ui.mock.settings.v1", JSON.stringify({
@@ -95,7 +111,19 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
       }));
     });
   }
-  await page.goto("http://localhost/?pairedRecords=1");
+  if (process.argv.includes("--desktop-preferences")) {
+    await page.addInitScript(() => {
+      const key = "openwhisper.ui.mock.settings.v1";
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify({guidedSetupState: "pending"}));
+    });
+  }
+  const clientOnly = process.argv.includes("--client-edition");
+  if (clientOnly) await page.addInitScript(() => {
+    localStorage.setItem("openwhisper.ui.mock.settings.v1", JSON.stringify({
+      selectedBackend: "parakeet", selectedModelId: "parakeet-v3", guidedSetupState: "completed",
+    }));
+  });
+  await page.goto(clientOnly ? "http://localhost/?edition=client" : "http://localhost/?pairedRecords=1");
   page.setDefaultTimeout(15000);
   await page.waitForSelector('[role="tab"]');
   if (process.argv.includes("--startup")) {
@@ -186,6 +214,18 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await notice.getByRole("button",{name:"Continue"}).click();
     await page.locator("#meetingColumn").waitFor();
     await reopen("Meeting Mode");
+    await seed(2,"unsupported");
+    await reopen("Quick Record");
+    await mode("Meeting Mode").click();
+    const unsupported=page.getByRole("dialog",{name:"Try Meeting Mode on this computer?"});
+    const proceed=unsupported.getByRole("button",{name:"Continue"});
+    for(let i=0;i<3;i++) {
+      assert(await proceed.isDisabled());
+      await unsupported.getByRole("checkbox").nth(i).check();
+    }
+    await proceed.click();
+    await page.locator("#meetingColumn").waitFor();
+    await reopen("Meeting Mode");
     console.log("First tab visits, keyboard focus, drafts, saved modes and preview acknowledgement passed");
     assert.deepEqual(errors, []);
     await page.close();
@@ -221,10 +261,1190 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     assert.deepEqual(errors, []);
   }
 
+  if (process.argv.includes("--paired-checkout")) {
+    const reader = page.locator(".ow-viewer-dialog");
+    const openHost = async () => {
+      const where = page.getByRole("combobox", {name:"Where",exact:true});
+      if (!await where.isVisible()) await page.keyboard.press("Control+Shift+d");
+      await where.selectOption("host");
+      await page.locator(".ow-agenda-card", {hasText:"Friday planning"}).click();
+      await reader.getByText("Friday planning", {exact:true}).first().waitFor();
+      assert.equal(await reader.getByRole("button", {name:"Edit", exact:true}).count(), 0);
+    };
+    await openHost();
+    await button("Save editable copy").click();
+    const choice = page.getByRole("dialog", {name:"Save editable copy"});
+    const audio = choice.getByRole("checkbox", {name:"Include playback audio"});
+    const images = choice.getByRole("checkbox", {name:"Include meeting screenshots"});
+    assert(!(await audio.isChecked()));
+    assert(!(await images.isChecked()));
+    await check("paired-checkout", ".ow-reader-editor[open]");
+    await audio.check();
+    await images.check();
+    await choice.getByRole("button", {name:"Cancel"}).click();
+    await button("Save editable copy").click();
+    assert(!(await audio.isChecked()));
+    assert(!(await images.isChecked()));
+    await audio.check();
+    await images.check();
+    await choice.getByRole("button", {name:"Save on this computer"}).click();
+    await reader.getByRole("button", {name:"View meeting screenshots"}).waitFor();
+    await reader.getByRole("button", {name:"Edit", exact:true}).click();
+    await page.getByLabel("Meeting title", {exact:true}).fill("Local Friday edit");
+    await button("Save changes").click();
+    await reader.getByText("Local Friday edit", {exact:true}).first().waitFor();
+    await reader.getByRole("button", {name:"Close viewer"}).click();
+    await openHost();
+    await button("Open editable copy").click();
+    await button("Open copy").click();
+    await reader.getByText("Local Friday edit", {exact:true}).first().waitFor();
+    await check("paired-reopen", ".ow-viewer-dialog");
+    console.log("paired checkout passed at", width);
+    await page.close();
+    return;
+  }
+  if (process.argv.includes("--quick-pairing")) {
+    await button("Change the speech engine").click();
+    const card = page.locator("#engineCard");
+    const remote = card.getByRole("radio", {name:"Remote computer"});
+    await remote.click();
+    const useLan = button("Use Studio-GPU-Workstation");
+    await useLan.waitFor();
+    assert(await button("Incompatible").isDisabled());
+    await check("quick-pairing", "#engineCard");
+    await button("Not now").click();
+    await card.getByText("Not paired", {exact:true}).waitFor();
+    await button("Search again").click();
+    await useLan.waitFor();
+
+    // Keep the synthetic approval open until Cancel. Only the simulated host
+    // may approve, and closing the page must discard its outstanding request.
+    await page.evaluate(() => {
+      window.startPendingPair = () => {
+        window.pairCalls = [];
+        window.__TAURI_INTERNALS__ = {invoke: async (command, args) => {
+          window.pairCalls.push({command,args});
+          if (command === "request_remote_pair") return {
+            requestId:"test", status:"awaiting_sas", hostName:args.hostName,
+            sasCode:"482 917", fingerprint:"test-only", address:args.address,
+          };
+          if (command === "confirm_remote_pair" && args.approve) return new Promise(resolve => {
+            window.finishPendingPair = resolve;
+          });
+          if (command === "confirm_remote_pair") {
+            delete window.__TAURI_INTERNALS__;
+            window.finishPendingPair({pairedHostName:"Late approval"});
+            return {};
+          }
+        }};
+      };
+    });
+    for (const close of [false,true]) {
+      await page.evaluate(() => window.startPendingPair());
+      await useLan.click();
+      await card.getByText("482 917", {exact:true}).waitFor();
+      await check("quick-approval", "#engineCard");
+      if (close) await card.getByRole("button", {name:"Done"}).click();
+      else await button("Cancel request").click();
+      await page.waitForFunction(() => !window.__TAURI_INTERNALS__);
+      const calls = await page.evaluate(() => window.pairCalls.filter(c => c.command.endsWith("remote_pair")));
+      assert.equal(calls[0].args.address, "192.168.1.42:47821");
+      assert.deepEqual(calls.slice(1).map(c => c.args), [{requestId:"test",approve:true},{requestId:"test",approve:false}]);
+      if (close) await button("Change the speech engine").click();
+      await useLan.waitFor();
+      assert.equal(await page.getByText("Late approval").count(), 0);
+    }
+    await button("Use devbox.tailnet.ts.net").click();
+    await button("Manage pairing").waitFor();
+    const settings = await page.evaluate(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")));
+    assert.equal(settings.remotePairedHost, "devbox.tailnet.ts.net");
+    assert.equal(settings.selectedBackend, "remote");
+    await check("quick-paired", "#engineCard");
+
+    await page.keyboard.press("Control+,");
+    await page.locator(".ow-sd-window").waitFor();
+    const nav = page.locator(".ow-sd-choose select");
+    if (await nav.isVisible()) await nav.selectOption("actions");
+    else {
+      await button("Automate").click();
+      await page.locator(".ow-sd-rail__child").filter({hasText:"Actions"}).click();
+    }
+    await button("Add action").click();
+    await button("Webhook").click();
+    const editor = page.locator(".ow-action-editor");
+    await editor.getByLabel("Address").fill("http://example.test/hook");
+    await editor.getByText(/without encryption/).waitFor();
+    await editor.getByLabel("Address").fill("http://127.0.0.1:9000/hook");
+    await editor.getByText(/without encryption/).waitFor({state:"hidden"});
+    await editor.getByLabel("Reply goes to").selectOption("scratchpad");
+    // Preview deliberately has no keyring or clipboard. A failed copy keeps
+    // the newly saved webhook editable and the next trial uses its saved ID.
+    await button("Save & copy secret").click();
+    await editor.getByRole("alert").filter({hasText:"Webhook saved."}).waitFor();
+    await editor.getByText("Edit Webhook", {exact:true}).waitFor();
+    await button("New secret").click();
+    await page.getByRole("dialog", {name:"Make a new signing secret?"}).getByRole("button", {name:"Cancel"}).click();
+    await editor.getByLabel("Sample words").fill("Reply to this test");
+    await button("Try it").click();
+    await editor.getByRole("status").filter({hasText:"Reply to this test"}).waitFor();
+    await check("action-webhook", ".ow-sd-scroll");
+    await button("Save action").click();
+    await page.getByText("Send to 127.0.0.1:9000 · Scratchpad").waitFor();
+    assert.equal(await button("Edit Webhook").count(), 1);
+    assert.deepEqual(errors, []);
+    console.log(`Quick Record inline pairing, cancellation and webhook editor passed at ${width}x${height}`);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--runtime-choice")) {
+    const model = "orukeet-tdt-0.6b", key = "openwhisper.ui.mock.settings.v1";
+    const consent = page.locator(".ow-modal:has(.ow-download-review)");
+    const option = name => consent.getByRole("button", {name, exact:true});
+    const downloads = () => page.evaluate(() => window.transfers);
+    const policy = () => page.evaluate(k => JSON.parse(localStorage.getItem(k)).hfAccessPolicy, key);
+    const focus = async name => {
+      const safe = option(name);
+      await safe.waitFor();
+      assert(await safe.evaluate(el => el === document.activeElement), name + " must be focused");
+    };
+    await page.addInitScript(() => {
+      const send = EventTarget.prototype.dispatchEvent;
+      window.transfers = [];
+      EventTarget.prototype.dispatchEvent = function(event) {
+        if (event.type === "download:progress" && event.detail?.status === "downloading") {
+          window.transfers.push(event.detail.id);
+        }
+        return send.call(this, event);
+      };
+    });
+    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const setup = async (hardware, hfAccessPolicy, id = model) => {
+      await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [key, {
+        selectedBackend:"parakeet", selectedModelId:id, computeDevice:"auto", hfAccessPolicy,
+        guidedSetupState:"pending",
+      }]);
+      await page.goto("http://localhost/?speechSetup=" + hardware);
+      await wizard.getByRole("button", {name:"Get started"}).click();
+      await setScale();
+      await wizard.getByRole("button", {name:"Download and install"}).click();
+    };
+    await setup("gpu", "ask");
+    await consent.getByText("Repository", {exact:true}).waitFor();
+    await focus("Cancel");
+    const notice = await consent.innerText();
+    for (const phrase of ["about", "huggingface.co", "oruk/orukeet", "Maintainer", "SHA-256",
+      "CC-BY-SA", "License terms", "Version", "security", "runtime separately"]) assert(notice.includes(phrase), phrase);
+    await check("download-consent", ".ow-modal");
+    await page.keyboard.press("Enter");
+    await consent.waitFor({state:"hidden"});
+    assert.deepEqual(await downloads(), []);
+    await wizard.getByRole("button", {name:"Download and install"}).click();
+    await option("Download once").click();
+    await consent.getByText(/third-party executable/).waitFor();
+    await focus("Later");
+    assert.deepEqual(await downloads(), [model]);
+    assert.match(await consent.innerText(), /RTX 2060/);
+    assert.match(await consent.innerText(), /on disk/);
+    await check("download-gpu", ".ow-modal");
+    await option("Use this GPU").click();
+    await consent.waitFor({state:"hidden"});
+    assert.deepEqual(await downloads(), [model,"asr-nvidia-cuda"]);
+    assert.equal(await policy(), "ask");
+
+    await setup("gpu", "ask", "parakeet-v3");
+    await focus("Later");
+    await option("Use the CPU").click();
+    assert.deepEqual(await downloads(), ["asr-nvidia-cpu"]);
+    await setup("cpu", "ask");
+    await option("Always allow").click();
+    await focus("Later");
+    await option("Install required runtime").click();
+    assert.deepEqual(await downloads(), [model,"asr-nvidia-cpu"]);
+    assert.equal(await policy(), "always");
+    await setup("offline", "always");
+    await focus("Close");
+    assert.match(await consent.innerText(), /HF_HUB_OFFLINE/);
+    assert.equal(await option("Download once").count(), 0);
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await downloads(), []);
+    await setup("cpu", "offline");
+    await option("Open Settings").click();
+    const here = page.locator(".ow-sd-window[data-page=downloads]");
+    await here.waitFor();
+    assert.deepEqual(await downloads(), []);
+    await here.getByRole("button", {name:"Download", exact:true}).first().click();
+    assert.equal(await option("Always allow").count(), 0);
+    await option("Download once").click();
+    await focus("Later");
+    await page.keyboard.press("Enter");
+    await consent.waitFor({state:"hidden"});
+    assert.deepEqual(await downloads(), [model]);
+    assert.equal(await policy(), "offline");
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log("Guided speech, policies, consent defaults and CPU/GPU choices passed", width, height, scale);
+    return;
+  }
+
+  if (recordingInputs) {
+    const key = "openwhisper.ui.mock.settings.v1";
+    const missing = JSON.stringify(["MME", "Desk & USB"]);
+    const shure = "mic-shure-mv7", array = "mic-array";
+    const quick = page.locator('[aria-label="Recording options"]');
+    const mic = quick.getByLabel("Microphone device", {exact:true});
+    const language = quick.getByLabel("Dictation language", {exact:true});
+    const saved = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+    const waitForOrder = (primary, backups) => page.waitForFunction(([key, primary, backups]) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      return state.audioInputDeviceId === primary &&
+        JSON.stringify(state.audioInputPriority) === JSON.stringify(backups);
+    }, [key, primary, backups]);
+    const openSyntheticMenu = async select => {
+      const menus = await page.evaluate(() => window.micMenus.length);
+      await select.dispatchEvent("pointerdown", {button:0});
+      await page.waitForFunction(count => window.micMenus.length === count + 1, menus);
+      return page.evaluate(() => window.micMenus.at(-1));
+    };
+    await mic.locator("option:checked").filter({hasText:"Desk & USB"}).waitFor({state:"attached"});
+    assert.equal(await mic.inputValue(), missing);
+    assert.equal(await mic.locator("option:checked").textContent(), "Desk & USB");
+    assert.equal(await mic.locator("option").count(), 3, "Only saved choices before enumeration");
+    const options = await openSyntheticMenu(mic);
+    assert.equal(new Map(options).get(missing), "Desk & USB · Not connected");
+    assert.equal(new Map(options).get(array), "Built-in Microphone Array");
+    assert.equal(options.filter(([id]) => id === shure).length, 1);
+    assert.equal(await mic.inputValue(), missing);
+    await mic.selectOption(shure);
+    await waitForOrder(shure, [missing]);
+    await openSyntheticMenu(mic);
+    await mic.selectOption(array);
+    await waitForOrder(array, [shure, missing]);
+    await check("recording-inputs", '[aria-label="Recording options"]');
+
+    // Following a concrete engine default should clear only the utterance override.
+    assert.equal(await language.locator("option").first().textContent(), "French");
+    assert.equal(await language.locator('option[value="fr"]').count(), 1);
+    assert.equal(await language.locator('option[value="auto"]').count(), 0);
+    await language.selectOption("es");
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).activeLanguage === "es", key);
+    assert.equal((await saved()).engineLanguage, "fr");
+    await page.reload();
+    await setScale();
+    await language.locator('option[value="es"]:checked').waitFor({state:"attached"});
+    assert.equal(await mic.inputValue(), array);
+    await language.selectOption("fr");
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).activeLanguage === "", key);
+    const restored = await saved();
+    assert.equal(restored.engineLanguage, "fr");
+    assert.equal(restored.language, "fr");
+    assert.deepEqual(restored.dictationLanguages, ["fr", "es"]);
+
+    await page.keyboard.press("Control+,");
+    const settings = page.locator(".ow-sd-window");
+    const home = settings.getByLabel("Microphone device", {exact:true});
+    await home.waitFor();
+    await openSyntheticMenu(home);
+    await home.selectOption(shure);
+    await waitForOrder(shure, [array, missing]);
+    await page.keyboard.press("Control+k");
+    const search = page.getByPlaceholder("Search settings, models, and help");
+    await search.fill("Preferred microphone");
+    await page.locator(".ow-sd-palette__item").filter({hasText:"Preferred microphone"}).first().click();
+    const primary = settings.getByLabel("Preferred microphone", {exact:true});
+    await settings.getByRole("button", {name:"Remove Desk & USB", exact:true}).waitFor();
+    assert.equal(await primary.inputValue(), shure);
+    await primary.locator("option").filter({hasText:"Desk & USB · Not connected"}).waitFor({state:"attached"});
+    const backup = settings.getByLabel("Add a backup microphone", {exact:true});
+    assert.equal(await backup.locator("option").count(), 1, "Do not offer ranked or disconnected inputs");
+    await button("Move Desk & USB up").click();
+    await waitForOrder(shure, [missing, array]);
+    await button("Remove Built-in Microphone Array").click();
+    await waitForOrder(shure, [missing]);
+    await backup.selectOption(array);
+    await waitForOrder(shure, [missing, array]);
+    await check("recording-backups", ".ow-sd-scroll");
+    await primary.selectOption("");
+    await waitForOrder(null, []);
+    await backup.waitFor({state:"hidden"});
+    await page.locator(".ow-sd-footer").getByRole("button", {name:"Close"}).click();
+    await settings.waitFor({state:"hidden"});
+    assert.equal(await mic.inputValue(), "");
+    await page.reload();
+    await language.locator('option[value="fr"]:checked').waitFor({state:"attached"});
+    assert.equal(await mic.inputValue(), "");
+    assert.equal(await mic.locator("option").count(), 1, "No hidden backups after restart");
+
+    // Exercise provider memory and editable servers through the same Settings
+    // page in both editions. The preview IPC uses a synthetic model list.
+    const voice = async () => {
+      await page.keyboard.press("Control+k");
+      await search.fill("Speech service");
+      await page.locator(".ow-sd-palette__item").filter({hasText:"Speech service"}).first().click();
+      await page.locator('.ow-sd-window[data-page="voice_model"]').waitFor();
+    };
+    for (const client of [false, true]) {
+      if (client) {
+        await page.goto("http://localhost/?edition=client");
+        await page.waitForSelector('[role="tab"]');
+        await setScale();
+      }
+      await page.keyboard.press("Control+,");
+      await settings.waitFor();
+      await voice();
+      const engine = settings.getByLabel("Recording engine");
+      if (client) assert.deepEqual(await engine.locator("option").evaluateAll(items => items.map(o => o.value)),
+        ["remote", "openai_api"]);
+      await engine.selectOption("openai_api");
+      const service = settings.getByLabel("Speech service");
+      const model = settings.getByLabel("Cloud model");
+      await service.selectOption("groq");
+      await model.selectOption("whisper-large-v3");
+      await service.selectOption("cohere");
+      await model.selectOption("cohere-transcribe-2.0-nano");
+      const style = settings.getByLabel("Transcript style");
+      await style.selectOption("verbatim");
+      await style.locator("option[value=verbatim]:checked").waitFor({state:"attached"});
+      await settings.getByRole("button", {name:"API keys…"}).click();
+      const credential = settings.getByLabel("Credential provider");
+      assert.equal(await credential.inputValue(), "cohere");
+      await voice();
+      await style.locator("option[value=verbatim]:checked").waitFor({state:"attached"});
+      assert.equal(await model.inputValue(), "cohere-transcribe-2.0-nano");
+      await service.selectOption("groq");
+      await model.locator('option:checked').filter({hasText:/^whisper-large-v3$/}).waitFor({state:"attached"});
+      await service.selectOption("custom");
+      const server = settings.getByLabel("Server URL");
+      const apply = settings.getByRole("button", {name:"Apply server"});
+      await server.fill("http://127.0.0.1:9922/v1");
+      await settings.getByLabel("Model ID").fill("preview-model");
+      assert.equal((await saved()).speechEndpointId, "groq", "Unsaved URL is not a live destination");
+      await apply.click();
+      await settings.getByRole("button", {name:"List models"}).click();
+      await settings.getByLabel("Available models").selectOption("whisper-1");
+      await apply.click();
+      await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).selectedModelId === "whisper-1", key);
+      const serverState = await saved();
+      assert.equal(serverState.speechEndpointId, "custom");
+      assert.equal(serverState.speechServiceLocal, true);
+      assert.equal(serverState.speechServiceName, "127.0.0.1:9922");
+      await settings.getByLabel("API key variable (optional)").fill("LOCAL_ASR_API_KEY");
+      await apply.click();
+      await settings.getByRole("button", {name:"API keys…"}).waitFor();
+      await check(client ? "client-speech-server" : "speech-server", ".ow-sd-scroll");
+      await settings.getByRole("button", {name:"API keys…"}).click();
+      await credential.locator("option:checked").filter({hasText:"LOCAL_ASR_API_KEY"}).waitFor({state:"attached"});
+      assert.match(await credential.inputValue(), /^speech_server_/);
+      await settings.getByPlaceholder(/Speech server key/).fill("fake-preview-key");
+      await settings.getByRole("button", {name:"Save key", exact:true}).click();
+      await credential.locator("option:checked").filter({hasText:"(Saved)"}).waitFor({state:"attached"});
+      await settings.getByRole("button", {name:"Test", exact:true}).click();
+      await settings.getByText(/models available\)/).first().waitFor();
+      await settings.getByRole("button", {name:"Remove saved key"}).click();
+      await page.getByRole("button", {name:"Remove key", exact:true}).click();
+      await settings.getByText("No key set.").waitFor();
+      await page.locator(".ow-sd-footer").getByRole("button", {name:"Close"}).click();
+      await settings.waitFor({state:"hidden"});
+      await page.keyboard.press("Control+,");
+      const local = settings.locator(".ow-sd-where__col").first();
+      await local.getByText(/Dictation voice \(127\.0\.0\.1:9922\)/).waitFor();
+      await page.locator(".ow-sd-footer").getByRole("button", {name:"Close"}).click();
+      await settings.waitFor({state:"hidden"});
+    }
+    const openMeetingVoice = async () => {
+      await page.keyboard.press("Control+k");
+      await search.fill("Spoken language");
+      await page.locator(".ow-sd-palette__item").filter({hasText:"Spoken language"}).first().click();
+      await page.locator('.ow-sd-window[data-page="meeting_voice"]').waitFor();
+    };
+    // The second preview pairing advertises an unavailable speech engine.
+    for (const [client, ready] of [[false, true], [false, false], [true, true]]) {
+      await page.evaluate(([key, ready]) => localStorage.setItem(key, JSON.stringify({
+        ...JSON.parse(localStorage.getItem(key)), remotePairedHost:"Studio PC", remoteConnected:false,
+        remoteHostAddress:ready ? "192.168.1.42:47821" : "100.64.0.18:47821",
+      })), [key, ready]);
+      await page.goto(client ? "http://localhost/?edition=client" : "http://localhost/?pairedRecords=1");
+      await page.waitForSelector('[role="tab"]');
+      await setScale();
+      await page.keyboard.press("Control+,");
+      await settings.waitFor();
+      await openMeetingVoice();
+      const test = settings.getByRole("button", {name:"Test connection", exact:true});
+      assert.equal(await test.count(), 0);
+      const runsOn = settings.getByLabel("Runs on", {exact:true});
+      if (client) {
+        await button("Configure remote engine").click();
+        await button("Use Studio PC").click();
+        await button("Using Studio PC").waitFor();
+        await openMeetingVoice();
+      } else {
+        await settings.getByRole("switch", {name:"Use a separate speech engine for meetings"}).click();
+        await runsOn.selectOption("remote");
+      }
+      await test.click();
+      const status = ready ? settings.getByText(/Ready · Parakeet TDT v3 on Studio PC/) :
+        settings.getByRole("alert").filter({hasText:"speech engine is not ready"});
+      await status.waitFor();
+      assert.equal((await saved()).selectedBackend, "openai_api", "Probe must not move dictation");
+      await check(client ? "client-meeting-probe" : ready ? "meeting-probe" : "meeting-unavailable", ".ow-sd-scroll");
+      if (!client) {
+        await runsOn.selectOption("local");
+        await test.waitFor({state:"hidden"});
+        await status.waitFor({state:"hidden"});
+      }
+    }
+    assert.deepEqual(errors, []);
+    console.log("Microphones, dictation language, speech services and meeting probes in both editions passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  async function exerciseUploads() {
+    await page.locator("input[type=file]").first().setInputFiles({
+      name: "test.wav", mimeType: "audio/wav", buffer: Buffer.from("browser preview"),
+    });
+    await check("upload");
+    await button("Transcribe").click();
+    await page.locator("#uploadFileCard").getByRole("button", { name: "Done" }).click();
+
+    const card = page.locator("#uploadFileCard");
+    const samples = ["a.wav", "b.wav"].map((name) => ({
+      name, mimeType: "audio/wav", buffer: Buffer.from("browser preview"),
+    }));
+    await page.locator('[data-upload-profile="email"]').evaluate((tile) => {
+      const dataTransfer = new DataTransfer();
+      for (const name of ["a.wav", "b.wav"]) {
+        dataTransfer.items.add(new File(["test"], name, { type: "audio/wav" }));
+      }
+      tile.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    assert.equal(await page.getByLabel("File cleanup").inputValue(), "email");
+    const relation = page.getByLabel("How these files relate");
+    await relation.selectOption("custom");
+    await page.getByLabel("Instructions for AI cleanup").fill("This is a single interview.");
+    await page.getByLabel("Combine into one transcript").check();
+    await button("Move file down").first().click();
+    await check("upload-batch");
+    await button("Transcribe").click();
+    const locked = await card.getByRole("button", { name: "Stop" }).evaluate(async stop => {
+      stop.click();
+      await Promise.resolve();
+      return stop.disabled && document.querySelector("#successButton").disabled
+        && document.querySelector("#uploadFileCard").textContent.includes("Canceling…");
+    });
+    assert(locked, "Stop remains disabled and recording stays locked until cancellation completes");
+    await card.getByText("Stopped", { exact: true }).first().waitFor();
+    await button("Transcribe").click();
+    const done = card.getByRole("button", { name: "Done" });
+    await done.waitFor();
+    const result = page.locator(".ow-qr-transcript-body");
+    assert.equal(await result.textContent(), "Preview transcript for b.wav\n\nPreview transcript for a.wav");
+    assert.equal(await card.getByRole("button", { name: /Copy .* transcript/ }).count(), 0);
+    await check("upload-combined");
+    await button("Expand in Transcript Viewer").click();
+    const viewer = page.locator(".ow-viewer-dialog");
+    const tabs = viewer.locator(".ow-viewer-tabs__tab");
+    assert.deepEqual(await tabs.allTextContents(), ["Overview", "Trans. 1", "Trans. 2", "AI Output"]);
+    await tabs.nth(1).click();
+    assert.equal(await tabs.nth(1).getAttribute("title"), "b.wav");
+    assert.equal(await viewer.locator(".ow-viewer-reader h2").textContent(), "b.wav");
+    assert(!(await viewer.locator(".ow-viewer-reader").textContent()).includes("a.wav"));
+    await tabs.nth(2).click();
+    assert.equal(await viewer.locator(".ow-viewer-reader h2").textContent(), "a.wav");
+    await tabs.last().click();
+    const aiOutput = await viewer.locator(".ow-viewer-reader").textContent();
+    assert(aiOutput.includes("a.wav") && aiOutput.includes("b.wav"));
+    assert.equal(await viewer.getByRole("button", { name: "Raw" }).count(), 0);
+    await check("upload-reader", ".ow-viewer-dialog");
+    await button("Close viewer").click();
+    await done.click();
+    assert.equal(await page.getByRole("radio", { name: /Plain dictation/ }).getAttribute("aria-checked"), "true");
+    await page.locator("input[type=file]").first().setInputFiles(samples);
+    await relation.selectOption("separate");
+    await button("Transcribe").click();
+    await done.waitFor();
+    assert.deepEqual(await result.locator("h3").allTextContents(), ["a.wav", "b.wav"]);
+    assert.deepEqual(await result.locator("section").allTextContents(), [
+      "a.wavPreview transcript for a.wav", "b.wavPreview transcript for b.wav",
+    ]);
+    assert.equal(await card.getByRole("button", { name: /Copy .* transcript/ }).count(), 2);
+    await check("upload-separate");
+    await button("Expand in Transcript Viewer").click();
+    assert.deepEqual(await tabs.allTextContents(), ["Overview", "Trans. 1", "Trans. 2"]);
+    await tabs.nth(1).click();
+    assert.equal(await viewer.locator(".ow-viewer-reader h2").textContent(), "a.wav");
+    await button("Close viewer").click();
+    await done.click();
+  }
+
+  if (process.argv.includes("--updates")) {
+    const show = async (packageKind) => {
+      await page.evaluate(packageKind => {
+        window.sendEvent("updates:checked", {
+          currentVersion: "1.0.0", latestVersion: "1.0.1", updateAvailable: true, channel: "stable",
+          sourceConfigured: true, releaseNotes: "A test release.", checkedAt: new Date().toISOString(),
+          packageKind, downloadUrl: packageKind ? "https://example.invalid/update.zip" : null,
+          sha256: packageKind ? "a".repeat(64) : null, stagedComponents: [],
+        });
+        window.sendEvent("openwhisper://navigate", {destination: "updates"});
+      }, packageKind);
+    };
+    const dialog = page.getByRole("dialog", {name:"Software Updates"});
+    const install = dialog.getByRole("button", {name:"Download and install"});
+    await show(null);
+    await dialog.getByText(/No verified package/).waitFor();
+    assert.equal(await install.count(), 0);
+    await button("Close update dialog").click();
+    await show("archive");
+    await install.click();
+    await dialog.getByText(/20%/).waitFor();
+    assert(await button("Close update dialog").isDisabled());
+    await dialog.getByRole("button", {name:"Stop"}).click();
+    await dialog.getByText("Update canceled.").waitFor();
+    await install.click();
+    await dialog.getByText(/20%/).waitFor();
+    await check("update-progress", ".ow-update-dialog");
+    await dialog.getByText("Preview update staged.").waitFor();
+    await button("Close update dialog").click();
+    assert.deepEqual(errors, []);
+    console.log("Update notification, progress, Stop and retry passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--hooks")) {
+    await page.keyboard.press("Control+,");
+    const nav = page.locator(".ow-sd-choose select");
+    await page.locator(".ow-sd-window").waitFor();
+    if (await nav.isVisible()) await nav.selectOption("hooks");
+    else {
+      await button("Automate").click();
+      await page.locator(".ow-sd-rail__child").filter({hasText:"Hooks"}).click();
+    }
+    const editor = page.getByRole("dialog", {name:"Edit webhook"});
+    const confirm = name => page.getByRole("dialog", {name, exact:true});
+    const cancelFocused = async name => {
+      const dialog = confirm(name);
+      await dialog.waitFor();
+      assert(await dialog.getByRole("button", {name:"Cancel"}).evaluate(el => document.activeElement === el));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"hidden"});
+    };
+    await button("Edit Local archive").click();
+    await editor.getByText("No deliveries yet.").waitFor();
+    await editor.getByLabel("Address").fill("http://outside.example/hook");
+    await editor.getByText(/Sent unencrypted/).waitFor();
+    await page.keyboard.press("Escape");
+    await cancelFocused("Unsaved webhook");
+    await editor.getByLabel("Address").fill("http://127.0.0.1:9001/local");
+    await editor.getByText(/Sent unencrypted/).waitFor({state:"hidden"});
+    await editor.getByRole("button", {name:"Save and test"}).click();
+    await editor.getByText("200 · 12 ms").waitFor();
+    await check("hook-deliveries", ".ow-modal-backdrop");
+    await editor.getByRole("button", {name:"Make a new secret"}).click();
+    await cancelFocused("Make a new signing secret?");
+    await editor.getByRole("button", {name:"Delete"}).click();
+    await cancelFocused("Delete webhook?");
+    await editor.getByRole("button", {name:"Cancel"}).click();
+    await button("Add program").click();
+    const program = confirm("Add program");
+    await program.getByRole("button", {name:"Choose…"}).waitFor();
+    await program.getByLabel("Name").fill("Untitled");
+    await page.keyboard.press("Escape");
+    await confirm("Unsaved program").getByRole("button", {name:"Discard"}).click();
+    await program.waitFor({state:"hidden"});
+    await check("hooks-settings", ".ow-sd-scroll");
+    await button("Open API & MCP").click();
+    await page.getByRole("switch", {name:"Change dictated text"}).waitFor();
+    assert.deepEqual(errors, []);
+    console.log("Hook editor, test delivery, warnings, confirmations and API link passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--uploads")) {
+    await exerciseUploads();
+    assert.deepEqual(errors, []);
+    console.log("Upload cancellation, combined and separate batches, source pages and AI Output passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (clientOnly) {
+    const values = selector => selector.locator("option").evaluateAll(items => items.map(el => el.value));
+    const choose = async id => {
+      const menu = page.locator(".ow-sd-choose select");
+      if (await menu.isVisible()) await menu.selectOption(id);
+      else if (id === "overview") await page.locator(".ow-sd-rail__item").first().click();
+      else {
+        const [chapter, child] = await menu.evaluate((select, id) => {
+          const group = [...select.querySelectorAll("optgroup")];
+          const item = [...select.options].find(o => o.value === id);
+          return [group.indexOf(item.parentElement), [...item.parentElement.children].indexOf(item)];
+        }, id);
+        const rail = page.locator(".ow-sd-rail__item").nth(chapter + 1);
+        if (!await rail.evaluate(b => b.parentElement.querySelector(".ow-sd-rail__children") !== null)) await rail.click();
+        await page.locator(".ow-sd-rail__child").nth(child).click();
+      }
+      await page.locator(`.ow-sd-window[data-page="${id}"]`).waitFor();
+    };
+    const main = page.locator(".ow-sd-scroll");
+    assert.equal(await button("Host Mode").count(), 0);
+    await page.keyboard.press("Control+Shift+H");
+    await button("Change the speech engine").click();
+    const sources = page.getByRole("radiogroup", {name:"Speech engine source"});
+    assert.deepEqual(await sources.getByRole("radio").allTextContents(), ["Cloud API", "Remote computer"]);
+    assert.equal(await sources.getByRole("radio", {name:"Remote computer"}).getAttribute("aria-checked"), "true");
+    await page.keyboard.press("Control+,");
+    await main.waitFor();
+    const homeVoice = main.locator("select").filter({has: page.locator('option[value="remote"]')});
+    assert.deepEqual(await values(homeVoice), ["remote", "openai_api"]);
+    await button("View stats").click();
+    const stats = page.getByRole("dialog", {name:"Stats", exact:true});
+    await stats.waitFor();
+    assert.deepEqual(await stats.getByLabel("Stats source").getByRole("radio").allTextContents(),
+      ["This computer", "Connected host"]);
+    await stats.getByRole("radio", {name:"Connected host"}).click();
+    await stats.getByText(/Pair with a host/).waitFor();
+    assert.equal(await stats.getByRole("button", {name:/Reset stats/}).count(), 0);
+    await button("Close Stats").click();
+    await page.keyboard.press("Control+,");
+    await main.waitFor();
+    await choose("voice_model");
+    assert.deepEqual(await values(page.getByLabel("Recording engine")), ["remote", "openai_api"]);
+    await main.getByText(/Get Full OpenWhisper/).waitFor();
+    await choose("downloads");
+    assert.equal(await main.getByText(/Hugging Face|Add local model|This computer/).count(), 0);
+    await button("Connect to a host").click();
+    await button("Full pairing dialog").click();
+    const pairing = page.getByRole("dialog").filter({hasText:"Pair a remote computer"}).last();
+    await pairing.getByText("devbox.tailnet.ts.net", {exact:true}).waitFor();
+    assert.equal(await pairing.getByText(/Host Mode/).count(), 0);
+    await pairing.getByRole("button", {name:"Connect",exact:true}).first().click();
+    await pairing.locator(".ow-remote-paired-card").getByText("Studio-GPU-Workstation", {exact:true}).waitFor();
+    await pairing.getByRole("button", {name:"Done", exact:true}).click();
+    await main.getByText("Which computer does each job?").waitFor();
+    assert.equal(await main.getByText("Share this computer").count(), 0);
+    await main.getByRole("radio", {name:"Speech API"}).click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")).selectedBackend === "openai_api");
+    await button("Use Studio-GPU-Workstation").click();
+    await button("Using Studio-GPU-Workstation").waitFor();
+    await check("client-routes", ".ow-sd-scroll");
+    await choose("meeting_voice");
+    assert.deepEqual(await values(page.getByLabel("Speaker identification", {exact:true})), ["off", "remote_host"]);
+    assert.equal(await main.getByText(/On this computer|Meeting speech model|Local speaker model/).count(), 0);
+    await page.getByLabel("Speaker identification", {exact:true}).selectOption("remote_host");
+    await main.getByText("Which computer does each job?").waitFor();
+    await choose("voice_model");
+    await button("Manage host models").click();
+    await main.getByText("Powered by Studio-GPU-Workstation", {exact:true}).waitFor();
+    await page.getByLabel("Search host models").waitFor();
+    await check("client-host-models", ".ow-sd-scroll");
+    await choose("storage");
+    assert.equal(await button("Open Host Mode").count(), 0);
+    await choose("host_mode");
+    await main.getByText("Client edition", {exact:true}).waitFor();
+    assert.equal(await main.getByText("Host sharing status").count(), 0);
+    await choose("overview");
+    await button("View stats").click();
+    await stats.getByRole("radio", {name:"Connected host"}).click();
+    await stats.getByText(/What Studio-GPU-Workstation did/).waitFor();
+    await stats.getByRole("radio", {name:"Month", exact:true}).click();
+    await stats.getByText(/last 30 days/).waitFor();
+    await stats.getByRole("button", {name:"Refresh"}).click();
+    await stats.getByRole("radio", {name:"All time"}).click();
+    await stats.getByText(/Transcribed, all time/).waitFor();
+    await check("client-stats", ".ow-stats-dialog");
+    await button("Close Stats").click();
+    await page.keyboard.press("Control+,");
+    await button("Run guided setup").click();
+    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    await wizard.getByText(/Studio-GPU-Workstation/).first().waitFor();
+    assert(await wizard.getByRole("button", {name:"Back"}).isDisabled());
+    assert.equal(await wizard.getByRole("button", {name:/^Host /}).count(), 0);
+    assert.deepEqual(errors, []);
+    console.log("Client-only Quick Record, Settings, Stats, pairing, speech routes, host models and setup passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--text-endpoints")) {
+    await page.keyboard.press("Control+,");
+    const settings = page.locator(".ow-sd-window");
+    await settings.waitFor();
+    const lookup = async query => {
+      await page.keyboard.press("Control+k");
+      const input = page.getByPlaceholder("Search settings, models, and help");
+      await input.fill(query);
+      await input.press("Enter");
+      await input.waitFor({state:"hidden"});
+    };
+    const editor = page.locator("dialog.ow-text-endpoint");
+    const field = name => editor.getByRole(["API", "Saved endpoint"].includes(name) ? "combobox" : "textbox", {name, exact:true});
+    const click = name => editor.getByRole("button", {name, exact:true}).click();
+    await lookup("AI cleanup");
+    const provider = settings.getByLabel("Endpoint / Provider");
+    const thinking = settings.getByRole("combobox", {name:"Thinking level"});
+    await provider.selectOption("openrouter");
+    await thinking.selectOption("high");
+    assert.deepEqual(await thinking.locator("option").allTextContents(), ["Off", "Low", "Medium", "High"]);
+    await provider.selectOption("ollama");
+    await thinking.locator('option[value=""]').waitFor({state:"attached"});
+    assert(await thinking.isDisabled());
+    await provider.selectOption("openai");
+    await button("Add endpoint").click();
+    await field("Name").fill("Studio local");
+    await field("Base URL").fill("http://127.0.0.1:9333/v1");
+    await field("API").selectOption("responses");
+    await field("API key variable").fill("invalid name");
+    await click("Save endpoint");
+    await editor.getByRole("alert").filter({hasText:"uppercase"}).waitFor();
+    await field("API key variable").fill("STUDIO_LOCAL_KEY");
+    await check("endpoint-editor", "dialog.ow-text-endpoint");
+    await click("Save endpoint");
+    await editor.waitFor({state:"hidden"});
+    const id = await provider.inputValue();
+    assert.match(id, /^custom_/);
+    await button("Manage endpoints").click();
+    assert.equal(await field("API").inputValue(), "responses");
+    await field("Name").fill("Unsaved");
+    await click("Cancel");
+    await click("Keep editing");
+    assert.equal(await field("Name").inputValue(), "Unsaved");
+    await field("Saved endpoint").selectOption("ollama");
+    await click("Discard");
+    assert.equal(await editor.getByLabel("Name", {exact:true}).count(), 0);
+    await click("Find local servers");
+    await click("Ollama · Running");
+    assert.match(await field("Base URL").inputValue(), /11434/);
+    await field("Saved endpoint").selectOption(id);
+    assert.equal(await field("Name").inputValue(), "Studio local");
+    await field("Name").fill("Studio offline");
+    await click("Save endpoint");
+    await editor.waitFor({state:"hidden"});
+    await lookup("API keys");
+    const credentials = settings.getByLabel("Credential provider");
+    await credentials.selectOption(id);
+    assert.match(await credentials.locator("option:checked").innerText(), /Studio offline · STUDIO_LOCAL_KEY/);
+    await settings.getByText("http://127.0.0.1:9333/v1", {exact:true}).waitFor();
+    assert.equal(await settings.getByPlaceholder(/Optional base URL/).count(), 0);
+    await lookup("Meeting AI & insights");
+    await settings.getByRole("radio", {name:/^OpenWhisper/}).click();
+    const meeting = settings.getByRole("combobox", {name:"Provider", exact:true});
+    await meeting.selectOption(id);
+    const meetingModel = settings.getByLabel("Model ID", {exact:true});
+    await meetingModel.fill("studio-v1");
+    assert.notEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1"))?.meetingLlmProvider), id);
+    await button("Apply model").click();
+    await page.waitForFunction(id => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")).meetingLlmProvider === id, id);
+    await button("Manage endpoints").click();
+    assert(await editor.getByRole("button", {name:"Delete endpoint"}).isDisabled());
+    await click("Cancel");
+    await meeting.selectOption("openrouter");
+    await settings.getByLabel("Model sorting").selectOption("most-popular");
+    const available = settings.getByLabel("Available models");
+    await available.locator('option[value="openrouter/free"]').waitFor({state:"attached"});
+    assert.equal((await available.locator("option").allTextContents())[1], "openrouter/free");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")).cleanupModelSort), "alphabetical");
+    await meeting.selectOption("openai");
+    await button("List models").click();
+    await settings.getByLabel("Available models").selectOption("gpt-4o-mini");
+    await button("Apply model").click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")).meetingLlmProvider === "openai");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1")).meetingLlmModel === "gpt-4o-mini");
+    await meeting.selectOption(id);
+    assert.equal(await meetingModel.inputValue(), "studio-v1");
+    await button("Manage endpoints").click();
+    await field("Saved endpoint").selectOption(id);
+    await click("Delete endpoint");
+    await click("Keep editing");
+    await click("Delete endpoint");
+    await click("Delete");
+    await editor.waitFor({state:"hidden"});
+    await meeting.locator('option[value="' + id + '"]').waitFor({state:"detached"});
+    assert.deepEqual(errors, []);
+    console.log("Text endpoint management, local discovery, API keys and meeting model selection passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--download-details")) {
+    await page.keyboard.press("Control+,");
+    await page.locator(".ow-sd-window").waitFor();
+    const lookup = async (query, click = false) => {
+      await page.keyboard.press("Control+k");
+      const input = page.getByPlaceholder("Search settings, models, and help");
+      await input.fill(query);
+      const hit = page.locator(".ow-sd-palette__item").filter({hasText: query}).first();
+      await hit.waitFor();
+      if (click) await hit.click();
+      else await input.press("Enter");
+      await input.waitFor({state:"hidden"});
+    };
+    const details = async (kind, name) => {
+      const panel = page.locator('[aria-label="' + kind + ' details"]');
+      await panel.waitFor();
+      assert((await panel.textContent()).includes(name));
+      await check(kind + "-details", '[aria-label="' + kind + ' details"]');
+      await panel.getByRole("button", {name:"Close details"}).click();
+      await panel.waitFor({state:"hidden"});
+    };
+    await lookup("Parakeet V3");
+    await details("Model", "Parakeet V3");
+    await lookup("CPU AVX2", true);
+    await details("Component", "CPU AVX2");
+    await lookup("Voice model");
+    await button("Get models and engines").click();
+    const here = page.locator(".ow-sd-window[data-page=downloads]");
+    await here.waitFor();
+    const name = "Parakeet Unified EN 0.6B";
+    const selected = here.getByRole("button", {name:"View details for " + name});
+    await selected.waitFor();
+    assert.equal(await here.getByRole("button", {name:/View details for Orukeet/}).count(), 0);
+    await selected.click();
+    await details("Model", name);
+    assert.deepEqual(errors, []);
+    console.log("Model and runtime search targets, detail controls and engine filter passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--walkthrough-library")) {
+    const menu = name => page.getByRole("menuitem", {name, exact:typeof name === "string"}).click();
+    await menu("File");
+    await menu(/Export History/);
+    const exporter = page.getByRole("dialog", {name:"Export Transcripts"});
+    await exporter.waitFor();
+    await page.keyboard.press("Escape");
+    await exporter.waitFor({state:"hidden"});
+    await menu("File");
+    await menu(/Models & engines/);
+    await page.getByText("Downloads & runtimes", {exact:true}).first().waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".ow-sd-window").waitFor({state:"hidden"});
+    await menu("View");
+    await menu("Walkthrough Library");
+    const library = page.getByRole("dialog", {name:"Walkthrough Library"});
+    const search = library.getByLabel("Search walkthroughs");
+    await search.fill("push-to-talk   parakeet");
+    await library.locator(".ow-wt-lib-rail__count").filter({hasText:"1"}).waitFor();
+    await library.getByText(/Configure Parakeet/).first().waitFor();
+    await library.getByLabel("Copy another format").selectOption("default:markdown");
+    await library.locator(".ow-wt-review-actions").getByRole("button", {name:"Copy Markdown", exact:true}).waitFor();
+    await library.getByText("As spoken", {exact:true}).last().click();
+    await library.getByRole("button", {name:"View screenshot for step 1"}).click();
+    const image = library.getByLabel("Full-size screenshot");
+    await image.waitFor();
+    assert.equal(await page.getByRole("dialog", {name:/Annotate Step/}).count(), 0);
+    await page.keyboard.press("Escape");
+    await image.waitFor({state:"hidden"});
+    await library.getByRole("button", {name:"Annotate screenshot for step 1"}).click({trial:true});
+    await search.fill("");
+    await library.locator(".ow-wt-lib-item").filter({hasText:"Interrupted"}).first().click();
+    const revealDraft = library.getByRole("button", {name:"Show in folder", exact:true});
+    const revealCall = await revealDraft.evaluate(button => {
+      const calls = [];
+      window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { calls.push({command, args}); } };
+      try { button.click(); } finally { delete window.__TAURI_INTERNALS__; }
+      return calls;
+    });
+    assert.deepEqual(revealCall, [{command:"open_walkthrough_document",args:{id:"wt-draft",version:1,action:"reveal"}}]);
+    await library.getByRole("button", {name:"Close", exact:true}).click();
+    await tab("Walkthrough");
+    assert.equal(await page.getByLabel("Copy on finish").inputValue(), "markdown");
+    if (width === 1216 && scale === 1) {
+      const centers = await page.locator("#walkthroughStagePane .ow-wt-review-actions button").evaluateAll(buttons =>
+        buttons.map(b => b.getBoundingClientRect()).filter(r => r.width > 0).map(r => r.y + r.height / 2));
+      assert(centers.length >= 4 && Math.max(...centers) - Math.min(...centers) <= 1,
+        "Default-format choices wrapped the Walkthrough actions");
+    }
+    if (!await page.locator("#historySidebar").isVisible()) await page.keyboard.press("Control+h");
+    const panel = page.locator("#historySidebar");
+    const filter = panel.getByPlaceholder("Search walkthroughs...");
+    await filter.fill("missing term");
+    await panel.getByText("No matching walkthroughs").waitFor();
+    await filter.fill("#301");
+    const guide = panel.locator(".ow-wt-card").filter({hasText:"Configure Parakeet"});
+    await guide.click({button:"right"});
+    await guide.getByRole("button", {name:"Agent Notes…"}).click();
+    const notes = page.getByRole("dialog", {name:"Agent Notes"});
+    await notes.getByLabel("Summary").fill("Overview");
+    await notes.getByLabel(/Tags/).fill("local, guide");
+    const text = notes.getByRole("textbox", {name:"Notes", exact:true});
+    await text.fill("Private annotation");
+    await check("walkthrough-notes", ".ow-reader-editor");
+    await notes.getByRole("button", {name:"Save", exact:true}).click();
+    await notes.waitFor({state:"hidden"});
+    const badge = guide.getByRole("button", {name:"Agent Notes",exact:true});
+    const tooltip = await badge.getAttribute("title");
+    assert(tooltip.includes("Overview") && tooltip.includes("#local"));
+    assert(!tooltip.includes("Private annotation"));
+    await filter.fill("Private annotation");
+    await guide.waitFor({state:"hidden"});
+    await filter.fill("Overview local runtime");
+    await badge.waitFor();
+    await guide.getByRole("button", {name:"Walkthrough options"}).click();
+    await guide.getByRole("button", {name:"Agent Notes…"}).click();
+    assert.equal(await text.inputValue(), "Private annotation");
+    assert.equal(await notes.getByLabel(/Tags/).inputValue(), "local, guide");
+    await notes.getByRole("button", {name:"Clear…"}).click();
+    await notes.getByRole("button", {name:"Clear Agent Notes"}).click();
+    await notes.waitFor({state:"hidden"});
+    await guide.waitFor({state:"hidden"});
+    await filter.fill("push-to-talk runtime");
+    await guide.waitFor();
+    assert.equal(await badge.count(), 0);
+    assert.deepEqual(errors, []);
+    console.log("Title menu, Walkthrough library, narration search, screenshot zoom, defaults and agent notes passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--guided-roles")) {
+    await page.keyboard.press("Control+,");
+    await button("Run guided setup").click();
+    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const action = name => wizard.getByRole("button", {name, exact:typeof name === "string"});
+    const next = () => wizard.locator(".ow-gs-footer").getByRole("button", {name:"Continue"}).click();
+    const backend = () => page.evaluate(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1"))?.selectedBackend);
+    const initial = await backend();
+    await action(/^Host /).click();
+    await action(/^Client /).click();
+    await action(/^Host /).click();
+    assert.equal(await backend(), initial);
+    await action("Get started").click();
+    const sharing = wizard.getByRole("switch", {name:/Share this computer/});
+    await sharing.waitFor();
+    assert.equal(await sharing.getAttribute("aria-checked"), "false");
+    assert(await action("Create invite").isDisabled());
+    await sharing.click();
+    await action("Create invite").click();
+    await action("Copy invite").waitFor();
+    await check("guided-host", ".ow-gs-window");
+    await action("End invite").click();
+    await action("Create invite").waitFor();
+    await sharing.click();
+    await next();
+    await wizard.getByText("How will you record?").waitFor();
+    const languages = wizard.getByRole("combobox", {name:"Other languages"});
+    await languages.selectOption("parakeet-v3");
+    await languages.waitFor({state:"detached"});
+    assert.equal(await backend(), "parakeet");
+    await action("Back").click();
+    await sharing.waitFor();
+    assert.equal(await sharing.getAttribute("aria-checked"), "false");
+    await action("Back").click();
+    await action(/^Client /).click();
+    await action("Get started").click();
+    await wizard.getByText("Studio-GPU-Workstation", {exact:true}).waitFor();
+    assert.notEqual(await backend(), "remote");
+    await check("guided-connect", ".ow-gs-window");
+    await wizard.getByLabel("Host address").fill("192.168.1.42:47821");
+    await wizard.getByLabel("Pairing code").fill("123456");
+    await action("Pair").click();
+    await wizard.getByText("Dictation uses Studio-GPU-Workstation.").waitFor();
+    assert.equal(await backend(), "remote");
+    await next();
+    await wizard.getByText("Which computer does each job?").waitFor();
+    await wizard.getByText("AI cleanup and rewrites", {exact:true}).waitFor();
+    await check("guided-host-ai", ".ow-gs-window");
+    await next();
+    await wizard.getByText("How will you record?").waitFor();
+    await next();
+    await wizard.getByRole("switch", {name:"Paste automatically"}).click();
+    await action("Finish").click();
+    const box = wizard.getByRole("textbox", {name:"Try dictation"});
+    await box.waitFor();
+    assert(await box.evaluate(el => el === document.activeElement));
+    const say = text => page.evaluate(text => window.sendEvent("openwhisper://history-added",
+      {source:"dictation", id:"guided", text, rawText:text, createdAt:new Date().toISOString()}), text);
+    await say("A practice dictation.");
+    await page.waitForFunction(() => document.querySelector(".ow-gs-trybox")?.value === "A practice dictation.");
+    await box.fill("Keep this text");
+    await say("A second attempt.");
+    await page.waitForTimeout(500);
+    assert.equal(await box.inputValue(), "Keep this text");
+    await page.evaluate(() => window.sendEvent("overlay:state", {state:"Error", errorMessage:"Please try speaking again."}));
+    await wizard.getByText("Please try speaking again.").waitFor();
+    await check("guided-result", ".ow-gs-window");
+    await action("Done").click();
+    await wizard.waitFor({state:"hidden"});
+    assert.deepEqual(errors, []);
+    console.log("Guided role selection, explicit sharing, pairing, Host AI and practice dictation passed", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--desktop-preferences")) {
+    const saved = (field, value) => page.waitForFunction(([field, value]) =>
+      JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1"))?.[field] === value, [field, value]);
+    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    await page.keyboard.press("Control+,");
+    await button("Got it").first().click();
+    await saved("whatsNewSeen", "2026-12-26");
+    await page.waitForTimeout(850);
+    assert(await wizard.isHidden(), "first-run invitation interrupted Settings");
+    await page.locator(".ow-sd-footer").getByRole("button", { name:"Close" }).click();
+    await wizard.getByRole("button", {name:"Get started", exact:true}).click();
+    await saved("guidedSetupState", "started");
+    await wizard.getByRole("button", {name:"Continue", exact:true}).click();
+    await wizard.getByRole("button", {name:"Continue", exact:true}).click();
+    await wizard.getByRole("button", {name:"Finish", exact:true}).click();
+    await saved("guidedSetupState", "completed");
+    await page.keyboard.press("Escape");
+    await wizard.waitFor({state:"hidden"});
+    await page.getByRole("menuitem", {name:"Help", exact:true}).click();
+    await page.getByRole("menuitem", {name:/What's New/}).click();
+    await page.getByRole("dialog", {name:/What's New/}).waitFor();
+    await page.keyboard.press("Escape");
+    await tab("Walkthrough");
+    await page.locator(".ow-wt-review").waitFor();
+    await button("Close walkthrough storyboard").click();
+    await saved("walkthroughClosed", "wt-301");
+    await page.reload();
+    await page.locator(".ow-recent-row").first().waitFor();
+    await page.locator(".ow-recent-row").filter({hasText:"Configure Parakeet"}).click();
+    await page.locator(".ow-wt-review").waitFor();
+    await button("Start Walkthrough").click();
+    await saved("walkthroughIntroSeen", true);
+    await button("Finish Walkthrough").click();
+    await page.locator(".ow-wt-review").waitFor();
+    assert.equal(await page.locator(".ow-wt-new-badge").innerText(), "?");
+    assert.deepEqual(errors, []);
+    console.log("Setup, release notes and Walkthrough preferences passed at", width, height, scale);
+    await page.close();
+    return;
+  }
+
+  if (process.argv.includes("--desktop-layout")) {
+    const restored = async (keys, mode, selector) => {
+      await page.keyboard.press(keys);
+      await page.locator(selector).first().waitFor();
+      await page.waitForFunction(mode => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1"))?.desktopMode === mode, mode);
+      await page.reload();
+      await page.locator(selector).first().waitFor();
+    };
+    await restored("Control+Shift+c", "compact", ".ow-compact-view");
+    await page.evaluate(() => sessionStorage.setItem("openwhisper.ui.mock.updateError", "The new installation failed its health check."));
+    await page.reload();
+    await page.locator(".ow-compact-view").waitFor();
+    const rollback = page.locator(".ow-shell__banners");
+    await rollback.getByText("Previous update failed and was rolled back").waitFor();
+    await rollback.getByRole("button", {name: "Dismiss"}).click();
+    await rollback.waitFor({state:"hidden"});
+    await restored("Control+Shift+c", "normal", ".ow-qr-stage");
+    const savedLayout = mode => page.evaluate(mode => {
+      window.sendEvent("openwhisper://settings-updated", {desktopMode:mode});
+      window.sendEvent("window:control", {action:"set_" + mode + "_mode", saved:true});
+    }, mode);
+    await savedLayout("compact");
+    await page.locator(".ow-compact-view").waitFor();
+    await savedLayout("normal");
+    await page.locator(".ow-qr-stage").first().waitFor();
+    await restored("Control+Shift+h", "host", ".ow-mode-rail--host");
+    await page.evaluate(() => window.sendEvent("window:control", {action:"set_compact_mode"}));
+    await page.waitForFunction(() => document.querySelector(".ow-mode-rail--host"));
+    await restored("Control+Shift+h", "normal", ".ow-qr-stage");
+    const tray = destination => page.evaluate(destination =>
+      window.sendEvent("openwhisper://navigate", {destination}), destination);
+    await tray("toggle_host_mode");
+    await page.locator(".ow-mode-rail--host").first().waitFor();
+    await tray("toggle_host_mode");
+    await page.locator(".ow-qr-stage").first().waitFor();
+    await tray("stats");
+    const stats = page.getByRole("dialog", {name:"Stats",exact:true});
+    for (const key of ["Enter", "NumpadEnter"]) {
+      const close = stats.getByRole("button", {name:"Close",exact:true});
+      await close.waitFor();
+      assert(await close.evaluate(button => document.activeElement === button));
+      await page.keyboard.press(key);
+      await stats.waitFor({state:"hidden"});
+      await tray("stats");
+    }
+    const resetCounts = stats.getByRole("button", {name:"Reset stats…",exact:true});
+    await resetCounts.press("Enter");
+    const keep = stats.getByRole("button", {name:"Cancel",exact:true});
+    await keep.waitFor();
+    assert(await keep.evaluate(button => document.activeElement === button));
+    await page.keyboard.press("Escape");
+    await resetCounts.waitFor();
+    await stats.getByRole("radio", {name:"Hosting"}).click();
+    await stats.getByRole("region", {name:"Live host status"}).waitFor();
+    await stats.getByRole("heading", {name:"Client performance & storage"}).waitFor();
+    await stats.getByRole("button", {name:/Laptop.*decode/}).waitFor();
+    const jump = stats.getByLabel("Go to Stats section");
+    await jump.selectOption({label:"The last year"});
+    await page.waitForFunction(() => document.querySelector(".ow-stats-dialog__body")?.scrollTop > 0);
+    const year = stats.getByRole("img", {name:"Activity, a square per day"});
+    assert.match(await year.getAttribute("aria-description"), /active days.*Busiest/);
+    await jump.selectOption({label:"Overview"});
+    await page.waitForFunction(() => document.querySelector(".ow-stats-dialog__body")?.scrollTop === 0);
+    const primary = stats.getByRole("switch", {name:"Primarily use this computer as a host"});
+    assert.equal(await primary.getAttribute("aria-checked"), "false");
+    await primary.click();
+    await page.locator(".ow-mode-rail--host").first().waitFor();
+    assert.equal(await primary.getAttribute("aria-checked"), "true");
+    await check("hosting-stats", ".ow-stats-dialog");
+    await primary.click();
+    await page.locator(".ow-qr-stage").first().waitFor();
+    await stats.getByRole("button", {name:/Transcription.*Open Host Mode dashboard/}).click();
+    await page.locator(".ow-mode-rail--host").first().waitFor();
+    await tray("toggle_host_mode");
+    await page.locator(".ow-qr-stage").first().waitFor();
+    await tray("stats");
+    await stats.getByRole("button", {name:/Open Past Meetings/}).press("Enter");
+    await button("Past Meetings actions").waitFor();
+    await tray("stats");
+    await stats.getByRole("button", {name:/Open History for uploaded files/}).press("Space");
+    const historyCard = page.locator(".ow-hist-card").filter({has:page.locator(".ow-hist-card__play")}).first();
+    await historyCard.getByRole("button", {name:"Play", exact:true}).click();
+    await historyCard.getByRole("progressbar", {name:"Recording playback"}).waitFor();
+    await historyCard.locator(".ow-hist-card__text").click();
+    const detail = page.locator(".ow-entry-modal");
+    await detail.getByRole("progressbar").waitFor();
+    await detail.getByRole("button", {name:"Stop", exact:true}).click();
+    await page.getByRole("progressbar", {name:"Recording playback"}).waitFor({state:"hidden"});
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+h");
+    await tray("updates");
+    const updates = page.getByRole("dialog", {name:"Software Updates"});
+    await updates.waitFor();
+    await updates.getByRole("button", {name:"Close update dialog"}).click();
+    await updates.waitFor({state:"hidden"});
+    const editor = page.locator(".ow-scratchpad__editor");
+    const open = async () => {
+      await page.getByRole("menuitem", {name:"View", exact:true}).click();
+      await page.getByRole("menuitem", {name:/Scratchpad/}).click();
+      await editor.waitFor();
+    };
+    await open();
+    await editor.fill("🎤 Hello SECOND SENTENCE.");
+    await editor.evaluate(el => el.setSelectionRange(9, el.value.length));
+    await page.getByRole("button", {name:"Transform", exact:true}).click();
+    await page.getByRole("menuitem", {name:"Fix Sentence Case"}).click();
+    assert.equal(await editor.inputValue(), "🎤 Hello Second sentence.");
+    await page.reload();
+    await open();
+    assert.equal(await editor.inputValue(), "🎤 Hello Second sentence.");
+    await page.locator(".ow-scratchpad").getByRole("button", {name:"Clear",exact:true}).click();
+    await page.reload();
+    await open();
+    assert.equal(await editor.inputValue(), "");
+    assert.deepEqual(errors, []);
+    console.log("Desktop layouts, Scratchpad selection, reload and clear passed at", width, height, scale);
+    await page.close();
+    return;
+  }
+
   if (process.argv.includes("--busy-quit")) {
     await page.keyboard.press("Control+,");
     const settings = page.locator(".ow-sd-window");
     await settings.waitFor();
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press(i < 20 ? "Tab" : "Shift+Tab");
+      assert(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement.closest(".ow-sd-window")),
+        "Tab reached the page behind Settings");
+    }
     const prompt = page.getByRole("dialog", {name:"Quit OpenWhisper?"});
     const keep = prompt.getByRole("button", {name:"Keep working"});
     for (const key of ["Escape", "Enter"]) {
@@ -242,7 +1462,37 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
       await prompt.waitFor({state:"hidden"});
       assert(await settings.isVisible(), "closing the prompt also closed Settings");
     }
-    console.log("Confirmed safe Quit focus over Settings", width, height, scale, deviceScaleFactor);
+    await page.keyboard.press("Escape");
+    await settings.waitFor({state:"hidden"});
+    await tab("Walkthrough");
+    await page.locator(".ow-wt-review").waitFor();
+    for (const inLibrary of [false, true]) {
+      if (inLibrary) await button("Open library").click();
+      const review = inLibrary ? page.getByRole("dialog", {name:"Walkthrough Library"}) :
+        page.locator("#walkthroughStagePane");
+      await review.getByText("As spoken", {exact:true}).last().click();
+      const tail = review.getByLabel("After the last screenshot");
+      await tail.fill("Keep this edit.");
+      if (!inLibrary) {
+        await page.keyboard.press("Control+Shift+c");
+        await page.keyboard.press("Control+Shift+h");
+        await page.evaluate(() => window.sendEvent("openwhisper://navigate", {destination:"history"}));
+      }
+      await page.evaluate(requestId => window.sendEvent("consent:request", {
+        requestId, kind:"quit_busy", title:"Quit OpenWhisper?",
+        destination:"unsaved Walkthrough edits",
+        detail:"Quitting now will discard your unsaved Walkthrough edits.",
+        allowLabel:"Quit anyway", denyLabel:"Keep working",
+      }), "quit-review-" + inLibrary);
+      await keep.waitFor();
+      await page.keyboard.press("Escape");
+      await prompt.waitFor({state:"hidden"});
+      assert.equal(await tail.inputValue(), "Keep this edit.");
+      assert.equal(await page.getByRole("dialog", {name:"Discard unsaved changes?"}).count(), 0);
+      await review.getByRole("button", {name:"Discard", exact:true}).click();
+    }
+    assert.deepEqual(errors, []);
+    console.log("Confirmed safe Quit over Settings and Walkthrough reviews", width, height, scale, deviceScaleFactor);
     await page.close();
     return;
   }
@@ -279,6 +1529,31 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
       assert.equal(await menu.inputValue(), id);
     };
     await open("backup");
+    const calendar = page.getByRole("group", { name: "Backup calendar" });
+    const monthTitle = calendar.getByTitle("Choose a month or year (M)");
+    const originalMonth = await monthTitle.innerText();
+    await monthTitle.click();
+    const picker = calendar.getByRole("dialog", {name:"Choose a month"});
+    await picker.waitFor();
+    await page.keyboard.press("y");
+    await picker.getByRole("button", {name:"Older years"}).waitFor();
+    await page.keyboard.press("Escape");
+    await picker.getByRole("button", {name:"Previous year"}).waitFor();
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state:"hidden"});
+    await page.keyboard.press("m");
+    await picker.waitFor();
+    await page.keyboard.press("PageDown");
+    await page.keyboard.press("Enter");
+    await picker.waitFor({state:"hidden"});
+    assert.notEqual(await monthTitle.innerText(), originalMonth);
+    await page.keyboard.press("t");
+    assert.equal(await monthTitle.innerText(), originalMonth);
+    await calendar.getByRole("button", {name:"Next month"}).click();
+    assert.notEqual(await monthTitle.innerText(), originalMonth);
+    await calendar.getByRole("button", {name:"Today", exact:true}).click();
+    assert.equal(await monthTitle.innerText(), originalMonth);
+    await check("backup-calendar", ".ow-sd-scroll");
     await input.fill("D:/Old profile");
     await button("Review import").click();
     assert(!await pick.isChecked());
@@ -303,6 +1578,38 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await setup.getByLabel("Model (optional)").scrollIntoViewIfNeeded();
     if (screenshots) await page.locator(".ow-toast").first().waitFor({state:"hidden"});
     await check("paired-answer", ".ow-sd-scroll");
+    await open("host_mode");
+    const locations = page.locator(".ow-host-locations");
+    await locations.getByText("Upload staging & exports", {exact:true}).waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+        writeText: async text => { window.copiedPreview = text; }
+      }});
+    });
+    await locations.getByRole("button", {name:"Copy path for Upload staging & exports"}).click();
+    assert.equal(await page.evaluate(() => window.copiedPreview), "D:\\OpenWhisper\\remote_records");
+    await page.evaluate(() => { delete navigator.clipboard; delete window.copiedPreview; });
+    const openDb = locations.getByRole("button", {name:"Open folder for History & meeting database"});
+    const requests = await openDb.evaluate(button => {
+      const calls = [];
+      window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { calls.push({command, args}); } };
+      try { button.click(); } finally { delete window.__TAURI_INTERNALS__; }
+      return calls;
+    });
+    assert.deepEqual(requests, [{command:"open_host_folder",args:{path:"D:\\OpenWhisper\\openwhisper.db"}}]);
+    const clean = locations.getByRole("button", {name:"Clean temporary"});
+    const confirm = page.getByRole("dialog", {name:"Clean temporary transfers?"});
+    await clean.click();
+    await confirm.getByRole("button", {name:"Cancel"}).click();
+    await locations.getByText("2 folders · 5.0 MB").waitFor();
+    await clean.click();
+    await check("host-temporary", ".ow-modal-backdrop");
+    await confirm.getByRole("button", {name:"Discard temporary transfers"}).click();
+    await locations.getByText("Cleaned 2 temporary folders (5.0 MB freed).").waitFor();
+    assert(await clean.isDisabled());
+    await locations.getByText("0 folders · 0 B").waitFor();
+    await check("host-locations", ".ow-sd-scroll");
+    assert.deepEqual(errors, []);
     console.log("Reviewed import and paired quick answers", width, height, scale, deviceScaleFactor);
     await page.close();
     return;
@@ -416,9 +1723,61 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     return;
   }
 
+  if (process.argv.includes("--mode-rail")) {
+    const mode = name => page.getByRole("tab", {name, exact:true});
+    const meeting = mode("Meeting Mode"), quick = mode("Quick Record"), walk = mode("Walkthrough");
+    await page.keyboard.press("Control+Shift+h");
+    await page.locator(".ow-mode-rail--host").waitFor();
+    assert.equal(await page.locator('[role=tab][aria-selected=true]').count(), 0);
+    assert(await quick.locator("span").isHidden());
+    await check("host-rail", ".ow-tabbed-content");
+    await page.locator("#hostHistoryStrip button").click({trial:true});
+    await tab("Meeting Mode");
+    assert.equal(await meeting.getAttribute("aria-selected"), "true");
+    const before = await meeting.boundingBox();
+    await button("Start Meeting").click();
+    await prepareFirstMeeting();
+    await button("Pause").waitFor();
+    await page.waitForFunction(() => {
+      const clock = document.querySelector("#mode-meeting .ow-mode-clock");
+      return clock && clock.textContent !== "00:00" && clock.textContent === document.querySelector(".ow-mtg-clock")?.textContent;
+    });
+    assert.deepEqual(await meeting.boundingBox(), before);
+    assert(await walk.isDisabled());
+    await tab("Quick Record");
+    await meeting.locator(".ow-status-dot--danger").waitFor();
+    await check("meeting-rail", ".ow-mode-rail");
+    await quick.press("ArrowDown");
+    await button("Pause").click();
+    const paused = meeting.locator(".ow-status-dot--paused");
+    await paused.waitFor();
+    const caption = await meeting.getAttribute("aria-description");
+    assert.match(caption, /^Paused \d\d:\d\d$/);
+    await page.waitForTimeout(1150);
+    assert.equal(await meeting.getAttribute("aria-description"), caption);
+    await button("Resume").click();
+    await meeting.locator(".ow-status-dot--danger").waitFor();
+    await button("End").click();
+    await meeting.locator(".ow-status-dot").waitFor({state:"detached"});
+    assert(await walk.isEnabled());
+    await tab("Walkthrough");
+    await button("Start Walkthrough").click();
+    await walk.locator(".ow-status-dot--danger").waitFor();
+    await tab("Quick Record");
+    assert.equal(await quick.locator(".ow-status-dot").count(), 0);
+    assert(await walk.locator(".ow-status-dot--danger").isVisible());
+    assert(await button(/Start Recording/).isDisabled());
+    await tab("Meeting Mode");
+    assert(await button("Start Meeting").isDisabled());
+    assert.deepEqual(errors, []);
+    console.log("Mode rail recording, pause, navigation and host view passed at", width);
+    await page.close();
+    return;
+  }
+
   if (process.argv.includes("--walkthrough-writing")) {
     await tab("Walkthrough");
-    await page.locator(".ow-recent-row").filter({ hasText: "Configure Parakeet" }).click();
+    await page.locator(".ow-wt-review").waitFor();
     const review = page.locator(".ow-wt-review").last();
     const regenerate = review.getByRole("button", { name: "Regenerate", exact: true });
     await regenerate.waitFor();
@@ -581,7 +1940,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         async writeText(text) { window.lastSetup = text; },
       }});
     });
-    const preview = card.locator(".ow-sd-code-box");
+    const preview = card.locator("div.ow-sd-code-box");
     const address = card.getByLabel("Local MCP address");
     const url = await address.innerText();
     assert.equal(url, "http://127.0.0.1:8767/mcp");
@@ -611,6 +1970,22 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     assert(await port.isDisabled());
     await button("Copy token").click();
     assert.equal(await page.evaluate(() => window.lastSetup), "preview-access-token");
+    await button("Copy a curl example").click();
+    assert.equal(await page.evaluate(() => window.lastSetup),
+      'curl -N -H "Authorization: Bearer preview-access-token" http://127.0.0.1:8767/v1/events');
+    await card.getByText("Endpoints", {exact: true}).click();
+    const endpoints = card.locator(".ow-mcp-endpoint");
+    assert.equal(await endpoints.count(), 11);
+    await endpoints.filter({hasText: "GET /v1/live/state"}).click();
+    assert.equal(await page.evaluate(() => window.lastSetup), "http://127.0.0.1:8767/v1/live/state");
+    await card.getByText("Set up the channel", {exact: true}).click();
+    await button("Copy .mcp.json entry").click();
+    const launch = await page.evaluate(() => window.lastSetup);
+    assert(!launch.includes("preview-access-token"));
+    assert.deepEqual(JSON.parse(launch).mcpServers.openwhisper.args, ["--channel"]);
+    await button("Copy command").click();
+    assert.equal(await page.evaluate(() => window.lastSetup), "claude --dangerously-load-development-channels server:openwhisper");
+    await check("mcp-live", ".ow-sd-scroll");
     await card.getByRole("radio", { name: "Another computer" }).click();
     await card.getByText(/This address only works/).waitFor();
     assert.equal(await button("Copy token").count(), 0);
@@ -632,6 +2007,30 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await button("Copy ChatGPT config").click();
     assert((await page.evaluate(() => window.lastSetup)).includes("127.0.0.1:9887/mcp"));
     assert(!(await card.innerText()).includes("preview-access-token"));
+    const readPrefs = page.getByRole("switch", { name: "Read app preferences" });
+    const preferences = page.locator(".ow-mcp-prefs");
+    await preferences.locator("summary").first().click();
+    const allowAll = preferences.getByRole("button", {name: "Allow all", exact:true});
+    assert(await allowAll.isDisabled());
+    await readPrefs.click();
+    await preferences.locator("summary").filter({hasText:/^Appearance/}).click();
+    const allAppearance = preferences.getByLabel("Allow all Appearance");
+    const theme = preferences.getByLabel("Allow agent changes to Color theme");
+    await theme.check();
+    assert(await allAppearance.evaluate(el => el.indeterminate));
+    await allAppearance.check();
+    assert(await theme.isChecked());
+    await allAppearance.uncheck();
+    assert(!(await theme.isChecked()));
+    await allowAll.click();
+    await preferences.getByText("Preference changes · 62 allowed").waitFor();
+    await readPrefs.click();
+    assert(await theme.isDisabled());
+    await readPrefs.click();
+    assert(await theme.isChecked());
+    await preferences.getByRole("button", {name: "Clear all", exact:true}).click();
+    await preferences.getByText("Preference changes · 0 allowed").waitFor();
+    await readPrefs.click();
     await page.evaluate(() => { delete navigator.clipboard; delete window.lastSetup; });
   }
   async function checkOverlay() {
@@ -726,6 +2125,53 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     });
     await page.locator(".ow-entry-modal__footer").getByRole("button", {name:"Copy", exact:true}).click();
     assert.equal(await page.evaluate(() => window.copiedPreview), rawVersion);
+    await modal.getByRole("button", { name: "Export…" }).click();
+    const exporter = page.getByRole("dialog", { name: "Export Transcripts" });
+    const scope = name => exporter.getByRole("radio", {name});
+    const flag = name => exporter.getByRole("checkbox", {name});
+    const preview = exporter.locator(".ow-export-preview");
+    assert(await scope("Selected transcriptions").isChecked());
+    assert(await flag("Include cleaned transcript").isChecked());
+    assert(await flag("Include raw transcript").isChecked());
+    assert((await preview.textContent()).includes(rawVersion));
+    await scope("All history").check();
+    await flag("Only entries with saved audio").check();
+    await flag("Date range").check();
+    await exporter.getByLabel("To", {exact:true}).fill("1999-01-01");
+    assert(await exporter.getByRole("button", {name:"Copy Output"}).isDisabled());
+    await scope("Selected transcriptions").check();
+    const search = exporter.getByRole("searchbox", {name:"Search transcriptions"});
+    await search.fill("RELEASE NOTES");
+    await exporter.getByRole("button", {name:"Select all"}).click();
+    await exporter.getByText(/^2 of \d+ selected$/).waitFor();
+    assert((await preview.textContent()).includes("Travel-Laptop"));
+    await exporter.getByRole("button", {name:"Clear selection"}).click();
+    await exporter.getByText(/^1 of \d+ selected$/).waitFor();
+    await search.fill("");
+    await flag("Include cleaned transcript").uncheck();
+    assert(!(await preview.textContent()).includes(aiVersion));
+    await flag("Include raw transcript").uncheck();
+    assert(!(await preview.textContent()).includes(rawVersion));
+    await exporter.getByText("Plain Text", {exact:true}).click();
+    assert((await preview.textContent()).includes(aiVersion));
+    assert((await preview.textContent()).includes(rawVersion));
+    await exporter.getByText("JSON", {exact:true}).click();
+    await exporter.getByText(/JSON includes all saved/).waitFor();
+    assert.equal(await exporter.getByText("Transcript Version", {exact:true}).count(), 0);
+    await exporter.getByRole("button", {name:"Copy Output"}).click();
+    const envelope = JSON.parse(await page.evaluate(() => window.copiedPreview));
+    assert.equal(envelope.format_version, 1);
+    assert.equal(envelope.entries.length, 1);
+    const saved = envelope.entries[0];
+    assert.equal(saved.text, aiVersion);
+    assert.equal(saved.rawText, rawVersion);
+    await flag("One file per entry").check();
+    const pendingDownload = page.waitForEvent("download");
+    await exporter.getByRole("button", {name:/Download .*\.json/}).click();
+    const download = await pendingDownload;
+    assert.match(download.suggestedFilename(), /^\d{8}_\d{6}_.+\.json$/);
+    assert.deepEqual(JSON.parse(require("node:fs").readFileSync(await download.path(), "utf8")), saved);
+    await exporter.waitFor({state:"hidden"});
     await page.evaluate(() => { delete navigator.clipboard; delete window.copiedPreview; });
     await closeEntry();
     await localEntry.click();
@@ -752,9 +2198,63 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await tab("Quick Record");
     await page.keyboard.press("Control+h");
     await historyVersions();
+    const local = page.locator(".ow-hist-card", {hasText:"Tauri v2 IPC architecture review"});
+    const peer = page.locator(".ow-hist-card", {hasText:"Release notes draft for 0.2"});
+    await peer.waitFor();
+    assert.equal(await peer.getByRole("button", {name:"Agent Notes"}).count(), 0);
+    await local.getByRole("button", {name:"Agent Notes"}).click();
+    const agent = page.getByRole("dialog", {name:"Agent Notes",exact:true});
+    const note = agent.getByRole("textbox", {name:"Notes",exact:true});
+    assert.match(await note.inputValue(), /Key invariant/);
+    await agent.getByLabel("Summary").fill("Design proposal");
+    await agent.getByLabel(/Tags/).fill("IPC, approved");
+    await note.fill("Follow up");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+        writeText: async text => { window.copiedPreview = text; }
+      }});
+    });
+    await agent.getByRole("button", {name:"Copy ID"}).click();
+    assert.equal(await page.evaluate(() => window.copiedPreview), "hist-101");
+    await agent.getByRole("button", {name:"Copy Notes"}).click();
+    assert.equal(await page.evaluate(() => window.copiedPreview), "Design proposal\n\nTags: IPC, approved\n\nFollow up");
+    await page.evaluate(() => { delete navigator.clipboard; delete window.copiedPreview; });
+    await check("history-agent-notes", ".ow-reader-editor");
+    await agent.getByRole("button", {name:"Save",exact:true}).click();
+    await agent.waitFor({state:"hidden"});
+    const filter = page.getByPlaceholder("Search history...");
+    const badge = local.getByRole("button", {name:"Agent Notes",exact:true});
+    const tooltip = await badge.getAttribute("title");
+    assert(tooltip.includes("Design proposal") && tooltip.includes("#approved"));
+    assert(!tooltip.includes("Follow up"));
+    for (const term of ["Design proposal", "approved", "#dict101"]) {
+      await filter.fill("Follow up");
+      await local.waitFor({state:"hidden"});
+      await filter.fill(term);
+      await badge.waitFor();
+    }
+    await filter.fill("");
+    await peer.waitFor();
+    await local.click();
+    await page.locator(".ow-entry-modal").getByRole("button", {name:"Agent Notes"}).click();
+    assert.equal(await note.inputValue(), "Follow up");
+    await page.keyboard.press("Escape");
+    await agent.waitFor({state:"hidden"});
+    await page.locator(".ow-entry-modal__footer").getByRole("button", {name:"Expand"}).click();
+    await page.locator(".ow-viewer-dialog").getByRole("button", {name:"Agent Notes"}).click();
+    assert.equal(await agent.getByLabel("Summary").inputValue(), "Design proposal");
+    await agent.getByRole("button", {name:"Clear…"}).click();
+    await agent.getByRole("button", {name:"Clear Agent Notes"}).click();
+    await agent.waitFor({state:"hidden"});
+    await button("Close viewer").click();
+    await local.getByText("✦ Note").waitFor({state:"detached"});
+    await local.click({button:"right"});
+    assert.equal(await note.inputValue(), "");
+    await agent.getByRole("button", {name:"Cancel"}).click();
+    assert.match(await local.innerText(), /Tauri shell/);
     await check("history-saved");
     await page.close();
-    console.log("History versions passed at", width, height, scale, deviceScaleFactor);
+    console.log("History versions and private Agent Notes passed at", width, height, scale, deviceScaleFactor);
     return;
   }
   if (process.argv.includes("--walkthrough-paste")) {
@@ -971,6 +2471,17 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     assert.equal(await page.locator(".ow-mtg-step-row").count(), 6);
     assert.equal(await page.locator(".ow-mtg-step-row[data-status=skipped]").count(), width === 1216 ? 4 : 3);
     await check("meeting-finished", "#meetingStagePane");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+        writeText: async text => { window.copiedMeeting = text; }
+      }});
+    });
+    await button("Copy transcript").click();
+    const copied = await page.evaluate(() => window.copiedMeeting);
+    assert.match(copied, /\d{4}-\d\d-\d\d \d\d:\d\d/);
+    assert.match(copied, /\[00:00:00\] You: Listening to microphone/);
+    for (const words of savedNotes) assert(!copied.includes(words));
+    await page.evaluate(() => { delete navigator.clipboard; delete window.copiedMeeting; });
     await button(/Read meeting/).click();
     const reader = page.locator(".ow-viewer-dialog");
     await reader.waitFor();
@@ -1065,6 +2576,30 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     }
     await button("Close viewer").click();
     await reader.waitFor({state:"hidden"});
+    if (width !== 1216) {
+      const panel = page.locator("#historySidebar");
+      if (!await panel.isVisible()) await page.keyboard.press("Control+h");
+      const filter = panel.getByPlaceholder("Search meetings...");
+      const card = panel.locator(".ow-mtg-card", {hasText:"Edited team meeting"});
+      const badge = card.getByRole("button", {name:"Agent Notes",exact:true});
+      const tooltip = await badge.getAttribute("title");
+      assert(tooltip.includes("Next steps") && tooltip.includes("#schedule"));
+      assert(!tooltip.includes("Internal note"));
+      await filter.fill("Internal note for the agent");
+      await card.waitFor({state:"hidden"});
+      await filter.fill("Next steps");
+      await card.waitFor();
+      await filter.fill("schedule");
+      await badge.click();
+      const agent = page.getByRole("dialog", {name:"Agent Notes",exact:true});
+      assert.equal(await agent.getByLabel("Summary").inputValue(), "Next steps");
+      await agent.getByRole("button", {name:"Clear…"}).click();
+      await agent.getByRole("button", {name:"Clear Agent Notes"}).click();
+      await agent.waitFor({state:"hidden"});
+      await card.waitFor({state:"hidden"});
+      await filter.fill("");
+      await card.getByRole("button", {name:"Add Agent Note"}).waitFor();
+    }
     assert.deepEqual(errors, []);
     console.log("Meeting finalization passed at",width,height,scale,deviceScaleFactor);
     await page.close();
@@ -1143,6 +2678,11 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     assert.equal(await field("Final report").inputValue(), "max");
     await field("Agent").selectOption("codex");
     await page.waitForFunction(() => !document.querySelector('#meeting-backup-models'));
+    await page.getByText(/Your Max setting runs at High here/).waitFor();
+    assert.equal(await field("Final report").inputValue(), "high");
+    await field("Agent").selectOption("claude_code");
+    await field("Final report").locator('option[value="max"]').waitFor({state:"attached"});
+    assert.equal(await field("Final report").inputValue(), "max");
     assert.equal(await backup.inputValue(), "");
     await page.keyboard.press("Escape");
     await backup.waitFor({state:"hidden"});
@@ -1372,56 +2912,10 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   await livePreview.click();
   await check("result");
   await button("Done").click();
-  await page.locator("input[type=file]").first().setInputFiles({
-    name: "test.wav", mimeType: "audio/wav", buffer: Buffer.from("browser preview"),
-  });
-  await check("upload");
-  await button("Transcribe").click();
-  await page.locator("#uploadFileCard").getByRole("button", { name: "Done" }).click();
-
-  const card = page.locator("#uploadFileCard");
-  const samples = ["a.wav", "b.wav"].map((name) => ({
-    name, mimeType: "audio/wav", buffer: Buffer.from("browser preview"),
-  }));
-  await page.locator('[data-upload-profile="email"]').evaluate((tile) => {
-    const dataTransfer = new DataTransfer();
-    for (const name of ["a.wav", "b.wav"]) {
-      dataTransfer.items.add(new File(["test"], name, { type: "audio/wav" }));
-    }
-    tile.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
-  });
-  assert.equal(await page.getByLabel("File cleanup").inputValue(), "email");
-  const relation = page.getByLabel("How these files relate");
-  await relation.selectOption("custom");
-  await page.getByLabel("Instructions for AI cleanup").fill("This is a single interview.");
-  await page.getByLabel("Combine into one transcript").check();
-  await button("Move file down").first().click();
-  await check("upload-batch");
-  await button("Transcribe").click();
-  await card.getByRole("button", { name: "Stop" }).click();
-  await card.getByText("Stopped", { exact: true }).first().waitFor();
-  await button("Transcribe").click();
-  const done = card.getByRole("button", { name: "Done" });
-  await done.waitFor();
-  const result = page.locator(".ow-qr-transcript-body");
-  assert.equal(await result.textContent(), "Preview transcript for b.wav\n\nPreview transcript for a.wav");
-  assert.equal(await card.getByRole("button", { name: /Copy .* transcript/ }).count(), 0);
-  await check("upload-combined");
-  await done.click();
-  assert.equal(await page.getByRole("radio", { name: /Plain dictation/ }).getAttribute("aria-checked"), "true");
-  await page.locator("input[type=file]").first().setInputFiles(samples);
-  await relation.selectOption("separate");
-  await button("Transcribe").click();
-  await done.waitFor();
-  assert.deepEqual(await result.locator("h3").allTextContents(), ["a.wav", "b.wav"]);
-  assert.deepEqual(await result.locator("section").allTextContents(), [
-    "a.wavPreview transcript for a.wav", "b.wavPreview transcript for b.wav",
-  ]);
-  assert.equal(await card.getByRole("button", { name: /Copy .* transcript/ }).count(), 2);
-  await check("upload-separate");
-  await done.click();
+  await exerciseUploads();
 
   await tab("Walkthrough");
+  await button("Close walkthrough storyboard").click();
   await check("walkthrough");
   await page.locator(".ow-recent-row").filter({ hasText: "Reconnect a microphone" }).click();
   const draft = page.getByRole("region", { name: "Interrupted walkthrough" });
@@ -1735,16 +3229,49 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   await button("Past Meetings actions").click();
   await page.getByRole("menuitem", {name:/Export past meetings/i}).click();
   const archive = page.getByRole("dialog", {name:"Export past meetings"});
-  await archive.getByText("Desktop Shell & Theme Parity Review").waitFor();
-  assert.equal(await archive.getByRole("checkbox").count(), 1);
+  await archive.getByRole("radio", {name:"All past meetings"}).waitFor();
+  assert(await archive.getByRole("radio", {name:"All past meetings"}).isChecked());
+  await archive.getByLabel("Only meetings with a transcript").check();
+  await archive.getByLabel("Date range").check();
+  await archive.getByLabel("To", {exact:true}).fill("2001-01-01");
+  assert(await archive.getByRole("button", {name:"Export 0…"}).isDisabled());
+  await archive.getByRole("radio", {name:"Selected meetings"}).check();
+  const meetingChoice = archive.getByRole("checkbox", {name:/Desktop Shell & Theme Parity Review/});
+  await meetingChoice.check();
+  const searchMeetings = archive.getByRole("searchbox", {name:"Search meetings"});
+  await searchMeetings.fill("does-not-exist");
+  assert(await archive.getByRole("button", {name:"Clear selection"}).isDisabled());
+  await searchMeetings.fill("theme parity");
+  assert(await meetingChoice.isChecked());
+  await archive.getByRole("combobox", {name:"Save as"}).selectOption("zip");
   await archive.getByRole("button", {name:"Clear selection"}).click();
   assert.equal(await archive.getByRole("button", {name:"Export 0 to ZIP"}).isDisabled(), true);
   await archive.getByRole("button", {name:"Select all"}).click();
-  await archive.getByRole("combobox").selectOption("json");
+  await archive.getByLabel("Include transcript").uncheck();
+  const archiveFormat = archive.getByRole("combobox", {name:"Meeting export format"});
+  await archiveFormat.selectOption("json");
+  assert(await archive.getByLabel("Include transcript").isDisabled());
+  await archiveFormat.selectOption("md");
+  assert(!(await archive.getByLabel("Include transcript").isChecked()));
+  await archiveFormat.selectOption("json");
   if (screenshots) await page.locator(".ow-toast").first().waitFor({state:"hidden"});
   await check("meeting-archive");
   await archive.getByRole("button", {name:"Export 1 to ZIP"}).click();
   await page.getByRole("dialog", {name:"Meetings exported"}).getByRole("button", {name:"Done"}).click();
+  for (const [name, title] of [
+    ["Clear past meetings", "Clear past meetings?"],
+    ["Clear meetings + recordings", "Clear past meetings and recordings?"],
+  ]) {
+    await button("Past Meetings actions").click();
+    await page.getByRole("menuitem", {name, exact:true}).click();
+    const prompt = page.getByRole("dialog", {name:title, exact:true});
+    await prompt.getByText(/outside the current search/).waitFor();
+    await prompt.getByRole("button", {name:"Cancel"}).click();
+  }
+  const savedMeeting = page.locator(".ow-sidebar [title='Delete meeting']").first();
+  await savedMeeting.click();
+  const meetingDelete = page.getByRole("dialog", {name:/Delete (meeting|from Studio PC)\?/});
+  await meetingDelete.getByRole("button", {name:"Cancel"}).click();
   await page.keyboard.press("Control+h");
   await page.locator(".ow-recent-row", {hasText: "On Studio PC"}).click();
   await button("Play recording").waitFor();
@@ -1822,13 +3349,18 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   await historySearch.fill("");
   await page.keyboard.press("Control+Shift+d");
   const where = page.getByRole("combobox", {name:"Where", exact:true});
+  // Calendar milestones share the badge style with device labels.
+  const locations = page.locator(".ow-agenda-card .ow-record-origin")
+    .filter({hasText: /^(On |Also on |From )/});
   await where.selectOption("host");
   await page.locator(".ow-agenda-card", {hasText:"Friday planning"}).waitFor();
+  assert.ok(await locations.filter({hasText: /^On /}).count() > 0);
   await check("paired-calendar");
   await where.selectOption("from:travel-01");
   await check("hosted-calendar");
   await where.selectOption("local");
-  assert.equal(await page.locator(".ow-agenda-card .ow-record-origin").count(), 0);
+  assert.equal(await locations.count(), 0);
+  assert.equal(await page.locator(".ow-agenda-card", {hasText:"Friday planning"}).count(), 0);
   await where.selectOption("host");
   await page.locator(".ow-agenda-card", {hasText:"Friday planning"}).click();
   const pairedReader = page.locator(".ow-viewer-dialog");
@@ -1892,6 +3424,20 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await check("speaker-ready", ".ow-sd-scroll");
       }
       if (id === "meeting_after") {
+        const review = page.getByRole("switch", { name: /Review uncertain insights at the end/ });
+        await review.click();
+        const consent = page.getByRole("alertdialog", {name:"Enable insight review?"});
+        await consent.waitFor();
+        const cancel = consent.getByRole("button", {name:"Cancel"});
+        assert(await cancel.evaluate(b => b === document.activeElement));
+        await page.keyboard.press("Escape");
+        await consent.waitFor({state:"hidden"});
+        assert.equal(await review.getAttribute("aria-checked"), "false");
+        await review.click();
+        await consent.getByRole("button", {name:"Enable review"}).click();
+        await consent.waitFor({state:"hidden"});
+        assert.equal(await review.getAttribute("aria-checked"), "true");
+        await review.click();
         const guard = page.getByRole("switch", { name: /Keep the live transcript/ });
         assert.equal(await guard.getAttribute("aria-checked"), "false");
         await guard.click();
@@ -2027,6 +3573,8 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         assert.equal(await addLanguage.count(), 0);
       }
       if (title === "Host Mode") {
+        await page.getByRole("switch", {name:"Primarily use this computer as a host"}).waitFor();
+        await button("View host stats").waitFor();
         const folders = page.locator(".ow-host-folders");
         const change = button("Change folder for all computers");
         await change.waitFor();
@@ -2191,10 +3739,32 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await page.locator(".ow-modal-backdrop").getByRole("button", { name:"Delete", exact:true }).click();
         await button("Set it up").waitFor();
       }
+      if (title.toLowerCase() === "fast judgments") {
+        const route = page.getByRole("radiogroup", { name: "Run fast judgments on" });
+        await route.getByRole("radio", { name: "Your text model" }).click();
+        const models = page.getByRole("radiogroup", { name: "Text model that answers fast judgments" });
+        const cleanup = models.getByRole("radio", { name: /AI cleanup model/ });
+        await cleanup.click();
+        await models.locator('[aria-checked="true"]').filter({ hasText: "AI cleanup model" }).waitFor();
+        await button("Test").click();
+        await page.getByText(/Preview sends no requests/).waitFor();
+        await check("fast-judge", ".ow-sd-scroll");
+        await route.getByRole("radio", { name: /TypeSafe/ }).click();
+        await page.getByText(/Preview sends no requests/).waitFor({ state: "hidden" });
+        await route.getByRole("radio", { name: "Your text model" }).click();
+        await models.locator('[aria-checked="true"]').filter({ hasText: "AI cleanup model" }).waitFor();
+        console.log("Fast judgments model selection and test passed", width, height);
+      }
       if (title === "Dictionary") {
         await button("Prioritize OpenWhisper").click();
         await page.waitForSelector('[aria-label="Prioritize OpenWhisper"][aria-pressed="true"]');
         await check("dictionary", ".ow-sd-scroll");
+        await button("Undo Soren").click();
+        await page.getByText(/1 new word\. Undo/).waitFor();
+        await button("Keep all").click();
+        await button("Delete Ksenia").waitFor();
+        assert.equal(await button("Undo Soren").count(), 0);
+        assert.equal(await button("Keep all").count(), 0);
         const name = "Word".repeat(16);
         await page.getByPlaceholder("e.g. NeMo-Speech.cpp").fill(name);
         const spellings = page.getByPlaceholder(/e.g. nemo speech/);
@@ -2207,6 +3777,44 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await toast.filter({ hasText: name }).waitFor();
         assert(await toast.evaluate((node) => node.scrollWidth <= node.clientWidth + 1), "Long notification overflow");
         if (screenshots) await toast.waitFor({ state: "hidden" });
+      }
+      if (title === "Learned rules") {
+        const enable = page.getByRole("button", { name: /^Turn on \(/ });
+        if (await enable.isVisible()) await enable.click();
+        const draft = page.getByLabel("New rule instruction", {exact:true});
+        await draft.fill("please");
+        await button("Dictate").click();
+        await button("Discard take").waitFor();
+        await check("rule-recording", ".ow-sd-scroll", false);
+        await page.keyboard.press("Escape");
+        await button("Dictate").waitFor();
+        assert.equal(await draft.inputValue(), "please");
+        await button("Dictate").click();
+        await button("Discard take").waitFor();
+        await button("Stop").click();
+        const review = page.getByRole("dialog", { name: "Review your new rule" });
+        await review.waitFor();
+        await review.getByText(/You said/).waitFor();
+        if (await review.getByRole("button", { name: "Use as transcribed" }).isVisible()) {
+          await button("Use as transcribed").click();
+          assert.equal(await review.getByLabel("Rule instruction").inputValue(), "please capitalize Kubernetes");
+          await button("Use polished").click();
+          assert.equal(await review.getByLabel("Rule instruction").inputValue(), "Capitalize Kubernetes.");
+        } else await review.getByText(/AI polish unavailable/).waitFor();
+        await review.getByRole("button", { name:"Cancel" }).click();
+        assert.equal(await draft.inputValue(), "please capitalize Kubernetes");
+        await draft.press("Enter");
+        await review.getByText(/You typed/).waitFor();
+        await review.getByLabel("Rule instruction").fill("Always capitalize Kubernetes.");
+        await button("Save rule").click();
+        const remove = button("Delete rule Always capitalize Kubernetes.");
+        await remove.waitFor();
+        await draft.fill("always CAPITALIZE Kubernetes.");
+        await button("Add rule").click();
+        await page.getByText("That rule already exists.", {exact:true}).waitFor();
+        await draft.clear();
+        await remove.click();
+        await remove.waitFor({state:"hidden"});
       }
       if (title === "Snippets") {
         await check("snippets", ".ow-sd-scroll");
@@ -2223,12 +3831,41 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await allow.click();
         await check("snippet-variables", ".ow-sd-scroll");
         await button("New snippet").click();
+        await page.getByRole("button", {name:/my calendar link 2/}).waitFor();
         await picker.selectOption("clipboard");
         assert.equal(await allow.getAttribute("aria-checked"), "false");
+        const trigger = page.getByLabel("Spoken trigger");
+        await trigger.fill("MY CALENDAR LINK!");
+        await page.getByText("Another snippet uses this trigger.").waitFor();
+        assert(await button("Save snippet").isDisabled());
+        await button("New snippet").click();
+        await button("Keep editing").click();
+        assert.equal(await text.inputValue(), "{{clipboard}}");
+        await trigger.fill("");
+        await page.locator(".ow-sd-footer").getByRole("button", { name: "Close" }).click();
+        await button("Keep editing").click();
+        await button("New snippet").click();
+        await button("Discard changes").click();
+        assert.equal(await text.inputValue(), "");
+        await check("snippet-discard", ".ow-sd-scroll", false);
         await page.getByRole("switch", { name: "Expand snippets as you dictate" }).click();
       }
       if (title === "Apps & styles") {
         await check("styles", ".ow-sd-scroll");
+        const appName = page.getByLabel("App or website", {exact:true});
+        const appCategory = page.getByLabel("Writing style", {exact:true});
+        const appTone = page.getByLabel("Tone for this app", {exact:true});
+        const card = page.locator(".ow-tile").filter({has:appName});
+        await appName.fill("Trail Log");
+        await appCategory.selectOption("personal");
+        assert.equal(await appTone.inputValue(), "inherit");
+        await card.getByRole("button", {name:"Add",exact:true}).click();
+        await button("Edit style for Trail Log").click();
+        assert.equal(await appCategory.inputValue(), "personal");
+        await appTone.selectOption("very_casual");
+        await button("Update").click();
+        await button("Remove Trail Log").click();
+        await button("Remove Trail Log").waitFor({state:"hidden"});
         const field = page.getByPlaceholder(/App name .*KeePassXC/);
         await field.fill("Example Private App");
         await field.press("Enter");
@@ -2537,7 +4174,12 @@ async function checkWaveform(page, dpi, errors) {
     await exercise(browser, 1335, 774, 1.15, 1, true);
   };
   try {
-    if (process.argv.includes("--walkthrough-writing") || process.argv.includes("--record-once")) {
+    if (process.argv.includes("--paired-checkout") || process.argv.includes("--quick-pairing") || process.argv.includes("--text-endpoints") || process.argv.includes("--download-details") || process.argv.includes("--runtime-choice") || process.argv.includes("--recording-inputs") || process.argv.includes("--uploads") || process.argv.includes("--updates") || process.argv.includes("--hooks")) {
+      await exercise(browser, 1216, 740, 1);
+      await exercise(browser, 650, 660, 1.3);
+      return;
+    }
+    if (process.argv.includes("--client-edition") || process.argv.includes("--walkthrough-library") || process.argv.includes("--guided-roles") || process.argv.includes("--desktop-preferences") || process.argv.includes("--desktop-layout") || process.argv.includes("--mode-rail") || process.argv.includes("--walkthrough-writing") || process.argv.includes("--record-once")) {
       await exercise(browser, 1216, 740, 1);
       await exercise(browser, 650, 660, 1.3);
       return;

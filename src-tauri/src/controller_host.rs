@@ -52,8 +52,24 @@ pub struct RemoteInvitePreview {
 #[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct HostStatsInfo {
     pub summary: HostStatsSummary,
+    pub today: ow_db::host_stats::HostDay,
     /// The latest work, newest first.
     pub recent: Vec<HostWorkRow>,
+}
+
+/// Live data for the Hosting tab only. The paired protocol returns the summary alone.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct HostTelemetry {
+    #[serde(flatten)]
+    pub session: ow_remote::host::HostSession,
+    pub sharing_error: bool,
+    pub paired_count: usize,
+    pub host_quota_bytes: u64,
+    pub usable_free_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<Vec<crate::controller_storage::HostStorage>>,
 }
 
 /// Saves what the host does. A failure to count never fails the work.
@@ -105,7 +121,7 @@ impl HostStatsSink for WorkCounter {
         app.host_stats()
             .summary(names, &app.paired_names())
             .map_err(|err| err.to_string())
-            .and_then(|summary| serde_json::to_value(summary).map_err(|err| err.to_string()))
+            .and_then(|summary| summary.peer_payload().map_err(|err| err.to_string()))
     }
 }
 
@@ -138,6 +154,7 @@ impl AppController {
             || activity.refuse_backup("OpenWhisper").is_some()
             || activity.component_installing
             || activity.walkthrough_job
+            || activity.unsaved_walkthrough
             || self.capture_active()
             || self.walkthrough_writing().is_some()
             || self
@@ -198,10 +215,30 @@ impl AppController {
     pub fn get_host_stats(&self) -> ControllerResult<HostStatsInfo> {
         let stats = self.host_stats();
         let names = self.paired_names();
+        let (summary, today) = stats.dashboard(&names)?;
         Ok(HostStatsInfo {
-            summary: stats.summary(Names::Real, &names)?,
+            summary,
+            today,
             recent: stats.recent(12, &names)?,
         })
+    }
+
+    /// The slower directory walk runs only when the caller needs a storage refresh.
+    #[must_use]
+    pub fn get_host_telemetry(&self, include_storage: bool) -> HostTelemetry {
+        let session = self.servers.with_remote_host(|host| {
+            host.map(ow_remote::host::RemoteHostServer::session)
+                .unwrap_or_default()
+        });
+        let remote = self.core_settings_snapshot().remote;
+        HostTelemetry {
+            sharing_error: remote.remote_host_enabled && !session.sharing_running,
+            session,
+            paired_count: remote.remote_host_devices.len(),
+            host_quota_bytes: u64::from(remote.remote_host_max_storage_gb) << 30,
+            usable_free_bytes: self.remote_host_record_store().usable_free_bytes(),
+            storage: include_storage.then(|| self.host_storage()),
+        }
     }
 
     pub fn reset_host_stats(&self) -> ControllerResult<HostStatsInfo> {
@@ -211,20 +248,25 @@ impl AppController {
 
     /// What the user did on this computer.
     pub fn get_usage(&self) -> ControllerResult<UsageSummary> {
-        let walkthroughs: Vec<Activity> = self
+        let walkthroughs: Vec<_> = self
             .list_walkthroughs()
-            .iter()
+            .into_iter()
+            .filter(|w| w.status == "ready")
             .filter_map(|w| {
-                Some(Activity {
-                    kind: "walkthroughs",
-                    at: w.created_at.parse().ok()?,
-                    seconds: w.duration_sec as f64,
-                    words: 0,
-                    shots: w.shot_count as u64,
-                })
+                Some((
+                    w.id,
+                    Activity {
+                        kind: "walkthroughs",
+                        at: w.created_at.parse().ok()?,
+                        seconds: w.duration_sec as f64,
+                        words: 0,
+                        shots: w.shot_count as u64,
+                    },
+                ))
             })
             .collect();
-        Ok(ow_db::usage::summary(&self.database, &walkthroughs)?)
+        ow_db::usage::count_saved_guides(&self.database, &walkthroughs)?;
+        Ok(ow_db::usage::summary(&self.database, &[])?)
     }
 
     /// Forget this computer's dictation counts. History itself stays.
@@ -268,7 +310,10 @@ impl AppController {
             &host.name,
             &addresses,
         )
-        .map_err(|err| ControllerError::InvalidInput(err.to_string()))?;
+        .map_err(|err| {
+            self.servers.revoke_failed_invite(&code);
+            ControllerError::InvalidInput(err.to_string())
+        })?;
         let settings = self.core_settings_snapshot();
         let port = self
             .servers
@@ -283,8 +328,19 @@ impl AppController {
             .open_invite(port, card, invite)
             .await
             .map_err(|err| {
+                self.servers.revoke_failed_invite(&code);
                 ControllerError::Busy(format!("The invite page could not start: {err}"))
             })?;
+        // The Settings page may be closed for the whole session. Release
+        // the listener even when nobody asks for its status again. A later
+        // invite owns its own expiry, which invite_page checks first.
+        let owner = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(INVITE_TTL).await;
+            if let Some(app) = owner.upgrade() {
+                let _ = app.servers.invite_page();
+            }
+        });
         Ok(self.describe_invite(page))
     }
 

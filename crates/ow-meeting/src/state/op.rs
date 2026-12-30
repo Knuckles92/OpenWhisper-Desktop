@@ -221,7 +221,8 @@ pub enum Change {
     },
     ReassignSegmentSpeaker {
         segment_id: String,
-        participant_id: String,
+        /// `None` clears the speaker, which only the host may do.
+        participant_id: Option<String>,
         force: bool,
         source: String,
     },
@@ -250,6 +251,10 @@ pub enum Change {
     },
     CitationCheck {
         item_id: String,
+        revision: Option<u64>,
+        status: String,
+        model: String,
+        source_fingerprint: String,
         supported: bool,
         score: f64,
     },
@@ -302,12 +307,12 @@ impl<'a> MeetingOp<'a> {
     ///
     /// # Errors
     /// The refusal to return to the sender.
-    pub fn parse(raw: &'a Value, actor: ActorType) -> Result<Self, OpResult> {
+    pub fn parse(raw: &'a Value, actor: ActorType) -> Result<Self, Box<OpResult>> {
         let Some(fields) = raw.as_object() else {
-            return Err(OpResult::rejected("unknown", "op_not_object"));
+            return Err(Box::new(OpResult::rejected("unknown", "op_not_object")));
         };
         let Some(name) = fields.get("op").and_then(Value::as_str) else {
-            return Err(OpResult::rejected("unknown", "missing_op"));
+            return Err(Box::new(OpResult::rejected("unknown", "missing_op")));
         };
         let read = || {
             let evidence = parse_evidence(fields)?;
@@ -323,7 +328,7 @@ impl<'a> MeetingOp<'a> {
                 change,
             })
         };
-        read().map_err(|reason: &'static str| OpResult::rejected(name, reason))
+        read().map_err(|reason: &'static str| Box::new(OpResult::rejected(name, reason)))
     }
 }
 
@@ -340,14 +345,10 @@ impl<'a> Reader<'a> {
         Ok(match name {
             "add_item" => self.add_item()?,
             "update_item" => self.update_item()?,
-            "remove_item" => {
-                let id = self.id()?;
-                self.agent_cites()?;
-                Change::RemoveItem {
-                    id,
-                    base_revision: self.get("base_revision").and_then(Value::as_u64),
-                }
-            }
+            "remove_item" => Change::RemoveItem {
+                id: self.id()?,
+                base_revision: self.get("base_revision").and_then(Value::as_u64),
+            },
             "pin_item" | "unpin_item" => {
                 self.host()?;
                 Change::PinItem {
@@ -413,7 +414,9 @@ impl<'a> Reader<'a> {
                 }
             }
             "suggest_participant_name" => {
-                self.not_guest()?;
+                (self.actor != ActorType::Guest)
+                    .then_some(())
+                    .ok_or("host_required")?;
                 self.agent_cites()?;
                 Change::SuggestParticipantName {
                     id: self.participant()?,
@@ -471,13 +474,17 @@ impl<'a> Reader<'a> {
                 }
                 Change::ReassignSegmentSpeaker {
                     segment_id,
-                    participant_id: self.required("participant_id", "missing_participant_id")?,
+                    participant_id: match self.get("participant_id") {
+                        Some(Value::Null) if self.actor == ActorType::Host => None,
+                        Some(Value::String(id)) => Some(id.clone()),
+                        _ => return Err("missing_participant_id"),
+                    },
                     force: self.flag("force").unwrap_or(false) && self.actor == ActorType::System,
                     source: self.str("_source").unwrap_or("diarizer").to_owned(),
                 }
             }
             "add_term_correction" => {
-                self.not_guest()?;
+                self.host()?;
                 let heard = self.str("heard").unwrap_or("").trim();
                 let replacement = self.str("replacement").unwrap_or("").trim();
                 if [heard, replacement]
@@ -518,13 +525,36 @@ impl<'a> Reader<'a> {
             }
             "citation_check" => {
                 self.system()?;
+                let item_id = self
+                    .first(["item_id", "id"])
+                    .ok_or("missing_item_id")?
+                    .to_owned();
+                // The checker nests its result. Older senders put it beside the item ID.
+                let check = match self.get("check") {
+                    Some(check) => check.as_object(),
+                    None => Some(self.fields),
+                };
+                let field = |key: &str| check.and_then(|check| check.get(key));
+                let words = |key| field(key).and_then(Value::as_str).unwrap_or("").to_owned();
+                let status = words("status");
                 Change::CitationCheck {
-                    item_id: self
-                        .first(["item_id", "id"])
-                        .ok_or("missing_item_id")?
-                        .to_owned(),
-                    supported: self.flag("supported").unwrap_or(false),
-                    score: self.get("score").and_then(Value::as_f64).unwrap_or(0.0),
+                    item_id,
+                    revision: self
+                        .get("revision")
+                        .and_then(Value::as_u64)
+                        .or_else(|| field("revision").and_then(Value::as_u64)),
+                    model: words("model"),
+                    source_fingerprint: words("source_fingerprint"),
+                    supported: if status.is_empty() {
+                        field("supported").and_then(Value::as_bool).unwrap_or(false)
+                    } else {
+                        status == "supported"
+                    },
+                    status,
+                    score: field("confidence")
+                        .and_then(Value::as_f64)
+                        .or_else(|| field("score").and_then(Value::as_f64))
+                        .unwrap_or(0.0),
                 }
             }
             "invalidate_citations" => {
@@ -577,27 +607,27 @@ impl<'a> Reader<'a> {
         }
         self.agent_cites()?;
         let text = self.text(MAX_ITEM_TEXT_LEN)?;
-        let data = match self.get("data") {
+        let mut data = match self.get("data") {
             None | Some(Value::Null) => Map::new(),
             Some(value) => item_data(value)?,
         };
         if card == CardKey::Timeline {
             match data.get("start_s") {
-                Some(start) if non_negative(start).is_none() => {
-                    return Err("timeline_invalid_start_s");
+                Some(start) => {
+                    let start = non_negative(start).ok_or("timeline_invalid_start_s")?;
+                    data.insert("start_s".to_owned(), start.into());
                 }
-                None if self.actor == ActorType::Agent => return Err("timeline_missing_start_s"),
-                _ => {}
+                None if matches!(self.actor, ActorType::Agent | ActorType::System) => {
+                    return Err("timeline_missing_start_s");
+                }
+                None => {}
             }
         }
         if card == CardKey::UserNotes
             && data.get("kind").and_then(Value::as_str) == Some("occurrence_correction")
+            && self.actor == ActorType::System
         {
-            if self.actor == ActorType::System {
-                return Err("host_required");
-            }
-            check_occurrence_correction(&data, self.evidence)
-                .ok_or("invalid_occurrence_correction")?;
+            return Err("host_required");
         }
         Ok(Change::AddItem {
             card,
@@ -609,7 +639,6 @@ impl<'a> Reader<'a> {
 
     fn update_item(&self) -> Result<Change, Reason> {
         let id = self.id()?;
-        self.agent_cites()?;
         let set = match self.get("set") {
             None => None,
             Some(value) => Some(value.as_object().ok_or("invalid_set")?),
@@ -667,8 +696,9 @@ impl<'a> Reader<'a> {
                 Some(kind) => kind,
             },
         };
-        if self.actor == ActorType::Agent && kind == ParticipantKind::Me {
-            return Err("agent_cannot_create_me");
+        // Only the recorder can create a channel identity.
+        if self.actor != ActorType::System && kind != ParticipantKind::OthersCluster {
+            return Err("invalid_kind");
         }
         let id = match self.get("id") {
             None | Some(Value::Null) => None,
@@ -677,9 +707,12 @@ impl<'a> Reader<'a> {
         Ok(Change::UpsertParticipant {
             id,
             display_name,
-            is_provisional: self
-                .flag("is_provisional")
-                .unwrap_or(kind == ParticipantKind::OthersCluster),
+            // An agent cannot promote its own guess into a human-confirmed name.
+            is_provisional: match self.actor {
+                ActorType::Agent => true,
+                ActorType::System => self.flag("is_provisional").unwrap_or(false),
+                ActorType::Host | ActorType::Guest => false,
+            },
             kind,
         })
     }
@@ -910,7 +943,10 @@ fn confidence(value: &Value) -> Option<f64> {
 }
 
 /// A correction names one occurrence in one unchanged segment.
-fn check_occurrence_correction(data: &Map<String, Value>, evidence: &[String]) -> Option<()> {
+pub(super) fn check_occurrence_correction(
+    data: &Map<String, Value>,
+    evidence: &[String],
+) -> Option<()> {
     for key in ["selected_text", "replacement"] {
         let words = data.get(key)?.as_str()?.trim();
         if words.is_empty() || words.chars().count() > 120 {

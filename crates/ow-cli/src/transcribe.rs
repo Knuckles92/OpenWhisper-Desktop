@@ -12,11 +12,11 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use ow_audio::read_wav_as_16k_mono_f32;
-use ow_core::{AppIdentity, AppPaths, AppSettings, catalog};
+use ow_core::{AppIdentity, AppPaths, AppSettings, catalog, speech_endpoints};
 use ow_engine::backend::{ModelLoadConfig, ParakeetBackend, SpeechBackend, TranscribeOptions};
 use ow_engine::cloud::{
-    CloudEndpointConfig, CloudResponseFormat, DEFAULT_OPENAI_TRANSCRIPTION_MODEL,
-    OpenAiCompatibleBackend, ReqwestCloudTransport,
+    CloudEndpointConfig, CloudSpeechProtocol, DEFAULT_OPENAI_BASE_URL, OpenAiCompatibleBackend,
+    ReqwestCloudTransport, response_format_for_endpoint,
 };
 use ow_engine::runtime::{find_transcribe_library, probe_runtime_dir};
 use ow_engine::{DevicePreference, EngineKind, TARGET_SAMPLE_RATE, Transcript, TranscriptSegment};
@@ -34,6 +34,8 @@ const TRANSCRIBE_USAGE: &str = "\
 Usage: openwhisper-cli transcribe <audio_path> [options]
 
 Supported inputs: WAV natively; MP3, M4A, FLAC, OGG, OPUS, AAC, MP4, MKV, WebM via ffmpeg.
+Set OPENWHISPER_FFMPEG to the full executable path to use a specific FFmpeg installation.
+OpenWhisper Client requires an explicit --cloud request. Local models require the full edition.
 
 Options:
   --format txt|json|srt|vtt   Output format (default: txt).
@@ -43,9 +45,9 @@ Options:
   --device auto|cpu|cuda|vulkan|metal
                               Execution device preference (default: auto).
   --gpu <index>               GPU device index (default: 0).
-  --cloud                     Transcribe using a cloud OpenAI-compatible speech endpoint.
+  --cloud                     Transcribe using the saved speech service (default: OpenAI).
   --cloud-endpoint <url>      Cloud speech endpoint base URL (implies --cloud; e.g. https://api.openai.com/v1).
-  --api-key <key>             Cloud API key (or OPENWHISPER_CLOUD_API_KEY / OPENAI_API_KEY / OS keyring).
+  --api-key <key>             API key (or OPENWHISPER_CLOUD_API_KEY / provider variable / OS keyring).
   -h, --help                  Show this help message and exit.
 ";
 
@@ -204,7 +206,7 @@ pub fn parse_transcribe_args(args: &[String]) -> Result<Option<TranscribeArgs>, 
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from);
     }
-    if model_path.is_none() {
+    if !cloud && model_path.is_none() {
         model_path = std::env::var("OPENWHISPER_MODEL")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -218,12 +220,7 @@ pub fn parse_transcribe_args(args: &[String]) -> Result<Option<TranscribeArgs>, 
     if api_key.is_none() {
         api_key = std::env::var("OPENWHISPER_CLOUD_API_KEY")
             .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| {
-                std::env::var("OPENAI_API_KEY")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            });
+            .filter(|v| !v.trim().is_empty());
     }
 
     Ok(Some(TranscribeArgs {
@@ -261,26 +258,21 @@ fn has_riff_wave_magic(path: &Path) -> bool {
     f.read_exact(&mut header).is_ok() && &header[0..4] == b"RIFF" && &header[8..12] == b"WAVE"
 }
 
-fn resolved_ffmpeg_bin() -> PathBuf {
-    std::env::var("OPENWHISPER_FFMPEG")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
-}
-
 fn decode_via_ffmpeg(
     path: &Path,
-    ffmpeg_bin: &Path,
+    ffmpeg_bin: Option<&Path>,
     format_label: &str,
 ) -> Result<Vec<f32>, String> {
+    let missing = || {
+        format!(
+            "cannot decode {format_label} audio '{}'. {}",
+            path.display(),
+            ow_audio::media::MISSING_FFMPEG
+        )
+    };
+    let ffmpeg_bin = ffmpeg_bin.ok_or_else(missing)?;
     let output = Command::new(ffmpeg_bin)
-        .args([
-            "-v",
-            "error",
-            "-nostdin",
-            "-i",
-        ])
+        .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args([
             "-vn",
@@ -300,11 +292,7 @@ fn decode_via_ffmpeg(
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                format!(
-                    "cannot decode {format_label} audio '{}': '{}' was not found on PATH. Install FFmpeg (or set OPENWHISPER_FFMPEG) or convert the file to WAV.",
-                    path.display(),
-                    ffmpeg_bin.display()
-                )
+                missing()
             } else {
                 format!(
                     "failed to launch '{}' to decode '{}': {e}",
@@ -351,6 +339,10 @@ pub fn load_audio_as_16k_mono_f32_with_ffmpeg(
     path: &Path,
     ffmpeg_bin: &Path,
 ) -> Result<Vec<f32>, String> {
+    load_with_decoder(path, Some(ffmpeg_bin))
+}
+
+fn load_with_decoder(path: &Path, ffmpeg_bin: Option<&Path>) -> Result<Vec<f32>, String> {
     if !path.exists() {
         return Err(format!("audio file not found: {}", path.display()));
     }
@@ -398,8 +390,8 @@ pub fn load_audio_as_16k_mono_f32_with_ffmpeg(
 
 /// Load `path` as 16 kHz mono `f32` PCM using native WAV decode or `OPENWHISPER_FFMPEG` / `ffmpeg`.
 pub fn load_audio_as_16k_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
-    let ffmpeg = resolved_ffmpeg_bin();
-    load_audio_as_16k_mono_f32_with_ffmpeg(path, &ffmpeg)
+    let tools = ow_platform::launch::media_tools();
+    load_with_decoder(path, tools.ffmpeg.as_deref())
 }
 
 /// Run the `transcribe` CLI command.
@@ -416,6 +408,19 @@ pub fn run_transcribe_command(args: &[String]) -> i32 {
         }
     };
 
+    if !parsed.cloud {
+        use ow_platform::edition::Edition;
+        let Ok(exe) = std::env::current_exe() else {
+            eprintln!("openwhisper-cli transcribe: could not identify the installed edition.");
+            return 2;
+        };
+        if exe.parent().map(Edition::installed) != Some(Edition::Full) {
+            eprintln!(
+                "openwhisper-cli transcribe: local models require the full edition. Use --cloud to explicitly request API transcription."
+            );
+            return 2;
+        }
+    }
     let paths = AppPaths::resolve_current();
     let settings = load_settings_or_default(&paths.settings_file());
 
@@ -455,7 +460,7 @@ pub fn run_transcribe_command(args: &[String]) -> i32 {
         return 2;
     };
 
-    let backend = ParakeetBackend::new();
+    let backend = ParakeetBackend::isolated_current_exe();
     match transcribe_with_backend(&backend, &parsed, runtime_dir, model_path) {
         Ok((formatted, summary)) => {
             println!("{formatted}");
@@ -672,23 +677,111 @@ pub fn resolve_cloud_config(
     settings: &AppSettings,
     credential_store: &dyn CredentialStore,
 ) -> Result<CloudEndpointConfig, String> {
-    let base_url = args
-        .cloud_endpoint
-        .clone()
-        .or_else(|| resolve_settings_cloud_endpoint(settings))
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_owned());
+    resolve_cloud_config_with(args, settings, credential_store, |name| {
+        std::env::var(name).ok()
+    })
+}
 
+fn resolve_cloud_config_with(
+    args: &TranscribeArgs,
+    settings: &AppSettings,
+    store: &dyn CredentialStore,
+    environment: impl Fn(&str) -> Option<String>,
+) -> Result<CloudEndpointConfig, String> {
+    let speech = &settings.speech;
+    let selected = speech.api_transcription_endpoint.trim();
+    let (mut endpoint, mut saved_model) =
+        speech_endpoints::current(speech, &chrono::Utc::now().date_naive().to_string());
+    let requested = args.cloud_endpoint.as_deref().or_else(|| {
+        if selected.starts_with("https://") || selected.starts_with("http://") {
+            return Some(selected);
+        }
+        // Legacy/custom URLs predate the preset list. Never silently fall back
+        // to sending their recordings to a hosted provider.
+        if !selected.is_empty() && selected != endpoint.id {
+            let entry = speech.api_transcription_servers.as_ref()?.get(selected)?;
+            return ["base_url", "url", "endpoint"]
+                .iter()
+                .find_map(|field| entry.get(field)?.as_str());
+        }
+        None
+    });
+    if let Some(url) = requested {
+        let url = speech_endpoints::valid_server_url(url)?;
+        if endpoint
+            .base_url
+            .as_deref()
+            .unwrap_or(DEFAULT_OPENAI_BASE_URL)
+            != url
+        {
+            // A URL override may not carry a different service's saved key with it.
+            let known = speech_endpoints::SPEECH_ENDPOINT_IDS
+                .iter()
+                .map(|id| speech_endpoints::configured_endpoint(id, &Value::Null))
+                .find(|ep| {
+                    !ep.configurable
+                        && ep.base_url.as_deref().unwrap_or(DEFAULT_OPENAI_BASE_URL) == url
+                });
+            endpoint = known
+                .unwrap_or_else(|| speech_endpoints::configured_endpoint("custom", &Value::Null));
+            endpoint.base_url = Some(url);
+            saved_model = endpoint.default_model.clone();
+        }
+    } else if !selected.is_empty() && endpoint.id != selected {
+        return Err("The saved speech service is unavailable. Choose one in Settings.".into());
+    }
+    let service = AppIdentity::openwhisper().credential_service;
+    let from_store = |name: &str| {
+        store
+            .get(service, name)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
+    let key_name = endpoint.api_key_env.as_str();
     let api_key = args
         .api_key
         .clone()
-        .or_else(|| lookup_cloud_api_key_in_keyring(credential_store));
-    let Some(api_key) = api_key.filter(|k| !k.trim().is_empty()) else {
-        return Err(
-            "no cloud API key found. Pass --api-key, set OPENWHISPER_CLOUD_API_KEY / OPENAI_API_KEY, or save a key in OpenWhisper Settings."
-                .to_owned(),
-        );
-    };
-
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| {
+            if key_name.is_empty() {
+                return None;
+            }
+            if endpoint.configurable {
+                return from_store(&speech_endpoints::credential_account(&endpoint)?).or_else(
+                    || {
+                        environment(speech_endpoints::server_environment_name(key_name)?)
+                            .filter(|key| !key.trim().is_empty())
+                    },
+                );
+            }
+            let owner = if endpoint.id == "gemini" {
+                "google"
+            } else {
+                &endpoint.id
+            };
+            let key = from_store(&format!("api_key_{owner}")).or_else(|| from_store(key_name));
+            if key.is_some() {
+                return key;
+            }
+            if endpoint.is_openai()
+                && let Some(key) = from_store("OPENWHISPER_CLOUD_API_KEY")
+            {
+                return Some(key);
+            }
+            environment(key_name).filter(|key| !key.trim().is_empty())
+        });
+    if api_key.is_none() && !key_name.is_empty() {
+        if endpoint.configurable && speech_endpoints::server_environment_name(key_name).is_none() {
+            return Err(format!(
+                "The variable {key_name} is reserved. Pass --api-key or save a key for this speech server in Settings."
+            ));
+        }
+        return Err(format!(
+            "no cloud API key found. Pass --api-key, set {key_name}, or save a key for {} in Settings.",
+            endpoint.name
+        ));
+    }
     let model = args
         .model_path
         .as_ref()
@@ -696,60 +789,19 @@ pub fn resolve_cloud_config(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .or_else(|| {
-            let m = settings.speech.api_transcription_model.trim();
-            (!m.is_empty()).then(|| m.to_owned())
-        })
-        .unwrap_or_else(|| DEFAULT_OPENAI_TRANSCRIPTION_MODEL.to_owned());
-
+        .unwrap_or(saved_model);
     Ok(CloudEndpointConfig {
-        name: "Cloud Speech API".to_owned(),
-        base_url,
-        api_key: Some(api_key),
+        response_format: response_format_for_endpoint(endpoint.is_openai(), &model),
+        timeout_s: endpoint.timeout_s() as f64,
+        name: endpoint.id,
+        base_url: endpoint
+            .base_url
+            .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_owned()),
+        api_key,
         model,
-        timeout_s: 120.0,
-        response_format: CloudResponseFormat::Json,
-        auto_language: args.language.clone(),
+        auto_language: endpoint.auto_language,
+        clean_transcript: settings.speech.transcript_style != "verbatim",
     })
-}
-
-fn resolve_settings_cloud_endpoint(settings: &AppSettings) -> Option<String> {
-    let ep = settings.speech.api_transcription_endpoint.trim();
-    if ep.is_empty() || ep.eq_ignore_ascii_case("openai") {
-        return Some("https://api.openai.com/v1".to_owned());
-    }
-    if ep.starts_with("http://") || ep.starts_with("https://") {
-        return Some(ep.to_owned());
-    }
-    if let Some(servers) = settings.speech.api_transcription_servers.as_ref()
-        && let Some(entry) = servers.get(ep)
-    {
-        for field in ["base_url", "url", "endpoint"] {
-            if let Some(url) = entry.get(field).and_then(Value::as_str)
-                && !url.trim().is_empty()
-            {
-                return Some(url.trim().to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn lookup_cloud_api_key_in_keyring(store: &dyn CredentialStore) -> Option<String> {
-    let service = AppIdentity::openwhisper().credential_service;
-    for key in [
-        "OPENWHISPER_CLOUD_API_KEY",
-        "OPENAI_API_KEY",
-        "api_key_openai",
-    ] {
-        if let Ok(Some(val)) = store.get(service, key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
 }
 
 /// Transcribe `args.wav_path` using [`ReqwestCloudTransport`] + [`OpenAiCompatibleBackend`].
@@ -764,7 +816,11 @@ pub fn transcribe_via_cloud(
     let model_label = cloud_cfg.model.clone();
     let transport = ReqwestCloudTransport::new()
         .map_err(|e| format!("failed to initialize cloud HTTP transport: {e}"))?;
-    let backend = OpenAiCompatibleBackend::new(transport, cloud_cfg);
+    let protocol = CloudSpeechProtocol::for_destination(&cloud_cfg.name, &cloud_cfg.model);
+    let optional_key = cloud_cfg.api_key.is_none();
+    let backend = OpenAiCompatibleBackend::new(transport, cloud_cfg)
+        .with_protocol(protocol)
+        .with_optional_key(optional_key);
 
     let decode_start = Instant::now();
     let transcript = backend
@@ -934,4 +990,129 @@ fn format_timestamp(seconds: f64, decimal_sep: char) -> String {
     let m = total_m % 60;
     let h = total_m / 60;
     format!("{h:02}:{m:02}:{s:02}{decimal_sep}{ms:03}")
+}
+
+#[cfg(test)]
+mod cloud_settings {
+    use super::*;
+    use ow_platform::credentials::MemoryCredentialStore;
+
+    fn args() -> TranscribeArgs {
+        TranscribeArgs {
+            wav_path: "fake.wav".into(),
+            format: OutputFormat::Txt,
+            runtime_dir: None,
+            model_path: None,
+            language: None,
+            device: DevicePreference::Auto,
+            gpu_index: 0,
+            cloud: true,
+            cloud_endpoint: None,
+            api_key: None,
+        }
+    }
+
+    #[test]
+    fn named_provider_gets_only_its_key_and_selected_style() {
+        let mut s = AppSettings::default();
+        s.speech.transcript_style = "verbatim".into();
+        speech_endpoints::apply_choice(
+            &mut s.speech,
+            "cohere",
+            Some("cohere-transcribe-2.0-nano"),
+            None,
+            "2026-12-29",
+        )
+        .unwrap();
+        let store = MemoryCredentialStore::new();
+        let service = AppIdentity::openwhisper().credential_service;
+        store.set(service, "api_key_openai", "fake-openai").unwrap();
+        let fail = resolve_cloud_config_with(&args(), &s, &store, |name| {
+            assert_eq!(name, "COHERE_API_KEY");
+            None
+        })
+        .unwrap_err();
+        assert!(fail.contains("COHERE_API_KEY"));
+        store.set(service, "api_key_cohere", "fake-cohere").unwrap();
+        let cloud = resolve_cloud_config_with(&args(), &s, &store, |_| None).unwrap();
+        assert_eq!(cloud.api_key.as_deref(), Some("fake-cohere"));
+        assert_eq!(cloud.base_url, "https://api.cohere.com/v2");
+        assert_eq!(cloud.model, "cohere-transcribe-2.0-nano");
+        assert!(!cloud.clean_transcript);
+    }
+
+    #[test]
+    fn server_uses_only_its_saved_key_or_a_dedicated_variable() {
+        let mut settings = AppSettings::default();
+        let store = MemoryCredentialStore::new();
+        let service = AppIdentity::openwhisper().credential_service;
+        let configure = |settings: &mut AppSettings, path: &str, name: &str| {
+            speech_endpoints::apply_choice(
+                &mut settings.speech,
+                "custom",
+                None,
+                Some(&speech_endpoints::SpeechServerEdit {
+                    id: "custom".into(),
+                    model: "my-asr".into(),
+                    base_url: format!("https://speech.example/{path}"),
+                    api_key_env: name.into(),
+                }),
+                "2026-12-29",
+            )
+            .unwrap();
+        };
+        configure(&mut settings, "a", "LOCAL_ASR_KEY");
+        let env = resolve_cloud_config_with(&args(), &settings, &store, |name| {
+            assert_eq!(name, "LOCAL_ASR_KEY");
+            Some("fake-env".into())
+        })
+        .unwrap();
+        assert_eq!(env.api_key.as_deref(), Some("fake-env"));
+        let (account, _) = speech_endpoints::keyed_servers(&settings.speech)
+            .pop()
+            .unwrap();
+        store.set(service, &account, "fake-saved").unwrap();
+        let saved = resolve_cloud_config_with(&args(), &settings, &store, |_| {
+            panic!("saved server key takes precedence")
+        })
+        .unwrap();
+        assert_eq!(saved.api_key.as_deref(), Some("fake-saved"));
+        configure(&mut settings, "b", "LOCAL_ASR_KEY");
+        assert!(resolve_cloud_config_with(&args(), &settings, &store, |_| None).is_err());
+        configure(&mut settings, "a", "OPENAI_API_KEY");
+        store.set(service, "api_key_openai", "fake-hosted").unwrap();
+        let error = resolve_cloud_config_with(&args(), &settings, &store, |_| {
+            panic!("must not read a hosted service key")
+        })
+        .unwrap_err();
+        assert!(error.contains("reserved"));
+    }
+
+    #[test]
+    fn external_override_never_inherits_provider_credentials() {
+        let mut settings = AppSettings::default();
+        let mut request = args();
+        let store = MemoryCredentialStore::new();
+        store
+            .set(
+                AppIdentity::openwhisper().credential_service,
+                "api_key_openai",
+                "fake-openai",
+            )
+            .unwrap();
+        request.cloud_endpoint = Some("https://api.openai.com.example/v1".into());
+        let cloud = resolve_cloud_config_with(&request, &settings, &store, |_| {
+            panic!("unexpected key lookup")
+        })
+        .unwrap();
+        assert!(cloud.api_key.is_none());
+        assert_eq!(cloud.name, "custom");
+        request.api_key = Some("fake-explicit".into());
+        let cloud = resolve_cloud_config_with(&request, &settings, &store, |_| None).unwrap();
+        assert_eq!(cloud.api_key.as_deref(), Some("fake-explicit"));
+        request.cloud_endpoint = Some("https://user@service.example/v1".into());
+        assert!(resolve_cloud_config_with(&request, &settings, &store, |_| None).is_err());
+        settings.speech.api_transcription_endpoint = "missing-provider".into();
+        assert!(resolve_cloud_config_with(&args(), &settings, &store, |_| None).is_err());
+    }
 }

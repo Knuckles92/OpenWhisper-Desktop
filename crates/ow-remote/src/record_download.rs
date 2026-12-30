@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ow_core::host_records::HostedKind;
 use ow_core::meeting_audio::{MeetingChunk, MixMeeting};
+use ow_core::meeting_screenshots::{self, MeetingScreenshot};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -147,6 +148,7 @@ pub(crate) struct Download {
     raw: Vec<u8>,
     pub audio: Option<(String, u64)>,
     pub chunks: Vec<MeetingChunk>,
+    pub screenshots: Vec<(String, u64)>,
 }
 
 impl Download {
@@ -190,12 +192,55 @@ pub(crate) async fn download(
             None => (None, Vec::new()),
         },
     };
+    let screenshots = files
+        .into_iter()
+        .filter(|(name, size)| {
+            kind == HostedKind::Meeting
+                && MeetingScreenshot::from_member(name).is_some()
+                && (45..=meeting_screenshots::MAX_BYTES).contains(size)
+                && manifest["files"][name] == *size
+        })
+        .collect();
     Ok(Download {
+        screenshots,
         chunks,
         manifest,
         raw,
         audio,
     })
+}
+
+/// Only files named and sized in the same record export may reach the
+/// staging directory. The viewer performs a full decode on opening.
+pub(crate) async fn save_screenshots(
+    conn: &RemoteConnection,
+    id: &str,
+    doc: &Download,
+    folder: &Path,
+) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    if doc.screenshots.is_empty() {
+        return Err(invalid("The meeting screenshots are no longer available."));
+    }
+    for (member, size) in &doc.screenshots {
+        let shot = MeetingScreenshot::from_member(member)
+            .ok_or_else(|| invalid("Invalid screenshot name."))?;
+        let path = folder.join(format!("snap-{:09}-{}.png", shot.seconds, shot.id));
+        let mut file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await?;
+        fetch(conn, HostedKind::Meeting, id, member, *size, &mut file).await?;
+        file.rewind().await?;
+        let mut header = [0; meeting_screenshots::HEADER_BYTES];
+        file.read_exact(&mut header).await?;
+        if !meeting_screenshots::valid_header(&header, *size) {
+            return Err(invalid("Invalid meeting screenshot."));
+        }
+    }
+    Ok(())
 }
 
 /// Direct WAV members referenced by this session only. Never turn a partial

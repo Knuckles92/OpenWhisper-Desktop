@@ -24,6 +24,8 @@ fn run_bin(args: &[&str], data_dir: Option<&std::path::Path>) -> Output {
     cmd.args(args);
     // Clear potentially interfering inherited OpenWhisper env vars for test isolation.
     cmd.env_remove("OPENWHISPER_API_TOKEN");
+    cmd.env_remove("OPENWHISPER_TOKEN");
+    cmd.env_remove("OPENWHISPER_URL");
     cmd.env_remove("OPENWHISPER_CHANNEL_TOKEN");
     cmd.env_remove("OPENWHISPER_CHANNEL_URL");
     cmd.env_remove("OPENWHISPER_LIVE_API_URL");
@@ -66,6 +68,7 @@ fn version_and_help_print_product_and_platform() {
     assert!(help_out.contains("--self-test"));
     assert!(help_out.contains("--workflow-smoke"));
     assert!(help_out.contains("--api"));
+    assert!(help_out.contains("--export-log"));
     assert!(help_out.contains("--mcp"));
     assert!(help_out.contains("--channel"));
     assert!(help_out.contains("transcribe"));
@@ -262,6 +265,48 @@ fn self_test_and_installed_layout_check_work() {
         Some(tmp.path()),
     );
     assert_eq!(installed_bad.status.code(), Some(1));
+}
+
+#[test]
+fn export_log_selects_a_local_day_without_truncation_or_overwriting() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let logs = root.join("logs");
+    fs::create_dir(&logs).unwrap();
+    let yesterday = chrono::Local::now().date_naive().pred_opt().unwrap();
+    let one = format!(
+        "{yesterday} 08:19:23,001 - INFO - app - {}",
+        "x".repeat(530_000)
+    );
+    let old = format!("1999-10-01 08:19:23,001 - INFO - old - ignore\n{one}\r\n");
+    let tail = format!("Traceback\r\n{yesterday} 18:19:23,001 - ERROR - app - failed\n");
+    fs::write(logs.join("openwhisper.log.4"), old).unwrap();
+    fs::write(logs.join("openwhisper.log"), &tail).unwrap();
+    fs::write(logs.join("openwhisper.crash.log"), "unrelated").unwrap();
+    let expected = format!("{one}\r\n{tail}");
+    for day in ["yesterday", &yesterday.to_string()] {
+        let out = root.join("reports").join(format!("{day}.txt"));
+        let export = || run_bin(&["--export-log", day, out.to_str().unwrap()], Some(root));
+        assert!(export().status.success());
+        assert_eq!(fs::read(&out).unwrap(), expected.as_bytes());
+        fs::write(&out, "keep").unwrap();
+        assert_eq!(export().status.code(), Some(2));
+        assert_eq!(fs::read(&out).unwrap(), b"keep");
+    }
+    let empty = root.join("empty.txt");
+    for day in ["2026-02-29", "2000-03-02", "today"] {
+        let result = run_bin(&["--export-log", day, empty.to_str().unwrap()], Some(root));
+        assert_eq!(result.status.code(), Some(2));
+        assert!(!empty.exists());
+    }
+}
+
+#[test]
+fn workflow_smoke_accepts_the_python_positional_report() {
+    let args = ow_cli::workflow_smoke::parse_workflow_smoke_args(&["report.json".into()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(args.out_path, Some(PathBuf::from("report.json")));
 }
 
 #[test]
@@ -483,6 +528,19 @@ fn updater_cli_help_manifest_pack_verify_and_unknown_args() {
 }
 
 #[test]
+fn mcp_read_only_refuses_a_missing_database_without_creating_it() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("unused").join("history.db");
+    let output = run_bin(
+        &["--mcp", "--read-only", "--database", file.to_str().unwrap()],
+        Some(tmp.path()),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!file.parent().unwrap().exists());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(file.to_str().unwrap()));
+}
+
+#[test]
 fn mcp_and_channel_stdio_round_trip() {
     let tmp = TempDir::new().expect("tempdir");
     let db_path = tmp.path().join("mcp.db");
@@ -544,6 +602,9 @@ fn mcp_and_channel_stdio_round_trip() {
     let mut ch_child = Command::new(cli_bin())
         .args(["--channel"])
         .env("OPENWHISPER_DATA_DIR", tmp.path())
+        // Keep the handshake independent of local channel settings and keyring.
+        .env("OPENWHISPER_LIVE_API_URL", "http://127.0.0.1:1")
+        .env("OPENWHISPER_CHANNEL_TOKEN", "test-only-channel-token")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -580,6 +641,36 @@ fn mcp_and_channel_stdio_round_trip() {
     assert_eq!(ch_tools["result"]["tools"][0]["name"], "reply");
     let ch_discover: Value = serde_json::from_str(ch_lines[2]).unwrap();
     assert_eq!(ch_discover["error"]["code"], -32601);
+}
+
+#[test]
+fn client_cli_refuses_local_inference_before_model_discovery_and_preserves_help() {
+    let folder = TempDir::new().unwrap();
+    let request = |args: &[&str]| {
+        Command::new(cli_bin())
+            .env("OPENWHISPER_EDITION", "client")
+            .env("OPENWHISPER_DATA_DIR", folder.path())
+            .env_remove("OPENWHISPER_CLOUD_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = request(&[
+        "transcribe",
+        "missing.wav",
+        "--runtime-dir",
+        "missing",
+        "--model",
+        "missing.gguf",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("local models require the full edition")
+    );
+    let help = request(&["transcribe", "--help"]);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--cloud"));
 }
 
 #[test]
@@ -1434,6 +1525,67 @@ fn self_test_verifies_tls_ca_roots_and_bundled_assets() {
 }
 
 #[test]
+fn channel_accepts_python_overrides_and_protects_local_credentials() {
+    use ow_cli::api_mcp_channel::resolve_channel_config_with;
+    use ow_platform::credentials::{CredentialStore, MemoryCredentialStore};
+    let tmp = TempDir::new().unwrap();
+    let store = MemoryCredentialStore::new();
+    let service = AppIdentity::openwhisper().credential_service;
+    store
+        .set(service, "OPENWHISPER_MCP_TOKEN", "legacy")
+        .unwrap();
+    store
+        .set(service, "OPENWHISPER_API_TOKEN", "local")
+        .unwrap();
+    let config = |url: &str, token: Option<&str>| {
+        resolve_channel_config_with(tmp.path(), &store, |key| match key {
+            "OPENWHISPER_URL" => Some(url.into()),
+            "OPENWHISPER_TOKEN" => token.map(str::to_owned),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        config("http://localhost", None).unwrap().token.as_deref(),
+        Some("local")
+    );
+    store
+        .set(service, "OPENWHISPER_RUST_MCP_TOKEN", "rust")
+        .unwrap();
+    for local in [
+        "http://127.0.0.1:8767",
+        "http://[::1]",
+        "https://localhost/path",
+        "http://[::ffff:127.0.0.1]",
+    ] {
+        assert_eq!(config(local, None).unwrap().token.as_deref(), Some("rust"));
+    }
+    let url = "https://example.invalid/mcp";
+    assert!(config(url, None).is_err());
+    let explicit = config(url, Some("other")).unwrap();
+    assert_eq!(explicit.base_url, url);
+    assert_eq!(explicit.token.as_deref(), Some("other"));
+    for invalid in [
+        "http://example.invalid",
+        "file:///dev/null",
+        "http://localhost.example.invalid",
+        "https://user:secret@example.invalid",
+        "https://example.invalid?token=secret",
+        "bad url",
+    ] {
+        let err = config(invalid, Some("other")).unwrap_err();
+        assert!(!err.contains("secret"));
+    }
+    assert!(
+        resolve_channel_config_with(tmp.path(), &store, |key| match key {
+            "OPENWHISPER_LIVE_API_URL" => Some(url.to_owned()),
+            "OPENWHISPER_API_TOKEN" => Some("local".to_owned()),
+            _ => None,
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn channel_auto_discovers_settings_port_keyring_token_and_forwards_live_sse() {
     use ow_cli::api_mcp_channel::{
         ChannelBridgeConfig, resolve_channel_config_with, run_channel_bridge,
@@ -1456,7 +1608,7 @@ fn channel_auto_discovers_settings_port_keyring_token_and_forwards_live_sse() {
         )
         .unwrap();
 
-    let cfg_mcp = resolve_channel_config_with(&data_dir, &creds, |_| None);
+    let cfg_mcp = resolve_channel_config_with(&data_dir, &creds, |_| None).unwrap();
     assert_eq!(cfg_mcp.base_url, "http://127.0.0.1:9123");
     assert_eq!(
         cfg_mcp.token.as_deref(),
@@ -1469,7 +1621,7 @@ fn channel_auto_discovers_settings_port_keyring_token_and_forwards_live_sse() {
         r#"{"mcp_port": 9123, "live_api_port": 9456}"#,
     )
     .unwrap();
-    let cfg_live = resolve_channel_config_with(&data_dir, &creds, |_| None);
+    let cfg_live = resolve_channel_config_with(&data_dir, &creds, |_| None).unwrap();
     assert_eq!(cfg_live.base_url, "http://127.0.0.1:9456");
 
     // 3. Env vars (`OPENWHISPER_LIVE_API_URL`, `OPENWHISPER_API_TOKEN`) override settings & keyring.
@@ -1477,7 +1629,8 @@ fn channel_auto_discovers_settings_port_keyring_token_and_forwards_live_sse() {
         "OPENWHISPER_LIVE_API_URL" => Some("http://127.0.0.1:9999".to_owned()),
         "OPENWHISPER_API_TOKEN" => Some("tok_from_env_override_0123456789ab".to_owned()),
         _ => None,
-    });
+    })
+    .unwrap();
     assert_eq!(cfg_env.base_url, "http://127.0.0.1:9999");
     assert_eq!(
         cfg_env.token.as_deref(),
@@ -1690,9 +1843,10 @@ fn updater_os_hooks_wait_for_launcher_and_db_verified_update_health() {
         use std::os::unix::fs::PermissionsExt;
 
         use ow_cli::updater::CliUpdaterHost;
+        use ow_platform::process::CancelToken;
         use ow_platform::updater::{
-            DEFAULT_APP_ID, JournalContext, SENTINEL_FILE_NAME, TransactionState, UpdateJournal,
-            UpdaterCliHost, save_journal,
+            APP_EXE_NAME, DEFAULT_APP_ID, JournalContext, TransactionState, UPDATER_EXE_NAME,
+            UpdaterCliHost, pack_archive, prepare_transaction,
         };
 
         let e2e_tmp = TempDir::new().expect("e2e tempdir");
@@ -1705,8 +1859,7 @@ fn updater_os_hooks_wait_for_launcher_and_db_verified_update_health() {
         let valid_db = Database::open(e2e_data.join(id.database_file)).unwrap();
         valid_db.close().unwrap();
 
-        // Old installation marker.
-        fs::write(e2e_install.join("version.txt"), b"0.1.0").unwrap();
+        fs::write(e2e_install.join(APP_EXE_NAME), b"0.1.0").unwrap();
 
         let tx_id = "tx-e2e-health-001";
         let ctx = JournalContext {
@@ -1715,46 +1868,43 @@ fn updater_os_hooks_wait_for_launcher_and_db_verified_update_health() {
             app_id: DEFAULT_APP_ID.to_owned(),
         };
         let paths = ctx.paths(tx_id).unwrap();
-        fs::create_dir_all(&paths.candidate_dir).unwrap();
-        fs::write(paths.candidate_dir.join("version.txt"), b"0.2.0").unwrap();
-        fs::write(paths.candidate_dir.join(SENTINEL_FILE_NAME), b"0.2.0").unwrap();
+        let release = e2e_tmp.path().join("release");
+        fs::create_dir(&release).unwrap();
+        fs::write(release.join(UPDATER_EXE_NAME), b"0.2.0").unwrap();
 
         // Candidate executable invokes `openwhisper-cli --update-health <tok> --update-health-file <ack>`.
-        let wrapper = paths.candidate_dir.join("openwhisper");
         let script = format!(
             "#!/bin/sh\nOPENWHISPER_DATA_DIR=\"{}\" exec \"{}\" \"$@\"\n",
             e2e_data.display(),
             cli_bin()
         );
-        fs::write(&wrapper, script).unwrap();
+        fs::write(release.join(APP_EXE_NAME), script).unwrap();
+        let archive = e2e_tmp.path().join("release.zip");
+        pack_archive(&release, "0.2.0", DEFAULT_APP_ID, &archive).unwrap();
+        prepare_transaction(
+            &ctx,
+            tx_id,
+            &archive,
+            "0.1.0",
+            "0.2.0",
+            0,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let wrapper = paths.candidate_dir.join(APP_EXE_NAME);
         let mut perms = fs::metadata(&wrapper).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&wrapper, perms).unwrap();
 
-        let journal = UpdateJournal {
-            transaction_id: tx_id.to_owned(),
-            state: TransactionState::Prepared,
-            app_id: DEFAULT_APP_ID.to_owned(),
-            old_version: "0.1.0".to_owned(),
-            new_version: "0.2.0".to_owned(),
-            install_dir: e2e_install.clone(),
-            data_root: e2e_data.clone(),
-            archive_path: None,
-            health_token: "e2e_health_token_0123456789abcdef".to_owned(),
-            parent_pid: 0,
-            preserved_uninstallers: Vec::new(),
-            cleanup_rollback: true,
-        };
-        save_journal(&ctx, &journal).unwrap();
-
         let mut host = CliUpdaterHost::with_paths(e2e_data, e2e_install.clone())
+            .with_app_exe_name(APP_EXE_NAME)
             .with_timeouts(Duration::from_secs(2), Duration::from_secs(10));
         let outcome = host
             .apply_transaction(tx_id)
             .expect("OsTransactionHooks apply_transaction");
         assert_eq!(outcome.final_state, TransactionState::Healthy);
         assert_eq!(
-            fs::read_to_string(e2e_install.join("version.txt")).unwrap(),
+            fs::read_to_string(e2e_install.join(UPDATER_EXE_NAME)).unwrap(),
             "0.2.0"
         );
     }

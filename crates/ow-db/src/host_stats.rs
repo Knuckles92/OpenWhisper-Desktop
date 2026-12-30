@@ -14,6 +14,9 @@ use crate::connection::Database;
 use crate::error::DbResult;
 use crate::fts::{format_utc, parse_utc};
 
+mod day;
+pub use day::{ComputerDay, HostDay};
+
 pub(crate) const MIGRATION: &str = r#"
 CREATE TABLE IF NOT EXISTS host_work (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,6 +133,11 @@ pub struct HostServiceStats {
 #[cfg_attr(feature = "bindings", derive(specta::Type))]
 pub struct ClientUsage {
     pub name: String,
+    /// Local-only identity for matching storage, excluded from paired summaries.
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub last_active: Option<DateTime<Utc>>,
     pub words: u64,
     pub requests: u64,
     pub failed_requests: u64,
@@ -187,6 +195,27 @@ pub struct HostStatsSummary {
     pub periods: Vec<HostPeriodStats>,
 }
 
+impl HostStatsSummary {
+    /// Python's host_stats response omits both values, even if sharing names is enabled.
+    pub fn peer_payload(self) -> serde_json::Result<serde_json::Value> {
+        let mut payload = serde_json::to_value(self)?;
+        if let Some(periods) = payload["periods"].as_array_mut() {
+            for period in periods {
+                if let Some(clients) = period["top_clients"].as_array_mut() {
+                    for client in clients
+                        .iter_mut()
+                        .filter_map(serde_json::Value::as_object_mut)
+                    {
+                        client.remove("device_id");
+                        client.remove("last_active");
+                    }
+                }
+            }
+        }
+        Ok(payload)
+    }
+}
+
 /// Whose names a summary shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Names<'a> {
@@ -198,6 +227,8 @@ pub enum Names<'a> {
 struct Row {
     day: NaiveDate,
     hour: usize,
+    device_id: String,
+    local_timestamp: Option<DateTime<Utc>>,
     kind: String,
     client: String,
     words: u64,
@@ -345,15 +376,16 @@ impl HostStatsRepository {
             let mut rows = Vec::new();
             while let Some(row) = found.next()? {
                 let kind: String = row.get(1)?;
-                let Some(at) = parse_utc(&row.get::<_, String>(0)?) else {
+                let Some(at) = day::local_instant(&row.get::<_, String>(0)?, zone) else {
                     continue;
                 };
                 if !SERVICES.contains(&kind.as_str()) {
                     continue;
                 }
-                let at = at.with_timezone(zone);
                 let (device, saved): (String, String) = (row.get(2)?, row.get(3)?);
                 let real = current_names.get(&device).cloned().unwrap_or(saved);
+                let local = matches!(names, Names::Real);
+                let device_id = if local { device.clone() } else { String::new() };
                 let client = match names {
                     Names::Real => real,
                     Names::HiddenFrom(reader) if !device.is_empty() && device == reader => {
@@ -375,6 +407,8 @@ impl HostStatsRepository {
                 rows.push(Row {
                     day: at.date_naive(),
                     hour: at.hour() as usize,
+                    device_id,
+                    local_timestamp: local.then(|| at.with_timezone(&Utc)),
                     kind,
                     client,
                     words: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
@@ -592,11 +626,15 @@ fn top_clients(rows: &[&Row], by_words: bool) -> Vec<ClientUsage> {
             name: row.client.clone(),
             ..ClientUsage::default()
         });
+        if client.device_id.is_empty() {
+            client.device_id.clone_from(&row.device_id);
+        }
         if !row.ok {
             client.failed_requests += 1;
             continue;
         }
         client.requests += 1;
+        client.last_active = client.last_active.max(row.local_timestamp);
         client.words += row.spoken();
         client.audio_seconds += row.audio;
         client.host_seconds += row.host;
@@ -715,11 +753,22 @@ mod tests {
         // The 10th was a Tuesday. A cleanup adds no spoken words.
         assert_eq!((week.grid[1][9], week.grid[1][12]), (30, 0));
         assert_eq!(week.top_clients[0].name, "Laptop");
+        assert_eq!(week.top_clients[0].device_id, "a");
+        assert_eq!(week.top_clients[0].last_active, at(10, 9));
+        assert_eq!(week.top_clients[1].last_active, at(10, 12));
         assert_eq!(week.top_clients[1].failed_requests, 1);
         assert_eq!(week.engine_shares, [("Parakeet".to_owned(), 2)]);
         assert_eq!(week.services[0].trend[6], 1);
         assert_eq!(week.services[1].words, 7);
         assert_eq!(all.periods[2].bars.len(), 6);
+        let peer = all.peer_payload().unwrap();
+        for period in peer["periods"].as_array().unwrap() {
+            for client in period["top_clients"].as_array().unwrap() {
+                assert!(client.get("device_id").is_none());
+                assert!(client.get("last_active").is_none());
+                assert!(client["decode_count"].is_number());
+            }
+        }
     }
 
     #[test]

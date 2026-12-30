@@ -14,8 +14,11 @@
 pub mod backend;
 pub mod batch;
 pub mod cloud;
+pub mod custom_speech;
 pub mod incremental;
+pub mod model_files;
 pub mod native_preview;
+pub mod native_worker;
 pub mod onnx;
 pub mod runtime;
 pub mod scheduler;
@@ -152,7 +155,7 @@ pub struct Transcript {
 }
 
 /// Errors produced by `ow-engine`.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Serialize, Deserialize)]
 pub enum EngineError {
     #[error("{0}")]
     RuntimeMissing(String),
@@ -196,6 +199,7 @@ pub enum EngineError {
     WorkerDisconnected,
 
     #[error("I/O error: {0}")]
+    #[serde(skip)]
     Io(#[from] std::io::Error),
 }
 

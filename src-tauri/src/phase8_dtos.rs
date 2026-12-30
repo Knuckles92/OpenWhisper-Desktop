@@ -36,7 +36,17 @@ pub struct UpdateCheckOutcome {
     pub checked_at: String,
     pub download_url: Option<String>,
     pub sha256: Option<String>,
+    pub package_kind: Option<ow_platform::updater::delivery::PackageKind>,
+    pub setup_fallback: Option<UpdateSetupFallback>,
     pub staged_components: Vec<StagedComponentInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct UpdateSetupFallback {
+    pub download_url: String,
+    pub sha256: String,
 }
 
 /// Mirrors `RemotePendingApproval` in `ui/src/lib/ipc.ts`.
@@ -120,6 +130,8 @@ pub struct RemoteStatusSummary {
     pub paired_host_address: Option<String>,
     #[serde(default)]
     pub paired_fingerprint: Option<String>,
+    #[serde(default)]
+    pub paired_scope: Option<String>,
     #[serde(default)]
     pub tailscale_fallback: Option<String>,
     #[serde(default)]
@@ -435,6 +447,8 @@ pub struct RecoverableMeeting {
     pub started_at: String,
     pub spool_path: String,
     pub audio_bytes: u64,
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 /// Mirrors `ResolveRecoverableMeetingResult` in `ui/src/lib/ipc.ts`.
@@ -460,6 +474,7 @@ pub struct InstalledAgentInfo {
     pub id: String,
     pub name: String,
     pub available: bool,
+    pub signed_in: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub models: Vec<String>,

@@ -80,6 +80,7 @@ pub fn pid_is_alive(pid: u32) -> Option<bool> {
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
     canceled: Arc<AtomicBool>,
+    parent: Option<Arc<Self>>,
 }
 
 impl CancelToken {
@@ -87,6 +88,15 @@ impl CancelToken {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Independently cancel one operation while still observing app shutdown.
+    #[must_use]
+    pub fn child(&self) -> Self {
+        Self {
+            parent: Some(Arc::new(self.clone())),
+            ..Self::default()
+        }
     }
 
     /// Signal cancellation to every holder of this token.
@@ -98,6 +108,10 @@ impl CancelToken {
     #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.canceled.load(Ordering::SeqCst)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_canceled())
     }
 
     /// Reset the flag (useful in test harnesses).
@@ -112,6 +126,9 @@ const INTERNAL_SECRET_VARS: &[&str] = &[
     "OPENWHISPER_LLM_API_KEY",
     "OPENWHISPER_LLM_BASE_URL",
     "OPENWHISPER_API_TOKEN",
+    "OPENWHISPER_TOKEN",
+    "OPENWHISPER_CHANNEL_TOKEN",
+    "OPENWHISPER_RUST_MCP_TOKEN",
     "OPENWHISPER_MCP_TOKEN",
     "FIORIVOCE_SIDECAR_TOKEN",
     "FIORIVOCE_LLM_API_KEY",
@@ -1477,6 +1494,13 @@ mod tests {
         base.insert("OPENAI_API_KEY".to_owned(), "sk-openai".to_owned());
         base.insert("OPENWHISPER_DATA_DIR".to_owned(), r"C:\Data\OW".to_owned());
         base.insert("OPENWHISPER_LOG_LEVEL".to_owned(), "debug".to_owned());
+        for key in [
+            "OPENWHISPER_TOKEN",
+            "OPENWHISPER_CHANNEL_TOKEN",
+            "OPENWHISPER_RUST_MCP_TOKEN",
+        ] {
+            base.insert(key.to_owned(), "session-secret".to_owned());
+        }
         base.insert("USER_SAFE_VAR".to_owned(), "hello".to_owned());
 
         let mut env = ProcessEnv::from_map(base, true);
@@ -1494,6 +1518,7 @@ mod tests {
         );
 
         let child = env.child_env(&extra).expect("build child env");
+        assert!(!child.values().any(|v| v == "session-secret"));
 
         // Safe OPENWHISPER_* and external vars forwarded.
         assert_eq!(

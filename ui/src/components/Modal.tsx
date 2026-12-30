@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { X } from "lucide-react";
+import { Dialog } from "./Dialog";
 
 export interface ModalProps {
   open: boolean;
@@ -20,28 +21,10 @@ export function Modal({
   footer,
   children,
 }: ModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   return (
-    <div
-      className="ow-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onClick={onClose}
-    >
+    <Dialog label={title} onClose={onClose}>
       <div
         className={`ow-modal ${wide ? "ow-modal--wide" : ""}`}
         onClick={(e) => e.stopPropagation()}
@@ -63,6 +46,6 @@ export function Modal({
         <div className="ow-modal__body">{children}</div>
         {footer && <div className="ow-modal__footer">{footer}</div>}
       </div>
-    </div>
+    </Dialog>
   );
 }

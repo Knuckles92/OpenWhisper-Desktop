@@ -192,6 +192,7 @@ fn failed_transcription_can_be_retried_in_place() {
 #[test]
 fn walkthrough_records_narration_and_respects_pause() {
     let h = common::build_harness(vec![]);
+    all_narration_at_once(&h);
     let c = &h.controller;
     let id = c.start_walkthrough("Example".into()).unwrap().id;
     assert!(c.reset_settings().is_err());
@@ -319,6 +320,26 @@ fn upload_parts_join_before_one_profile_cleanup_and_save_once() {
             .all(|row| row.combined && row.status == "completed")
     );
     assert!(rows[0].transcript.is_none());
+    assert_eq!(rows[0].source_part.as_deref(), Some("part one"));
+    assert_eq!(rows[1].source_part.as_deref(), Some("part two"));
+    assert!(!rows[0].cleanup_applied);
+    assert!(rows[1].cleanup_applied);
+    let progress = h.emitter.events();
+    let uploads: Vec<_> = progress
+        .iter()
+        .filter(|(name, _)| name == "upload:progress")
+        .map(|(_, payload)| payload)
+        .collect();
+    assert!(
+        uploads
+            .iter()
+            .all(|payload| { payload["status"] == "completed" || payload["sourcePart"].is_null() })
+    );
+    assert!(uploads.iter().any(|payload| {
+        payload["jobId"] == rows[1].id
+            && payload["cleanupApplied"] == true
+            && payload["sourcePart"] == "part two"
+    }));
     assert_eq!(
         rows[1].raw_transcript.as_deref(),
         Some("part one\n\npart two")
@@ -346,6 +367,12 @@ fn upload_parts_join_before_one_profile_cleanup_and_save_once() {
     assert_eq!(history[0].raw_text, "part one\n\npart two");
     assert_eq!(history[0].text, "Part one and part two.");
     assert!(history[0].audio_path.is_none());
+    let details = history[0].details.as_ref().unwrap();
+    assert_eq!(details.cleanup_provider.as_deref(), Some("ollama"));
+    assert_eq!(details.cleanup_level.as_deref(), Some("profile"));
+    assert!(details.cleanup_model.is_some());
+    assert!(details.transcription_ms.is_some());
+    assert!(details.file_size_bytes.is_some());
     assert!(h.keys.actions().is_empty());
 }
 
@@ -378,6 +405,9 @@ fn upload_custom_separate_uses_each_filename_and_continues_after_an_error() {
         )
         .unwrap();
     assert!(!rows[0].combined);
+    assert!(rows[0].cleanup_applied && rows[2].cleanup_applied);
+    assert!(!rows[1].cleanup_applied);
+    assert!(rows.iter().all(|row| row.source_part.is_none()));
     assert_eq!(rows[1].status, "failed");
     assert_eq!(rows[2].transcript.as_deref(), Some("Last."));
     let requests = h.llm.recorded_requests();
@@ -418,6 +448,7 @@ fn upload_missing_part_discards_combined_result_without_cleanup() {
         .unwrap();
     assert!(rows.iter().all(|row| row.status == "failed"
         && row.error.as_deref().unwrap().contains("missing.wav")
+        && row.source_part.is_none()
         && row.transcript.is_none()));
     assert_eq!(h.speech.transcribe_calls(), 1);
     assert!(h.llm.recorded_requests().is_empty());
@@ -456,6 +487,14 @@ fn upload_canceling_a_queued_part_stops_the_active_combined_group() {
         assert_eq!(jobs[1].status, "queued");
         assert!(c.remove_upload_job(&jobs[1].id));
         assert!(worker.join().unwrap().is_empty());
+        for job in jobs {
+            assert!(h.emitter.events().iter().any(|(name, payload)| {
+                name == "upload:progress"
+                    && payload["jobId"] == job.id
+                    && payload["status"] == "stopped"
+                    && payload.get("sourcePart").is_none()
+            }));
+        }
     });
     assert!(c.list_upload_jobs().is_empty());
     assert!(c.query_history(Default::default()).unwrap().is_empty());
@@ -643,16 +682,22 @@ fn original_app_can_write_after_rust_open() {
 #[test]
 #[ignore = "requires Python OpenWhisper and its test dependencies"]
 fn current_python_spool_survives_capture_rate_change_and_crash() {
-    recover_current_python_spool(false);
+    recover_current_python_spool(false, false);
 }
 
 #[test]
 #[ignore = "requires Python OpenWhisper and its test dependencies"]
 fn current_python_custom_spool_needs_approval_and_survives_crash() {
-    recover_current_python_spool(true);
+    recover_current_python_spool(true, false);
 }
 
-fn recover_current_python_spool(custom: bool) {
+#[test]
+#[ignore = "requires local Python OpenWhisper and approximately 3 GiB temporary disk space"]
+fn long_python_spool_preserves_the_last_audio_after_a_rate_change() {
+    recover_current_python_spool(true, true);
+}
+
+fn recover_current_python_spool(custom: bool, long: bool) {
     use std::fs;
     let external = tempfile::tempdir().unwrap();
     let old = tempfile::tempdir().unwrap();
@@ -681,11 +726,12 @@ fn recover_current_python_spool(custom: bool) {
             "-B",
             "-c",
             r#"
-import json, os, sys, time
+import json, os, sys, threading
 from pathlib import Path
 import numpy as np
 from services.storage.database import DatabaseManager
 from meeting.persist.repository import SqlMeetingRepository
+from meeting.capture import spool
 from meeting.capture.spool import SpoolWriter
 from meeting.interfaces import CaptureBlock
 
@@ -707,22 +753,25 @@ class Timeline:
     is_paused = False
     def meeting_time(self, timestamp):
         return timestamp
+# Reading the metadata while the writer replaces it can deny os.replace on
+# Windows. Observe completion of the real write before opening its result.
+published = threading.Event()
+write_meta = spool.write_session_meta
+def observe_write(path, rate, *args, **kwargs):
+    write_meta(path, rate, *args, **kwargs)
+    if rate == 48000 and kwargs.get("pcm_active"):
+        published.set()
+spool.write_session_meta = observe_write
 writer = SpoolWriter(mid, "mic", str(folder), Timeline(), repo, lambda _: None)
 for rate, start, value in [(16000, 0.5, 4096), (48000, 1.5, 8192)]:
     writer.feed(CaptureBlock("mic", np.full(rate, value, dtype=np.int16), rate, start))
-deadline = time.monotonic() + 5
-while time.monotonic() < deadline:
-    try:
-        info = json.loads((folder / "mic_session.json").read_text())
-        if info.get("pcm_active") and info["sample_rate"] == 48000:
-            assert info["prefix_16k_samples"] == 16000
-            assert (folder / "mic_00000.wav").exists()
-            assert (folder / "mic_session.pcm").stat().st_size == 96000
-            os._exit(0)
-    except FileNotFoundError:
-        pass
-    time.sleep(.01)
-raise AssertionError(writer.health_error or "the native-rate window was not written")
+assert published.wait(5), writer.health_error or "the native-rate window was not written"
+info = json.loads((folder / "mic_session.json").read_text())
+assert info["pcm_active"] and info["sample_rate"] == 48000
+assert info["prefix_16k_samples"] == 16000
+assert (folder / "mic_00000.wav").exists()
+assert (folder / "mic_session.pcm").stat().st_size == 96000
+os._exit(0)
 "#,
             ID,
         ])
@@ -740,7 +789,27 @@ raise AssertionError(writer.health_error or "the native-rate window was not writ
     } else {
         old.path().join(&folder)
     };
-    let before = fs::read(source.join("mic_session.pcm")).unwrap();
+    let pcm = source.join("mic_session.pcm");
+    if long {
+        // Extend the real native-rate file with a quiet interval followed by
+        // a final loud second, and simulate an interrupted final sample.
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = fs::OpenOptions::new().write(true).open(&pcm).unwrap();
+        file.seek(SeekFrom::Start(7_200 * 96_000)).unwrap();
+        file.write_all(&12_288_i16.to_le_bytes().repeat(48_000))
+            .unwrap();
+        file.write_all(&[123]).unwrap();
+    }
+    let source_edges = || {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = fs::File::open(&pcm).unwrap();
+        let mut edges = vec![0; 192_000];
+        file.read_exact(&mut edges[..96_000]).unwrap();
+        let end = file.seek(SeekFrom::End(-96_000)).unwrap();
+        file.read_exact(&mut edges[96_000..]).unwrap();
+        (end, edges)
+    };
+    let before = source_edges();
     let paths = common::make_test_paths(target.path());
     let mut options = ow_db::ImportOptions::default();
     if custom {
@@ -773,21 +842,33 @@ raise AssertionError(writer.health_error or "the native-rate window was not writ
     let result = ctrl.resolve_recoverable_meeting(ID, "recover").unwrap();
     assert!(result.ok, "{}", result.message);
     let turns = ctrl.meetings_repo().list_segments(ID).unwrap();
-    assert_eq!(turns.len(), 2);
+    if !long {
+        assert_eq!(turns.len(), 2);
+    }
     assert_eq!(
         (turns[0].start_ms, turns[0].text.as_str()),
         (500, "level 1")
     );
-    assert_eq!(
-        (turns[1].start_ms, turns[1].end_ms, turns[1].text.as_str()),
-        (1500, 2500, "level 2")
-    );
-    let (audio, rate) =
-        ow_meeting::capture::read_wav_pcm16(&paths.data_dir.join(&folder).join("session_mic.wav"))
-            .unwrap();
-    assert_eq!((audio.len(), rate), (32000, 16000));
+    let last = turns.last().unwrap();
+    let session = paths.data_dir.join(&folder).join("session_mic.wav");
+    let wav = ow_audio::wav::probe_wav_header(&session).unwrap();
+    if long {
+        assert_eq!(
+            (last.start_ms, last.end_ms, last.text.as_str()),
+            (7_201_500, 7_202_500, "level 3")
+        );
+        assert_eq!(wav.sample_rate, 16_000);
+        assert_eq!(wav.num_frames, 7_202 * 16_000);
+    } else {
+        assert_eq!(
+            (last.start_ms, last.end_ms, last.text.as_str()),
+            (1500, 2500, "level 2")
+        );
+        let (audio, rate) = ow_meeting::capture::read_wav_pcm16(&session).unwrap();
+        assert_eq!((audio.len(), rate), (32000, 16000));
+    }
     assert!(ctrl.list_recoverable_meetings().unwrap().is_empty());
-    assert_eq!(fs::read(source.join("mic_session.pcm")).unwrap(), before);
+    assert_eq!(source_edges(), before);
 }
 
 #[test]
@@ -1767,6 +1848,7 @@ Path("answers.json").write_text(json.dumps(answers))
 fn walkthrough_failure_can_resume_cancel_then_continue_without_truncating_audio() {
     use ow_walkthrough::session::read_draft;
     let h = common::build_harness(vec![]);
+    all_narration_at_once(&h);
     let c = std::sync::Arc::new(h.controller);
     let id = c.start_walkthrough("Keep my guide".into()).unwrap().id;
     let folder = c.save_folders().captures.join(&id);
@@ -1908,13 +1990,18 @@ fn walkthrough_journal_recovery_reopens_python_draft_and_requires_exact_audio() 
         text: "Saved instruction".into(),
         ..Default::default()
     }));
+    h.speech.push_response(Ok(Transcript {
+        text: "Last instruction".into(),
+        ..Default::default()
+    }));
     let guide = c.recover_walkthrough(id).unwrap().unwrap();
     assert_eq!(guide.shot_count, 1);
     assert_eq!(guide.duration_sec, 1);
     assert_eq!(guide.shots[0].timestamp_sec, 0.6);
     assert_eq!(guide.shots[0].narration, "Saved instruction");
+    assert_eq!(guide.trailing_narration, "Last instruction");
     assert_eq!(guide.copied, None);
-    assert_eq!(h.speech.transcribe_calls(), 1);
+    assert_eq!(h.speech.transcribe_calls(), 2);
     assert!(folder.join("walkthrough.json").is_file());
     assert!(!folder.join("draft.json").exists());
     assert!(other_dir.join("draft.json").is_file());
@@ -1947,6 +2034,223 @@ fn wait_for_walkthrough_pcm(folder: &std::path::Path, pcm_bytes: u64) {
         assert!(std::time::Instant::now() < deadline, "audio not recorded");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn empty_walkthrough_does_not_create_a_document_or_touch_the_clipboard() {
+    use ow_platform::clipboard::ClipboardPort;
+    let (audio, mic) = ow_audio::FakeAudioBackend::manual(16_000, 1);
+    let h = common::with_audio(vec![], false, audio, None);
+    let c = &h.controller;
+    h.clipboard.simulate_external_copy("keep");
+    let id = c.start_walkthrough("Empty".into()).unwrap().id;
+    let folder = c.save_folders().captures.join(&id);
+    assert!(mic.push_frames(vec![0.; 8_192]));
+    wait_for_walkthrough_pcm(&folder, 16_384);
+    assert!(c.stop_interactive_walkthrough(&id).unwrap().is_none());
+    assert!(c.get_walkthrough_detail(&id).is_none());
+    assert!(!folder.exists());
+    assert_eq!(h.clipboard.read_text().unwrap().as_deref(), Some("keep"));
+    assert!(c.walkthrough_ready().is_none());
+    assert!(c.query_history(Default::default()).unwrap().is_empty());
+    assert_eq!(h.speech.transcribe_calls(), 0);
+}
+
+#[test]
+fn switching_to_a_server_does_not_send_an_older_walkthrough_without_approval() {
+    use std::sync::Arc;
+    let h = common::build_harness(vec![]);
+    let c = Arc::new(h.controller);
+    let id = c.start_walkthrough("Local draft".into()).unwrap().id;
+    let folder = c.save_folders().captures.join(&id);
+    wait_for_walkthrough_pcm(&folder, 12_800);
+    h.speech
+        .push_response(Err(ow_engine::EngineError::Inference("Stopped".into())));
+    assert!(c.stop_walkthrough(&id).is_err());
+    let audio = std::fs::read(folder.join("audio.wav")).unwrap();
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let address = trap.local_addr().unwrap().to_string();
+    c.update_settings(UiAppSettingsPatch {
+        selected_backend: Some("openai_api".into()),
+        speech_endpoint_id: Some("custom".into()),
+        speech_server: Some(ow_core::speech_endpoints::SpeechServerEdit {
+            id: "custom".into(),
+            base_url: format!("http://{address}/v1"),
+            api_key_env: String::new(),
+            model: "local-id".into(),
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    for resume in [false, true] {
+        let before = h.emitter.events().len();
+        let request = {
+            let c = Arc::clone(&c);
+            let id = id.clone();
+            std::thread::spawn(move || {
+                if resume {
+                    c.resume_walkthrough(&id, false, None)
+                        .unwrap_err()
+                        .to_string()
+                } else {
+                    c.recover_walkthrough(&id).unwrap_err().to_string()
+                }
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some((_, event)) =
+                h.emitter
+                    .events()
+                    .into_iter()
+                    .skip(before)
+                    .find(|(name, data)| {
+                        name == "consent:request" && data["kind"] == "walkthrough_audio"
+                    })
+            {
+                assert!(event["destination"].as_str().unwrap().contains(&address));
+                assert!(
+                    c.desktop_consent_gate()
+                        .respond(event["requestId"].as_str().unwrap(), false)
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing consent request"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(request.join().unwrap().contains("not sent"));
+        assert_eq!(
+            trap.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(std::fs::read(folder.join("audio.wav")).unwrap(), audio);
+        assert_eq!(c.get_walkthrough_detail(&id).unwrap().status, "interrupted");
+    }
+}
+
+#[test]
+fn stopping_walkthrough_transcription_preserves_the_draft_without_publishing() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let h = common::build_harness(vec![]);
+    let c = Arc::new(h.controller);
+    let (entered, start) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let wait = Mutex::new(Some(wait));
+    h.speech.set_responder(move |_, _| {
+        if let Some(rx) = wait.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        Ok(Transcript {
+            text: "Paused guide".into(),
+            ..Default::default()
+        })
+    });
+    let id = c.start_walkthrough("Pause job".into()).unwrap().id;
+    let folder = c.save_folders().captures.join(&id);
+    wait_for_walkthrough_pcm(&folder, 12_800);
+    let handle = {
+        let c = Arc::clone(&c);
+        let id = id.clone();
+        std::thread::spawn(move || c.stop_walkthrough(&id))
+    };
+    start.recv_timeout(Duration::from_secs(10)).unwrap();
+    let job = c.walkthrough_writing().unwrap();
+    assert_eq!(job.section.unwrap().index, 1);
+    assert!(!c.cancel_walkthrough_writeup(&id, "previous"));
+    assert!(c.cancel_walkthrough_writeup(&id, &job.operation));
+    resume.send(()).unwrap();
+    assert!(handle.join().unwrap().is_err());
+    assert!(c.walkthrough_writing().is_none());
+    assert_eq!(c.get_walkthrough_detail(&id).unwrap().status, "interrupted");
+    assert!(folder.join("draft.json").is_file());
+    assert!(c.query_history(Default::default()).unwrap().is_empty());
+    let finished = c.recover_walkthrough(&id).unwrap().unwrap();
+    assert_eq!(finished.trailing_narration, "Paused guide");
+    assert_eq!(c.query_history(Default::default()).unwrap().len(), 1);
+}
+
+#[test]
+fn walkthrough_transcribes_each_side_of_one_screenshot_on_the_chosen_server() {
+    use axum::{Json, Router, body::Bytes, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let server = Router::new().route(
+        "/v1/audio/transcriptions",
+        post(move |body: Bytes| async move {
+            assert!(body.windows(4).any(|s| s == b"RIFF"));
+            assert!(body.windows(8).any(|s| s == b"local-id"));
+            assert!(!body.windows(9).any(|s| s == b"image/png"));
+            let text = match observed.fetch_add(1, Ordering::SeqCst) {
+                0 => "Before picture",
+                1 => "After picture",
+                _ => panic!("unexpected transcription request"),
+            };
+            Json(serde_json::json!({"text":text}))
+        }),
+    );
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let addr = rt.block_on(async {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(tcp, server).await.unwrap() });
+        addr
+    });
+    let (audio, mic) = ow_audio::FakeAudioBackend::manual(16_000, 1);
+    let h = common::with_audio(vec![], false, audio, None);
+    let c = &h.controller;
+    c.update_settings(UiAppSettingsPatch {
+        selected_backend: Some("openai_api".into()),
+        speech_endpoint_id: Some("custom".into()),
+        speech_server: Some(ow_core::speech_endpoints::SpeechServerEdit {
+            id: "custom".into(),
+            base_url: format!("http://{addr}/v1"),
+            api_key_env: String::new(),
+            model: "local-id".into(),
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    let id = c.start_walkthrough("Route check".into()).unwrap().id;
+    let folder = c.save_folders().captures.join(&id);
+    let samples: Vec<_> = (0..8_192)
+        .map(|i| if i % 32 < 16 { 0.35 } else { -0.35 })
+        .collect();
+    assert!(mic.push_frames(samples.clone()));
+    wait_for_walkthrough_pcm(&folder, 16_384);
+    c.capture_walkthrough_shot(&id, None).unwrap();
+    assert!(mic.push_frames(samples));
+    wait_for_walkthrough_pcm(&folder, 32_768);
+    let detail = c.stop_walkthrough(&id).unwrap().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(detail.shots[0].narration, "Before picture");
+    assert_eq!(detail.trailing_narration, "After picture");
+    assert_eq!(h.speech.transcribe_calls(), 0);
+    let entries = c.query_history(Default::default()).unwrap();
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry.source, "walkthrough");
+    assert_eq!(
+        entry.text,
+        "Before picture\n\n[Screenshot 1]\n\nAfter picture"
+    );
+    assert!(entry.reference.is_some());
+    assert_eq!(entry.reference, detail.reference);
+    assert!(Path::new(entry.audio_path.as_ref().unwrap()).is_file());
+    assert!(c.delete_history_entry(&entry.id).unwrap());
+    assert!(c.get_walkthrough_detail(&id).is_some());
 }
 
 #[test]
@@ -2007,6 +2311,11 @@ fn held_walkthrough_note_is_checkpointed_ends_on_pause_and_stays_out_of_exports(
             .unwrap()
             .contains("Only for the writer")
     );
+    let history = c.query_history(Default::default()).unwrap();
+    assert_eq!(history[0].text, "[Screenshot 1]");
+    let copy =
+        ow_audio::wav::read_wav_i16(Path::new(history[0].audio_path.as_ref().unwrap())).unwrap();
+    assert!(copy.samples.iter().all(|s| *s == 0));
     assert_eq!(h.speech.transcribe_calls(), 1);
 }
 
@@ -3551,6 +3860,16 @@ mod walkthrough_writing {
             .enumerate()
             .filter(|(_, (name, _))| name == "walkthrough:writing")
             .collect();
+        let split = writing
+            .iter()
+            .position(|(_, (_, value))| value.is_null())
+            .unwrap();
+        assert!(
+            writing[..split]
+                .iter()
+                .all(|(_, (_, value))| value["section"].is_object())
+        );
+        let writing = &writing[split + 1..];
         assert_eq!(writing.len(), 3);
         let saved = events
             .iter()
@@ -3579,6 +3898,7 @@ mod walkthrough_writing {
         let h = common::build_harness(vec![]);
         let c = Arc::new(h.controller);
         let id = c.start_walkthrough("Manual".into()).unwrap().id;
+        c.capture_walkthrough_shot(&id, None).unwrap();
         let saved = c.stop_walkthrough(&id).unwrap().unwrap();
         h.clipboard.simulate_external_copy("keep");
         for operation in ["first", "retry"] {
@@ -3645,6 +3965,7 @@ mod walkthrough_writing {
             .start_interactive_walkthrough("Guide".into(), false, Some("Walkthrough".into()))
             .unwrap()
             .id;
+        c.capture_walkthrough_shot(&id, None).unwrap();
         let saved = c.stop_interactive_walkthrough(&id).unwrap().unwrap();
         assert_eq!(saved.copied, Some(true));
         assert_eq!(c.walkthrough_ready().unwrap().write_up_error, Some(reason));
@@ -3657,8 +3978,15 @@ mod walkthrough_writing {
     }
 }
 
+/// Deliver the simulated narration as soon as recording starts. A busy computer can stretch the
+/// usual pause between blocks until a screenshot follows too little speech to transcribe.
+fn all_narration_at_once(h: &common::TestHarness) {
+    h.audio.set_scripted_pacing(320, Duration::ZERO);
+}
+
 fn finished_paste_fixture(h: &common::TestHarness, agent: bool, auto: bool) -> std::path::PathBuf {
     let c = &h.controller;
+    all_narration_at_once(h);
     c.update_settings(UiAppSettingsPatch {
         walkthrough_default_export: Some(if agent { "agent_task" } else { "pdf" }.into()),
         auto_paste: Some(auto),
@@ -3745,6 +4073,208 @@ fn walkthrough_agent_mode_auto_pastes_only_when_requested_and_respects_new_copie
 }
 
 #[test]
+fn record_notes_require_a_local_row_and_preserve_the_author_and_references() {
+    use ow_db::history::RecordAnnotationEdit;
+    use ow_db::meetings::NewMeeting;
+    use ow_db::refs::RecordKind;
+    use ow_db::{AnnotationInput, ExternalRef, HistoryRepository, NewHistoryEntry};
+
+    let h = common::build_harness(vec![]);
+    let c = &h.controller;
+    let repo = HistoryRepository::new(c.database().clone());
+    let local = repo
+        .insert(NewHistoryEntry {
+            raw_text: "Keep my words.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let imported = repo
+        .insert(NewHistoryEntry {
+            raw_text: "A paired record".into(),
+            metadata_json: Some(r#"{"origin_device_id":"peer"}"#.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let meeting = c
+        .meetings_repo()
+        .create(NewMeeting {
+            title: "Team meeting".into(),
+            status: Some("completed".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let url = "https://example.invalid/1";
+    let save = || RecordAnnotationEdit::Save {
+        summary: "Next steps".into(),
+        notes: "Follow up".into(),
+        tags: vec!["work".into()],
+    };
+    for (kind, key, id) in [
+        (RecordKind::Transcription, "transcription", &local.id),
+        (RecordKind::Meeting, "meeting", &meeting.id),
+    ] {
+        repo.save_annotation(
+            key,
+            id,
+            AnnotationInput {
+                author: Some("Assistant".into()),
+                external_refs: vec![ExternalRef {
+                    system: "tasks".into(),
+                    id: "1".into(),
+                    url: Some(url.into()),
+                    label: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = c.record_annotation(kind, id, None).unwrap().unwrap();
+        assert_eq!(first.external_refs.len(), 1);
+        if kind == RecordKind::Transcription {
+            assert!(
+                c.get_history_entry(id)
+                    .unwrap()
+                    .unwrap()
+                    .annotations
+                    .is_some()
+            );
+        }
+        let saved = c
+            .record_annotation(kind, id, Some(save()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.author, first.author);
+        assert_eq!(saved.external_refs, first.external_refs);
+        assert_eq!(saved.tags, ["work"]);
+        if kind == RecordKind::Meeting {
+            let cards = c.meeting_sidebar_cards(false, 100, 0).unwrap();
+            let json = serde_json::to_value(&cards).unwrap();
+            assert_eq!(json[0]["agentBadge"]["summary"], "Next steps");
+            assert_eq!(json[0]["agentBadge"]["linkCount"], 1);
+            assert!(json[0]["agentBadge"].get("notes").is_none());
+            assert!(!json.to_string().contains("Follow up"));
+            assert!(!json.to_string().contains(url));
+        } else {
+            let search = |needle: &str| {
+                c.history_sidebar_cards(openwhisper_app_lib::controller::UiHistoryQuery {
+                    search: Some(needle.into()),
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            for query in ["next steps", "work", "R-001", "record 1", "#dict001"] {
+                let cards = search(query);
+                assert_eq!(cards.len(), 1, "{query}");
+                let json = serde_json::to_value(&cards).unwrap();
+                assert_eq!(json[0]["id"], local.id);
+                assert_eq!(json[0]["agentBadge"]["summary"], "Next steps");
+                assert_eq!(json[0]["agentBadge"]["linkCount"], 1);
+                assert!(!json.to_string().contains("Follow up"));
+                assert!(!json.to_string().contains(url));
+            }
+            for query in ["Follow up", url, "upload 1", "next%", "w_rk"] {
+                assert!(search(query).is_empty(), "{query}");
+            }
+        }
+        assert_eq!(c.record_annotation(kind, id, None).unwrap(), Some(saved));
+        assert!(
+            c.open_record_reference(kind, id, "file:///private")
+                .is_err()
+        );
+        assert!(
+            c.open_record_reference(kind, id, "https://example.invalid/2")
+                .is_err()
+        );
+        c.open_record_reference(kind, id, url).unwrap();
+        c.record_annotation(kind, id, Some(RecordAnnotationEdit::Clear))
+            .unwrap();
+        assert!(c.record_annotation(kind, id, None).unwrap().is_none());
+        assert!(c.open_record_reference(kind, id, url).is_err());
+    }
+    let original = c.get_history_entry(&local.id).unwrap().unwrap();
+    assert_eq!(original.text, "Keep my words.");
+    assert!(original.annotations.is_none());
+    for id in [imported.id.as_str(), "deleted"] {
+        for edit in [None, Some(save()), Some(RecordAnnotationEdit::Clear)] {
+            assert!(
+                c.record_annotation(RecordKind::Transcription, id, edit)
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn walkthrough_library_finds_spoken_terms_and_preserves_agent_links_on_edit() {
+    use ow_db::history::RecordAnnotationEdit;
+    use ow_db::{AnnotationInput, ExternalRef, HistoryRepository};
+
+    let h = common::build_harness(vec![]);
+    finished_paste_fixture(&h, false, false);
+    let c = &h.controller;
+    let id = c.walkthrough_ready().unwrap().id;
+    for query in ["", "Guide", "One   GUIDE step", "#1", "wt-001", "W-001"] {
+        let matches = c.search_walkthroughs(query);
+        assert_eq!(matches.len(), 1, "{query}");
+        assert_eq!(matches[0].id, id);
+    }
+    assert!(c.search_walkthroughs("guide nonexistent").is_empty());
+    let repo = HistoryRepository::new(c.database().clone());
+    let link = ExternalRef {
+        system: "tasks".into(),
+        id: "1".into(),
+        url: Some("https://example.invalid/task/1".into()),
+        label: None,
+    };
+    let input = AnnotationInput {
+        author: Some("Agent".into()),
+        external_refs: vec![link.clone()],
+        ..Default::default()
+    };
+    repo.save_annotation("walkthrough", &id, input).unwrap();
+    let save = || RecordAnnotationEdit::Save {
+        summary: "Next steps".into(),
+        notes: "Do not include in published files".into(),
+        tags: vec!["work".into()],
+    };
+    let saved = c
+        .walkthrough_annotation(&id, Some(save()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.external_refs, vec![link]);
+    assert_eq!(saved.author.as_deref(), Some("Agent"));
+    assert_eq!(saved.tags, ["work"]);
+    assert!(
+        c.open_walkthrough_reference(&id, "file:///missing")
+            .is_err()
+    );
+    assert!(
+        c.open_walkthrough_reference(&id, "https://example.invalid/changed")
+            .is_err()
+    );
+    c.open_walkthrough_reference(&id, "https://example.invalid/task/1")
+        .unwrap();
+    assert_eq!(c.walkthrough_annotation(&id, None).unwrap(), Some(saved));
+    assert!(c.search_walkthroughs("published files").is_empty());
+    let cards = c.walkthrough_sidebar_cards("Guide next work");
+    assert_eq!(cards.len(), 1);
+    let json = serde_json::to_value(&cards).unwrap();
+    assert_eq!(json[0]["agentBadge"]["tags"][0], "work");
+    assert_eq!(json[0]["agentBadge"]["linkCount"], 1);
+    assert!(!json.to_string().contains("Do not include"));
+    assert!(!json.to_string().contains("example.invalid"));
+    c.walkthrough_annotation(&id, Some(RecordAnnotationEdit::Clear))
+        .unwrap();
+    assert!(c.search_walkthroughs("Next steps").is_empty());
+    assert!(c.walkthrough_annotation(&id, None).unwrap().is_none());
+    c.walkthrough_annotation(&id, Some(save())).unwrap();
+    c.delete_walkthrough(&id).unwrap();
+    assert!(c.walkthrough_annotation(&id, Some(save())).is_err());
+    assert!(repo.get_annotation("walkthrough", &id).unwrap().is_none());
+}
+
+#[test]
 fn walkthrough_card_ignores_cancel_and_stale_dismissal_and_clears_on_delete() {
     let h = common::build_harness(vec![]);
     let c = &h.controller;
@@ -3757,6 +4287,7 @@ fn walkthrough_card_ignores_cancel_and_stale_dismissal_and_clears_on_delete() {
     assert!(c.dismiss_walkthrough_ready(&old.id, old.version));
     assert!(c.walkthrough_ready().is_none());
     let id = c.start_walkthrough("Next".into()).unwrap().id;
+    c.capture_walkthrough_shot(&id, None).unwrap();
     h.clipboard.fail_next_write("busy");
     c.stop_interactive_walkthrough(&id).unwrap().unwrap();
     let next = c.walkthrough_ready().unwrap();

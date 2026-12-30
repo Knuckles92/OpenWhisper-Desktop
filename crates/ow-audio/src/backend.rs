@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -28,6 +28,12 @@ pub const LINUX_MONITOR_SUFFIX: &str = ".monitor";
 
 /// Canonical device ID for macOS ScreenCaptureKit system-audio loopback mix.
 pub const SCREENCAPTUREKIT_DEVICE_ID: &str = "screencapturekit-system-mix";
+/// Canonical device ID for macOS 14.2+ Core Audio Process Tap.
+pub const CORE_AUDIO_TAP_DEVICE_ID: &str = "coreaudio-process-tap";
+
+pub(crate) fn macos_native_mix(id: &str) -> bool {
+    matches!(id, CORE_AUDIO_TAP_DEVICE_ID | SCREENCAPTUREKIT_DEVICE_ID)
+}
 
 /// Windows MME Sound Mapper input name.
 pub const SOUND_MAPPER_NAME: &str = "Microsoft Sound Mapper - Input";
@@ -306,6 +312,26 @@ pub fn ranked_candidates(
     devices: &[AudioDevice],
     exclude: &[DeviceKey],
 ) -> Vec<AudioDevice> {
+    let ranked = ranked_replacements(priority, devices, exclude);
+    if !ranked.is_empty() {
+        return ranked;
+    }
+    // Preserve the startup fallback on systems where no default was flagged.
+    let mut seen_ids = HashSet::new();
+    devices
+        .iter()
+        .filter(|dev| !exclude.contains(&dev.key()) && seen_ids.insert(&dev.id))
+        .cloned()
+        .collect()
+}
+
+/// A live take may only move to an explicitly ranked device or the system
+/// default. Never start listening on an arbitrary remaining input.
+pub(crate) fn ranked_replacements(
+    priority: &[DeviceKey],
+    devices: &[AudioDevice],
+    exclude: &[DeviceKey],
+) -> Vec<AudioDevice> {
     let excluded: HashSet<(&str, &str)> = exclude
         .iter()
         .map(|k| (k.host_api.as_str(), k.name.as_str()))
@@ -335,15 +361,14 @@ pub fn ranked_candidates(
                 .find(|d| d.host_api == "MME" && d.name == SOUND_MAPPER_NAME),
         );
     }
-    drop(consider);
-    // Fallback to any remaining device if no default was flagged.
-    if ranked.is_empty() {
-        for dev in devices {
-            if !excluded.contains(&(dev.host_api.as_str(), dev.name.as_str()))
-                && seen_ids.insert(dev.id.clone())
-            {
-                ranked.push(dev.clone());
-            }
+    // The default macOS system mix can refuse to start even if the tap API
+    // exists. Keep separately permitted audio routes in discovery order.
+    if devices
+        .first()
+        .is_some_and(|device| macos_native_mix(&device.id))
+    {
+        for device in devices.iter().filter(|d| d.kind == DeviceKind::Loopback) {
+            consider(Some(device));
         }
     }
     ranked
@@ -387,6 +412,13 @@ pub struct CaptureStreamFormat {
 
 /// Callback invoked with interleaved normalized `f32` frames (`[-1.0, 1.0]`).
 pub type FrameCallback = Box<dyn FnMut(&[f32]) + Send + 'static>;
+
+/// Presentation time of the first sample, or delivery time on untimed sources.
+pub type TimedFrameCallback = Box<dyn FnMut(std::time::Instant, &[f32]) + Send + 'static>;
+
+fn delivery_time(mut on_frames: TimedFrameCallback) -> FrameCallback {
+    Box::new(move |samples| on_frames(std::time::Instant::now(), samples))
+}
 
 /// Callback invoked when the underlying capture stream encounters a runtime error.
 pub type StreamErrorCallback = Box<dyn FnMut(String) + Send + 'static>;
@@ -434,6 +466,18 @@ pub trait AudioBackend: Send + Sync {
         on_frames: FrameCallback,
         on_error: StreamErrorCallback,
     ) -> AudioResult<Box<dyn CaptureStream>>;
+
+    /// The meeting audio check needs to hear its own test tone. Live meetings
+    /// exclude our playback on sources that support process filtering.
+    fn open_meeting_capture(
+        &self,
+        config: &StreamConfig,
+        _include_app_audio: bool,
+        on_frames: TimedFrameCallback,
+        on_error: StreamErrorCallback,
+    ) -> AudioResult<Box<dyn CaptureStream>> {
+        self.open_capture(config, delivery_time(on_frames), on_error)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -776,6 +820,11 @@ impl CaptureStream for FakeCaptureStream {
         self.active.load(Ordering::Acquire)
     }
 
+    fn requires_audio_blocks(&self) -> bool {
+        // Scripted inputs end when they exhaust the fixture. This is not a disconnect.
+        self.manual_tx.is_some() && self.format.device.kind == DeviceKind::Input
+    }
+
     fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
         if let Some(tx) = self.manual_tx.take() {
@@ -890,7 +939,6 @@ impl AudioBackend for FakeAudioBackend {
                 };
                 let active_bg = Arc::clone(&active);
                 let stop_bg = Arc::clone(&stop_flag);
-                let slot_bg = Arc::clone(injector_slot);
 
                 let worker = thread::Builder::new()
                     .name("ow-fake-manual".to_owned())
@@ -907,7 +955,8 @@ impl AudioBackend for FakeAudioBackend {
                                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             }
                         }
-                        *slot_bg.lock().expect("injector slot poisoned") = None;
+                        // Dropping rx disconnects this stream. Do not clear the slot,
+                        // which may already belong to the replacement microphone.
                         active_bg.store(false, Ordering::Release);
                     })
                     .map_err(|e| AudioError::StreamOpenFailed(e.to_string()))?;
@@ -1082,18 +1131,17 @@ pub struct PactlLinuxLoopbackProbe;
 
 impl PactlLinuxLoopbackProbe {
     fn run_pactl(args: &[&str]) -> Result<String, String> {
-        let output = Command::new("pactl")
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    "pactl_missing".to_owned()
-                } else {
-                    err.to_string()
-                }
-            })?;
+        let mut command = Command::new("pactl");
+        command.args(args).env("LC_ALL", "C");
+        // A cold probe can require four invocations. Leave headroom within
+        // the desktop preflight timeout and also bound device enumeration.
+        let output = Self::run_probe(&mut command, Duration::from_millis(1800)).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                "pactl_missing".to_owned()
+            } else {
+                err.to_string()
+            }
+        })?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(if stderr.is_empty() {
@@ -1103,6 +1151,53 @@ impl PactlLinuxLoopbackProbe {
             });
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn run_probe(
+        command: &mut Command,
+        timeout: Duration,
+    ) -> std::io::Result<std::process::Output> {
+        fn read_pipe(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // A detailed source listing can fill a pipe before pactl exits.
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        thread::scope(|scope| {
+            let out = scope.spawn(|| read_pipe(stdout));
+            let err = scope.spawn(|| read_pipe(stderr));
+            let start = std::time::Instant::now();
+            let failure = loop {
+                if start.elapsed() >= timeout {
+                    break std::io::Error::new(std::io::ErrorKind::TimedOut, "pactl timed out");
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        return Ok(std::process::Output {
+                            status,
+                            stdout: out
+                                .join()
+                                .map_err(|_| std::io::Error::other("pactl stdout"))??,
+                            stderr: err
+                                .join()
+                                .map_err(|_| std::io::Error::other("pactl stderr"))??,
+                        });
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(10)),
+                    Err(error) => break error,
+                }
+            };
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(failure)
+        })
     }
 }
 
@@ -1503,10 +1598,11 @@ pub fn probe_linux_loopback() -> LinuxAudioCapability {
     probe_linux_loopback_with(&PactlLinuxLoopbackProbe)
 }
 
-/// macOS system-audio loopback mechanism (`ScreenCaptureKit` on macOS 13+, or CoreAudio virtual device).
+/// System Audio Recording Only, ScreenCaptureKit, or a CoreAudio virtual device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MacOsLoopbackBackendKind {
+    CoreAudioProcessTap,
     ScreenCaptureKit,
     CoreAudioVirtual,
     Unavailable,
@@ -1535,6 +1631,10 @@ pub fn is_macos_virtual_loopback_name(name: &str) -> bool {
 
 /// Injectable probe trait for macOS ScreenCaptureKit / CoreAudio loopback discovery.
 pub trait MacOsLoopbackProbe: Send + Sync + std::fmt::Debug {
+    /// OS and API capability only. Creating a tap can prompt for audio access.
+    fn process_tap_available(&self) -> bool {
+        false
+    }
     /// Non-prompting Screen Recording permission preflight (`CGPreflightScreenCaptureAccess`).
     fn screen_recording_preflight(&self) -> bool;
     /// macOS major version (e.g. `13`, `14`, `15`), or `None` if unavailable.
@@ -1553,11 +1653,44 @@ pub fn parse_macos_major_version(product_version: &str) -> Option<u32> {
     first.parse().ok()
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn supports_process_tap(version: &str) -> bool {
+    let Some(major) = parse_macos_major_version(version) else {
+        return false;
+    };
+    let minor = version
+        .trim()
+        .split('.')
+        .nth(1)
+        .unwrap_or("0")
+        .parse::<u32>();
+    minor.is_ok_and(|minor| (major, minor) >= (14, 2))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .filter(|r| r.status.success())
+            .and_then(|r| String::from_utf8(r.stdout).ok())
+            .unwrap_or_default()
+    })
+}
+
 /// Safe default macOS loopback probe that never triggers a Screen Recording consent prompt.
 #[derive(Debug, Default)]
 pub struct DefaultMacOsLoopbackProbe;
 
 impl MacOsLoopbackProbe for DefaultMacOsLoopbackProbe {
+    #[cfg(target_os = "macos")]
+    fn process_tap_available(&self) -> bool {
+        supports_process_tap(macos_version()) && crate::macos::tap_available()
+    }
+
     #[cfg_attr(target_os = "macos", allow(unsafe_code))]
     fn screen_recording_preflight(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -1580,15 +1713,7 @@ impl MacOsLoopbackProbe for DefaultMacOsLoopbackProbe {
     fn macos_major_version(&self) -> Option<u32> {
         #[cfg(target_os = "macos")]
         {
-            let output = Command::new("sw_vers")
-                .arg("-productVersion")
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let text = String::from_utf8_lossy(&output.stdout);
-            parse_macos_major_version(&text)
+            parse_macos_major_version(macos_version())
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1654,29 +1779,53 @@ impl MacOsLoopbackProbe for FakeMacOsLoopbackProbe {
     }
 }
 
+/// Capability check only. Never displays a permission prompt.
+#[must_use]
+pub fn probe_macos_loopback() -> MacOsLoopbackCapability {
+    probe_macos_loopback_with(&DefaultMacOsLoopbackProbe)
+}
+
+/// Request Screen Recording permission on explicit user action only.
+/// Call from the macOS UI thread, never from device discovery or the watchdog.
+#[cfg_attr(target_os = "macos", allow(unsafe_code))]
+#[must_use]
+pub fn request_screen_audio_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGRequestScreenCaptureAccess() -> bool;
+        }
+        if DefaultMacOsLoopbackProbe
+            .macos_major_version()
+            .is_none_or(|v| v < 13)
+        {
+            return false;
+        }
+        // SAFETY: CoreGraphics has a parameter-free permission request on macOS 10.15+.
+        unsafe { CGRequestScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Probe macOS system-audio loopback availability using an injected [`MacOsLoopbackProbe`].
 #[must_use]
 pub fn probe_macos_loopback_with(probe: &dyn MacOsLoopbackProbe) -> MacOsLoopbackCapability {
     let granted = probe.screen_recording_preflight();
     let supports_sck = probe.macos_major_version().is_some_and(|v| v >= 13);
 
-    if supports_sck && granted {
-        let device = AudioDevice {
-            id: SCREENCAPTUREKIT_DEVICE_ID.to_owned(),
-            name: "System Audio (ScreenCaptureKit)".to_owned(),
-            host_api: "ScreenCaptureKit".to_owned(),
-            kind: DeviceKind::Loopback,
-            channels: 2,
-            default_sample_rate: 48_000,
-            is_default: true,
-            default_api: true,
-            label: "System Audio".to_owned(),
-        };
+    let tap = probe.process_tap_available();
+    if tap || (supports_sck && granted) {
         return MacOsLoopbackCapability {
             ready: true,
-            screen_recording_granted: true,
-            backend_kind: MacOsLoopbackBackendKind::ScreenCaptureKit,
-            device: Some(device),
+            screen_recording_granted: granted,
+            backend_kind: if tap {
+                MacOsLoopbackBackendKind::CoreAudioProcessTap
+            } else {
+                MacOsLoopbackBackendKind::ScreenCaptureKit
+            },
+            device: Some(macos_mix_device(tap, true)),
             detail: String::new(),
         };
     }
@@ -1706,7 +1855,26 @@ pub fn probe_macos_loopback_with(probe: &dyn MacOsLoopbackProbe) -> MacOsLoopbac
     }
 }
 
-/// Injectable capture-stream opener seam for platform loopback sources (Linux `parec` monitor,
+fn macos_mix_device(tap: bool, is_default: bool) -> AudioDevice {
+    let (id, api, channels) = if tap {
+        (CORE_AUDIO_TAP_DEVICE_ID, "Core Audio Process Tap", 1)
+    } else {
+        (SCREENCAPTUREKIT_DEVICE_ID, "ScreenCaptureKit", 2)
+    };
+    AudioDevice {
+        id: id.to_owned(),
+        name: format!("System Audio ({api})"),
+        host_api: api.to_owned(),
+        kind: DeviceKind::Loopback,
+        channels,
+        default_sample_rate: 48_000,
+        is_default,
+        default_api: true,
+        label: "System Audio".to_owned(),
+    }
+}
+
+/// Injectable capture-stream opener seam for platform loopback sources (Linux PulseAudio monitor,
 /// macOS ScreenCaptureKit, or deterministic test fakes).
 pub trait LoopbackStreamOpener: Send + Sync + std::fmt::Debug {
     fn open_loopback(
@@ -1716,183 +1884,66 @@ pub trait LoopbackStreamOpener: Send + Sync + std::fmt::Debug {
         on_frames: FrameCallback,
         on_error: StreamErrorCallback,
     ) -> AudioResult<Box<dyn CaptureStream>>;
-}
 
-/// Real Linux `.monitor` capture opener backed by `parec` (`pipewire-pulse` / `pulseaudio`).
-#[derive(Debug, Default)]
-pub struct ParecLoopbackOpener;
-
-struct ParecCaptureStream {
-    format: CaptureStreamFormat,
-    active: Arc<AtomicBool>,
-    stop_flag: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
-    reader_thread: Option<JoinHandle<()>>,
-}
-
-impl CaptureStream for ParecCaptureStream {
-    fn format(&self) -> &CaptureStreamFormat {
-        &self.format
-    }
-
-    fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-    }
-
-    fn stop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
-        if let Ok(mut guard) = self.child.lock()
-            && let Some(mut child) = guard.take()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
-        self.active.store(false, Ordering::Release);
+    fn open_timed_loopback(
+        &self,
+        device: &AudioDevice,
+        config: &StreamConfig,
+        _include_app_audio: bool,
+        on_frames: TimedFrameCallback,
+        on_error: StreamErrorCallback,
+    ) -> AudioResult<Box<dyn CaptureStream>> {
+        self.open_loopback(device, config, delivery_time(on_frames), on_error)
     }
 }
 
-impl Drop for ParecCaptureStream {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
+/// Keep construction private. Only linux_capture_device supplies verified
+/// monitor identities, including custom names with Monitor of Sink proofs.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug)]
+struct PulseLoopbackOpener;
 
-impl LoopbackStreamOpener for ParecLoopbackOpener {
+#[cfg(not(target_os = "macos"))]
+impl LoopbackStreamOpener for PulseLoopbackOpener {
     fn open_loopback(
         &self,
         device: &AudioDevice,
         config: &StreamConfig,
         mut on_frames: FrameCallback,
-        mut on_error: StreamErrorCallback,
+        on_error: StreamErrorCallback,
     ) -> AudioResult<Box<dyn CaptureStream>> {
-        if !is_linux_monitor_name(&device.id) && !is_linux_monitor_name(&device.name) {
-            return Err(AudioError::InvalidFormat(format!(
-                "refusing to open non-monitor Linux source as loopback: {}",
-                device.id
-            )));
+        self.open_timed_loopback(
+            device,
+            config,
+            false,
+            Box::new(move |_, frames| on_frames(frames)),
+            on_error,
+        )
+    }
+
+    fn open_timed_loopback(
+        &self,
+        device: &AudioDevice,
+        config: &StreamConfig,
+        _include_app_audio: bool,
+        on_frames: TimedFrameCallback,
+        on_error: StreamErrorCallback,
+    ) -> AudioResult<Box<dyn CaptureStream>> {
+        #[cfg(target_os = "linux")]
+        {
+            crate::pulse::open(device, config, on_frames, on_error)
         }
-        let capture_rate = config
-            .preferred_sample_rate
-            .unwrap_or(device.default_sample_rate)
-            .max(8_000);
-        let source_channels = device.channels.max(1);
-        let output_channels = config
-            .preferred_channels
-            .filter(|&c| c == 1 || c == 2)
-            .unwrap_or(source_channels);
-
-        let mut child = Command::new("parec")
-            .args([
-                format!("--device={}", device.id),
-                "--format=float32le".to_owned(),
-                format!("--rate={capture_rate}"),
-                format!("--channels={source_channels}"),
-                "--latency-msec=100".to_owned(),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| {
-                AudioError::StreamOpenFailed(format!(
-                    "failed to spawn parec for {}: {err}",
-                    device.id
-                ))
-            })?;
-
-        let mut stdout = child.stdout.take().ok_or_else(|| {
-            let _ = child.kill();
-            let _ = child.wait();
-            AudioError::StreamOpenFailed("parec stdout pipe unavailable".to_owned())
-        })?;
-
-        let active = Arc::new(AtomicBool::new(true));
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let child_arc = Arc::new(Mutex::new(Some(child)));
-
-        let active_bg = Arc::clone(&active);
-        let stop_bg = Arc::clone(&stop_flag);
-        let child_bg = Arc::clone(&child_arc);
-
-        let frame_bytes = usize::from(source_channels) * 4;
-        let read_chunk_bytes = frame_bytes * 1024;
-
-        let reader_thread = thread::Builder::new()
-            .name("ow-linux-loopback".to_owned())
-            .spawn(move || {
-                let mut raw = vec![0u8; read_chunk_bytes];
-                let mut carry = Vec::with_capacity(frame_bytes);
-                let mut samples = Vec::with_capacity(1024 * usize::from(source_channels));
-                loop {
-                    if stop_bg.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match stdout.read(&mut raw) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            carry.extend_from_slice(&raw[..n]);
-                            let usable_bytes = carry.len() - (carry.len() % frame_bytes);
-                            if usable_bytes == 0 {
-                                continue;
-                            }
-                            samples.clear();
-                            for &chunk in carry[..usable_bytes].as_chunks::<4>().0 {
-                                samples.push(f32::from_le_bytes(chunk));
-                            }
-                            carry.drain(..usable_bytes);
-
-                            if output_channels != source_channels {
-                                let mixed = downmix_loopback_frames_bs775(
-                                    &samples,
-                                    source_channels,
-                                    output_channels,
-                                );
-                                if !mixed.is_empty() {
-                                    on_frames(&mixed);
-                                }
-                            } else if !samples.is_empty() {
-                                on_frames(&samples);
-                            }
-                        }
-                        Err(err) => {
-                            if !stop_bg.load(Ordering::Acquire) {
-                                on_error(format!("Linux monitor read failed: {err}"));
-                            }
-                            break;
-                        }
-                    }
-                }
-                if let Ok(mut guard) = child_bg.lock()
-                    && let Some(mut child) = guard.take()
-                {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                active_bg.store(false, Ordering::Release);
-            })
-            .map_err(|err| AudioError::StreamOpenFailed(err.to_string()))?;
-
-        let format = CaptureStreamFormat {
-            sample_rate: capture_rate,
-            channels: output_channels,
-            device: device.clone(),
-        };
-
-        Ok(Box::new(ParecCaptureStream {
-            format,
-            active,
-            stop_flag,
-            child: child_arc,
-            reader_thread: Some(reader_thread),
-        }))
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (device, config, on_frames, on_error);
+            Err(AudioError::BackendUnavailable(
+                "PulseAudio capture requires Linux.".into(),
+            ))
+        }
     }
 }
 
-/// Default macOS loopback opener returning clear ScreenCaptureKit guidance rather than
-/// attempting to spawn Linux `parec`.
+/// macOS system mix. Virtual input devices continue through CPAL.
 #[derive(Debug, Default)]
 pub struct MacOsLoopbackOpener;
 
@@ -1900,20 +1951,47 @@ impl LoopbackStreamOpener for MacOsLoopbackOpener {
     fn open_loopback(
         &self,
         device: &AudioDevice,
-        _config: &StreamConfig,
-        _on_frames: FrameCallback,
-        _on_error: StreamErrorCallback,
+        config: &StreamConfig,
+        mut on_frames: FrameCallback,
+        on_error: StreamErrorCallback,
     ) -> AudioResult<Box<dyn CaptureStream>> {
-        if device.id == SCREENCAPTUREKIT_DEVICE_ID {
-            return Err(AudioError::BackendUnavailable(
-                "ScreenCaptureKit system-audio loopback requires the native macOS ScreenCaptureKit capture bridge; install a CoreAudio virtual loopback device (such as BlackHole) or enable ScreenCaptureKit capture."
-                    .to_owned(),
-            ));
+        self.open_timed_loopback(
+            device,
+            config,
+            false,
+            Box::new(move |_, data| on_frames(data)),
+            on_error,
+        )
+    }
+
+    fn open_timed_loopback(
+        &self,
+        device: &AudioDevice,
+        config: &StreamConfig,
+        include_app_audio: bool,
+        on_frames: TimedFrameCallback,
+        on_error: StreamErrorCallback,
+    ) -> AudioResult<Box<dyn CaptureStream>> {
+        if !macos_native_mix(&device.id) || config.kind != DeviceKind::Loopback {
+            return Err(AudioError::DeviceNotFound(device.id.clone()));
         }
-        Err(AudioError::BackendUnavailable(format!(
-            "macOS loopback device '{}' must be opened via CoreAudio virtual input or an injected ScreenCaptureKit opener",
-            device.name
-        )))
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::open(
+                device,
+                config.preferred_channels,
+                include_app_audio,
+                on_frames,
+                on_error,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (include_app_audio, on_frames, on_error);
+            Err(AudioError::BackendUnavailable(
+                "ScreenCaptureKit requires macOS 13 or later.".into(),
+            ))
+        }
     }
 }
 
@@ -1945,7 +2023,7 @@ impl CpalAudioBackend {
         #[cfg(target_os = "macos")]
         let loopback_opener: Arc<dyn LoopbackStreamOpener> = Arc::new(MacOsLoopbackOpener);
         #[cfg(not(target_os = "macos"))]
-        let loopback_opener: Arc<dyn LoopbackStreamOpener> = Arc::new(ParecLoopbackOpener);
+        let loopback_opener: Arc<dyn LoopbackStreamOpener> = Arc::new(PulseLoopbackOpener);
         Self {
             linux_probe: Arc::new(PactlLinuxLoopbackProbe),
             macos_probe: Arc::new(DefaultMacOsLoopbackProbe),
@@ -1993,6 +2071,31 @@ impl CpalAudioBackend {
         probe_macos_loopback_with(self.macos_probe.as_ref())
     }
 
+    fn linux_capture_device(&self, config: &StreamConfig) -> AudioResult<AudioDevice> {
+        let cap = self.probe_linux_loopback();
+        if !cap.ready {
+            return Err(AudioError::BackendUnavailable(format!(
+                "Linux system-audio loopback unavailable ({}): {}",
+                cap.reason.as_code(),
+                cap.detail
+            )));
+        }
+        let selected = select_linux_monitor_source(
+            &cap.sources,
+            cap.default_sink.as_deref(),
+            config.device_id.as_deref(),
+        )
+        .ok_or_else(|| {
+            AudioError::DeviceNotFound(
+                config
+                    .device_id
+                    .clone()
+                    .unwrap_or_else(|| "No Linux .monitor loopback source available".to_owned()),
+            )
+        })?;
+        Ok(selected.to_audio_device(cap.server_kind))
+    }
+
     fn list_linux_loopback_devices(&self) -> Vec<AudioDevice> {
         let cap = self.probe_linux_loopback();
         cap.sources
@@ -2007,8 +2110,14 @@ impl CpalAudioBackend {
         if let Some(dev) = cap.device {
             devices.push(dev);
         }
-        for virt in self.macos_probe.virtual_loopback_devices() {
+        if cap.backend_kind == MacOsLoopbackBackendKind::CoreAudioProcessTap
+            && cap.screen_recording_granted
+        {
+            devices.push(macos_mix_device(false, false));
+        }
+        for mut virt in self.macos_probe.virtual_loopback_devices() {
             if !devices.iter().any(|existing| existing.id == virt.id) {
+                virt.is_default = devices.is_empty();
                 devices.push(virt);
             }
         }
@@ -2263,6 +2372,49 @@ pub fn wrap_loopback_downmix_callback(
 }
 
 impl AudioBackend for CpalAudioBackend {
+    fn open_meeting_capture(
+        &self,
+        config: &StreamConfig,
+        include_app_audio: bool,
+        on_frames: TimedFrameCallback,
+        on_error: StreamErrorCallback,
+    ) -> AudioResult<Box<dyn CaptureStream>> {
+        // A named native mix must resolve through its own probe. Never replace
+        // an unavailable named source with another platform's default output.
+        if config.kind == DeviceKind::Loopback
+            && config.device_id.as_deref().is_some_and(macos_native_mix)
+        {
+            let device = self
+                .list_macos_loopback_devices()
+                .into_iter()
+                .find(|d| Some(&d.id) == config.device_id.as_ref())
+                .ok_or_else(|| {
+                    AudioError::BackendUnavailable(
+                        "macOS system audio is unavailable. Check Privacy & Security permissions."
+                            .into(),
+                    )
+                })?;
+            return self.loopback_opener.open_timed_loopback(
+                &device,
+                config,
+                include_app_audio,
+                on_frames,
+                on_error,
+            );
+        }
+        if cfg!(target_os = "linux") && config.kind == DeviceKind::Loopback {
+            let device = self.linux_capture_device(config)?;
+            return self.loopback_opener.open_timed_loopback(
+                &device,
+                config,
+                include_app_audio,
+                on_frames,
+                on_error,
+            );
+        }
+        self.open_capture(config, delivery_time(on_frames), on_error)
+    }
+
     fn default_device_key(&self, kind: DeviceKind) -> Option<DeviceKey> {
         // ScreenCaptureKit already follows the system mix. Re-probing it can
         // unnecessarily enumerate all the virtual devices on every tick.
@@ -2344,25 +2496,7 @@ impl AudioBackend for CpalAudioBackend {
     ) -> AudioResult<Box<dyn CaptureStream>> {
         if config.kind == DeviceKind::Loopback {
             if cfg!(target_os = "linux") {
-                let cap = self.probe_linux_loopback();
-                if !cap.ready {
-                    return Err(AudioError::BackendUnavailable(format!(
-                        "Linux system-audio loopback unavailable ({}): {}",
-                        cap.reason.as_code(),
-                        cap.detail
-                    )));
-                }
-                let selected = select_linux_monitor_source(
-                    &cap.sources,
-                    cap.default_sink.as_deref(),
-                    config.device_id.as_deref(),
-                )
-                .ok_or_else(|| {
-                    AudioError::DeviceNotFound(config.device_id.clone().unwrap_or_else(|| {
-                        "No Linux .monitor loopback source available".to_owned()
-                    }))
-                })?;
-                let device = selected.to_audio_device(cap.server_kind);
+                let device = self.linux_capture_device(config)?;
                 return self
                     .loopback_opener
                     .open_loopback(&device, config, on_frames, on_error);
@@ -2383,7 +2517,7 @@ impl AudioBackend for CpalAudioBackend {
                         AudioError::DeviceNotFound("No macOS loopback device available".to_owned())
                     })?
                 };
-                if selected.id == SCREENCAPTUREKIT_DEVICE_ID {
+                if macos_native_mix(&selected.id) {
                     return self
                         .loopback_opener
                         .open_loopback(&selected, config, on_frames, on_error);
@@ -2719,6 +2853,18 @@ mod tests {
     }
 
     #[test]
+    fn pactl_runner_drains_both_pipes_and_times_out_without_using_audio() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--list");
+        let output =
+            PactlLinuxLoopbackProbe::run_probe(&mut command, Duration::from_secs(10)).unwrap();
+        assert!(output.status.success());
+        assert!(!output.stdout.is_empty());
+        let error = PactlLinuxLoopbackProbe::run_probe(&mut command, Duration::ZERO).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn linux_loopback_probe_discovers_pipewire_and_pulseaudio_monitors_only() {
         assert!(is_linux_monitor_name(
             "alsa_output.pci.analog-stereo.monitor"
@@ -2938,6 +3084,75 @@ Source #43
             assert!((f64::from(mono[0]) - c * norm_5_1).abs() < 1e-6);
             assert!((f64::from(mono[1]) - 1.0).abs() < 1e-6);
             assert_eq!(mono[4], 0.0);
+        }
+    }
+
+    #[test]
+    fn macos_tap_precedes_screen_recording_and_does_not_require_its_grant() {
+        for version in ["", "13.6", "14", "14.1.2", "14.x"] {
+            assert!(!supports_process_tap(version), "{version}");
+        }
+        for version in ["14.2", "14.2.0", "14.10.1", "15", "26.2\n"] {
+            assert!(supports_process_tap(version), "{version}");
+        }
+
+        #[derive(Debug)]
+        struct TapProbe(bool);
+        impl MacOsLoopbackProbe for TapProbe {
+            fn process_tap_available(&self) -> bool {
+                true
+            }
+            fn screen_recording_preflight(&self) -> bool {
+                self.0
+            }
+            fn macos_major_version(&self) -> Option<u32> {
+                Some(14)
+            }
+            fn virtual_loopback_devices(&self) -> Vec<AudioDevice> {
+                vec![]
+            }
+        }
+        for granted in [false, true] {
+            let opened = Arc::new(Mutex::new(vec![]));
+            let backend = CpalAudioBackend::with_macos_loopback(
+                Arc::new(TapProbe(granted)),
+                Arc::new(ScriptedLoopbackOpener {
+                    opened_devices: opened.clone(),
+                    frames: vec![0.25, 0.25],
+                }),
+            );
+            let cap = backend.probe_macos_loopback();
+            assert!(cap.ready);
+            assert_eq!(
+                cap.backend_kind,
+                MacOsLoopbackBackendKind::CoreAudioProcessTap
+            );
+            assert_eq!(cap.screen_recording_granted, granted);
+            let devices = backend.list_macos_loopback_devices();
+            assert_eq!(ranked_candidates(&[], &devices, &[]), devices);
+            assert!(opened.lock().unwrap().is_empty());
+            assert_eq!(devices.len(), 1 + usize::from(granted));
+            assert!(devices[0].is_default);
+            assert_eq!(devices[0].id, CORE_AUDIO_TAP_DEVICE_ID);
+            if granted {
+                assert!(!devices[1].is_default);
+                assert_eq!(devices[1].id, SCREENCAPTUREKIT_DEVICE_ID);
+            }
+            for id in [CORE_AUDIO_TAP_DEVICE_ID, SCREENCAPTUREKIT_DEVICE_ID] {
+                let config = StreamConfig {
+                    kind: DeviceKind::Loopback,
+                    device_id: Some(id.into()),
+                    ..Default::default()
+                };
+                let result = backend.open_meeting_capture(
+                    &config,
+                    false,
+                    Box::new(|_, frames| assert!(!frames.is_empty())),
+                    Box::new(|_| panic!("unexpected error")),
+                );
+                assert_eq!(result.is_ok(), id == CORE_AUDIO_TAP_DEVICE_ID || granted);
+            }
+            assert_eq!(opened.lock().unwrap().len(), devices.len());
         }
     }
 

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   BarChart,
   WeekGrid,
+  YearMap,
   changeText,
   hoursText,
   localDay,
@@ -44,11 +45,26 @@ describe("stats charts", () => {
     expect(html).toContain("height:100%");
     expect(html).toContain("height:50%");
     expect(html).toContain("ow-stats-barchart__bar--zero");
+    expect(html).toContain('aria-label="Words per day"');
+    expect(html).toContain("10 words");
+    expect(html).toContain("0 words");
     const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
     grid[1][9] = 8;
     grid[2][9] = 1;
     const week = renderToStaticMarkup(<WeekGrid grid={grid} unit="words" />);
     expect(week.match(/ow-shade--4/g)).toHaveLength(1);
     expect(week.match(/ow-shade--1/g)).toHaveLength(1);
+    expect(week).toContain("Busiest on Tue around 9:00 with 8 words");
+  });
+
+  it("uses active-day quartiles and announces the latest tied peak", () => {
+    const html = renderToStaticMarkup(<YearMap unit="words" days={[
+      ["2026-01-01", 0], ["2026-01-02", 3], ["2026-01-03", 4], ["2026-01-04", 7],
+    ]} />);
+    expect(html.match(/ow-shade--\d/g)).toEqual(["ow-shade--0", "ow-shade--1", "ow-shade--2", "ow-shade--4"]);
+    expect(html).toContain("3 active days.");
+    const tied = renderToStaticMarkup(<YearMap unit="requests" days={[["2026-01-02", 10], ["2026-01-03", 10]]} />);
+    const date = localDay("2026-01-03").toLocaleDateString([], { month: "long", day: "numeric" });
+    expect(tied).toContain(`Busiest on ${date} with 10 requests`);
   });
 });

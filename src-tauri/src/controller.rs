@@ -28,12 +28,15 @@ mod quick_record;
 mod quit;
 mod remote;
 mod restore;
+mod rules;
 mod servers;
 mod settings;
 mod speech;
+mod styles;
 mod updates;
 mod uploads;
 mod walkthrough_capture;
+mod walkthrough_history;
 mod walkthrough_paste;
 mod walkthrough_send;
 mod walkthrough_writing;
@@ -45,7 +48,8 @@ pub(crate) use cleanup::{
     CleanupJob, approved_cleanup_agent, build_local_fast_judge_from, cleanup_is_an_agent,
 };
 use components::directory_size_bytes;
-pub(crate) use credentials::resolve_provider_api_key_from_store;
+pub(crate) use components::input_preferences;
+pub(crate) use credentials::{resolve_provider_api_key_from_store, speech_environment_key};
 use dictation::ActiveDictation;
 pub(crate) use dictation::Dictation;
 pub use dtos::*;
@@ -59,6 +63,8 @@ pub use ports::{
 pub use quick_record::UiRecordingProfile;
 pub(crate) use remote::PeerSessions;
 pub(crate) use remote::lan_interfaces;
+pub use rules::RuleProgress;
+pub(crate) use settings::meeting_mode_notice;
 #[cfg(windows)]
 pub(crate) use settings::parse_recording_overlay_look;
 use settings::{core_settings_to_ui, overlay_look};
@@ -81,7 +87,7 @@ use ow_ai::error::CancelToken as AiCancelToken;
 use ow_ai::judge::FastJudge;
 use ow_ai::llm::client::{ReqwestLlmClient, TextLlmClient, TranscriptCleanupClient};
 use ow_ai::llm::profiles as llm_profiles;
-use ow_ai::text::app_styles::{self as ai_styles, FocusIdentity, FocusSnapshot as AiFocusSnapshot};
+use ow_ai::text::app_styles::{self as ai_styles, FocusSnapshot as AiFocusSnapshot};
 use ow_ai::text::profiles::{
     CleanupProfile, RecordingProfile, automatic_profile, compose_profile_prompt,
     find_cleanup_profile, load_cleanup_profiles,
@@ -92,8 +98,8 @@ use ow_ai::text::{dictionary as ai_dict, snippets as ai_snippets};
 use ow_audio::cues::{Cue, CuePlayer};
 use ow_audio::{
     AudioBackend, AudioPlaybackBackend, AudioPlayer, AudioRecorder, CaptureStream,
-    CpalAudioBackend, CpalPlaybackBackend, DeviceKey, RecorderCallbacks, RecorderConfig,
-    RecordingResult, recover_recordings,
+    CpalAudioBackend, CpalPlaybackBackend, RecorderCallbacks, RecorderConfig, RecordingResult,
+    recover_recordings,
 };
 use ow_automation::actions::consent::{ActionConsentGate, FailClosedConsentGate};
 use ow_automation::actions::runtime::{
@@ -105,7 +111,6 @@ use ow_automation::hooks::filters::FilterContext;
 use ow_automation::hooks::models::FilterStage;
 use ow_automation::hooks::programs::ProgramLauncher;
 use ow_automation::hooks::webhooks::{InMemorySecretStore, ReqwestHttpTransport, SecretStore};
-use ow_automation::mcp::tools::validate_setting_control;
 use ow_core::host_records::{HostIndexChange, HostedKey, HostedKind};
 use ow_core::{
     ActivityState, AppEvent, AppIdentity, AppInfo, AppPaths, AppSettings, CleanupLevel,
@@ -123,12 +128,11 @@ use ow_db::backup::{
 use ow_db::import::{ImportOptions, stage_import};
 use ow_db::refs::{RecordKind, RefRepository};
 use ow_db::{
-    AnnotationInput, AppStyleOverride, CheckpointMode, CleanupRuleUpdate, Database, DictionaryTerm,
-    DictionaryTermUpdate, ExportFormat, ExportOptions, HistoryEntry as DbHistory, HistoryFilter,
-    HistoryRepository, HistoryUpdate, Meeting as DbMeeting, MeetingsRepository, NewCleanupRule,
-    NewDictionaryTerm, NewHistoryEntry, NewSnippet, PersonalizeRepository, RecordAnnotation,
-    Snippet as DbSnippet, SnippetUpdate, StatRecordInput, StatsRepository, UpsertAppStyle,
-    export_entries,
+    CheckpointMode, CleanupRuleUpdate, Database, DictionaryTerm, DictionaryTermUpdate,
+    ExportFormat, ExportOptions, HistoryEntry as DbHistory, HistoryFilter, HistoryRepository,
+    HistoryUpdate, Meeting as DbMeeting, MeetingsRepository, NewCleanupRule, NewDictionaryTerm,
+    NewHistoryEntry, NewSnippet, PersonalizeRepository, RecordAnnotation, Snippet as DbSnippet,
+    SnippetUpdate, StatRecordInput, StatsRepository, export_entries,
 };
 use ow_db::{OriginFilter, host_index};
 use ow_engine::backend::{ParakeetBackend, ReadyState, SpeechBackend, TranscribeOptions};
@@ -281,6 +285,7 @@ pub(crate) struct WalkthroughObserver {
 }
 
 pub(crate) struct StoredWalkthrough {
+    pub(crate) narration: Option<ow_core::host_jobs::NarrationTarget>,
     pub(crate) latest_thumbnail: Option<(String, String)>,
     pub(crate) observer: Option<WalkthroughObserver>,
     pub(crate) writeup_style: Option<String>,
@@ -349,6 +354,7 @@ pub struct AppControllerDeps {
 /// Thin desktop application controller wiring all OpenWhisper crates.
 pub struct AppController {
     diagnostics: Diagnostics,
+    pub(crate) scratchpad: ow_db::scratchpad::Scratchpad,
     pub(crate) paths: AppPaths,
     pub(crate) settings: Arc<RwLock<AppSettings>>,
     pub(crate) runtime_change: Mutex<()>,
@@ -358,6 +364,7 @@ pub struct AppController {
     pub(crate) history_repo: HistoryRepository,
     pub(crate) stats_repo: StatsRepository,
     pub(crate) audio_backend: Arc<dyn AudioBackend>,
+    capture_owner: std::sync::OnceLock<std::sync::Weak<Self>>,
     pub(crate) mic_test_stream: Mutex<Option<Box<dyn CaptureStream>>>,
     pub(crate) audio_player: AudioPlayer,
     pub(crate) playback_backend: Arc<dyn AudioPlaybackBackend>,
@@ -378,6 +385,7 @@ pub struct AppController {
     pub(crate) activity_state: Mutex<ActivityState>,
     event_bus: EventBus,
     pub(crate) action_runtime: Arc<ActionRuntime>,
+    pub(crate) link_opener: Arc<dyn LinkOpener>,
     pub(crate) automation_actions: Mutex<Vec<AutomationActionItem>>,
     pub(crate) hooks: RwLock<Arc<crate::controller_hooks::HookEngines>>,
     desktop_consent_gate: Arc<DesktopConsentGate>,
@@ -399,6 +407,7 @@ pub struct AppController {
     backups: Mutex<ow_db::BackupManager>,
     pub(crate) component_store: ComponentStore,
     pub(crate) model_jobs: Arc<ow_remote::models::ModelJobs>,
+    pub(crate) hub_downloads: ow_platform::speech_hub::HubDownloads,
     single_instance_guard: Mutex<Option<SingleInstanceGuard>>,
     single_instance_server: Mutex<Option<SingleInstanceServer>>,
     bootstrap_report: BootstrapReport,
@@ -459,7 +468,8 @@ impl AppController {
     pub fn production(ctx: BootstrapContext, event_emitter: Arc<dyn EventEmitter>) -> Self {
         let audio_backend: Arc<dyn AudioBackend> = Arc::new(CpalAudioBackend::new());
         let playback_backend: Arc<dyn AudioPlaybackBackend> = Arc::new(CpalPlaybackBackend::new());
-        let speech_backend: Arc<dyn SpeechBackend> = Arc::new(ParakeetBackend::new());
+        let speech_backend: Arc<dyn SpeechBackend> =
+            Arc::new(ParakeetBackend::isolated_current_exe());
         let llm_client: Option<Arc<dyn TextLlmClient>> = ReqwestLlmClient::new()
             .ok()
             .map(|c| Arc::new(c) as Arc<dyn TextLlmClient>);
@@ -533,11 +543,28 @@ impl AppController {
         Self::with_servers(deps, BackgroundServers::new())
     }
 
-    fn with_servers(deps: AppControllerDeps, servers: BackgroundServers) -> Self {
+    fn with_servers(mut deps: AppControllerDeps, servers: BackgroundServers) -> Self {
+        if deps.bootstrap_report.client_only {
+            deps.settings.use_client_edition();
+        }
         let history_repo = HistoryRepository::new(deps.database.clone());
         let stats_repo = StatsRepository::new(deps.database.clone());
         let personalize_repo = PersonalizeRepository::new(deps.database.clone());
         let lists = &deps.settings.personalize;
+        if !lists.transcript_cleanup_rules.is_empty() {
+            let rules: Vec<_> = lists
+                .transcript_cleanup_rules
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(ow_core::domain::MAX_CLEANUP_RULES)
+                .map(str::to_owned)
+                .collect();
+            if let Err(err) = personalize_repo.import_python_rules(&rules) {
+                warn!("Could not import the Python cleanup rules: {err}");
+            }
+        }
         if !lists.dictation_dictionary.is_empty() || !lists.dictation_snippets.is_empty() {
             let words = ai_dict::load_dictionary(&deps.settings);
             let snippets = ai_snippets::load_snippets(&deps.settings);
@@ -568,16 +595,12 @@ impl AppController {
             ),
             remote_options.clone(),
         ));
-        let llm_client = deps.llm_client.map(|own| {
-            Arc::new(crate::remote_ai::RoutedLlm {
-                own,
-                remote: Arc::clone(&remote_ai),
-            }) as Arc<dyn TextLlmClient>
-        });
+        let llm_client = deps.llm_client;
 
-        let speech_router = Arc::new(SwitchableSpeechBackend::new(Arc::clone(
-            &deps.speech_backend,
-        )));
+        let speech_router = Arc::new(
+            SwitchableSpeechBackend::new(Arc::clone(&deps.speech_backend))
+                .with_settings(Arc::clone(&settings_arc)),
+        );
         speech_router
             .remote_backend()
             .set_connect_options(ow_remote::RemoteConnectOptions {
@@ -701,11 +724,36 @@ impl AppController {
             }
         });
 
+        let switch_emitter = deps.event_emitter.clone();
+        let switch_settings = settings_arc.clone();
         let recorder_callbacks = RecorderCallbacks {
             on_level: Some(on_level),
             on_pcm_16k: Some(on_pcm_16k),
             on_vad_event: None,
             on_error: None,
+            on_device_switch: Some(Arc::new(move |old, new| {
+                let name = if new.is_empty() {
+                    "the system default microphone"
+                } else {
+                    &new
+                };
+                let look = overlay_look(
+                    &switch_settings
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+                .to_owned();
+                switch_emitter.emit(
+                    "toast",
+                    json!({
+                        "message": format!("{old} disconnected. Recording continues on {name}."),
+                        "tone": "info"
+                    }),
+                );
+                switch_emitter.emit("overlay:state", json!({
+                    "state": "MomentNotice", "noticeText": format!("Switched to {name}"), "look": look
+                }));
+            })),
         };
         let initial_settings_snap = settings_arc
             .read()
@@ -720,6 +768,7 @@ impl AppController {
         let desktop_consent_gate = deps
             .desktop_consent_gate
             .unwrap_or_else(|| Arc::new(DesktopConsentGate::new(Arc::clone(&deps.event_emitter))));
+        desktop_consent_gate.use_routing_settings(&settings_arc);
 
         let event_bus = EventBus::for_app_session();
         let transport: Arc<dyn ow_automation::hooks::webhooks::HttpTransport> =
@@ -752,12 +801,14 @@ impl AppController {
             Arc::clone(&secrets),
             event_bus.clone(),
             Arc::clone(&settings_arc),
+            &deps.paths.data_dir,
+            servers.mcp_running_probe(),
         );
         let action_runtime = Arc::new(ActionRuntime::new(
             transport,
             launcher,
             secrets,
-            links,
+            Arc::clone(&links),
             clip_sink,
             agents,
             action_consent,
@@ -806,17 +857,36 @@ impl AppController {
         );
         let locator = speaker_files.clone();
         let speaker_embedder = Arc::new(LocalSpeakerModel::new(move |pin| locator.resolve(pin)));
+        let client_only = deps.bootstrap_report.client_only;
         let online_diarizer = Some(Arc::new(OnlineDiarizer::new(Arc::new(
             crate::remote_ai::RoutedEmbedder {
-                own: Some(speaker_embedder.clone()),
+                own: if client_only {
+                    None
+                } else {
+                    Some(speaker_embedder.clone())
+                },
                 remote: Arc::clone(&remote_ai),
                 settings: Arc::clone(&settings_arc),
             },
         ))));
+        let saved_asr = MeetingAsrWorker::new(
+            speech_router.local_backend(),
+            MeetingAsrConfig {
+                preview_enabled: false,
+                ..Default::default()
+            },
+        );
+        let saved_asr = if client_only {
+            saved_asr
+        } else {
+            saved_asr.with_local_speakers(speaker_embedder.clone())
+        };
 
         let meeting_events = ow_automation::hooks::meeting_events::MeetingEventForwarder::new();
         let meeting_bus = event_bus.clone();
         let meeting_emitter = Arc::clone(&deps.event_emitter);
+        let agent_events = event_bus.clone();
+        let agent_emitter = Arc::clone(&deps.event_emitter);
         let meeting_engine = Arc::new(
             MeetingEngine::new(MeetingEngineDeps {
                 repo: Arc::clone(&meetings_repo),
@@ -828,6 +898,12 @@ impl AppController {
                 read_sources: Some(meeting_read_sources),
                 fast_judge: Some(meeting_judge),
             })
+            .with_event_listener(Arc::new(move |event| {
+                agent_emitter.emit(
+                    "openwhisper://event",
+                    agent_events.publish_app_event(event).to_wire_value(),
+                );
+            }))
             .with_segment_listener(Arc::new(move |id, status, added| {
                 meeting_events.forward(&meeting_bus, "segments", &json!({ "items": added }), id);
                 // The end worker drains the final frames after capture stops.
@@ -842,16 +918,7 @@ impl AppController {
                     );
                 }
             }))
-            .with_saved_asr(Arc::new(
-                MeetingAsrWorker::new(
-                    speech_router.local_backend(),
-                    MeetingAsrConfig {
-                        preview_enabled: false,
-                        ..Default::default()
-                    },
-                )
-                .with_local_speakers(speaker_embedder.clone()),
-            )),
+            .with_saved_asr(Arc::new(saved_asr)),
         );
         meeting_engine.set_echo_canceller(Some(Arc::new(crate::meeting_runtime::MeetingEcho)));
 
@@ -1017,6 +1084,7 @@ impl AppController {
                 preview_options: active_preview_options,
                 state: Mutex::new(DictationStateMachine::new()),
                 active: Mutex::default(),
+                rule_take: Mutex::default(),
                 recent: Default::default(),
                 context: ContextCapture::default(),
                 corrections: Arc::default(),
@@ -1059,6 +1127,7 @@ impl AppController {
             },
             updates: Updates {
                 schedule: UpdateSchedule::default(),
+                delivery: Arc::default(),
                 launcher: RwLock::new(None),
             },
             personalization: Personalization {
@@ -1068,6 +1137,7 @@ impl AppController {
                 rule_sources: Mutex::new(persisted_ui_meta.cleanup_rule_sources),
             },
             diagnostics: Diagnostics::default(),
+            scratchpad: ow_db::scratchpad::Scratchpad::new(deps.paths.scratchpad_file()),
             paths: deps.paths,
             settings: settings_arc,
             runtime_change: Mutex::new(()),
@@ -1077,6 +1147,7 @@ impl AppController {
             history_repo,
             stats_repo,
             audio_backend: deps.audio_backend,
+            capture_owner: Default::default(),
             mic_test_stream: Mutex::new(None),
             audio_player,
             playback_backend: deps.playback_backend,
@@ -1096,6 +1167,7 @@ impl AppController {
             activity_state: Mutex::new(activity),
             event_bus,
             action_runtime,
+            link_opener: links,
             automation_actions: Mutex::new(persisted_actions),
             hooks: RwLock::new(Arc::new(hooks)),
             desktop_consent_gate,
@@ -1117,6 +1189,7 @@ impl AppController {
             backups: Mutex::new(backups),
             component_store: deps.component_store,
             model_jobs: Arc::default(),
+            hub_downloads: Default::default(),
             single_instance_guard: Mutex::new(deps.single_instance_guard),
             single_instance_server: Mutex::new(None),
             bootstrap_report: deps.bootstrap_report,
@@ -1142,7 +1215,44 @@ impl AppController {
 
     #[must_use]
     pub fn app_info(&self) -> AppInfo {
-        AppInfo::current()
+        use ow_platform::command::{LinuxSessionKind, SystemCommandRunner, detect_linux_session};
+        let mut info = AppInfo::current();
+        info.wayland = cfg!(target_os = "linux")
+            && matches!(
+                detect_linux_session(&SystemCommandRunner),
+                LinuxSessionKind::Wayland | LinuxSessionKind::Hyprland
+            );
+        if self.client_only() {
+            info.name = ow_platform::edition::Edition::Client.label().into();
+            info.client_only = true;
+        }
+        info
+    }
+
+    #[must_use]
+    pub fn client_only(&self) -> bool {
+        self.bootstrap_report.client_only
+    }
+
+    pub(crate) fn require_local_models(&self) -> ControllerResult<()> {
+        if self.client_only() {
+            return Err(ControllerError::InvalidInput(
+                "Local models require the full edition of OpenWhisper.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_edition_settings(
+        &self,
+        old: &AppSettings,
+        next: &AppSettings,
+    ) -> ControllerResult<()> {
+        if self.client_only() {
+            old.validate_client_change(next)
+                .map_err(ControllerError::InvalidInput)?;
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -1314,6 +1424,27 @@ impl AppController {
             .clone()
     }
 
+    // Moving the window must not republish settings and refresh every settings page.
+    pub(crate) fn remember_geometry(
+        &self,
+        kind: ow_core::window_layout::WindowKind,
+        rect: ow_core::window_layout::Geometry,
+    ) -> ControllerResult<()> {
+        let mut guard = self
+            .settings
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = guard.clone();
+        kind.remember(&mut next.general, rect);
+        if next.general != guard.general {
+            if self.persist_settings {
+                save_settings_atomic(&self.paths.settings_file(), &next)?;
+            }
+            *guard = next;
+        }
+        Ok(())
+    }
+
     pub fn emit_ui_event(&self, event_name: &str, payload: Value) {
         if event_name == "walkthrough:removed"
             && let Some(card) = self.walkthrough_ready()
@@ -1332,6 +1463,7 @@ impl AppController {
     ///
     /// Called by desktop startup in `lib.rs` (NOT during headless unit tests).
     pub fn start_background_runtime_tasks(self: &Arc<Self>) {
+        self.enable_capture_recovery();
         self.start_remote_link_watch();
         self.start_update_schedule();
         let ctrl = Arc::clone(self);
@@ -1342,7 +1474,9 @@ impl AppController {
                     return;
                 }
                 let _ = ctrl.recover_unacknowledged_recordings();
-                let _ = ctrl.check_gpu_crash_offer();
+                if !ctrl.client_only() {
+                    let _ = ctrl.check_gpu_crash_offer();
+                }
                 ctrl.notify_recoverable_meetings_if_any();
                 match ow_audio::recover_recordings(
                     &ctrl.paths.recorded_audio_file(),
@@ -1389,7 +1523,7 @@ impl AppController {
         self.root_platform_cancel.clone()
     }
 
-    /// Returns whether an active recording, meeting, or transcription would be interrupted by Quit.
+    /// Lists work and unsaved edits that would be interrupted by Quit.
     #[must_use]
     pub fn busy_reasons(&self) -> Vec<&'static str> {
         self.quit_review().reasons
@@ -1412,6 +1546,9 @@ impl AppController {
     /// recorder/hotkeys/speech/meeting/remote subsystems, and cleanly checkpointing & closing SQLite.
     pub fn shutdown(&self) -> ShutdownReport {
         let started = Instant::now();
+        if let Err(error) = self.scratchpad.flush(None) {
+            warn!(%error, "Could not save Scratchpad during shutdown");
+        }
         self.cancel_meeting_setup();
         self.walkthroughs.paste.shutdown();
         {
@@ -1434,12 +1571,15 @@ impl AppController {
             match task.step {
                 ShutdownStep::CancelRoot => {
                     self.root_cancel_flag.store(true, Ordering::Release);
+                    self.discard_rule_take();
                     if let Some(job) = self.walkthrough_writing() {
                         self.cancel_walkthrough_writeup(&job.id, &job.operation);
                     }
                     self.updates.schedule.stop();
+                    self.updates.delivery.stop(None);
                     self.root_speech_cancel.cancel();
                     self.root_platform_cancel.cancel();
+                    self.hub_downloads.cancel();
                     self.desktop_consent_gate.cancel_all();
                     let _ = self
                         .single_instance_server

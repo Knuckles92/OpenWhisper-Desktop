@@ -116,7 +116,17 @@ pub struct RemoteSpeechBackend {
 /// same pinned host and model, but never replay a chunk after sending it.
 pub struct MeetingConnection {
     speech: RemoteSpeechBackend,
+    family: String,
     model: String,
+}
+
+fn supports_meeting(family: &str, model: &str) -> bool {
+    // Python hosts can also advertise Apple Silicon MLX and Whisper sizes
+    // outside the catalog of models installed locally by the Rust app.
+    (family == "local_whisper" && ow_core::catalog::find_whisper_model(model).is_some())
+        || (family == "parakeet_mlx" && model == "parakeet-v3-mlx")
+        || ow_core::catalog::find_speech_model(model)
+            .is_some_and(|m| m.backend == family && m.meeting_supported)
 }
 
 impl MeetingConnection {
@@ -131,7 +141,9 @@ impl MeetingConnection {
     ) -> Result<Self, EngineError> {
         let speech = RemoteSpeechBackend::new(pairing, token);
         speech.set_connect_options(RemoteConnectOptions {
-            reports_recording: true,
+            // Only dictation owns a recording ID. Mark this link untracked so an
+            // updater cannot consider the host idle between meeting chunks.
+            reports_recording: false,
             ..options
         });
         let info = speech.connect()?;
@@ -143,7 +155,17 @@ impl MeetingConnection {
                     "The paired computer has no meeting speech model ready.".into(),
                 )
             })?;
-        Ok(Self { speech, model })
+        let family = speech.engine_family();
+        if !supports_meeting(&family, &model) {
+            return Err(EngineError::NotLoaded(
+                "The paired computer's speech engine does not support meetings. Choose a meeting model in Remote engine.".into(),
+            ));
+        }
+        Ok(Self {
+            speech,
+            family,
+            model,
+        })
     }
 
     pub fn revoke(&self) {
@@ -156,7 +178,10 @@ impl MeetingConnection {
         } else {
             self.speech.connect()?
         };
-        if info.state != ReadyState::Ready || info.model_key.as_ref() != Some(&self.model) {
+        if info.state != ReadyState::Ready
+            || info.model_key.as_ref() != Some(&self.model)
+            || self.speech.engine_family() != self.family
+        {
             return Err(EngineError::NotLoaded(
                 "The host changed its speech model. Restore the model approved for this meeting."
                     .into(),
@@ -192,6 +217,15 @@ impl SpeechBackend for MeetingConnection {
 }
 
 impl RemoteSpeechBackend {
+    fn engine_family(&self) -> String {
+        self.meta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .report
+            .family
+            .clone()
+    }
+
     /// Creates a new [`RemoteSpeechBackend`] bound to a saved [`ClientPairing`] and bearer token.
     #[must_use]
     pub fn new(pairing: ClientPairing, token: String) -> Self {
@@ -682,6 +716,7 @@ async fn run_remote_backend_worker(
                         message: "Transcribing on remote host...".to_owned(),
                         fraction: Some(0.0),
                         transcribing: true,
+                        split: None,
                     });
                 }
 
@@ -740,6 +775,7 @@ async fn run_remote_backend_worker(
                                 message: "Transcribing on remote host...".to_owned(),
                                 fraction: Some(1.0),
                                 transcribing: false,
+                                split: None,
                             });
                         }
                         let _ = reply.send(Ok(Transcript {
@@ -979,6 +1015,21 @@ fn map_remote_err(err: RemoteError) -> EngineError {
 #[cfg(test)]
 mod pairing_tests {
     use super::*;
+
+    #[test]
+    fn meeting_host_must_offer_a_compatible_family_and_model() {
+        assert!(supports_meeting("local_whisper", "tiny"));
+        assert!(supports_meeting("parakeet", "parakeet-v3"));
+        assert!(supports_meeting("parakeet_mlx", "parakeet-v3-mlx"));
+        assert!(!supports_meeting("parakeet", "parakeet-v3-mlx"));
+        assert!(!supports_meeting("local_whisper", "parakeet-v3"));
+        assert!(!supports_meeting("parakeet", "unknown"));
+        let unsupported = ow_core::catalog::SPEECH_MODELS
+            .iter()
+            .find(|m| !m.meeting_supported)
+            .unwrap();
+        assert!(!supports_meeting(unsupported.backend, unsupported.key));
+    }
 
     #[test]
     fn refreshing_a_saved_host_replaces_its_token_and_drops_it_when_locked_or_forgotten() {

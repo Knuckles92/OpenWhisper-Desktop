@@ -1,7 +1,7 @@
-import { useEffect } from "react";
 import { ExternalLink, StickyNote, X } from "lucide-react";
 import { isTauriRuntime, showWindow } from "../lib/ipc";
 import { ScratchpadView } from "../pages/ScratchpadView";
+import { Dialog } from "./Dialog";
 
 export interface ScratchpadModalProps {
   open: boolean;
@@ -10,18 +10,6 @@ export interface ScratchpadModalProps {
 }
 
 export function ScratchpadModal({ open, onClose, onNotify }: ScratchpadModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   const handlePopOut = async () => {
@@ -34,7 +22,7 @@ export function ScratchpadModal({ open, onClose, onNotify }: ScratchpadModalProp
   };
 
   return (
-    <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label="Scratchpad" onClick={onClose}>
+    <Dialog label="Scratchpad" onClose={onClose}>
       <div className="ow-scratchpad-modal" onClick={(e) => e.stopPropagation()}>
         <div className="ow-scratchpad-modal__head">
           <div className="ow-row" style={{ gap: "8px" }}>
@@ -69,6 +57,6 @@ export function ScratchpadModal({ open, onClose, onNotify }: ScratchpadModalProp
           />
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

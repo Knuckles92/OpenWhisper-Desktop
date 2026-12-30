@@ -34,6 +34,7 @@ import {
   type OverlayLookId,
 } from "../../overlays";
 import { ACCENT_PRESETS, FONT_SCALE_OPTIONS, useTheme } from "../../theme";
+import { UpdateInstaller } from "../../components/UpdateInstaller";
 import {
   DEFAULT_SETTINGS,
   actionLibrary,
@@ -41,12 +42,13 @@ import {
   checkRecordShortcut,
   cancelRecordCheck,
   deleteApiKey,
-  downloadAndApplyUpdate,
   listApiKeyStatus,
   listCleanupProfiles,
   listTransforms,
   setBindingHotkey,
   setApiKey,
+  listTextEndpoints,
+  speechEndpointChoices,
   verifyApiKey,
   type ApiKeyVerifyResult,
   type RecordingTriggerMode,
@@ -57,6 +59,7 @@ import {
 import { shortcutLabel } from "../../lib/format";
 import { actionSummary } from "./ActionsPage";
 import { resetStandardHotkeys } from "./hotkeyReset";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 // ---------------------------------------------------------------------------
@@ -64,10 +67,9 @@ import type { SettingsSharedContext } from "./destinations";
 // ---------------------------------------------------------------------------
 
 export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
-  const { settings, onUpdateSettings, onNotify, updateInfo, downloadProgress } = ctx;
+  const { settings, onUpdateSettings, onNotify, updateInfo } = ctx;
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
-  const [askRestart, setAskRestart] = useState(true);
 
   return (
     <>
@@ -80,7 +82,11 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
             description="Insert finished dictation directly at your text cursor."
             checked={settings.autoPaste}
             onCheckedChange={(v) => void onUpdateSettings({ autoPaste: v })}
-          />
+          >
+            {typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform) &&
+              <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+                onClick={() => window.dispatchEvent(new Event("openwhisper:mac-access"))}>Set up auto-paste…</button>}
+          </SettingTile>
           <SettingTile
             icon={<RotateCcw size={17} className="ow-ic-slate" />}
             title="Restore the clipboard after pasting"
@@ -139,9 +145,9 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<RotateCcw size={17} className="ow-ic-slate" />}
             title="Ask me to restart after an update"
-            description="Offer a restart prompt after staging a background update."
-            checked={askRestart}
-            onCheckedChange={setAskRestart}
+            description="When OpenWhisper changes on disk, offer to restart once your work is finished."
+            checked={settings.updateRestartPromptEnabled}
+            onCheckedChange={value => void onUpdateSettings({ updateRestartPromptEnabled: value })}
           />
           <SettingTile
             icon={<Download size={17} className="ow-ic-purple" />}
@@ -173,35 +179,10 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           }
           trailing={
             <div className="ow-row" style={{ gap: "6px" }}>
-              {updateInfo?.updateAvailable && updateInfo.downloadUrl && (
-                <button
-                  type="button"
-                  className="ow-btn ow-btn--primary ow-btn--sm"
-                  disabled={applying}
-                  onClick={async () => {
-                    if (!updateInfo.downloadUrl) return;
-                    setApplying(true);
-                    try {
-                      const res = await downloadAndApplyUpdate(
-                        updateInfo.downloadUrl,
-                        updateInfo.sha256 ?? "",
-                        updateInfo.latestVersion
-                      );
-                      onNotify(res.started ? "success" : "error", res.message);
-                    } catch (err) {
-                      onNotify("error", `Update failed: ${String(err)}`);
-                    } finally {
-                      setApplying(false);
-                    }
-                  }}
-                >
-                  {applying ? "Applying…" : `Download v${updateInfo.latestVersion}`}
-                </button>
-              )}
               <button
                 type="button"
                 className="ow-btn ow-btn--neutral ow-btn--sm"
-                disabled={checking}
+                disabled={checking || applying}
                 onClick={async () => {
                   setChecking(true);
                   try {
@@ -228,19 +209,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
             </div>
           }
         >
-          {downloadProgress["app-update"] && (
-            <div role="status">
-              <p>{downloadProgress["app-update"].message}</p>
-              <div className="ow-progress">
-                <div
-                  className="ow-progress__bar"
-                  style={{
-                    width: `${Math.max(0, Math.min(100, downloadProgress["app-update"].percent))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          )}
+          <UpdateInstaller result={updateInfo} checking={checking} onBusy={setApplying} />
         </SettingTile>
       </div>
     </>
@@ -253,7 +222,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
 
 export function AppearancePage({ ctx }: { ctx: SettingsSharedContext }) {
   const { settings, onUpdateSettings, onNotify } = ctx;
-  const { themeMode, resolvedTheme, accent, fontScale, setThemeMode, setAccent, setFontScale } =
+  const { themeMode, resolvedTheme, omarchyDesktop, desktopAccent, accent, fontScale, setThemeMode, setAccent, setFontScale } =
     useTheme();
 
   const isHidden = settings.overlayLook === "hidden";
@@ -287,7 +256,7 @@ export function AppearancePage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<Palette size={17} className="ow-ic-purple" />}
             title="Theme"
-            description="Dark, light, or match your operating system."
+            description={omarchyDesktop ? "System and Omarchy follow your desktop palette. Dark and Light stay fixed." : "System follows your operating system. Omarchy reads its desktop palette or uses dark colors if unavailable."}
           >
             <SegmentedControl<ThemeMode>
               compact
@@ -300,7 +269,8 @@ export function AppearancePage({ ctx }: { ctx: SettingsSharedContext }) {
               options={[
                 { value: "dark", label: "Dark" },
                 { value: "light", label: "Light" },
-                { value: "system", label: "Match system" },
+                { value: "system", label: "System" },
+                { value: "omarchy", label: "Omarchy" },
               ]}
             />
           </SettingTile>
@@ -330,11 +300,11 @@ export function AppearancePage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Palette size={17} className="ow-ic-blue" />}
           title="Accent color"
-          description="Highlight active controls, switches, and focus indicators across OpenWhisper."
+          description={desktopAccent ? "Using your desktop accent. Choose a color below to keep it across theme changes." : "Highlight active controls, switches, and focus indicators across OpenWhisper."}
         >
           <div className="ow-swatches">
             {ACCENT_PRESETS.map((preset) => {
-              const active = preset.id === accent;
+              const active = !desktopAccent && preset.id === accent;
               return (
                 <button
                   key={preset.id}
@@ -538,7 +508,7 @@ export function HotkeysPage({ ctx }: { ctx: SettingsSharedContext }) {
   const doubleTapKeep = settings.handsFreeLatch;
   const setDoubleTapKeep = (enabled: boolean) => void onUpdateSettings({ handsFreeLatch: enabled });
 
-  const [bindings, setBindings] = useState<Record<ShortcutKind, ShortcutRow[]> | null>(null);
+  const [bindings, setBindings] = useKept<Record<ShortcutKind, ShortcutRow[]> | null>("shortcuts", null);
   const [saving, setSaving] = useState("");
   const [resetOpen, setResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -980,6 +950,7 @@ const API_PROVIDERS: ReadonlyArray<{
   placeholder: string;
   usage: string;
   defaultBaseUrl?: string;
+  noCatalog?: boolean;
 }> = [
   {
     id: "openai",
@@ -1010,14 +981,42 @@ const API_PROVIDERS: ReadonlyArray<{
     label: "Google Gemini",
     envVar: "GEMINI_API_KEY",
     placeholder: "AIza…",
-    usage: "Used for Google Gemini AI cleanup and meeting summaries.",
+    usage: "Used for Gemini transcription, AI cleanup and meeting summaries.",
   },
   {
     id: "groq",
     label: "Groq",
     envVar: "GROQ_API_KEY",
     placeholder: "gsk_…",
-    usage: "Used for low-latency Groq inference for AI cleanup and meeting reports.",
+    usage: "Used for Groq Whisper transcription, AI cleanup and meeting reports.",
+  },
+  {
+    id: "opencode_go",
+    label: "OpenCode Go",
+    envVar: "OPENCODE_GO_API_KEY",
+    placeholder: "OpenCode Go API key",
+    usage: "Used for OpenCode Go text models.",
+  },
+  {
+    id: "opencode_zen",
+    label: "OpenCode Zen",
+    envVar: "OPENCODE_ZEN_API_KEY",
+    placeholder: "OpenCode Zen API key",
+    usage: "Used for OpenCode Zen text models.",
+  },
+  {
+    id: "assemblyai",
+    label: "AssemblyAI",
+    envVar: "ASSEMBLYAI_API_KEY",
+    placeholder: "AssemblyAI API key",
+    usage: "Used for cleaned or verbatim transcription with the AssemblyAI Dictation API.",
+  },
+  {
+    id: "cohere",
+    label: "Cohere",
+    envVar: "COHERE_API_KEY",
+    placeholder: "Cohere API key",
+    usage: "Used for speech transcription with Cohere Transcribe.",
   },
   {
     id: "typesafe",
@@ -1029,16 +1028,43 @@ const API_PROVIDERS: ReadonlyArray<{
 ];
 
 export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
-  const { apiKeyStatuses, onNotify } = ctx;
-  const [selectedId, setSelectedId] = useState<string>("openai");
+  const { apiKeyStatuses, onNotify, setApiKeyStatuses } = ctx;
+  const [service] = useState(() => ctx.settings.selectedBackend === "openai_api"
+    ? ctx.settings.speechEndpointId : "openai");
+  const [selectedId, setSelectedId] = useState(() =>
+    API_PROVIDERS.find(p => p.id === (service === "gemini" ? "google" : service))?.id ?? "");
   const [keyInput, setKeyInput] = useState("");
-  const [baseUrlInput, setBaseUrlInput] = useState("");
+  const [providers, setProviders] = useState(API_PROVIDERS);
+  useEffect(() => {
+    let active = true;
+    void Promise.all([listTextEndpoints(), speechEndpointChoices(), listApiKeyStatus()]).then(([entries, speech, statuses]) => {
+      if (!active) return;
+      setApiKeyStatuses(statuses);
+      setProviders([...API_PROVIDERS, ...entries.filter(ep => ep.apiKeyEnv).map(ep => ({
+        id: ep.id, label: ep.name, envVar: ep.apiKeyEnv, placeholder: "API key",
+        usage: "Used for AI cleanup and meeting intelligence.", defaultBaseUrl: ep.baseUrl,
+      })), ...speech.flatMap(ep => ep.credentialProvider ? [{
+        id: ep.credentialProvider, label: ep.name + " speech", envVar: ep.apiKeyEnv,
+        placeholder: "Speech server key", noCatalog: !ep.discovery,
+        usage: "This saved key is used only for " + ep.baseUrl + "." +
+          (ep.discovery ? " Test requests the model list without sending audio." : " This server checks keys during transcription."),
+      }] : [])]);
+      setSelectedId(current => current || speech.find(ep => ep.id === service)?.credentialProvider || "openai");
+    }).catch(err => {
+      if (active) {
+        setSelectedId(current => current || "openai");
+        onNotify("error", String(err));
+      }
+    });
+    return () => { active = false; };
+  }, [onNotify, service, setApiKeyStatuses]);
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [verifyResult, setVerifyResult] = useState<ApiKeyVerifyResult | null>(null);
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
 
-  const provider = API_PROVIDERS.find((p) => p.id === selectedId) ?? API_PROVIDERS[0];
+  const provider = providers.find((p) => p.id === selectedId);
+  if (!provider) return <p className="ow-muted" role="status">Loading saved credentials…</p>;
   const status = apiKeyStatuses.find((s) => s.provider.toLowerCase() === provider.id);
   const configured = Boolean(status?.configured);
   const sourceLabel = status?.source || "none";
@@ -1068,11 +1094,12 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
     setBusy(true);
     try {
       if (keyInput.trim()) {
-        await setApiKey(provider.id, keyInput.trim());
+        const saved = await setApiKey(provider.id, keyInput.trim());
+        if (!saved.ok) throw Error("Could not store this API key.");
         ctx.setApiKeyStatuses(await listApiKeyStatus());
         setKeyInput("");
       }
-      const res = await verifyApiKey(provider.id, baseUrlInput.trim() || undefined);
+      const res = await verifyApiKey(provider.id);
       setVerifyResult(res);
       onNotify(res.valid ? "success" : "warning", res.message);
     } catch (err) {
@@ -1111,19 +1138,21 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
       >
         <select
           className="ow-select"
+          aria-label="Credential provider"
+          disabled={busy}
           value={selectedId}
           onChange={(e) => {
             setSelectedId(e.target.value);
             setKeyInput("");
-            setBaseUrlInput("");
+            setShowKey(false);
             setVerifyResult(null);
           }}
         >
-          {API_PROVIDERS.map((p) => {
+          {providers.map((p) => {
             const st = apiKeyStatuses.find((s) => s.provider.toLowerCase() === p.id);
             return (
               <option key={p.id} value={p.id}>
-                {p.label} · {p.envVar} {st?.configured ? "(Saved)" : ""}
+                {p.label} · {p.envVar} {st?.source === "env" ? "(Environment)" : st?.configured ? "(Saved)" : ""}
               </option>
             );
           })}
@@ -1140,13 +1169,13 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
         >
           {configured ? <CheckCircle2 size={15} /> : <Info size={15} />}
           <span>
-            {configured
+            {sourceLabel === "env" ? "Using the environment variable." : configured
               ? `Saved in OS Credential Manager (${sourceLabel}) · ••••••••`
               : "No key set."}
           </span>
         </div>
 
-        <div className="ow-muted" style={{ fontSize: "12px", marginTop: "2px" }}>
+        <div className="ow-muted" style={{ fontSize: "12px", marginTop: "2px", overflowWrap: "anywhere" }}>
           {provider.usage}
         </div>
       </SettingTile>
@@ -1181,14 +1210,9 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
         </div>
 
         {provider.defaultBaseUrl && (
-          <input
-            type="text"
-            className="ow-input ow-mono"
-            style={{ marginTop: "6px" }}
-            placeholder={`Optional base URL (default: ${provider.defaultBaseUrl})`}
-            value={baseUrlInput}
-            onChange={(e) => setBaseUrlInput(e.target.value)}
-          />
+          <p className="ow-muted" style={{overflowWrap: "anywhere"}}>
+            Verification server <span className="ow-mono">{provider.defaultBaseUrl}</span>
+          </p>
         )}
 
         <div className="ow-row ow-row--between ow-row--wrap" style={{ marginTop: "8px", gap: "8px" }}>
@@ -1202,7 +1226,7 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
             >
               Save key
             </button>
-            <button
+            {!provider.noCatalog && <button
               type="button"
               className="ow-btn ow-btn--neutral ow-btn--sm"
               style={{ minWidth: "84px" }}
@@ -1210,12 +1234,12 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
               onClick={() => void handleTest()}
             >
               Test
-            </button>
+            </button>}
           </div>
           <button
             type="button"
             className="ow-btn ow-btn--danger ow-btn--sm"
-            disabled={busy || !configured}
+            disabled={busy || !configured || sourceLabel === "env"}
             onClick={() => setRemoveConfirmOpen(true)}
           >
             <Trash2 size={13} />
@@ -1276,9 +1300,10 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
 // 30. Developer Options (`advanced`)
 // ---------------------------------------------------------------------------
 
-export function DeveloperPage({ ctx }: { ctx: SettingsSharedContext }) {
-  const { settings, onUpdateSettings, diagnostics } = ctx;
-  const [keepShortGuard, setKeepShortGuard] = useState(true);
+export function DeveloperPage({ ctx }: {
+  ctx: Pick<SettingsSharedContext, "settings" | "onUpdateSettings" | "diagnostics" | "core" | "onPatchCore">;
+}) {
+  const { settings, onUpdateSettings, diagnostics, core, onPatchCore } = ctx;
 
   return (
     <>
@@ -1287,9 +1312,9 @@ export function DeveloperPage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Shield size={17} className="ow-ic-blue" />}
           title="Keep the live transcript if re-transcription is much shorter"
-          description="Protects against accidental truncation if an end-of-meeting re-transcription pass returns less than 80% of the live transcript length."
-          checked={keepShortGuard}
-          onCheckedChange={setKeepShortGuard}
+          description="Keep the original if a final pass or retry has fewer than 80% of its words."
+          checked={core.meeting_redecode_coverage_guard}
+          onCheckedChange={(v) => void onPatchCore({ meeting_redecode_coverage_guard: v })}
         />
       </div>
 

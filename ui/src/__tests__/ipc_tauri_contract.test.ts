@@ -1,4 +1,4 @@
-import { monitorMicrophone } from "../lib/micMonitor";
+import { checkMicrophone, monitorMicrophone } from "../lib/micMonitor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invokeMock = vi.fn();
@@ -6,6 +6,7 @@ const listenMock = vi.fn();
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
+  Channel: class { onmessage?: unknown },
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -15,7 +16,23 @@ vi.mock("@tauri-apps/api/event", () => ({
 import {
   DEFAULT_SETTINGS,
   getDesktopState,
+  openReaderWindow,
+  openStatsWindow,
+  navigateFromStats,
+  readReaderWindow,
+  openModelsFolder,
   notifyMainInterfaceReady,
+  syncTray,
+  openHostFolder,
+  cleanHostTemporaryFiles,
+  macAccess,
+  macAccessTrusted,
+  updatedAppNeedsRestart,
+  restartUpdatedApp,
+  readScratchpad,
+  editScratchpad,
+  takeScratchpadInput,
+  transformScratchpad,
   getOverlayState,
   overlayPainted,
   waitForInvite,
@@ -28,6 +45,8 @@ import {
   pickActionProgram,
   adoptExistingModels,
   annotateHistoryEntry,
+  recordAnnotation,
+  openRecordReference,
   annotateMeeting,
   applyCleanupRunner,
   askMeetingQuestion,
@@ -37,6 +56,7 @@ import {
   audioPlaybackState,
   audioPlaybackStop,
   bringBackRemoteDictations,
+  checkoutPairedMeeting,
   buildMcpClientConfigJson,
   configureMeetingAgent,
   getMeetingAgentAccess,
@@ -60,6 +80,14 @@ import {
   deleteDictionaryEntry,
   setDictionaryStarred,
   deleteHistoryEntry,
+  clearLocalHistory,
+  recordingRetryQueue,
+  retryRecording,
+  listSpeechServerModels,
+  speechEndpointChoices,
+  retranscribeRecording,
+  keepFailedRecording,
+  openRecordingsFolder,
   deleteMeeting,
   deleteSnippetEntry,
   deleteWalkthrough,
@@ -68,11 +96,15 @@ import {
   setBindingHotkey,
   dismissGpuCrashOffer,
   downloadAndApplyUpdate,
+  appUpdateProgress,
+  cancelAppUpdate,
+  updateReleasePage,
   downloadComponent,
   emitMockEvent,
   enqueueUploadFiles,
   probeUploadFile,
   exportHistory,
+  saveHistoryExport,
   exportMeeting,
   saveReaderDocument,
   copyWalkthrough,
@@ -101,10 +133,13 @@ import {
   getHistoryEntry,
   getMeetingDetail,
   getRemoteStatus,
+  testMeetingConnection,
   getRuntimeStatus,
   getServerStatuses,
   getSettings,
+  getDesktopPalette,
   getStatsSummary,
+  getHostTelemetry,
   getWalkthroughDetail,
   getWalkthroughPreview,
   getWalkthroughWriteupScreenshots,
@@ -121,18 +156,38 @@ import {
   listAudioDevices,
   listAutomationActions,
   listCleanupRules,
+  dictateCleanupRule,
+  stopCleanupRule,
+  polishCleanupRule,
   listComponents,
   listDictionary,
   listInstalledAgents,
+  listCleanupModels,
+  listCleanupProviders,
   listMeetings,
   recordingMeetingId,
+  getModeRecordings,
+  skipMeetingFinalization,
   listPeerHistory,
   listRecoverableMeetings,
   listSnippets,
   listSpeechModels,
+  pickSpeechModelFile,
+  inspectCustomSpeechModel,
+  listCustomSpeechModels,
+  discoverSpeechModels,
+  listHubSpeechModels,
+  downloadHubSpeechModel,
+  cancelHubSpeechDownload,
+  dismissSpeechModels,
+  registerCustomSpeechModel,
+  forgetCustomSpeechModel,
   listUploadJobs,
   listWalkthroughs,
+  walkthroughAnnotation,
+  openWalkthroughReference,
   getHooks,
+  hookNeedsHttps,
   openMeetingDashboard,
   openMeetingFolder,
   pauseMeeting,
@@ -219,6 +274,114 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
       configurable: true,
       writable: true,
     });
+  });
+
+  it("requests a new audio probe without granting consent and calls only named macOS actions", async () => {
+    await respondConsent("meeting-audio-1", false, true);
+    expect(invokeMock).toHaveBeenCalledWith("respond_consent", { requestId:"meeting-audio-1", approved:false, retryAudio:true });
+    for (const action of ["open_keychain","open_screen_recording","open_microphone"] as const) {
+      await macAccess(action);
+      expect(invokeMock).toHaveBeenLastCalledWith("mac_access", {action});
+    }
+  });
+
+  it("opens the default model cache or the folder for a selected model by ID", async () => {
+    await openModelsFolder();
+    expect(invokeMock).toHaveBeenCalledWith("open_models_folder", { id: null });
+    await openModelsFolder("custom-abc");
+    expect(invokeMock).toHaveBeenLastCalledWith("open_models_folder", { id: "custom-abc" });
+  });
+
+  it("opens Stats independently and sends feature selections to the main window", async () => {
+    await openStatsWindow(true);
+    expect(invokeMock).toHaveBeenLastCalledWith("open_stats_window", { host: true });
+    for (const destination of ["quick_record", "meeting", "host_dashboard", "toggle_host_mode", "snippets"] as const) {
+      await navigateFromStats(destination);
+      expect(invokeMock).toHaveBeenLastCalledWith("navigate_from_stats", { destination });
+    }
+  });
+
+  it("hands reader pages to the native window and requests only the caller's own document", async () => {
+    const payload = { title: "Interview", text: "", pageId: "detail", raw: true,
+      pages: [{ id: "detail", label: "Transcript", text: "Fixed.", rawText: "raw" }] };
+    await openReaderWindow(payload);
+    expect(invokeMock).toHaveBeenCalledWith("open_reader_window", { document: payload });
+    invokeMock.mockResolvedValueOnce(payload);
+    expect(await readReaderWindow()).toEqual(payload);
+    expect(invokeMock).toHaveBeenLastCalledWith("read_reader_window");
+  });
+
+  it("exports complete local JSON while keeping colliding paired records separate", async () => {
+    const display = {
+      id:"hist-1", title:"T", text:"body", rawText:"body", createdAt:"2026-01-01", durationMs:1000,
+      wordCount:1, source:"dictation" as const, modelId:"asr", tags:[], starred:false, cleanedUp:false,
+    };
+    const saved = { ...display, showOriginal:true, cleanedText:"Body.", metadataJson:'{"file_size":500}' };
+    const native = JSON.stringify({ format_version:1, exported_at:"today", entries:[saved] });
+    invokeMock.mockResolvedValueOnce(native);
+    expect((await exportHistory("json", [display])).content).toBe(native);
+    const paired = { ...display, text:"on host", storedOn:{host:"paired",scope:"scope",hasAudio:false} };
+    const origin = { ...display, id:"owned-elsewhere", originDeviceId:"phone" };
+    invokeMock.mockResolvedValueOnce(native);
+    const mixed = await exportHistory("json", [paired, display, origin]);
+    expect(JSON.parse(mixed.content)).toEqual({
+      format_version:1, exported_at:"today", entries:[paired, saved, origin],
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("export_history", {format:"json", entryIds:["hist-1"]});
+    const shared = await exportHistory("json", [paired, origin]);
+    expect(JSON.parse(shared.content)).toMatchObject({format_version:1, entries:[paired, origin]});
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    invokeMock.mockResolvedValueOnce('{"entries":[]}');
+    await expect(exportHistory("json", [display])).rejects.toThrow("Refresh History");
+  });
+
+  it("sends History documents to the native picker without accepting a renderer destination", async () => {
+    const documents = [{stem:"unknown_date", content:"transcript"}];
+    invokeMock.mockResolvedValueOnce(null);
+    await expect(saveHistoryExport("md", true, documents)).resolves.toBeNull();
+    expect(invokeMock).toHaveBeenLastCalledWith("save_history_export", {format:"md", separate:true, documents});
+  });
+
+  it("requests an approved host folder and only sends a confirmed temporary cleanup", async () => {
+    await expect(cleanHostTemporaryFiles(false)).rejects.toThrow("Confirm cleanup");
+    await openHostFolder("D:/Data/openwhisper.db");
+    await cleanHostTemporaryFiles(true);
+    expect(invokeMock.mock.calls).toEqual([
+      ["open_host_folder", {path:"D:/Data/openwhisper.db"}],
+      ["clean_host_temporary_files", {confirmed:true}],
+    ]);
+  });
+
+  it("routes desktop and update actions through the native shell", async () => {
+    await syncTray(true, "2.9.26");
+    await syncTray(false, null);
+    await macAccess("inspect");
+    await macAccessTrusted();
+    await updatedAppNeedsRestart();
+    await restartUpdatedApp();
+    expect(invokeMock.mock.calls).toEqual([
+      ["sync_tray", {host: true, version: "2.9.26"}],
+      ["sync_tray", {host: false, version: null}],
+      ["mac_access", {action: "inspect"}],
+      ["mac_access_trusted"],
+      ["updated_app_needs_restart"],
+      ["restart_updated_app"],
+    ]);
+  });
+
+  it("keeps the Scratchpad file, caret and transform commands separate from History", async () => {
+    await readScratchpad();
+    await editScratchpad("");
+    const left = "📝" + "x".repeat(999);
+    const right = "y".repeat(199) + "🎧";
+    await takeScratchpadInput(left + "word" + right, left.length, left.length + 4);
+    await transformScratchpad("formal", "word");
+    expect(invokeMock.mock.calls).toEqual([
+      ["read_scratchpad"],
+      ["edit_scratchpad", { text: "" }],
+      ["take_scratchpad_input", { before: "x".repeat(999), selected: "word", after: "y".repeat(199) }],
+      ["transform_scratchpad", { id: "formal", text: "word" }],
+    ]);
   });
 
   it("drops a Settings test when navigation wins before or during dispatch", async () => {
@@ -326,6 +489,34 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("overlay_painted", {generation:9});
   });
 
+  it("checks only the setup microphone, reports quiet or detected audio and releases it after 15 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const heard of [false, true]) {
+        invokeMock.mockClear();
+        invokeMock.mockResolvedValueOnce({ active: true, deviceName: "Desk" });
+        const verdict = vi.fn(), finished = vi.fn(), failed = vi.fn(), level = vi.fn();
+        const release = checkMicrophone("desk", level, verdict, finished, failed);
+        await vi.advanceTimersByTimeAsync(0);
+        const send = listenMock.mock.calls.at(-1)![1];
+        send({payload:{source:"loopback",level:1,rms:0.4}});
+        send({payload:{source:"mic_test",level:1,rms:0.003}});
+        expect(level).toHaveBeenCalledExactlyOnceWith(0);
+        await vi.advanceTimersByTimeAsync(3999);
+        expect(verdict).toHaveBeenLastCalledWith("listening");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(verdict).toHaveBeenLastCalledWith("quiet");
+        if (heard) send({payload:{source:"mic_test",level:0.01,rms:0.02}});
+        await vi.advanceTimersByTimeAsync(11000);
+        expect(verdict).toHaveBeenLastCalledWith(heard ? "heard" : "silent");
+        expect(finished).toHaveBeenCalledOnce();
+        await release();
+        expect(invokeMock.mock.calls.map(c => c[0])).toEqual(["start_mic_test", "stop_mic_test"]);
+        expect(failed).not.toHaveBeenCalled();
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("releases a late microphone preview before opening the next page's meter", async () => {
     const started = vi.fn(), level = vi.fn(), failed = vi.fn(), off = vi.fn();
     let finish!: (value: unknown) => void;
@@ -430,6 +621,11 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     await getSettings();
     expect(invokeMock).toHaveBeenLastCalledWith("get_settings");
 
+    const desktop = { desktop: true, mode: "dark", colors: { background: "#1a1b26", foreground: "#a9b1d6" } };
+    invokeMock.mockResolvedValueOnce(desktop);
+    expect(await getDesktopPalette("omarchy")).toEqual(desktop);
+    expect(invokeMock).toHaveBeenLastCalledWith("get_desktop_palette", { preference: "omarchy" });
+
     invokeMock.mockResolvedValueOnce({ ...DEFAULT_SETTINGS, overlayLook: "ocean" });
     await updateSettings({ overlayLook: "ocean", overlayLabelParts: { dot: true, status: false, timer: true } });
     expect(invokeMock).toHaveBeenLastCalledWith("update_settings", {
@@ -471,8 +667,33 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
       tags: ["t1"],
     });
 
+    for (const kind of ["transcription", "meeting", "walkthrough"] as const) {
+      await recordAnnotation(kind, "item-1");
+      expect(invokeMock).toHaveBeenLastCalledWith("record_annotation", {kind, id:"item-1", edit:null});
+      await recordAnnotation(kind, "item-1", {action:"clear"});
+      expect(invokeMock).toHaveBeenLastCalledWith("record_annotation", {kind, id:"item-1", edit:{action:"clear"}});
+      await openRecordReference(kind, "item-1", "https://example.invalid/task");
+      expect(invokeMock).toHaveBeenLastCalledWith("open_record_reference", {kind, id:"item-1", url:"https://example.invalid/task"});
+    }
     await deleteHistoryEntry("hist-1");
     expect(invokeMock).toHaveBeenLastCalledWith("delete_history_entry", { id: "hist-1" });
+    await deleteHistoryEntry("hist-2", true);
+    expect(invokeMock).toHaveBeenLastCalledWith("delete_history_entry", { id: "hist-2", deleteAudio: true });
+    await deleteHistoryEntry("take-1", true, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("delete_history_entry", { id: "take-1", deleteAudio: true, failedOnly: true });
+    await clearLocalHistory(false);
+    expect(invokeMock).toHaveBeenLastCalledWith("clear_local_history", { deleteAudio: false });
+    await recordingRetryQueue();
+    expect(invokeMock).toHaveBeenLastCalledWith("recording_retry_queue");
+    await keepFailedRecording("take-1");
+    expect(invokeMock).toHaveBeenLastCalledWith("keep_failed_recording", { id: "take-1" });
+    const destination = { backend: "parakeet", model: "parakeet-v3", host: null, speechDestination: null, cleanupProvider: null, cleanupModel: null };
+    await retranscribeRecording("take-1", "scope", destination);
+    expect(invokeMock).toHaveBeenLastCalledWith("retranscribe_recording", { id: "take-1", scope: "scope", destination });
+    await retryRecording("take-1", destination, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("retry_recording", { id: "take-1", destination, queued: true });
+    await openRecordingsFolder("take-1");
+    expect(invokeMock).toHaveBeenLastCalledWith("open_recordings_folder", { id: "take-1" });
 
     invokeMock.mockResolvedValueOnce("# exported");
     await exportHistory("md", [
@@ -504,9 +725,15 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await getStatsSummary();
     expect(invokeMock).toHaveBeenLastCalledWith("get_stats_summary");
+    await getHostTelemetry(true);
+    expect(invokeMock).toHaveBeenLastCalledWith("get_host_telemetry", { includeStorage: true });
 
     await recordingMeetingId();
     expect(invokeMock).toHaveBeenLastCalledWith("recording_meeting_id");
+    await getModeRecordings();
+    expect(invokeMock).toHaveBeenLastCalledWith("get_mode_recordings");
+    await skipMeetingFinalization("mtg-1");
+    expect(invokeMock).toHaveBeenLastCalledWith("skip_meeting_finalization", { id: "mtg-1" });
     await listMeetings();
     expect(invokeMock).toHaveBeenLastCalledWith("list_meetings");
 
@@ -527,6 +754,14 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await listWalkthroughs();
     expect(invokeMock).toHaveBeenLastCalledWith("list_walkthroughs");
+    await listWalkthroughs("guide step");
+    expect(invokeMock).toHaveBeenLastCalledWith("list_walkthroughs", {query:"guide step"});
+    await walkthroughAnnotation("wt-1");
+    expect(invokeMock).toHaveBeenLastCalledWith("walkthrough_annotation", {id:"wt-1", edit:null});
+    await walkthroughAnnotation("wt-1", noteEdit);
+    expect(invokeMock).toHaveBeenLastCalledWith("walkthrough_annotation", {id:"wt-1", edit:noteEdit});
+    await openWalkthroughReference("wt-1","https://example.invalid/1");
+    expect(invokeMock).toHaveBeenLastCalledWith("open_walkthrough_reference", {id:"wt-1", url:"https://example.invalid/1"});
 
     await getWalkthroughDetail("wt-1");
     expect(invokeMock).toHaveBeenLastCalledWith("get_walkthrough_detail", { id: "wt-1" });
@@ -648,6 +883,15 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await listCleanupRules();
     expect(invokeMock).toHaveBeenLastCalledWith("list_cleanup_rules");
+    const progress = vi.fn();
+    await dictateCleanupRule("take", progress);
+    expect(invokeMock).toHaveBeenLastCalledWith("dictate_cleanup_rule", {
+      requestId: "take", onProgress: expect.objectContaining({onmessage: progress}),
+    });
+    await stopCleanupRule("take", true);
+    expect(invokeMock).toHaveBeenLastCalledWith("stop_cleanup_rule", {requestId: "take", discard: true});
+    await polishCleanupRule("my words", "ollama", "local");
+    expect(invokeMock).toHaveBeenLastCalledWith("polish_cleanup_rule", {instruction: "my words", provider:"ollama", model:"local"});
 
     await upsertCleanupRule({ name: "No fillers", instruction: "Remove um", source: "user", enabled: true });
     expect(invokeMock).toHaveBeenLastCalledWith("upsert_cleanup_rule", {
@@ -660,8 +904,34 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     await listAudioDevices();
     expect(invokeMock).toHaveBeenLastCalledWith("list_audio_devices");
 
+    const model = { key: "", label: "Private", path: "my.gguf", backend: "parakeet" as const };
+    await pickSpeechModelFile();
+    expect(invokeMock).toHaveBeenLastCalledWith("pick_speech_model_file");
+    await inspectCustomSpeechModel(model.path);
+    expect(invokeMock).toHaveBeenLastCalledWith("inspect_custom_speech_model", { path: model.path });
+    await listCustomSpeechModels();
+    expect(invokeMock).toHaveBeenLastCalledWith("list_custom_speech_models");
+    await discoverSpeechModels(null, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("discover_speech_models", { folder: null, unseenOnly: true });
+    await listHubSpeechModels("test/models", "asr", true);
+    expect(invokeMock).toHaveBeenLastCalledWith("list_hub_speech_models", { repository: "test/models", subfolder: "asr", consent: true });
+    const file = { repository: "test/models", revision: "c".repeat(40), filename: "asr/file.gguf", sha256: "a".repeat(64), sizeBytes: 42 };
+    await downloadHubSpeechModel(file, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("download_hub_speech_model", { file, consent: true });
+    await cancelHubSpeechDownload();
+    expect(invokeMock).toHaveBeenLastCalledWith("cancel_hub_speech_download");
+    await dismissSpeechModels(["my.gguf"]);
+    expect(invokeMock).toHaveBeenLastCalledWith("dismiss_speech_models", { paths: ["my.gguf"] });
+    await registerCustomSpeechModel(model);
+    expect(invokeMock).toHaveBeenLastCalledWith("register_custom_speech_model", { model });
+    await forgetCustomSpeechModel("custom-test");
+    expect(invokeMock).toHaveBeenLastCalledWith("forget_custom_speech_model", { key: "custom-test" });
     await listSpeechModels();
     expect(invokeMock).toHaveBeenLastCalledWith("list_speech_models");
+    await speechEndpointChoices();
+    expect(invokeMock).toHaveBeenLastCalledWith("speech_endpoint_choices");
+    await listSpeechServerModels("localai");
+    expect(invokeMock).toHaveBeenLastCalledWith("list_speech_server_models", { id: "localai" });
 
     await getRuntimeStatus();
     expect(invokeMock).toHaveBeenLastCalledWith("get_runtime_status");
@@ -709,9 +979,18 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await checkForUpdates();
     expect(invokeMock).toHaveBeenLastCalledWith("check_for_updates");
+    await appUpdateProgress();
+    expect(invokeMock).toHaveBeenLastCalledWith("app_update_progress");
+    await updateReleasePage(false);
+    expect(invokeMock).toHaveBeenLastCalledWith("update_release_page", { open: false });
+    await cancelAppUpdate("attempt-id");
+    expect(invokeMock).toHaveBeenLastCalledWith("cancel_app_update", { transactionId: "attempt-id" });
 
     await getRemoteStatus();
     expect(invokeMock).toHaveBeenLastCalledWith("get_remote_status");
+
+    await testMeetingConnection();
+    expect(invokeMock).toHaveBeenLastCalledWith("test_meeting_connection");
 
     await scanRemoteHosts(true);
     expect(invokeMock).toHaveBeenLastCalledWith("scan_remote_hosts", { sweep: true });
@@ -892,6 +1171,8 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await getHooks();
     expect(invokeMock).toHaveBeenLastCalledWith("get_hooks");
+    await hookNeedsHttps("http://example.org/");
+    expect(invokeMock).toHaveBeenLastCalledWith("hook_needs_https", { url: "http://example.org/" });
 
     const hook = {
       kind: "webhook" as const,
@@ -947,15 +1228,20 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     await listPeerHistory(20);
     expect(invokeMock).toHaveBeenLastCalledWith("list_peer_history", { limit: 20 });
 
-    await transferRemoteRecords(["h1", "h2"], "dictation", true);
+    await transferRemoteRecords(["h1", "h2"], "dictation", true, "peer");
     expect(invokeMock).toHaveBeenLastCalledWith("transfer_remote_records", {
       recordIds: ["h1", "h2"],
       kind: "dictation",
       includeAudio: true,
+      scope: "peer",
     });
 
-    await bringBackRemoteDictations();
-    expect(invokeMock).toHaveBeenLastCalledWith("bring_back_remote_dictations");
+    await bringBackRemoteDictations("peer");
+    expect(invokeMock).toHaveBeenLastCalledWith("bring_back_remote_dictations", { scope: "peer" });
+    await checkoutPairedMeeting("peer", "session", false, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("checkout_paired_meeting", {
+      scope: "peer", id: "session", includeAudio: false, includeScreenshots: true,
+    });
 
     await captureWalkthroughShot("wt-1", { x: 0, y: 0, width: 800, height: 600 });
     expect(invokeMock).toHaveBeenLastCalledWith("capture_walkthrough_shot", {
@@ -997,6 +1283,10 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("start_meeting", {
       title: "Notes", withInsights: false, captureSystemAudio: true, externalNotes: true,
     });
+    await startMeeting("Demo Planning Sync", false, false, false, false, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("start_meeting", {
+      title: "Demo Planning Sync", withInsights: false, captureSystemAudio: false, externalNotes: false, demo: true,
+    });
 
     await pauseMeeting("mtg-1");
     expect(invokeMock).toHaveBeenLastCalledWith("pause_meeting", { id: "mtg-1" });
@@ -1025,7 +1315,9 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("update_meeting", { id: "mtg-1", patch: { readerEdit } });
 
     await deleteMeeting("mtg-1");
-    expect(invokeMock).toHaveBeenLastCalledWith("delete_meeting", { id: "mtg-1" });
+    expect(invokeMock).toHaveBeenLastCalledWith("delete_meeting", { id: "mtg-1", recordings: false });
+    await deleteMeeting("mtg-2", true);
+    expect(invokeMock).toHaveBeenLastCalledWith("delete_meeting", { id: "mtg-2", recordings: true });
 
     await exportMeeting("mtg-1", "zip", "/tmp/mtg.zip");
     expect(invokeMock).toHaveBeenLastCalledWith("export_meeting", {
@@ -1067,6 +1359,10 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
 
     await listInstalledAgents();
     expect(invokeMock).toHaveBeenLastCalledWith("list_installed_agents");
+    await listCleanupProviders();
+    expect(invokeMock).toHaveBeenLastCalledWith("list_cleanup_providers");
+    await listCleanupModels("openrouter", "newest");
+    expect(invokeMock).toHaveBeenLastCalledWith("list_cleanup_models", { provider: "openrouter", sort: "newest" });
 
     await applyCleanupRunner("installed-agent", "claude-sonnet-4-5", "claude-code", true);
     expect(invokeMock).toHaveBeenLastCalledWith("apply_cleanup_runner", {

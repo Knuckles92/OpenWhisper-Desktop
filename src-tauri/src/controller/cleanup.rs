@@ -3,7 +3,6 @@
 use super::*;
 
 use crate::adapters::discover_installed_agents_list;
-use crate::bootstrap::save_settings_atomic;
 use ow_ai::error::CancelToken as AiCancelToken;
 use ow_ai::judge::FastJudge;
 use ow_core::AppSettings;
@@ -50,8 +49,11 @@ pub(super) fn build_fast_judge_from(
     }
     let transport = Arc::new(ow_ai::llm::client::ReqwestLlmTransport::new().ok()?);
     ow_ai::judge::judge_from_settings(s, transport, llm_client.cloned(), &|route| {
-        let provider = route.profile.as_ref().map_or(route.id.as_str(), |p| &p.id);
-        resolve_provider_api_key_from_store(credentials, provider, Some(&route.credential_env))
+        if let Some(profile) = &route.profile {
+            crate::text_endpoints::resolve_text_key(credentials, profile)
+        } else {
+            resolve_provider_api_key_from_store(credentials, &route.id, Some(&route.credential_env))
+        }
     })
 }
 
@@ -241,6 +243,14 @@ impl AppController {
         &self,
         settings: &AppSettings,
     ) -> Option<TranscriptCleanupClient> {
+        self.cleanup_client_and_model(settings)
+            .map(|(client, _)| client)
+    }
+
+    pub(super) fn cleanup_client_and_model(
+        &self,
+        settings: &AppSettings,
+    ) -> Option<(TranscriptCleanupClient, String)> {
         let llm = self.llm_client.as_ref()?.clone();
         let provider_id = settings.ai.transcript_cleanup_provider.trim().to_owned();
         if provider_id.is_empty() {
@@ -248,9 +258,10 @@ impl AppController {
         }
         let profile = llm_profiles::get_profile(Some(&provider_id), settings)
             .or_else(|| llm_profiles::builtin_profile(&provider_id))?;
+        let llm = crate::remote_ai::cleanup_llm(llm, &profile, settings, &self.remote_ai)?;
 
         let api_key = if profile.requires_api_key() {
-            self.resolve_provider_api_key(&profile.id, Some(&profile.api_key_env))?
+            crate::text_endpoints::resolve_text_key(self.credential_store.as_ref(), &profile)?
         } else {
             llm_profiles::AUTH_FREE_API_KEY.to_owned()
         };
@@ -261,13 +272,14 @@ impl AppController {
             llm_profiles::default_model_for_profile(&profile).to_owned()
         };
 
-        Some(TranscriptCleanupClient::new(
+        let client = TranscriptCleanupClient::new(
             llm,
             profile,
-            model,
+            model.clone(),
             api_key,
             settings.ai.transcript_cleanup_reasoning,
-        ))
+        );
+        Some((client, model))
     }
 
     /// Resolve a provider's API key from the OS credential store first, then environment variables.
@@ -295,7 +307,7 @@ impl AppController {
         focus: Option<&FocusSnapshot>,
         profile: Option<&CleanupProfile>,
         job: CleanupJob<'_>,
-    ) -> Option<ai_snippets::SnippetExpansion> {
+    ) -> Option<(ai_snippets::SnippetExpansion, EventCleanupInfo)> {
         let live_dictation = matches!(job, CleanupJob::Dictation(_));
         let settings = match &job {
             CleanupJob::Restyle(snapshot) => (*snapshot).clone(),
@@ -311,6 +323,18 @@ impl AppController {
         if prepared.plan.whole.is_some() {
             return None;
         }
+        let cleanup_info = |provider: String, model: String| EventCleanupInfo {
+            provider,
+            model,
+            level: if profile.is_some() {
+                "profile"
+            } else if !ai_prompts::custom_prompt(&settings).is_empty() {
+                "custom"
+            } else {
+                cleanup_level_str(level)
+            }
+            .to_owned(),
+        };
         let mut system_prompt = if let Some(profile) = profile {
             // Learned rules are added below, never for an installed agent (`a04-agent-cleanup-scope`).
             compose_profile_prompt(profile, &[])
@@ -326,6 +350,7 @@ impl AppController {
             }
             let agent_id = approved_cleanup_agent(&settings)?;
             let model = settings.ai.transcript_cleanup_model.clone();
+            let info = cleanup_info(agent_id.clone(), model.clone());
             let plan = prepared.agent_plan();
             if plan.whole.is_some() {
                 return None;
@@ -337,6 +362,10 @@ impl AppController {
                 system_prompt.push_str(&guard);
             }
             let runner = self.agent_runner();
+            let effort = ow_ai::llm::effective_level(
+                settings.ai.transcript_cleanup_reasoning,
+                &runner.thinking_levels(&agent_id, &model),
+            );
             self.emit_overlay(json!({"state":"CleaningUp"}));
             let res = run_future_sync(async move {
                 runner
@@ -345,7 +374,7 @@ impl AppController {
                         system_prompt,
                         user_prompt: user_text,
                         model,
-                        effort: String::new(),
+                        effort: llm_profiles::reasoning_effort_str(effort).into(),
                         timeout_s: 30.0,
                         cancel,
                         tools: Vec::new(),
@@ -353,95 +382,45 @@ impl AppController {
                     .await
             })?;
             return if res.ok {
-                prepared.finish(&res.text, Some(&plan))
+                prepared
+                    .finish(&res.text, Some(&plan))
+                    .map(|result| (result, info))
             } else {
                 None
             };
         }
 
-        // Built-in LLM cleanup path: apply per-app writing style guidance (settings + DB app_styles),
-        // focus/caret context, and enabled DB cleanup_rules instructions.
-        if let Some(f) = focus.filter(|f| settings.paste.app_context_enabled && !f.is_self) {
-            let ai_focus = AiFocusSnapshot {
-                identity: Some(FocusIdentity {
-                    app_id: f.app_id.clone(),
-                    app_name: f.app_name.clone(),
-                    window_title: (!f.window_title.is_empty()).then_some(f.window_title.clone()),
-                    is_self: f.is_self,
-                }),
-                text_before: f
-                    .caret_context
-                    .as_ref()
-                    .and_then(|c| c.before_caret.clone()),
-                text_after: f.caret_context.as_ref().and_then(|c| c.after_caret.clone()),
-                selected_text: f.selected_text.clone(),
-                is_password_field: f
-                    .caret_context
-                    .as_ref()
-                    .is_some_and(|c| c.is_password_field),
-                is_excluded_app: !allows_nearby_text(f, &settings.paste),
-            };
-
-            // 1. Check persisted DB `app_styles` first (unifies Personalize CRUD with live cleanup).
-            // A profile sets the format itself, so no app style is added to it.
-            let mut db_style_applied =
-                profile.is_some() || !settings.personalize.app_styles_enabled;
-            if !db_style_applied
-                && let Ok(db_styles) = self.personalization.repo.app_styles().list(true)
+        // Styles use local identity. Nearby text follows its separate permission.
+        let focused = focus.filter(|f| settings.paste.app_context_enabled && !f.is_self);
+        let mut blocks = Vec::new();
+        if profile.is_none() {
+            let mut terminal_covered = false;
+            if settings.personalize.app_styles_enabled
+                && let Some((style, instruction)) =
+                    focused.and_then(|f| self.style_for_target(f, &settings))
             {
-                let app_name_l = f.app_name.to_ascii_lowercase();
-                let app_id_l = f.app_id.to_ascii_lowercase();
-                let title_l = f.window_title.to_ascii_lowercase();
-                if let Some(matched) = db_styles.into_iter().find(|rule| {
-                    let pat = rule.app_pattern.trim().to_ascii_lowercase();
-                    !pat.is_empty()
-                        && (app_name_l.contains(&pat)
-                            || app_id_l.contains(&pat)
-                            || title_l.contains(&pat))
-                }) {
-                    let mut block = format!(
-                        "Writing style for {} ({}, tone: {}):",
-                        matched.app_pattern, matched.category, matched.tone
-                    );
-                    if let Some(instr) = matched
-                        .custom_prompt
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        block.push(' ');
-                        block.push_str(instr);
-                    }
-                    system_prompt.push_str("\n\n");
-                    system_prompt.push_str(&block);
-                    db_style_applied = true;
-                }
+                terminal_covered = style.surface == ow_core::AppSurface::Terminal;
+                blocks.push(ai_styles::prompt_block(Some(&style)));
+                blocks.push(instruction);
             }
-
-            if !db_style_applied {
-                let style = ai_styles::style_for(Some(&ai_focus), &settings);
-                let guidance = ai_styles::prompt_block(style.as_ref());
-                if !guidance.trim().is_empty() {
-                    system_prompt.push_str("\n\n");
-                    system_prompt.push_str(&guidance);
-                }
-            }
-
-            let focus_ctx = if allows_nearby_text(f, &settings.paste) {
-                ow_platform::focus::prompt_block_for_snapshot(Some(f))
-            } else {
-                String::new()
-            };
-            if !focus_ctx.trim().is_empty() {
-                system_prompt.push_str("\n\n");
-                system_prompt.push_str(&focus_ctx);
+            if live_dictation && !terminal_covered {
+                let snapshot = focused.map(|f| AiFocusSnapshot {
+                    identity: Some(styles::identity(f)),
+                    ..Default::default()
+                });
+                blocks.push(ai_prompts::inline_lists_block(
+                    &settings,
+                    snapshot.as_ref(),
+                    None,
+                ));
             }
         }
-
-        for instructions in [
-            ai_dict::prompt_block(&prepared.terms),
-            ai_snippets::prompt_guard(&prepared.plan),
-        ] {
+        blocks.push(ai_dict::prompt_block(&prepared.terms));
+        blocks.push(ai_snippets::prompt_guard(&prepared.plan));
+        if let Some(f) = focused.filter(|f| allows_nearby_text(f, &settings.paste)) {
+            blocks.push(ow_platform::focus::prompt_block_for_snapshot(Some(f)));
+        }
+        for instructions in blocks {
             if !instructions.is_empty() {
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&instructions);
@@ -474,7 +453,7 @@ impl AppController {
         if let Some(context) = context {
             system_prompt = ow_engine::batch::compose_batch_cleanup_prompt(&system_prompt, context);
         }
-        let cleaner = self.cleanup_client_from(&settings)?;
+        let (cleaner, model) = self.cleanup_client_and_model(&settings)?;
         if live_dictation {
             self.emit_overlay(json!({"state":"CleaningUp"}));
         }
@@ -499,7 +478,10 @@ impl AppController {
             warn!("AI transcript cleanup failed (falling back to local text): {err}");
             return None;
         }
-        prepared.finish(&res.text, None)
+        let info = cleanup_info(settings.ai.transcript_cleanup_provider.clone(), model);
+        prepared
+            .finish(&res.text, None)
+            .map(|result| (result, info))
     }
 
     pub(super) fn run_command_mode_rewrite(
@@ -536,9 +518,15 @@ impl AppController {
         consent_approved: bool,
     ) -> ControllerResult<ApplyCleanupRunnerResult> {
         let prov_norm = provider.trim().to_ascii_lowercase();
-        let is_agent = prov_norm == "installed-agent"
-            || prov_norm == "installed_agent"
-            || agent_id.as_deref().is_some_and(|a| !a.trim().is_empty());
+        let is_agent = prov_norm == "installed-agent" || prov_norm == "installed_agent";
+        let agent_id = agent_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        if is_agent != agent_id.is_some() {
+            return Err(ControllerError::InvalidInput(
+                "Select a named CLI agent only when applying an installed agent.".into(),
+            ));
+        }
 
         let dest_label = if is_agent {
             let aid = agent_id
@@ -570,45 +558,22 @@ impl AppController {
             });
         }
 
-        let updated = {
-            let mut s = self
-                .settings
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            s.ai.transcript_cleanup_provider = provider.trim().to_owned();
-            s.ai.transcript_cleanup_model = model.trim().to_owned();
-            if is_agent {
-                if let Some(aid) = agent_id.filter(|a| !a.trim().is_empty()) {
-                    s.extra
-                        .insert("cleanup_installed_agent_id".to_owned(), Value::String(aid));
-                    s.extra.insert(
-                        "cleanup_installed_agent_approved".to_owned(),
-                        Value::Bool(true),
-                    );
-                }
-            } else {
-                // Applying a built-in API / local model clears installed-agent approval.
-                s.extra.remove("cleanup_installed_agent_id");
-                s.extra.insert(
-                    "cleanup_installed_agent_approved".to_owned(),
-                    Value::Bool(false),
-                );
+        // Publish the runner and its approval only after the profile write succeeds.
+        self.commit_core_settings(|current| {
+            // Legacy clients use an empty local-llm selection to clear a runner.
+            let clear_runner = prov_norm == "local-llm" && model.trim().is_empty();
+            if !is_agent && prov_norm != ow_core::host_jobs::REMOTE_HOST && !clear_runner {
+                crate::text_endpoints::validate_model(current, &provider, &model)?;
             }
-            if self.persist_settings {
-                save_settings_atomic(&self.paths.settings_file(), &s)?;
-            }
-            self.ui_settings(&s)
-        };
-
-        self.event_emitter.emit(
-            "openwhisper://settings-updated",
-            serde_json::to_value(&updated).unwrap_or(Value::Null),
-        );
+            let mut next = current.clone();
+            next.select_cleanup_runner(&provider, &model, agent_id.as_deref());
+            Ok(next)
+        })?;
         Ok(ApplyCleanupRunnerResult {
             applied: true,
             requires_consent: false,
             destination_label: dest_label,
-            settings: updated,
+            settings: self.get_settings(),
         })
     }
 }

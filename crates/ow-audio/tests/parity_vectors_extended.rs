@@ -476,7 +476,6 @@ fn windows_loopback_bs775_surround_downmix_and_macos_probe_contracts() {
     use std::sync::Mutex;
 
     use ow_audio::{
-        LoopbackStreamOpener, MacOsLoopbackOpener, SCREENCAPTUREKIT_DEVICE_ID, StreamConfig,
         downmix_loopback_frames_bs775, parse_macos_major_version, wrap_loopback_downmix_callback,
     };
 
@@ -523,8 +522,15 @@ fn windows_loopback_bs775_surround_downmix_and_macos_probe_contracts() {
     assert_eq!(parse_macos_major_version("12.7.6"), Some(12));
     assert_eq!(parse_macos_major_version(""), None);
     assert_eq!(parse_macos_major_version("macOS 14"), None);
+}
 
-    // 3. MacOsLoopbackOpener returns clear ScreenCaptureKit guidance (never spawns parec)
+// On macOS this would open a real capture stream.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn macos_loopback_on_other_platforms_returns_guidance_without_opening_a_stream() {
+    use ow_audio::{
+        LoopbackStreamOpener, MacOsLoopbackOpener, SCREENCAPTUREKIT_DEVICE_ID, StreamConfig,
+    };
     let opener = MacOsLoopbackOpener;
     let sck_dev = AudioDevice {
         id: SCREENCAPTUREKIT_DEVICE_ID.to_owned(),
@@ -551,7 +557,7 @@ fn windows_loopback_bs775_surround_downmix_and_macos_probe_contracts() {
         .expect("MacOsLoopbackOpener returns guidance error");
     let msg = err.to_string();
     assert!(msg.contains("ScreenCaptureKit"));
-    assert!(!msg.contains("parec"));
+    assert!(!msg.contains("PulseAudio"));
 }
 
 #[test]

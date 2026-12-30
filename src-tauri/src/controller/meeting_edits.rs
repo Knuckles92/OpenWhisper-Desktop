@@ -7,7 +7,7 @@ use ow_meeting::export::{
     ExportFormat as MeetingExportFmt, export_bulk_zip, export_meeting, sanitize_filename,
 };
 use ow_meeting::recovery::{
-    delete_local_meeting, finalize_recovered_meeting, scan_profile_meetings,
+    delete_local_meeting, recover_with_optional_speech, scan_profile_meetings,
 };
 use ow_meeting::state::{MeetingState, MeetingStateStore, StoredSegment};
 use serde_json::json;
@@ -71,7 +71,13 @@ impl AppController {
             });
         }
 
-        let dest = self.configured_meeting_insights_destination();
+        let settings = self.core_settings_snapshot();
+        if settings.meetings.builtin_note_taker().is_none() {
+            return Err(ControllerError::InvalidInput(
+                "Choose a built-in note taker in Meeting Intelligence settings.".into(),
+            ));
+        }
+        let dest = crate::meeting_runtime::notes_destination(&settings);
         match self
             .meetings
             .engine
@@ -251,6 +257,36 @@ impl AppController {
 
     /// Delete a local meeting and its spool directory (`a28-delete-keeps-host-copy`).
     pub fn delete_meeting(&self, id: &str) -> ControllerResult<bool> {
+        self.delete_meeting_with_recordings(id, true)
+    }
+
+    pub fn clear_past_meetings(
+        &self,
+        recordings: bool,
+    ) -> ControllerResult<ow_meeting::recovery::ClearedMeetings> {
+        let _activity = self
+            .backup_gate
+            .try_acquire_activity(GateActivity::Meeting)?;
+        let result = ow_meeting::recovery::clear_past_meetings(
+            &self.meeting_folders()?,
+            &self.meetings.repo,
+            &self.meetings.refinalize,
+            recordings,
+        )?;
+        if !result.deleted.is_empty() {
+            self.event_emitter.emit(
+                "meeting:updated",
+                json!({"meetingId": "", "deletedIds": result.deleted}),
+            );
+        }
+        Ok(result)
+    }
+
+    pub fn delete_meeting_with_recordings(
+        &self,
+        id: &str,
+        recordings: bool,
+    ) -> ControllerResult<bool> {
         if self.meetings.refinalize.is_busy(id) {
             return Err(ControllerError::Busy(
                 "Wait for processing to finish before deleting this meeting.".into(),
@@ -278,7 +314,7 @@ impl AppController {
         let Some(meeting) = self.meetings.repo.get(id)? else {
             return Ok(false);
         };
-        let deleted = delete_local_meeting(
+        let deleted = ow_meeting::recovery::delete_meeting_with_recordings(
             &self.meeting_folders()?,
             &self.meetings.repo,
             id,
@@ -287,6 +323,7 @@ impl AppController {
                 .as_deref()
                 .filter(|p| !p.is_empty())
                 .map(std::path::Path::new),
+            recordings,
         )?;
         if deleted {
             self.event_emitter.emit(
@@ -308,23 +345,35 @@ impl AppController {
         state
     }
 
-    fn stored_segments_for_meeting(&self, id: &str) -> ControllerResult<Vec<StoredSegment>> {
-        let raw = self.meetings.repo.list_segments(id)?;
+    fn stored_segments_for_meeting(
+        &self,
+        id: &str,
+        original: bool,
+    ) -> ControllerResult<Vec<StoredSegment>> {
+        let raw = if original {
+            self.meetings.repo.list_segments(id)?
+        } else {
+            self.meetings.repo.displayed_segments(id)?
+        };
         let keys = ow_meeting::state::speaker_keys(&self.meetings.repo, id)?;
         Ok(raw
             .into_iter()
-            .enumerate()
-            .map(|(idx, seg)| StoredSegment {
+            .map(|seg| StoredSegment {
                 id: seg.id,
-                seq: (idx + 1) as i64,
+                seq: seg.seq,
                 start_s: seg.start_ms as f64 / 1000.0,
                 end_s: seg.end_ms as f64 / 1000.0,
                 text: seg.text,
                 channel: seg.channel,
                 speaker_participant_id: seg.speaker_id.and_then(|id| keys.get(&id).cloned()),
                 speaker_label: seg.speaker_label,
-                speaker_pinned: false,
-                speaker_source: "local".to_owned(),
+                speaker_pinned: seg.speaker_pinned,
+                speaker_source: if seg.speaker_pinned {
+                    "human"
+                } else {
+                    "channel"
+                }
+                .into(),
             })
             .collect())
     }
@@ -341,7 +390,8 @@ impl AppController {
             .repo
             .get_by_origin(id, ow_db::OriginFilter::All)?
             .ok_or_else(|| ControllerError::NotFound(format!("Meeting `{id}` not found")))?;
-        let segments = self.stored_segments_for_meeting(id)?;
+        let segments =
+            self.stored_segments_for_meeting(id, format.trim().eq_ignore_ascii_case("json"))?;
         let state = self.build_meeting_state_for_export(&m);
 
         let fmt_lower = format.trim().to_ascii_lowercase();
@@ -378,7 +428,11 @@ impl AppController {
             MeetingExportFmt::Txt => "txt",
             MeetingExportFmt::Json => "json",
         };
-        let content = export_meeting(export_fmt, &state, &segments)?;
+        let content = if export_fmt == MeetingExportFmt::Json {
+            ow_meeting::export::export_json_from_raw(&state, segments, &m)?
+        } else {
+            export_meeting(export_fmt, &state, &segments)?
+        };
         let dest = output_path
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
@@ -409,20 +463,25 @@ impl AppController {
                 Some(m) => (m.title, m.started_at.to_rfc3339()),
                 None => (item.title, item.started_at),
             };
-            let audio_bytes = fs::read_dir(&item.spool_dir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| e.metadata().ok())
-                .map(|m| m.len())
-                .sum();
+            let audio_bytes = if item.unavailable {
+                0
+            } else {
+                fs::read_dir(&item.spool_dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .map(|m| m.len())
+                    .sum()
+            };
             out.push(RecoverableMeeting {
                 id: item.meeting_id,
                 title,
                 started_at,
                 spool_path: item.spool_dir.display().to_string(),
                 audio_bytes,
+                unavailable: item.unavailable,
             });
         }
         Ok(out)
@@ -431,9 +490,18 @@ impl AppController {
     fn interrupted_meetings(
         &self,
     ) -> ControllerResult<Vec<ow_meeting::recovery::InterruptedMeeting>> {
-        let mut found = scan_profile_meetings(&self.meeting_folders()?, &self.meetings.repo)?;
         // A live spool and a crashed spool both have an "active" manifest.
         // During startup the new ID may not yet be visible on the session.
+        if self.meetings.engine.lifecycle_state() == ow_core::MeetingState::Starting {
+            return Ok(Vec::new());
+        }
+        let active = self.meetings.engine.active_meeting_id();
+        let mut found = scan_profile_meetings(
+            &self.meeting_folders()?,
+            &self.meetings.repo,
+            active.as_deref(),
+        )?;
+        // Capture could have started while we were inspecting other folders.
         if self.meetings.engine.lifecycle_state() == ow_core::MeetingState::Starting {
             return Ok(Vec::new());
         }
@@ -462,6 +530,13 @@ impl AppController {
             });
         };
 
+        if target.unavailable {
+            return Ok(ResolveRecoverableMeetingResult {
+                ok: false,
+                message: ow_meeting::recovery::RECONNECT.into(),
+                detail: None,
+            });
+        }
         match action.trim().to_ascii_lowercase().as_str() {
             "discard" => {
                 delete_local_meeting(
@@ -483,10 +558,10 @@ impl AppController {
             "recover" => {
                 let asr = self.saved_meeting_worker();
                 let cancel = self.root_speech_cancel.token();
-                let outcome = finalize_recovered_meeting(
+                let outcome = recover_with_optional_speech(
                     &target,
                     Arc::clone(&self.meetings.repo),
-                    &asr,
+                    asr.as_ref(),
                     &cancel,
                 )?;
                 let detail = self.get_meeting_detail(id)?;
@@ -496,10 +571,14 @@ impl AppController {
                 );
                 Ok(ResolveRecoverableMeetingResult {
                     ok: true,
-                    message: format!(
-                        "Recovered meeting ({} salvaged segments).",
-                        outcome.recovered_segments
-                    ),
+                    message: if asr.is_some() {
+                        format!(
+                            "Recovered meeting ({} salvaged segments).",
+                            outcome.recovered_segments
+                        )
+                    } else {
+                        "Recovered the recording and existing transcript. Transcribing saved audio requires the full edition of OpenWhisper.".into()
+                    },
                     detail,
                 })
             }

@@ -2,6 +2,8 @@
 
 use super::*;
 
+use ow_audio::input_preferences::InputPreferences;
+
 pub(super) fn directory_size_bytes(path: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else {
         return 0;
@@ -20,15 +22,22 @@ pub(super) fn directory_size_bytes(path: &Path) -> u64 {
     total
 }
 
+pub(crate) fn input_preferences(s: &AppSettings) -> InputPreferences {
+    InputPreferences::read(
+        s.audio.audio_input_device.as_ref(),
+        &s.audio.audio_input_priority,
+    )
+}
+
 impl AppController {
     #[must_use]
     pub fn get_diagnostics(&self) -> DiagnosticsSummary {
-        let app = AppInfo::current();
+        let app = self.app_info();
         let cred_status = self.credential_store.status();
         let components = self.list_components();
         let installed_components: Vec<String> = components
             .iter()
-            .filter(|c| c.status == "installed")
+            .filter(|c| c.usable())
             .map(|c| c.id.clone())
             .collect();
         let staged_restarts_pending = components.iter().filter(|c| c.restart_required).count();
@@ -56,13 +65,60 @@ impl AppController {
 
     #[must_use]
     pub fn list_components(&self) -> Vec<UiComponentInfo> {
-        runtime_discovery::list_all_components(&self.paths, &self.component_store)
+        if self.client_only() {
+            return Vec::new();
+        }
+        runtime_discovery::list_all_components(
+            &self.paths,
+            &self.component_store,
+            &self.core_settings_snapshot(),
+        )
+    }
+
+    #[must_use]
+    pub fn download_profiles(&self) -> Vec<ow_core::download_profiles::DownloadProfile> {
+        if self.client_only() {
+            return Vec::new();
+        }
+        let loaded = self.speech_router.local_backend().runtime_info().model_key;
+        ow_core::download_profiles::profiles(
+            &self.core_settings_snapshot(),
+            loaded.as_deref(),
+            catalog::PlatformTag::current(),
+        )
+    }
+
+    pub fn open_download_link(
+        &self,
+        id: &str,
+        kind: ow_core::download_profiles::LinkKind,
+    ) -> ControllerResult<()> {
+        let link = self
+            .download_profiles()
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .and_then(|profile| profile.links.into_iter().find(|link| link.kind == kind))
+            .ok_or_else(|| ControllerError::NotFound("This catalog link is unavailable.".into()))?;
+        let url = crate::adapters::OsLinkOpener::validate_http_url(&link.url)
+            .map_err(ControllerError::InvalidInput)?;
+        self.link_opener
+            .open_url(&url)
+            .map_err(ControllerError::InvalidInput)
     }
 
     pub fn download_component(
         &self,
         component_id: &str,
         hf_consent_accepted: bool,
+    ) -> DownloadComponentResult {
+        self.download_with_consent(component_id, hf_consent_accepted, None)
+    }
+
+    pub(crate) fn download_with_consent(
+        &self,
+        component_id: &str,
+        hf_consent_accepted: bool,
+        once_offline_model: Option<&str>,
     ) -> DownloadComponentResult {
         let Some(transfer) = self
             .model_jobs
@@ -74,10 +130,27 @@ impl AppController {
                 message: "This item is already being downloaded.".into(),
             };
         };
-        self.start_tracked_download(component_id, hf_consent_accepted, transfer)
+        self.start_tracked_download(
+            component_id,
+            hf_consent_accepted,
+            once_offline_model,
+            transfer,
+        )
+    }
+
+    pub fn cancel_component_download(&self, component_id: &str) -> bool {
+        self.component_store
+            .cancel_runtime_download(runtime_discovery::normalize_component_id(component_id))
     }
 
     pub fn remove_component(&self, component_id: &str) -> RemoveComponentResult {
+        if let Err(err) = self.require_local_models() {
+            return RemoveComponentResult {
+                removed: false,
+                restart_required: false,
+                message: err.to_string(),
+            };
+        }
         let Some(_claim) = self
             .model_jobs
             .local(runtime_discovery::normalize_component_id(component_id))
@@ -106,6 +179,13 @@ impl AppController {
     }
 
     pub fn adopt_existing_models(&self, source_dir: &str) -> AdoptModelsResult {
+        if let Err(err) = self.require_local_models() {
+            return AdoptModelsResult {
+                adopted_runtimes: 0,
+                adopted_models: 0,
+                warnings: vec![err.to_string()],
+            };
+        }
         let Some(_claim) = self.model_jobs.local("adopt-existing-models") else {
             return AdoptModelsResult {
                 adopted_runtimes: 0,

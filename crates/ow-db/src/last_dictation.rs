@@ -32,6 +32,13 @@ impl LastDictation {
 pub struct RecentDictation(Mutex<Option<LastDictation>>);
 
 impl RecentDictation {
+    pub fn clear(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     pub fn saved(&self, entry: &HistoryEntry) {
         if let Some(snapshot) = LastDictation::from_entry(entry) {
             *self

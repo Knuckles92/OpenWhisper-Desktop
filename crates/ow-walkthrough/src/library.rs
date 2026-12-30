@@ -558,6 +558,19 @@ pub fn publish_spoken(
     format: &DocumentFormat,
     page_size: WalkthroughPageSize,
 ) -> Result<WalkthroughResult> {
+    publish_review(folder, updated, format, page_size, |_| Ok(None))?;
+    load_result(folder, true, None)
+}
+
+/// A desktop markup edit also needs the UI cache to refer to the new frame.
+/// Stage that sidecar alongside the regenerated documents for one rollback.
+pub(crate) fn publish_review(
+    folder: &Path,
+    updated: &Walkthrough,
+    format: &DocumentFormat,
+    page_size: WalkthroughPageSize,
+    stage_sidecar: impl FnOnce(&Path) -> Result<Option<&'static str>>,
+) -> Result<()> {
     if is_symlink(folder) {
         return Err(WalkthroughError::invalid_input("Unsafe walkthrough folder"));
     }
@@ -620,13 +633,9 @@ pub fn publish_spoken(
         atomic_json(&orig_backup, &orig_val)?;
     }
 
-    publish_files(
-        stage,
-        folder,
-        &[MARKDOWN_NAME, PDF_NAME, DOCX_NAME, MANIFEST_NAME],
-        &[],
-    )?;
-    load_result(folder, true, None)
+    let mut outputs = vec![MARKDOWN_NAME, PDF_NAME, DOCX_NAME, MANIFEST_NAME];
+    outputs.extend(stage_sidecar(stage)?);
+    publish_files(stage, folder, &outputs, &[])
 }
 
 /// Split write-up Markdown into editable `(words, image_line)` parts.

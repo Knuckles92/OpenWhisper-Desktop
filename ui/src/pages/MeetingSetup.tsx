@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Mic, Volume2 } from "lucide-react";
 import { Modal } from "../components";
+import { IS_MAC } from "../lib/platform";
 import { installSpeechPackage } from "../components/SpeechSetup";
 import { formatBytes } from "../lib/format";
 import {
   checkMeetingAudio, closeMeetingSetup, inspectMeetingSetup, installSpeakerModel,
-  openMeetingSetup, subscribeEvent, type MeetingCheckProgress, type MeetingCheckResult,
+  macAccess, openMeetingSetup, subscribeEvent, type MeetingCheckProgress, type MeetingCheckResult,
   type MeetingSetupModels, type MeetingSignal,
 } from "../lib/ipc";
 
@@ -209,6 +210,16 @@ export function MeetingSetup({ starting, system, offline, onExit }: {
         <button className="ow-btn ow-btn--neutral ow-btn--sm" disabled={busy || !session.current}
           onClick={() => void verify()}>{audio ? "Check audio again" : "Check audio"}</button>
         <div role="status">{hint}</div>
+        {IS_MAC && system && audio && !busy && ["open_failed", "quiet", "no_blocks"].includes(audio.systemAudio) &&
+          <div>
+            In System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, allow
+            OpenWhisper under System Audio Recording Only, then check audio again. On older versions
+            of macOS, the fallback recorder needs Screen Recording permission.
+            <button type="button" className="ow-btn ow-btn--sm ow-btn--neutral"
+              onClick={() => void macAccess("open_screen_recording").catch(err => setError(String(err)))}>
+              Request Screen Recording for fallback
+            </button>
+          </div>}
         {error && <div role="alert" className="ow-mtg-warning">{error}</div>}
       </section>
     </div>

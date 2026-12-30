@@ -6,6 +6,7 @@ import { PairingRecovery } from "../../components/RemotePairing";
 import { formatBytes } from "../../lib/format";
 import {
   acceptRemoteInvite,
+  cleanHostTemporaryFiles,
   closeRemoteInvite,
   deleteHostStorage,
   getHostFolders,
@@ -14,18 +15,23 @@ import {
   getRemoteInvite,
   getRemoteStatus,
   openRemoteInvite,
+  openHostFolder,
   readRemoteInvite,
   type ComputerFolder,
   type HostFolderState,
+  type HostLocation,
   type RemoteInvite,
   type RemoteInvitePreview,
   type RemotePairingSave,
   type RemoteStatusInfo,
 } from "../../lib/ipc";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 /** A web page and QR code that set another computer up. */
-export function InviteTile({ ctx }: { ctx: SettingsSharedContext }) {
+export function InviteTile({ ctx }: {
+  ctx: Pick<SettingsSharedContext, "onNotify" | "remoteStatus" | "setRemoteStatus">;
+}) {
   const { onNotify, remoteStatus } = ctx;
   const [invite, setInvite] = useState<RemoteInvite | null>(null);
   const sharing = Boolean(remoteStatus?.hostModeEnabled);
@@ -57,16 +63,20 @@ export function InviteTile({ ctx }: { ctx: SettingsSharedContext }) {
     <SettingTile
       icon={<QrCode size={17} className="ow-ic-blue" />}
       title="Invite a computer"
-      description="Opens a web page on your network that installs OpenWhisper and pairs with this computer. It works for 15 minutes, for one computer."
+      description="Opens a page on your network with a download link and pairing instructions. It works for 15 minutes, for one computer."
       trailing={
         invite ? (
           <button
             type="button"
             className="ow-btn ow-btn--neutral ow-btn--sm"
             onClick={async () => {
-              await closeRemoteInvite();
-              setInvite(null);
-              ctx.setRemoteStatus(await getRemoteStatus());
+              try {
+                await closeRemoteInvite();
+                setInvite(null);
+                ctx.setRemoteStatus(await getRemoteStatus());
+              } catch (err) {
+                onNotify("error", String(err));
+              }
             }}
           >
             End invite
@@ -139,7 +149,7 @@ export function UseInviteTile({
   ctx,
   onPaired,
 }: {
-  ctx: SettingsSharedContext;
+  ctx: Pick<SettingsSharedContext, "onNotify">;
   onPaired: (status: RemoteStatusInfo) => void;
 }) {
   const [text, setText] = useState("");
@@ -283,11 +293,27 @@ export function InviteConfirm({
   );
 }
 
+const locationNames: Record<HostLocation["kind"], string> = {
+  dictation: "Client dictation audio",
+  meeting: "Client meeting recordings",
+  walkthrough: "Client walkthroughs",
+  temporary: "Upload staging & exports",
+  database: "History & meeting database",
+};
+
+function locationUsage(row: HostLocation): string {
+  if (row.kind === "database") return formatBytes(row.bytes);
+  const kind = row.kind === "temporary" ? "folder" : "record";
+  return `${row.count} ${kind}${row.count === 1 ? "" : "s"} · ${formatBytes(row.bytes)}`;
+}
+
 /** Records paired computers keep here, and how much room they may use. */
 export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
   const { core, onPatchCore, onNotify } = ctx;
-  const [state, setState] = useState<HostFolderState | null>(null);
+  const [state, setState] = useKept<HostFolderState | null>("host_folders", null);
   const [busy, setBusy] = useState(false);
+  const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const [cleanupStatus, setCleanupStatus] = useState("");
   const [editing, setEditing] = useState<{ computer?: ComputerFolder; path: string; reset: boolean } | null>(null);
   const [error, setError] = useState("");
   const pairings = ctx.remoteStatus?.connectedClients.map(c => c.id).sort().join(",");
@@ -300,6 +326,7 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
   useEffect(load, [load, pairings]);
 
   const computers = state?.computers ?? [];
+  const temporary = state?.locations.find(row => row.kind === "temporary");
   const total = computers.reduce((sum, s) => sum + s.bytes, 0);
   const affected = editing?.computer ? [editing.computer] : computers.filter(c => !c.custom);
   const count = affected.reduce((n, c) => n + c.records, 0);
@@ -354,6 +381,36 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
       setBusy(false);
     }
   };
+  const clean = async () => {
+    if (busy || !confirmCleanup) return;
+    setBusy(true);
+    try {
+      const removed = await cleanHostTemporaryFiles(confirmCleanup);
+      setCleanupStatus(removed.count
+        ? `Cleaned ${removed.count} temporary folder${removed.count === 1 ? "" : "s"} (${formatBytes(removed.bytes)} freed).`
+        : "No temporary staging or export folders needed cleanup.");
+      setState(await getHostFolders());
+    } catch (err) {
+      onNotify("error", String(err));
+    } finally {
+      setBusy(false);
+      setConfirmCleanup(false);
+    }
+  };
+
+  const pathButtons = (path: string, label: string) => path && <>
+    <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm" disabled={busy}
+      aria-label={"Open folder for " + label}
+      onClick={() => void openHostFolder(path).catch(err => onNotify("error", String(err)))}>
+      Open folder
+    </button>
+    <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm"
+      aria-label={"Copy path for " + label}
+      onClick={() => void navigator.clipboard.writeText(path).then(() => onNotify("success", "Path copied."))
+        .catch(() => onNotify("error", "Clipboard unavailable."))}>
+      Copy path
+    </button>
+  </>;
   const limit = (
     label: string,
     key: "remote_host_max_storage_gb" | "remote_host_max_client_storage_gb"
@@ -374,8 +431,10 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
 
   const controls = (computer?: ComputerFolder) => {
     const name = computer?.name ?? "all computers";
+    const path = computer ? computer.folder : state?.main || state?.locations.find(row => row.kind === "dictation")?.path;
     return (
       <div className="ow-row ow-row--wrap" style={{ gap: 6 }}>
+        {path && pathButtons(path, name)}
         <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm" disabled={busy || !state}
           aria-label={`Change folder for ${name}`} onClick={() => edit(computer)}>Change…</button>
         {(computer ? computer.custom : state?.main) && (
@@ -443,6 +502,42 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
         </div>
         <RecoverHostRecords disabled={busy} onRefresh={setState} />
       </SettingTile>
+      <SettingTile icon={<HardDrive size={17} className="ow-ic-blue" />} fullWidthBody
+        title="Host storage" description="Usage includes paired computers with custom save folders. Open folder shows the nearest existing folder.">
+        <div className="ow-list ow-host-locations">
+          {state?.locations.map(row => (
+            <div key={row.kind} className="ow-sd-subcard ow-row ow-row--between ow-row--wrap">
+              <div className="ow-host-folder-details">
+                <strong>{locationNames[row.kind]}</strong>
+                <small>{locationUsage(row)}</small>
+                <small className="ow-selectable" title={row.path}>{row.path}</small>
+              </div>
+              <div className="ow-row ow-row--wrap" style={{ gap: 6 }}>
+                {pathButtons(row.path, locationNames[row.kind])}
+                {row.kind === "temporary" && <button type="button"
+                  className="ow-btn ow-btn--danger-outline ow-btn--sm" disabled={busy || !row.count}
+                  onClick={() => setConfirmCleanup(true)}>Clean temporary</button>}
+              </div>
+            </div>
+          ))}
+          {cleanupStatus && <small role="status">{cleanupStatus}</small>}
+          <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm" disabled={busy}
+            onClick={() => void getHostFolders().then(setState).catch(err => onNotify("error", String(err)))}>
+            Refresh storage
+          </button>
+        </div>
+      </SettingTile>
+      {confirmCleanup && temporary && <Modal open title="Clean temporary transfers?"
+        onClose={() => { if (!busy) setConfirmCleanup(false); }}
+        footer={<div className="ow-row ow-row--wrap" style={{justifyContent:"flex-end"}}>
+          <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm" disabled={busy}
+            onClick={() => setConfirmCleanup(false)}>Cancel</button>
+          <button type="button" className="ow-btn ow-btn--danger-outline ow-btn--sm" disabled={busy}
+            onClick={() => void clean()}>{busy ? "Cleaning…" : "Discard temporary transfers"}</button>
+        </div>}>
+        <p>Remove all temporary uploads and export snapshots ({formatBytes(temporary.bytes)})?
+          Paired computers will have to restart unfinished transfers. Saved records stay in place.</p>
+      </Modal>}
       {editing && (
         <Modal open title={editing.computer ? `Save folder for ${editing.computer.name}` : "Main host folder"}
           onClose={() => { if (!busy) setEditing(null); }}
@@ -486,7 +581,7 @@ export function HideNamesTile({ ctx }: { ctx: SettingsSharedContext }) {
   return (
     <SettingTile
       icon={<Users size={17} className="ow-ic-blue" />}
-      title="Hide computer names in shared stats"
+      title="Hide device names in shared stats"
       description="Paired computers can see this host's stats. With this on, they see each other as Computer 1, Computer 2."
       checked={ctx.core.remote_host_hide_stats_names}
       onCheckedChange={(v) => void ctx.onPatchCore({ remote_host_hide_stats_names: v })}

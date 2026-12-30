@@ -42,6 +42,23 @@ impl DictationLanguages {
             .and_then(|r| r.languages.as_deref())
             .map(concrete)
             .unwrap_or_else(|| {
+                if let Some(custom) = model
+                    .as_deref()
+                    .and_then(|key| crate::custom_speech::find(settings, key))
+                {
+                    match custom.multilingual {
+                        Some(false) => return vec!["en".to_owned()],
+                        Some(true) if backend != "local_whisper" => {
+                            return crate::speech_models::PRESET_LANGUAGES
+                                .iter()
+                                .copied()
+                                .filter(|code| *code != "auto")
+                                .map(str::to_owned)
+                                .collect();
+                        }
+                        _ => {}
+                    }
+                }
                 catalog::accepted_languages(backend, model.as_deref())
                     .into_iter()
                     .map(str::to_owned)
@@ -170,6 +187,35 @@ mod tests {
         assert!(resolve(&s).select(&mut s.speech, ""));
         assert_eq!(resolve(&s).current(), "en");
         assert_eq!(resolve(&s).next_language().as_deref(), Some("fr"));
+    }
+
+    #[test]
+    fn multilingual_custom_models_use_presets_and_keep_the_whisper_language_list_separate() {
+        use crate::custom_speech::{CustomSpeechModel, register};
+        let mut s = AppSettings::default();
+        s.speech.dictation_languages = vec!["de".into(), "fr".into(), "zh".into()];
+        s.speech.dictation_active_language = "de".into();
+        for backend in ["parakeet_unified", "local_whisper"] {
+            let model = CustomSpeechModel {
+                backend: backend.into(),
+                path: format!("{backend}.gguf"),
+                label: backend.into(),
+                multilingual: Some(true),
+                ..Default::default()
+            };
+            let key = register(&mut s, model).unwrap();
+            s.speech.selected_model = backend.into();
+            s.speech.local_asr_models.insert(backend.into(), key);
+            let prefs = DictationLanguages::resolve(&s, None);
+            if backend == "parakeet_unified" {
+                assert_eq!(prefs.accepted, ["en", "ru", "es", "fr", "pt", "zh"]);
+                assert_eq!(prefs.choices(), ["fr", "zh"]);
+                assert!(prefs.active.is_none());
+            } else {
+                assert_eq!(prefs.choices(), ["de", "fr", "zh"]);
+                assert_eq!(prefs.current(), "de");
+            }
+        }
     }
 
     #[test]

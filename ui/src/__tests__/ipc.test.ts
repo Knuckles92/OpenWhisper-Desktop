@@ -311,6 +311,26 @@ describe("ipc.ts browser/mock round-trips", () => {
     unUpload();
   });
 
+  it("gates the sample transcript behind Developer mode and skips audio on End", async () => {
+    const { developerMode } = await getSettings();
+    const load = () => startMeeting("", false, false, false, false, true);
+    try {
+      await updateSettings({ developerMode: false });
+      await expect(load()).rejects.toThrow("Developer mode");
+      await updateSettings({ developerMode: true });
+      const demo = await load();
+      expect(demo).toMatchObject({
+        title: "Demo Planning Sync", speakerCount: 3, durationSec: 376, hasAudio: false,
+      });
+      expect(demo.segments).toHaveLength(25);
+      const saved = await stopMeeting(demo.id);
+      expect(saved?.finalization?.steps[0].status).toBe("skipped");
+      expect(saved?.summaryMarkdown).toContain("FastAPI");
+    } finally {
+      await updateSettings({ developerMode });
+    }
+  });
+
   it("round-trips meetings lifecycle, export, reports, reruns, Q&A, recovery, walkthroughs, and uploads", async () => {
     const mtg = await startMeeting("Vitest Sync", true, false);
     expect(mtg.status).toBe("live");
@@ -454,6 +474,13 @@ describe("ipc.ts browser/mock round-trips", () => {
     );
     expect(approvedAgent.applied).toBe(true);
     expect(approvedAgent.requiresConsent).toBe(false);
+    expect(approvedAgent.settings.cleanupInstalledAgentId).toBe(availableAgent.id);
+    expect(approvedAgent.settings.cleanupModelMemory[availableAgent.id]).toBe(availableAgent.models[0]);
+    const builtin = await applyCleanupRunner("openrouter", "custom-model", null, false);
+    expect(builtin.settings.cleanupEndpointProvider).toBe("openrouter");
+    expect(builtin.settings.cleanupInstalledAgentId).toBeNull();
+    expect(builtin.settings.cleanupModelMemory[availableAgent.id]).toBe(availableAgent.models[0]);
+    expect(builtin.settings.cleanupModelMemory.openrouter).toBe("custom-model");
     await resetSettings();
 
     const dict = await upsertDictionaryEntry({
@@ -570,11 +597,11 @@ describe("ipc.ts browser/mock round-trips", () => {
     expect(grantedMcp.mcpGrant.port).toBe(8768);
     await revokeRemoteSession("mcp");
 
-    const txRes = await transferRemoteRecords(["hist-101"], "dictation", false);
+    const txRes = await transferRemoteRecords(["hist-101"], "dictation", false, "demo");
     expect(txRes.transferred).toBe(1);
     expect(txRes.busy).toBe(false);
 
-    const backRes = await bringBackRemoteDictations();
+    const backRes = await bringBackRemoteDictations("demo");
     expect(backRes.returned).toBeGreaterThanOrEqual(0);
 
     // Host mode + 6-digit code + approval + client revoke

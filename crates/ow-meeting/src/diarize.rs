@@ -505,6 +505,11 @@ impl OnlineDiarizer {
         guard.pinned_map.clear();
         for line in lines {
             let Some(pid) = &line.speaker_participant_id else {
+                // A host can restore the channel label. The row stays protected
+                // in the store without voting for the old speaker in the cluster.
+                if let Some(&idx) = guard.indices.get(&line.id) {
+                    guard.segments[idx].pinned = false;
+                }
                 continue;
             };
             if line.speaker_pinned {
@@ -961,6 +966,8 @@ pub(crate) fn label_saved_track(
 // Explicit desktop-only OpenAI speaker pass (`a25-openai-speakers-desktop-only`)
 // ============================================================================
 
+mod cloud;
+
 /// One speaker turn returned by the optional desktop OpenAI speaker pass.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudSpeakerTurn {
@@ -979,6 +986,16 @@ pub trait OpenAiSpeakerUploader: Send + Sync {
         &self,
         system_audio_path: &Path,
     ) -> Result<Vec<CloudSpeakerTurn>, String>;
+
+    /// Clip spans are relative to this one file. No names or transcript text
+    /// are passed to the uploader. Simpler adapters can ignore references.
+    async fn identify_with_references(
+        &self,
+        system_audio_path: &Path,
+        _ranges: &[(f64, f64)],
+    ) -> Result<Vec<CloudSpeakerTurn>, String> {
+        self.identify_speakers(system_audio_path).await
+    }
 }
 
 /// Outcome of an explicit desktop-only OpenAI speaker pass.
@@ -1041,63 +1058,33 @@ pub async fn run_explicit_openai_speaker_pass(
     }
 
     let origin = crate::asr::offline::origin(system_audio_path, AudioChannel::Others);
+    let known = {
+        let lines = store.segments();
+        if !lines
+            .iter()
+            .any(|s| s.channel == AudioChannel::Others.wire_name())
+        {
+            return Err(MeetingError::Diarize(
+                "No system-audio transcript segments to label.".into(),
+            ));
+        }
+        cloud::references(&state.participants, &lines, origin)
+    };
+    let ranges = known.iter().map(|(_, range)| *range).collect::<Vec<_>>();
     let turns = uploader
-        .identify_speakers(system_audio_path)
+        .identify_with_references(system_audio_path, &ranges)
         .await
         .map_err(|_| MeetingError::Diarize(OPENAI_SPEAKER_FAILURE_MSG.to_owned()))?;
 
-    let segments = store.segments();
-    let mut ops = Vec::new();
-    let mut speaker_ids: HashMap<String, String> = HashMap::new();
-    let mut updated = 0usize;
-
-    for seg in &segments {
-        if seg.channel != AudioChannel::Others.wire_name() || seg.speaker_pinned {
-            continue;
-        }
-        let best_turn = turns
-            .iter()
-            .map(|t| {
-                let overlap = (seg.end_s.min(origin + t.end_s)
-                    - seg.start_s.max(origin + t.start_s))
-                .max(0.0);
-                (t, overlap)
-            })
-            .filter(|(_, ov)| *ov > 0.0)
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-
-        let Some((turn, _)) = best_turn else {
-            continue;
-        };
-        let pid = speaker_ids
-            .entry(turn.speaker.clone())
-            .or_insert_with(|| {
-                let id = format!(
-                    "oai_{}",
-                    turn.speaker
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric())
-                        .collect::<String>()
-                        .to_ascii_lowercase()
-                );
-                ops.push(json!({
-                    "op": "upsert_participant",
-                    "id": id,
-                    "display_name": turn.speaker,
-                    "kind": "others_cluster",
-                    "is_provisional": true,
-                }));
-                id
-            })
-            .clone();
-        ops.push(json!({
-            "op": "reassign_segment_speaker",
-            "segment_id": seg.id,
-            "participant_id": pid,
-        }));
-        updated += 1;
-    }
-
+    // Refresh the local assignments after a potentially long upload. A
+    // manually pinned or reset line must keep its current speaker.
+    let (ops, updated) = cloud::assignments(
+        &store.snapshot().participants,
+        &store.segments(),
+        origin,
+        &turns,
+        &known,
+    );
     if !ops.is_empty() {
         let results = store.apply(ActorType::System, Some("openai_speakers"), &ops);
         if results.iter().any(|result| !result.ok) {
@@ -1206,8 +1193,10 @@ fn build_multipart_audio_body(
     filename: &str,
     mime: &str,
     audio_bytes: &[u8],
+    clips: &[(String, String)],
 ) -> Vec<u8> {
-    let mut body = Vec::with_capacity(audio_bytes.len() + 512);
+    let references: usize = clips.iter().map(|(_, uri)| uri.len() + 512).sum();
+    let mut body = Vec::with_capacity(audio_bytes.len() + references + 1024);
     let fields = [
         ("model", model),
         ("response_format", "diarized_json"),
@@ -1219,6 +1208,19 @@ fn build_multipart_audio_body(
             format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
                 .as_bytes(),
         );
+    }
+    for (alias, clip) in clips {
+        for (field, value) in [
+            ("known_speaker_names[]", alias),
+            ("known_speaker_references[]", clip),
+        ] {
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n")
+                    .as_bytes(),
+            );
+            body.extend_from_slice(value.as_bytes());
+            body.extend_from_slice(b"\r\n");
+        }
     }
     let safe_filename: String = filename
         .chars()
@@ -1235,21 +1237,6 @@ fn build_multipart_audio_body(
     body.extend_from_slice(audio_bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     body
-}
-
-fn audio_mime_for_path(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("flac") => "audio/flac",
-        Some("mp3") => "audio/mpeg",
-        Some("m4a" | "aac") => "audio/mp4",
-        Some("ogg" | "opus") => "audio/ogg",
-        _ => "audio/wav",
-    }
 }
 
 /// Production [`OpenAiSpeakerUploader`] uploading system audio via `reqwest::blocking::Client`
@@ -1309,54 +1296,65 @@ impl OpenAiSpeakerUploader for ReqwestOpenAiSpeakerUploader {
         &self,
         system_audio_path: &Path,
     ) -> Result<Vec<CloudSpeakerTurn>, String> {
+        self.identify_with_references(system_audio_path, &[]).await
+    }
+
+    async fn identify_with_references(
+        &self,
+        system_audio_path: &Path,
+        ranges: &[(f64, f64)],
+    ) -> Result<Vec<CloudSpeakerTurn>, String> {
         if self.api_key.trim().is_empty() {
             return Err("OpenAI API key is missing.".to_owned());
         }
         let path = system_audio_path.to_path_buf();
+        let ranges = ranges.to_vec();
         let url = self.endpoint_url();
         let api_key = self.api_key.clone();
         let model = self.model.clone();
         let timeout = self.timeout;
 
         tokio::task::spawn_blocking(move || {
-            let audio_bytes = std::fs::read(&path)
-                .map_err(|e| format!("Could not read system audio file: {e}"))?;
-            if audio_bytes.is_empty() {
-                return Err("System audio file is empty.".to_owned());
+            if !crate::playback::is_system_track(&path) {
+                return Err("Expected a system audio track.".into());
             }
-            let filename = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("session_loopback.wav");
-            let mime = audio_mime_for_path(&path);
-            let boundary = format!(
-                "----OpenWhisperSpeakerBoundary{}",
-                uuid::Uuid::new_v4().simple()
-            );
-            let body = build_multipart_audio_body(&boundary, &model, filename, mime, &audio_bytes);
-
+            let mut wav = SessionWav::open(&path).map_err(|e| e.to_string())?;
             let client = reqwest::blocking::Client::builder()
                 .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("Could not construct HTTP client: {e}"))?;
-            let resp = client
-                .post(&url)
-                .header("Authorization", format!("Bearer {api_key}"))
-                .header(
-                    "Content-Type",
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(body)
-                .send()
-                .map_err(|e| format!("OpenAI speaker upload transport error: {e}"))?;
-
-            if !resp.status().is_success() {
-                return Err(format!("HTTP {}", resp.status().as_u16()));
-            }
-            let json_val: Value = resp
-                .json()
-                .map_err(|e| format!("Invalid OpenAI speaker response JSON: {e}"))?;
-            Ok(parse_openai_diarized_response(&json_val))
+            cloud::decode(&mut wav, &ranges, cloud::WINDOW_BYTES, |audio, clips| {
+                let boundary = format!(
+                    "----OpenWhisperSpeakerBoundary{}",
+                    uuid::Uuid::new_v4().simple()
+                );
+                let body = build_multipart_audio_body(
+                    &boundary,
+                    &model,
+                    "session_loopback.wav",
+                    "audio/wav",
+                    audio,
+                    clips,
+                );
+                let resp = client
+                    .post(&url)
+                    .bearer_auth(&api_key)
+                    .header(
+                        "Content-Type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(body)
+                    .send()
+                    .map_err(|e| format!("OpenAI speaker upload transport error: {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {}", resp.status().as_u16()));
+                }
+                let json_val: Value = resp
+                    .json()
+                    .map_err(|e| format!("Invalid OpenAI speaker response JSON: {e}"))?;
+                Ok(parse_openai_diarized_response(&json_val))
+            })
         })
         .await
         .map_err(|e| format!("Speaker upload task failed: {e}"))?
@@ -1427,13 +1425,13 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let wav_path = tmp.path().join("session_loopback.wav");
-        let samples = vec![0.1f32; 16_000];
+        let samples = vec![0.1f32; 4 * 16_000];
         write_wav_pcm16(&wav_path, &samples, TARGET_SAMPLE_RATE).expect("write wav");
 
         let uploader = ReqwestOpenAiSpeakerUploader::new("sk-test-123")
             .with_base_url(format!("http://{addr}"));
         let turns = uploader
-            .identify_speakers(&wav_path)
+            .identify_with_references(&wav_path, &[(0.25, 3.5)])
             .await
             .expect("identify speakers");
         assert_eq!(turns.len(), 2);
@@ -1447,6 +1445,10 @@ mod tests {
         assert!(body_lossy.contains("gpt-4o-transcribe-diarize"));
         assert!(body_lossy.contains("diarized_json"));
         assert!(body_lossy.contains("chunking_strategy"));
+        assert!(body_lossy.contains("known_speaker_names[]"));
+        assert!(body_lossy.contains("known_speaker_references[]"));
+        assert!(body_lossy.contains("voice_1"));
+        assert!(body_lossy.contains("data:audio/wav;base64,UklGR"));
         assert!(body_lossy.contains("session_loopback.wav"));
         assert!(body.windows(4).any(|w| w == b"RIFF"));
 
@@ -1458,6 +1460,24 @@ mod tests {
         };
         let failing =
             ReqwestOpenAiSpeakerUploader::new("fail-key").with_base_url(format!("http://{addr}"));
+        let err = run_explicit_openai_speaker_pass(&grant, &store, &wav_path, &failing)
+            .await
+            .expect_err("skip uploads without loopback text");
+        assert!(err.to_string().contains("No system-audio transcript"));
+        store
+            .append_segments(vec![StoredSegment {
+                id: "sg_1".into(),
+                seq: 1,
+                start_s: 0.,
+                end_s: 4.,
+                channel: "loopback".into(),
+                text: "Private recording".into(),
+                speaker_participant_id: None,
+                speaker_label: None,
+                speaker_pinned: false,
+                speaker_source: "channel".into(),
+            }])
+            .unwrap();
         let err = run_explicit_openai_speaker_pass(&grant, &store, &wav_path, &failing)
             .await
             .expect_err("must fail cleanly");

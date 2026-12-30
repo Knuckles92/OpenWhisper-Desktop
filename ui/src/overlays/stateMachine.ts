@@ -43,8 +43,6 @@ import {
 } from "./moments";
 import {
   computeSmallLookTransform,
-  type ParkingState,
-  createParkingState,
 } from "./overlayPosition";
 import {
   Particle,
@@ -128,7 +126,6 @@ export class OverlayStateMachine implements VisualHost {
   public look: OverlayLookId = DEFAULT_OVERLAY_LOOK;
   public visual: OverlayVisual;
   public labelParts: OverlayLabelParts = { dot: true, text: true, clock: true };
-  public parking: ParkingState = createParkingState();
 
   public processingStage: ProcessingStage = "processing";
   public processingLabel = "";

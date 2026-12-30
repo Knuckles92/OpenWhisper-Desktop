@@ -53,6 +53,9 @@ pub enum MeetingError {
     #[error("capture error: {0}")]
     Capture(String),
 
+    #[error("System audio became unavailable while starting. Retry or use the microphone only.")]
+    SystemAudioUnavailable,
+
     #[error("export error: {0}")]
     Export(String),
 

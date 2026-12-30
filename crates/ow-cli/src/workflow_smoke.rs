@@ -39,6 +39,7 @@ use tempfile::TempDir;
 
 const WORKFLOW_SMOKE_USAGE: &str = "\
 Usage: openwhisper-cli --workflow-smoke [N] [--out <report.json>]
+       openwhisper-cli --workflow-smoke <report.json>
 
 Run N synthetic end-to-end dictation cycles (default: 5, max: 1000) in an isolated
 temporary directory and print structured JSON timing metrics.

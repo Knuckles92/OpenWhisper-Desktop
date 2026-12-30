@@ -18,7 +18,9 @@ use crate::error::{MeetingError, MeetingResult};
 use crate::playback::plain;
 use crate::state::{MeetingState, MeetingStateStore, StoredSegment};
 
+mod cleanup;
 mod python;
+pub use cleanup::delete_meeting_with_recordings;
 
 /// One interrupted meeting discovered on startup inside `spool_root`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +32,10 @@ pub struct InterruptedMeeting {
     pub has_mic_audio: bool,
     pub has_loopback_audio: bool,
     pub uncommitted_chunks: usize,
+    /// A locally owned interrupted meeting whose approved drive is offline.
+    /// Refresh the scan after reconnection before recovering or discarding.
+    #[serde(default)]
+    pub unavailable: bool,
     /// `true` when the interrupted meeting used a remote paired host. Per
     /// `a25-remote-meeting-consent`, automatic recovery NEVER retransmits stored audio
     /// to a remote host — it stays strictly on this computer.
@@ -53,17 +59,18 @@ pub struct RecoveryOutcome {
 pub fn scan_profile_meetings(
     folders: &ow_db::storage::MeetingFolders,
     repo: &MeetingsRepository,
+    active: Option<&str>,
 ) -> MeetingResult<Vec<InterruptedMeeting>> {
     let mut found = std::collections::BTreeMap::new();
     for root in folders.roots() {
-        for item in scan_interrupted_meetings(root)? {
+        for item in scan_excluding_live(root, active)? {
             if folders.allows(&item.meeting_id, &item.spool_dir) {
                 found.entry(item.meeting_id.clone()).or_insert(item);
             }
         }
     }
     for dir in folders.retained() {
-        if let Some(item) = inspect_spool(dir.clone())
+        if let Some(item) = inspect_spool(dir.clone(), active)
             && folders.allows(&item.meeting_id, dir)
         {
             found.entry(item.meeting_id.clone()).or_insert(item);
@@ -72,11 +79,58 @@ pub fn scan_profile_meetings(
     for item in python::scan(folders, repo)? {
         found.insert(item.meeting_id.clone(), item);
     }
+    // A drive can be detached at startup or between the dialog and a retry.
+    // Keep the pending row visible even though we cannot inspect the spool.
+    for (id, dir) in folders.disconnected() {
+        if active == Some(&id) {
+            continue;
+        }
+        let Some(row) = repo.get(&id)? else { continue };
+        if !matches!(
+            row.status.as_str(),
+            "active" | "paused" | "ending" | "needs_recovery"
+        ) {
+            continue;
+        }
+        if row
+            .state_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .is_some_and(|s| {
+                s["finalization"]["card_deferred"] == true
+                    || s["runtime"]["finalization_deferred"] == true
+            })
+        {
+            continue;
+        }
+        found.insert(
+            id.clone(),
+            InterruptedMeeting {
+                meeting_id: id,
+                title: row.title,
+                started_at: row.started_at.to_rfc3339(),
+                spool_dir: dir,
+                has_mic_audio: false,
+                has_loopback_audio: false,
+                uncommitted_chunks: 0,
+                remote_asr_used: false,
+                python: false,
+                unavailable: true,
+            },
+        );
+    }
     Ok(found.into_values().collect())
 }
 
 /// Scan `spool_root` for meetings whose process crashed before finalization completed.
 pub fn scan_interrupted_meetings(spool_root: &Path) -> MeetingResult<Vec<InterruptedMeeting>> {
+    scan_excluding_live(spool_root, None)
+}
+
+fn scan_excluding_live(
+    spool_root: &Path,
+    active: Option<&str>,
+) -> MeetingResult<Vec<InterruptedMeeting>> {
     if spool_root.symlink_metadata().is_ok() && !plain(spool_root, true) {
         return Err(MeetingError::Capture(
             "The meeting recordings folder is unavailable.".into(),
@@ -89,7 +143,7 @@ pub fn scan_interrupted_meetings(spool_root: &Path) -> MeetingResult<Vec<Interru
     };
     let mut found = Vec::new();
     for entry in entries {
-        if let Some(item) = inspect_spool(entry?.path()) {
+        if let Some(item) = inspect_spool(entry?.path(), active) {
             found.push(item);
         }
     }
@@ -97,7 +151,12 @@ pub fn scan_interrupted_meetings(spool_root: &Path) -> MeetingResult<Vec<Interru
     Ok(found)
 }
 
-fn inspect_spool(dir: PathBuf) -> Option<InterruptedMeeting> {
+fn inspect_spool(dir: PathBuf, active: Option<&str>) -> Option<InterruptedMeeting> {
+    // Opening the live manifest for inspection can block its atomic replacement
+    // on Windows. Exclude the recording before looking inside its folder.
+    if active.is_some_and(|id| dir.file_name() == Some(id.as_ref())) {
+        return None;
+    }
     if !plain(&dir, true) || dir.join(".deleted").exists() {
         return None;
     }
@@ -160,8 +219,82 @@ fn inspect_spool(dir: PathBuf) -> Option<InterruptedMeeting> {
         has_loopback_audio: has_lb,
         uncommitted_chunks: uncommitted,
         remote_asr_used: manifest.as_ref().is_some_and(|m| m.remote_asr_used),
+        unavailable: false,
         python: false,
     })
+}
+
+/// Clear only finished, local meetings. Snapshot the IDs before the first
+/// deletion so pagination cannot skip rows or catch a newly ended capture.
+#[derive(Default, Serialize)]
+#[cfg_attr(feature = "bindings", derive(specta::Type))]
+pub struct ClearedMeetings {
+    pub deleted: Vec<String>,
+    pub skipped: usize,
+}
+
+pub fn clear_past_meetings(
+    folders: &ow_db::storage::MeetingFolders,
+    repo: &MeetingsRepository,
+    jobs: &crate::refinalize::RefinalizeCoordinator,
+    recordings: bool,
+) -> MeetingResult<ClearedMeetings> {
+    use ow_db::{MeetingFilter, OriginFilter};
+    let finished = |status: &str| {
+        matches!(
+            status,
+            "completed" | "ended" | "failed" | "canceled" | "cancelled"
+        )
+    };
+    let mut ids = Vec::new();
+    let mut filter = MeetingFilter {
+        limit: 500,
+        ..Default::default()
+    };
+    loop {
+        let page = repo.list_by_origin(&filter, OriginFilter::LocalOnly)?;
+        let count = page.len();
+        ids.extend(
+            page.into_iter()
+                .filter(|m| finished(&m.status))
+                .map(|m| m.id),
+        );
+        if count < filter.limit {
+            break;
+        }
+        filter.offset += count;
+    }
+    let mut result = ClearedMeetings::default();
+    for id in ids {
+        let Ok(_claim) = jobs.claim(&id) else {
+            result.skipped += 1;
+            continue;
+        };
+        let Some(row) = repo
+            .get_by_origin(&id, OriginFilter::LocalOnly)?
+            .filter(|m| finished(&m.status))
+        else {
+            result.skipped += 1;
+            continue;
+        };
+        let dir = row
+            .spool_dir
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(Path::new);
+        match delete_meeting_with_recordings(folders, repo, &id, dir, recordings) {
+            Ok(true) => result.deleted.push(id),
+            Ok(false) => result.skipped += 1,
+            Err(err) => {
+                tracing::warn!(%err, "Could not remove a saved meeting");
+                result.skipped += 1;
+            }
+        }
+    }
+    if recordings {
+        result.skipped += cleanup::purge_retired(folders, repo, jobs)?;
+    }
+    Ok(result)
 }
 
 /// Rename inside the recording's own parent first. A failed database
@@ -181,6 +314,11 @@ pub fn delete_local_meeting(
         ));
     }
     if !dir.try_exists()? {
+        // A missing drive cannot prove that a recording was removed. Keep
+        // the ownership row so it can still be found after reconnection.
+        if !dir.parent().is_some_and(|root| plain(root, true)) {
+            return Err(MeetingError::Capture(RECONNECT.into()));
+        }
         return Ok(repo.delete(id)?);
     }
     if !plain(dir, true) {
@@ -188,16 +326,24 @@ pub fn delete_local_meeting(
             "The saved meeting folder is unavailable.".into(),
         ));
     }
-    let tombstone = dir.with_file_name(format!(".deleting-{}", uuid::Uuid::new_v4().simple()));
+    let tombstone = dir.with_file_name(format!(".deleting-{id}-{}", uuid::Uuid::new_v4().simple()));
     std::fs::rename(dir, &tombstone)?;
-    if let Err(error) = repo.delete(id) {
+    // A rename can retain a months-old mtime. Start the one-hour grace
+    // period before the DB commit, even when the original folder was old.
+    let commit = std::fs::set_times(
+        &tombstone,
+        std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()),
+    )
+    .map_err(MeetingError::from)
+    .and_then(|()| Ok(repo.delete(id)?));
+    if !matches!(commit, Ok(true)) {
         if dir.symlink_metadata().is_ok() || std::fs::rename(&tombstone, dir).is_err() {
             return Err(MeetingError::Capture(format!(
-                "Could not delete the meeting. The recording is still at {}: {error}",
+                "Could not delete the meeting. The recording is still at {}.",
                 tombstone.display()
             )));
         }
-        return Err(error.into());
+        return commit;
     }
     if let Err(err) = std::fs::remove_dir_all(&tombstone) {
         tracing::warn!(%err, "Could not remove retired meeting files");
@@ -353,7 +499,28 @@ pub fn finalize_recovered_meeting(
     asr_worker: &MeetingAsrWorker,
     cancel: &CancellationToken,
 ) -> MeetingResult<RecoveryOutcome> {
+    recover_with_optional_speech(interrupted, repo, Some(asr_worker), cancel)
+}
+
+pub const RECONNECT: &str = "Reconnect the meeting recordings drive and choose Retry.";
+
+fn require_recording_folder(item: &InterruptedMeeting) -> MeetingResult<()> {
+    if item.unavailable || !plain(&item.spool_dir, true) {
+        return Err(MeetingError::Capture(RECONNECT.into()));
+    }
+    Ok(())
+}
+
+/// Preserve audio and already committed speech even in an installation without
+/// a local recognizer. A previous grant for live speech never covers saved audio.
+pub fn recover_with_optional_speech(
+    interrupted: &InterruptedMeeting,
+    repo: Arc<MeetingsRepository>,
+    asr_worker: Option<&MeetingAsrWorker>,
+    cancel: &CancellationToken,
+) -> MeetingResult<RecoveryOutcome> {
     cancel.check()?;
+    require_recording_folder(interrupted)?;
     let dir = &interrupted.spool_dir;
     let (mut mic_wav, mut lb_wav) = if interrupted.python {
         (None, None)
@@ -408,7 +575,9 @@ pub fn finalize_recovered_meeting(
         mic_wav = tracks.mic;
         lb_wav = tracks.system;
         tracks.segments
-    } else if mic_wav.is_some() || lb_wav.is_some() {
+    } else if let Some(asr_worker) = asr_worker
+        && (mic_wav.is_some() || lb_wav.is_some())
+    {
         let mut outcome = asr_worker.redecode_saved(
             &store,
             mic_wav.as_deref(),
@@ -417,6 +586,7 @@ pub fn finalize_recovered_meeting(
             |_| {},
         )?;
         cancel.check()?;
+        require_recording_folder(interrupted)?;
         if !outcome.guarded_discarded && !outcome.segments.is_empty() {
             outcome.commit_saved(&store)?
         } else {
@@ -439,7 +609,10 @@ pub fn finalize_recovered_meeting(
     state.seq = state.seq.saturating_add(1);
     state.finalization.status = "complete".into();
     state.finalization.headline = "Recovered meeting ready".into();
-    state.finalization.detail = if interrupted.remote_asr_used {
+    state.finalization.detail = if asr_worker.is_none() {
+        "Recovered the recording and any existing transcript without transcribing saved audio."
+            .into()
+    } else if interrupted.remote_asr_used {
         "Recovered locally on this computer.".into()
     } else {
         "Recovered from interrupted spool.".into()
@@ -450,7 +623,7 @@ pub fn finalize_recovered_meeting(
         state.finalization.status = "incomplete".into();
         state.finalization.headline = "Partial meeting recovered".into();
         state.finalization.detail =
-            "Transcription finished, but some audio was not recorded.".into();
+            "Some audio was not recorded. The available recording and transcript were kept.".into();
     }
     for step in &mut state.finalization.steps {
         if matches!(step.status.as_str(), "running" | "pending") {
@@ -477,8 +650,9 @@ pub fn finalize_recovered_meeting(
             }
         }
     }
+    cancel.check()?;
+    require_recording_folder(interrupted)?;
     if interrupted.python {
-        cancel.check()?;
         repo.finish_python_recovery(
             &row,
             &state.status,

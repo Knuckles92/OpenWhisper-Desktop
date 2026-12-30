@@ -149,7 +149,7 @@ impl AppController {
                 .begin(inventory.model(family, model)?, device, policy, offline)?;
         if let Some(transfer) = transfer {
             let component = transfer.component.clone();
-            let result = self.start_tracked_download(&component, false, transfer);
+            let result = self.start_tracked_download(&component, false, None, transfer);
             if !result.started {
                 let msg = match result.status.as_str() {
                     "offline" => "Downloads are disabled by the host's offline policy.",
@@ -168,12 +168,25 @@ impl AppController {
         &self,
         component: &str,
         consent: bool,
+        once_offline_model: Option<&str>,
         transfer: Transfer,
     ) -> DownloadComponentResult {
+        if let Err(err) = self.require_local_models() {
+            return DownloadComponentResult {
+                started: false,
+                status: "unavailable".into(),
+                message: err.to_string(),
+            };
+        }
         runtime_discovery::start_component_download(
             component,
             consent,
-            self.core_settings_snapshot().speech.hf_access_policy,
+            ow_core::hf_access::bundled_download_policy(
+                self.core_settings_snapshot().speech.hf_access_policy,
+                component,
+                consent,
+                once_offline_model,
+            ),
             self.paths.clone(),
             self.component_store.clone(),
             self.root_platform_cancel.clone(),

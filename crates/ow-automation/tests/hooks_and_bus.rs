@@ -371,6 +371,33 @@ async fn program_hook_engine_sanitizes_env_and_runs_fakes() {
     );
 }
 
+#[test]
+fn stopped_filter_listener_cannot_restore_leases_or_modify_a_restarted_listener() {
+    let pipeline = FilterLeaseRegistry::new();
+    let register = |api: &FilterLeaseRegistry| {
+        api.register_lease(
+            "http://127.0.0.1:9000/filter",
+            FilterStage::BeforeCleanup,
+            500,
+            None,
+        )
+    };
+    let first = pipeline.for_listener();
+    let pending = first.clone();
+    register(&first).unwrap();
+    assert_eq!(pipeline.list_leases().len(), 1);
+    first.close_listener();
+    assert!(pipeline.list_leases().is_empty());
+    assert!(register(&pending).is_err());
+    let second = pipeline.for_listener();
+    let next = register(&second).unwrap();
+    pending.close_listener();
+    assert!(register(&pending).is_err());
+    assert!(pending.renew_lease(&next.id).is_err());
+    assert!(!pending.drop_lease(&next.id));
+    assert_eq!(pipeline.list_leases(), vec![next]);
+}
+
 #[tokio::test]
 async fn text_filter_leases_and_pipeline_rewrite_cancel_and_failure() {
     let leases = FilterLeaseRegistry::new();

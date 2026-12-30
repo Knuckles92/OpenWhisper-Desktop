@@ -17,7 +17,7 @@ use ow_automation::hooks::webhooks::BoxFuture;
 use ow_core::AppSettings;
 use ow_core::host_jobs::{HostJob, MeetingServices, REMOTE_HOST, RouteChange};
 use ow_core::identity::AppIdentity;
-use ow_core::settings::{MeetingSpeakerIdBackend, TypeSafeProvider};
+use ow_core::settings::MeetingSpeakerIdBackend;
 use ow_meeting::agent::charter::ActivityTick;
 use ow_meeting::agent::remote::RemoteNotes;
 use ow_meeting::consent::ConsentDestination;
@@ -79,10 +79,26 @@ pub(crate) fn pairing_source(
     })
 }
 
-/// The user's own models, and the paired host for work sent there.
-pub(crate) struct RoutedLlm {
-    pub own: Arc<dyn TextLlmClient>,
-    pub remote: Arc<RemoteAi>,
+/// Scope the host's text service to cleanup and its transforms. Shared clients
+/// for judgments and meeting models must not inherit this pairing.
+pub(crate) fn cleanup_llm(
+    own: Arc<dyn TextLlmClient>,
+    profile: &TextLlmProfile,
+    settings: &AppSettings,
+    remote: &RemoteAi,
+) -> Option<Arc<dyn TextLlmClient>> {
+    if !is_remote(profile) {
+        return Some(own);
+    }
+    Some(Arc::new(RoutedLlm {
+        own,
+        remote: remote_for_settings(settings, remote)?,
+    }))
+}
+
+struct RoutedLlm {
+    own: Arc<dyn TextLlmClient>,
+    remote: RemoteAi,
 }
 
 fn is_remote(profile: &TextLlmProfile) -> bool {
@@ -219,16 +235,23 @@ impl TextLlmClient for RoutedLlm {
 }
 
 /// The paired host's judge, when Fast judgments are on and set to it.
-pub(crate) fn judge_for(
-    settings: &AppSettings,
-    remote: &Arc<RemoteAi>,
-) -> Option<Arc<dyn FastJudge>> {
-    let m = &settings.meetings;
-    (m.typesafe_enabled && m.typesafe_provider == TypeSafeProvider::RemoteHost)
-        .then(|| Arc::new(HostJudge(Arc::clone(remote))) as Arc<dyn FastJudge>)
+pub(crate) fn judge_for(settings: &AppSettings, remote: &RemoteAi) -> Option<Arc<dyn FastJudge>> {
+    if !HostJob::FastJudgments.on_host(settings) {
+        return None;
+    }
+    Some(Arc::new(HostJudge(remote_for_settings(settings, remote)?)))
 }
 
-struct HostJudge(Arc<RemoteAi>);
+// Bind to the destination in the settings used to present the request for
+// approval, even if a pairing changes before the user answers.
+fn remote_for_settings(settings: &AppSettings, remote: &RemoteAi) -> Option<RemoteAi> {
+    let pairing = load_client_pairing(&json!({
+        "remote_engine_client": settings.remote.remote_engine_client
+    }))?;
+    Some(remote.for_pairing(pairing))
+}
+
+struct HostJudge(RemoteAi);
 
 #[async_trait]
 impl FastJudge for HostJudge {
@@ -554,12 +577,14 @@ impl AppController {
         ready: &Value,
         problem: Option<String>,
     ) -> RemoteJobsInfo {
+        let judgment_route = ow_ai::judge::route_from_settings(settings);
         let jobs = HostJob::ALL
             .into_iter()
             .map(|id| RemoteJobInfo {
                 id,
                 on_host: id.on_host(settings),
-                runs_here: id.runs_here(settings),
+                runs_here: id.runs_here(settings)
+                    && (id != HostJob::FastJudgments || !judgment_route.uses_paired_host()),
                 offered: id.offered(&ready["capabilities"]),
                 available: ready["ai"][id.key()]["available"].as_bool(),
                 with: ready["ai"][id.key()]["label"]
@@ -587,8 +612,7 @@ impl AppController {
             offers_checked: !ready.is_null(),
             local_meeting_model: ow_core::catalog::resolve_meeting_speech(settings).model_key,
             meeting_on_host: settings.meeting_on_host(),
-            client_only: std::env::var("OPENWHISPER_EDITION")
-                .is_ok_and(|e| e.eq_ignore_ascii_case("client")),
+            client_only: self.client_only(),
         }
     }
 
@@ -653,6 +677,67 @@ pub fn pairing_of(controller: &AppController) -> PairingSource {
 mod tests {
     use super::*;
     use ow_platform::credentials::MemoryCredentialStore;
+
+    #[tokio::test]
+    async fn cleanup_and_explicit_judgments_stay_bound_to_the_original_pairing() {
+        let raw = json!({
+            "remote_engine_client": {
+                "host":"127.0.0.1", "port":1, "host_name":"Studio", "via":"code",
+                "fingerprint":"AB".repeat(32), "device_id":"laptop", "paired_at":"first"
+            },
+            "transcript_cleanup_provider": "remote_host", "transcript_cleanup_enabled": true,
+            "typesafe_provider": "remote_host", "typesafe_enabled": true
+        });
+        let mut settings: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+        let pairing = Arc::new(RwLock::new(load_client_pairing(&raw).unwrap()));
+        let current = pairing.clone();
+        let remote = Arc::new(RemoteAi::new(Arc::new(move || {
+            Some((current.read().unwrap().clone(), "fake-token".into()))
+        })));
+        let own = Arc::new(ow_ai::llm::client::MockLlmClient::new());
+        let profile = ow_ai::llm::profiles::builtin_profile(REMOTE_HOST).unwrap();
+        let cleanup = cleanup_llm(own.clone(), &profile, &settings, &remote).unwrap();
+        let judge = judge_for(&settings, &remote).unwrap();
+        let route = ow_ai::judge::route_from_settings(&settings);
+        assert!(route.uses_paired_host());
+        assert_eq!(route.name, "Studio");
+
+        // Changing addresses is fine. A fresh pairing with the same certificate is not.
+        pairing.write().unwrap().port = 2;
+        let bound = remote_for_settings(&settings, &remote).unwrap();
+        assert_eq!(bound.current_pairing().unwrap().port, 2);
+        pairing.write().unwrap().paired_at = "later".into();
+        assert!(bound.current_pairing().is_err());
+        let reason = cleanup
+            .complete(
+                &profile,
+                "",
+                GenerateRequest::simple("", "clean", "private text"),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            reason.to_string().contains("paired computer changed"),
+            "{reason}"
+        );
+        assert!(
+            judge
+                .noul(
+                    &json!("private words"),
+                    "Is it?",
+                    None,
+                    None,
+                    &CancelToken::new()
+                )
+                .await
+                .is_none()
+        );
+        assert!(own.recorded_requests().is_empty());
+
+        settings.remote.remote_engine_client = None;
+        assert!(judge_for(&settings, &remote).is_none());
+        assert!(cleanup_llm(own, &profile, &settings, &remote).is_none());
+    }
 
     fn ask_action() -> Action {
         serde_json::from_value(json!({

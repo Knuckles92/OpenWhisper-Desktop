@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Circle, CircleAlert, LoaderCircle, Minus } from "lucide-react";
 import {
-  getMeetingDetail, subscribeEvent,
+  getMeetingDetail, skipMeetingFinalization, subscribeEvent,
   type MeetingFinalization, type MeetingSummary, type MeetingStep, type MeetingRerunStep,
 } from "../lib/ipc";
 
@@ -136,6 +136,19 @@ export function MeetingSteps({ steps, actions }: { steps?: MeetingStep[]; action
 
 export function FinishingMeeting({ run, onBackground }: { run: Finishing; onBackground: () => void }) {
   const doc = run.finalization;
+  const [skipping, setSkipping] = useState(false);
+  const [skipError, setSkipError] = useState("");
+  const skip = async () => {
+    setSkipError("");
+    setSkipping(true);
+    try {
+      if (!await skipMeetingFinalization(run.id)) setSkipError("The assistant is no longer waiting.");
+    } catch (err) {
+      setSkipError(String(err));
+    } finally {
+      setSkipping(false);
+    }
+  };
   const steps = doc?.steps ?? [];
   const active = steps.findIndex(s => s.status === "running");
   const percent = active < 0 ? undefined : Math.max(5, Math.min(95, (active + 0.5) / steps.length * 100));
@@ -152,6 +165,12 @@ export function FinishingMeeting({ run, onBackground }: { run: Finishing; onBack
       <div role="status">{doc?.detail || steps[active]?.detail ||
         (doc ? "Saving meeting…" : "Finishing the recording and saving audio…")}</div>
       <MeetingSteps steps={steps}/>
+      {doc?.status === "running" && doc.can_skip && <>
+        <button className="ow-btn" type="button" disabled={skipping} onClick={() => void skip()}>
+          Skip waiting for assistant
+        </button>
+        {skipError && <div role="alert">{skipError}</div>}
+      </>}
       {run.backgroundAvailable && <button className="ow-btn ow-btn--primary" type="button" onClick={onBackground}>
         Continue in the background
       </button>}

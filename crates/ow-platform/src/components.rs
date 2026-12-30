@@ -24,6 +24,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{PlatformError, PlatformResult};
 use crate::process::CancelToken;
 
+mod inventory;
+
 /// Maximum unpacked bytes accepted from a component ZIP archive (4 GiB).
 pub const MAX_COMPONENT_UNPACKED_BYTES: u64 = 4u64 << 30;
 /// Maximum number of archive entries accepted from a component ZIP archive.
@@ -110,17 +112,17 @@ impl ReqwestHttpTransfer {
             })?;
         Ok(Self { client })
     }
-}
 
-impl HttpTransfer for ReqwestHttpTransfer {
-    fn get_range(&self, url: &str, range_start: Option<u64>) -> PlatformResult<HttpRangeResponse> {
-        let mut req = self.client.get(url);
+    pub(crate) fn send_range(
+        mut req: reqwest::blocking::RequestBuilder,
+        range_start: Option<u64>,
+    ) -> PlatformResult<HttpRangeResponse> {
         if let Some(offset) = range_start {
             req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
         }
-        let resp = req
-            .send()
-            .map_err(|err| PlatformError::Component(format!("download request failed: {err}")))?;
+        let resp = req.send().map_err(|err| {
+            PlatformError::Component(format!("download request failed: {}", err.without_url()))
+        })?;
         let status = resp.status().as_u16();
         let content_length = resp.content_length();
         let content_range = resp
@@ -134,6 +136,12 @@ impl HttpTransfer for ReqwestHttpTransfer {
             content_range,
             body: Box::new(resp),
         })
+    }
+}
+
+impl HttpTransfer for ReqwestHttpTransfer {
+    fn get_range(&self, url: &str, range_start: Option<u64>) -> PlatformResult<HttpRangeResponse> {
+        Self::send_range(self.client.get(url), range_start)
     }
 }
 
@@ -1143,6 +1151,30 @@ static NEXT_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct ComponentStore {
     root: PathBuf,
     leases: ComponentLeases,
+    downloads: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+}
+
+/// Held for the lifetime of one runtime download, including verification and extraction.
+pub struct RuntimeDownload {
+    downloads: Arc<Mutex<BTreeMap<String, CancelToken>>>,
+    id: String,
+    token: CancelToken,
+}
+
+impl RuntimeDownload {
+    #[must_use]
+    pub fn token(&self) -> &CancelToken {
+        &self.token
+    }
+}
+
+impl Drop for RuntimeDownload {
+    fn drop(&mut self) {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 impl ComponentStore {
@@ -1159,7 +1191,50 @@ impl ComponentStore {
         Self {
             root: root.into(),
             leases,
+            downloads: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn begin_runtime_download(
+        &self,
+        id: &str,
+        shutdown: &CancelToken,
+    ) -> Option<RuntimeDownload> {
+        let mut items = self
+            .downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if items.contains_key(id) {
+            return None;
+        }
+        let token = shutdown.child();
+        items.insert(id.into(), token.clone());
+        Some(RuntimeDownload {
+            downloads: self.downloads.clone(),
+            id: id.into(),
+            token,
+        })
+    }
+
+    #[must_use]
+    pub fn runtime_downloading(&self, id: &str) -> bool {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(id)
+    }
+
+    pub fn cancel_runtime_download(&self, id: &str) -> bool {
+        let items = self
+            .downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(token) = items.get(id) else {
+            return false;
+        };
+        token.cancel();
+        true
     }
 
     #[must_use]
@@ -2289,6 +2364,53 @@ mod tests {
 
         assert!(validate_archive_member_path("bin/CON.dll").is_err());
         assert!(validate_archive_member_path("bin/nemo_speech.dll").is_ok());
+    }
+
+    #[test]
+    fn cancel_runtime_download_is_independent_cleans_up_and_obeys_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let store = ComponentStore::new(tmp.path(), ComponentLeases::new());
+        let shutdown = CancelToken::new();
+        let first = store.begin_runtime_download("one", &shutdown).unwrap();
+        let second = store.begin_runtime_download("two", &shutdown).unwrap();
+        assert!(store.begin_runtime_download("one", &shutdown).is_none());
+        assert!(store.runtime_downloading("one"));
+        let zip = make_zip_bytes(&[("file", b"runtime")]);
+        let manifest = ComponentManifest {
+            component_id: "one".into(),
+            component_api: 1,
+            platform: "test".into(),
+            version: "1".into(),
+            archive_sha256: None,
+        };
+        let url = "https://example.invalid/runtime.zip";
+        let transfer = FakeHttpTransfer::new();
+        transfer.add_payload(url, zip.clone());
+        let result = store.install_from_archive(
+            &transfer,
+            &manifest,
+            url,
+            "runtime.zip",
+            zip.len() as u64,
+            &sha256_bytes_hex(&zip),
+            first.token(),
+            |_, _, _| {
+                assert!(store.clone().cancel_runtime_download("one"));
+            },
+        );
+        assert!(matches!(result, Err(PlatformError::Canceled(_))));
+        assert!(!store.is_installed("one"));
+        assert!(first.token().is_canceled());
+        assert!(!second.token().is_canceled());
+        assert!(!shutdown.is_canceled());
+        drop(first);
+        assert!(!store.cancel_runtime_download("one"));
+        assert!(!store.runtime_downloading("one"));
+        let retry = store.begin_runtime_download("one", &shutdown).unwrap();
+        assert!(!retry.token().is_canceled());
+        shutdown.cancel();
+        assert!(retry.token().is_canceled());
+        assert!(second.token().is_canceled());
     }
 
     #[test]

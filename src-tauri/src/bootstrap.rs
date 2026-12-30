@@ -18,20 +18,19 @@ use std::time::Duration;
 use ow_core::{AppInfo, AppPaths, AppSettings};
 use ow_db::backup::{AppliedRestore, apply_staged_restore};
 use ow_db::{Database, DbError};
+use ow_platform::PlatformError;
 use ow_platform::components::{ComponentLeases, ComponentStore};
 use ow_platform::single_instance::{
     SingleInstanceGuard, SingleInstanceOptions, WAKE_COMMAND, notify_existing_instance,
 };
-#[cfg(not(windows))]
-use ow_platform::updater::probe_unix_install;
 use ow_platform::updater::{
-    DEFAULT_APP_ID, HealthRequest, InstallChannel, JournalContext, JournalPaths, TransactionHooks,
-    TransactionState, UpdateJournal, recover_before_start, run_health_readiness_gate,
-    take_apply_error,
+    DEFAULT_APP_ID, HealthRequest, InstallChannel, JournalContext, TransactionState,
+    run_health_readiness_gate, take_apply_error,
 };
+#[cfg(not(windows))]
+use ow_platform::updater::{OsTransactionHooks, probe_unix_install, recover_before_start};
 #[cfg(windows)]
-use ow_platform::updater::{WindowsRegistryReader, probe_install};
-use ow_platform::{PlatformError, PlatformResult};
+use ow_platform::updater::{WindowsRegistryReader, probe_install, windows_recovery};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{info, warn};
@@ -86,6 +85,8 @@ impl Default for BootstrapOptions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapReport {
+    #[serde(default)]
+    pub client_only: bool,
     pub data_dir: String,
     pub settings_path: String,
     pub database_path: String,
@@ -107,17 +108,22 @@ pub struct BootstrapContext {
     pub report: BootstrapReport,
 }
 
-/// No-op recovery hooks used when recovering interrupted update transactions at startup.
-struct StartupRecoveryHooks;
-
-impl TransactionHooks for StartupRecoveryHooks {
-    fn run_health_check(
-        &mut self,
-        _paths: &JournalPaths,
-        _journal: &UpdateJournal,
-    ) -> PlatformResult<bool> {
-        Ok(false)
-    }
+/// The updater must wait for this process to exit before swapping the
+/// installation. Forward only a validated invitation across the relaunch.
+#[cfg(windows)]
+pub fn dispatch_windows_recovery(
+    invite: Option<&ow_remote::invite::InviteLink>,
+) -> Result<bool, PlatformError> {
+    let mut install_dir = std::env::current_exe()?;
+    install_dir.pop();
+    let probe = probe_install(&WindowsRegistryReader, DEFAULT_APP_ID, install_dir.clone());
+    let ctx = JournalContext {
+        data_root: AppPaths::resolve_current().data_dir,
+        install_dir,
+        app_id: DEFAULT_APP_ID.to_owned(),
+    };
+    let link = invite.map(ow_remote::invite::InviteLink::link);
+    windows_recovery::dispatch(&ctx, &probe, link.as_deref())
 }
 
 /// Detect whether the running executable is a packaged installer build via
@@ -197,7 +203,10 @@ pub fn maybe_run_update_health(
             warn!("Update health DB schema check failed: {err}");
             return Some(1);
         }
-        let _ = db.close();
+        if let Err(err) = db.close() {
+            warn!("Update health DB close failed: {err}");
+            return Some(1);
+        }
 
         let ack = PathBuf::from(ack_path);
         if let Some(parent) = ack.parent() {
@@ -242,8 +251,8 @@ pub fn maybe_run_update_health(
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let db = Database::open(&db_path).map_err(|e| e.to_string())?;
-        let _ = db.schema_version().map_err(|e| e.to_string())?;
-        Ok(())
+        db.schema_version().map_err(|e| e.to_string())?;
+        db.close().map_err(|e| e.to_string())
     }) {
         Ok(()) => {
             info!(
@@ -371,8 +380,18 @@ pub fn run_bootstrap_with_invite(
         install_dir,
         app_id: DEFAULT_APP_ID.to_owned(),
     };
-    let mut recovery_hooks = StartupRecoveryHooks;
-    match recover_before_start(&journal_ctx, &mut recovery_hooks) {
+    #[cfg(windows)]
+    let recovery = windows_recovery::retire_inactive(
+        &journal_ctx,
+        &probe_install(
+            &WindowsRegistryReader,
+            DEFAULT_APP_ID,
+            journal_ctx.install_dir.clone(),
+        ),
+    );
+    #[cfg(not(windows))]
+    let recovery = recover_before_start(&journal_ctx, &mut OsTransactionHooks::new(DEFAULT_APP_ID));
+    match recovery {
         Ok(recovered) => {
             for (tx_id, state) in recovered {
                 let state_str = format_tx_state(state);
@@ -389,6 +408,8 @@ pub fn run_bootstrap_with_invite(
         }
     }
     report.pending_update_error = take_apply_error(&paths.data_dir);
+    report.client_only = ow_platform::edition::Edition::installed(&journal_ctx.install_dir)
+        == ow_platform::edition::Edition::Client;
 
     // 4. Settle any staged runtime/component updates or removals before loading native DLLs.
     let component_leases = ComponentLeases::new();
@@ -413,7 +434,24 @@ pub fn run_bootstrap_with_invite(
     }
 
     // 5. Load settings atomically (falling back to defaults if missing or unreadable).
-    let settings = load_settings_resilient(&paths.settings_file(), &mut report.warnings);
+    let mut settings = load_settings_resilient(&paths.settings_file(), &mut report.warnings);
+    if report.client_only {
+        settings.use_client_edition();
+    }
+    if settings.general.guided_setup_state.is_empty() {
+        settings.general.guided_setup_state = "existing".into();
+        if !options.in_memory_db && ow_db::first_run::empty_profile(&paths).unwrap_or(false) {
+            // Persist before opening the database so a crash before first paint
+            // won't turn an unanswered invitation into an existing profile.
+            settings.general.guided_setup_state = "pending".into();
+            if let Err(err) = save_settings_atomic(&paths.settings_file(), &settings) {
+                settings.general.guided_setup_state = "existing".into();
+                report
+                    .warnings
+                    .push(format!("Could not initialize guided setup: {err}"));
+            }
+        }
+    }
 
     // 6. Open SQLite database (WAL + FTS5 + migrations).
     let database = if options.in_memory_db {

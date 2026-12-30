@@ -119,6 +119,7 @@ impl Monitor {
 
 struct Session {
     start: Instant,
+    accept_after: Instant,
     paused_at: Option<Instant>,
     private: bool,
     stopped: bool,
@@ -130,6 +131,7 @@ impl Session {
     fn new(now: Instant) -> Self {
         Self {
             start: now,
+            accept_after: now,
             paused_at: None,
             private: false,
             stopped: false,
@@ -157,6 +159,7 @@ impl Session {
             self.system.clear_level();
         } else if let Some(start) = self.paused_at.take() {
             self.start += now.saturating_duration_since(start);
+            self.accept_after = now;
         }
     }
 }
@@ -170,6 +173,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 type Sink = dyn Fn(DeviceKind, Vec<f32>, Duration) + Send + Sync;
 
 struct Output {
+    include_app_audio: bool,
     session: Mutex<Session>,
     mix: fn(&[f32], usize) -> Vec<f32>,
     send: Box<Sink>,
@@ -194,7 +198,9 @@ impl Input {
         }
         let (revision, private, elapsed) = {
             let mut state = lock(&output.session);
-            if state.stopped {
+            // Native queues may deliver a packet recorded during pause after
+            // resume. Use the first sample's time, even on an opening stream.
+            if state.stopped || now < state.accept_after {
                 return;
             }
             if self.channels == 0 {
@@ -266,6 +272,14 @@ impl Source {
 
     fn candidates(&mut self, devices: &[AudioDevice]) -> Vec<AudioDevice> {
         if self.kind == DeviceKind::Loopback {
+            // macOS lists the process tap, granted ScreenCaptureKit output,
+            // and configured virtual input drivers in fallback order.
+            if devices
+                .first()
+                .is_some_and(|d| crate::backend::macos_native_mix(&d.id))
+            {
+                return ranked_candidates(&[], devices, &[]);
+            }
             return devices
                 .iter()
                 .find(|d| d.is_default)
@@ -387,10 +401,11 @@ impl Source {
         let errors = input.clone();
         let notify = output.clone();
         let mut stream = backend
-            .open_capture(
+            .open_meeting_capture(
                 cfg,
-                Box::new(move |data| {
-                    lock(&reader).feed(&sink, kind, Instant::now(), data);
+                output.include_app_audio,
+                Box::new(move |timestamp, data| {
+                    lock(&reader).feed(&sink, kind, timestamp, data);
                 }),
                 Box::new(move |_| {
                     let mut reader = lock(&errors);
@@ -439,6 +454,33 @@ impl Drop for Source {
     }
 }
 
+/// A successful preflight can require a real stream before recording starts.
+/// Optional preserves the normal best-effort loopback and watchdog behavior.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum SystemAudioPolicy {
+    Disabled,
+    Optional,
+    Required,
+}
+
+impl SystemAudioPolicy {
+    pub fn optional(enabled: bool) -> Self {
+        if enabled {
+            Self::Optional
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CaptureStartError {
+    #[error("System audio became unavailable while starting.")]
+    SystemAudioUnavailable,
+    #[error("{0}")]
+    Capture(String),
+}
+
 /// One meeting's microphone and optional output monitor. Dropping the handle
 /// stops both devices and joins the watchdog before another meeting can start.
 pub struct MeetingCapture {
@@ -456,7 +498,26 @@ impl MeetingCapture {
         mix: fn(&[f32], usize) -> Vec<f32>,
         send: impl Fn(DeviceKind, Vec<f32>, Duration) + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        Self::start_with_policy(
+            backend,
+            priority,
+            SystemAudioPolicy::optional(system_enabled),
+            mix,
+            send,
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    pub fn start_with_policy(
+        backend: Arc<dyn AudioBackend>,
+        priority: Vec<DeviceKey>,
+        policy: SystemAudioPolicy,
+        mix: fn(&[f32], usize) -> Vec<f32>,
+        send: impl Fn(DeviceKind, Vec<f32>, Duration) + Send + Sync + 'static,
+    ) -> Result<Self, CaptureStartError> {
+        let system_enabled = policy != SystemAudioPolicy::Disabled;
         let output = Arc::new(Output {
+            include_app_audio: false,
             session: Mutex::new(Session::new(Instant::now())),
             mix,
             send: Box::new(send),
@@ -465,11 +526,27 @@ impl MeetingCapture {
         if system_enabled {
             sources.push(Source::new(DeviceKind::Loopback, Vec::new()));
         }
+        if policy == SystemAudioPolicy::Required {
+            // A permission request can block the first open. Do not open the
+            // microphone at all until an output monitor has actually opened.
+            sources.reverse();
+        }
         for source in &mut sources {
             source.check(backend.as_ref(), &output, Instant::now());
+            if policy == SystemAudioPolicy::Required
+                && source.kind == DeviceKind::Loopback
+                && !source.stream.as_ref().is_some_and(|s| s.is_active())
+            {
+                return Err(CaptureStartError::SystemAudioUnavailable);
+            }
+        }
+        if policy == SystemAudioPolicy::Required && !lock(&output.session).system.health.active {
+            return Err(CaptureStartError::SystemAudioUnavailable);
         }
         if sources.iter().all(|s| s.stream.is_none()) {
-            return Err("No audio devices could be opened.".into());
+            return Err(CaptureStartError::Capture(
+                "No audio devices could be opened.".into(),
+            ));
         }
         let (stop, rx) = mpsc::channel();
         let monitor = output.clone();
@@ -482,7 +559,7 @@ impl MeetingCapture {
                     }
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| CaptureStartError::Capture(e.to_string()))?;
         Ok(Self {
             output,
             stop,
@@ -528,6 +605,7 @@ mod tests {
 
     fn output() -> Arc<Output> {
         Arc::new(Output {
+            include_app_audio: false,
             session: Mutex::new(Session::new(Instant::now())),
             mix: |data, _| data.to_vec(),
             send: Box::new(|_, _, _| {}),
@@ -641,10 +719,41 @@ mod tests {
     }
 
     #[test]
+    fn macos_meeting_source_falls_back_in_order_when_native_open_is_refused() {
+        use crate::{CORE_AUDIO_TAP_DEVICE_ID, SCREENCAPTUREKIT_DEVICE_ID};
+        let (backend, _inject) = FakeAudioBackend::manual(16_000, 1);
+        let template = backend.list_input_devices().unwrap().remove(0);
+        let ids = [
+            CORE_AUDIO_TAP_DEVICE_ID,
+            SCREENCAPTUREKIT_DEVICE_ID,
+            "BlackHole",
+        ];
+        backend.set_loopback_devices(
+            ids.iter()
+                .enumerate()
+                .map(|(index, id)| AudioDevice {
+                    kind: DeviceKind::Loopback,
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    is_default: index == 0,
+                    ..template.clone()
+                })
+                .collect(),
+        );
+        for expected in ids {
+            let mut source = Source::new(DeviceKind::Loopback, vec![]);
+            source.check(&*backend, &output(), Instant::now());
+            assert_eq!(source.stream.as_ref().unwrap().format().device.id, expected);
+            backend.set_open_failure(expected, "permission denied");
+        }
+    }
+
+    #[test]
     fn paused_time_and_old_callbacks_are_excluded_and_private_dictation_is_silent() {
         let start = Instant::now();
         let (tx, rx) = mpsc::channel();
         let out = Output {
+            include_app_audio: false,
             session: Mutex::new(Session::new(start)),
             mix: |data, _| data.to_vec(),
             send: Box::new(move |_, data, elapsed| tx.send((data, elapsed)).unwrap()),
@@ -662,6 +771,7 @@ mod tests {
         send(9);
         assert!(!lock(&out.session).mic.late(at(10)));
         lock(&out.session).pause(false, at(12));
+        send(11); // late delivery of a packet recorded while paused
         lock(&out.session).private = true;
         send(13);
         lock(&out.session).mic.open("Replacement".into(), at(14));

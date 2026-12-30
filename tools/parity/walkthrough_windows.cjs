@@ -5,6 +5,7 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 
 const root = path.resolve(__dirname, "../..");
+const dist = process.env.OW_UI_DIST || path.join(root, "ui/dist");
 async function windowFor(browser, mode, scale, width, height, walkthrough = false, meetingSeconds) {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
   page.setDefaultTimeout(5000);
@@ -13,7 +14,7 @@ async function windowFor(browser, mode, scale, width, height, walkthrough = fals
     const url = new URL(route.request().url());
     if (url.origin !== "http://localhost") return route.abort();
     if (url.pathname !== "/" && !url.pathname.startsWith("/assets/")) return route.abort();
-    return route.fulfill({ path: path.join(root, "ui/dist", url.pathname === "/" ? "index.html" : url.pathname) });
+    return route.fulfill({ path: path.join(dist, url.pathname === "/" ? "index.html" : url.pathname) });
   });
   await page.addInitScript(({mode,walkthrough,meetingSeconds}) => {
     const source = document.createElement("canvas");
@@ -114,9 +115,12 @@ async function windowFor(browser, mode, scale, width, height, walkthrough = fals
           case "resize_overlay": return;
           // Stored Auto Mode is on but this guide has no click observer.
           case "get_core_settings": return { walkthrough_capture_delay: 0, walkthrough_auto_mode: true,
-            walkthrough_snap_mode: window.chosen ?? "region", snap_to_edges: true, snap_redact_style:window.style ?? "blackout" };
+            walkthrough_snap_mode: window.chosen ?? "region", snap_to_edges: window.snapping ?? true,
+            snap_box_infill: window.infill ?? false, snap_redact_style:window.style ?? "blackout" };
           case "patch_core_settings":
             if(args.patch.snap_redact_style) window.style = args.patch.snap_redact_style;
+            if("snap_box_infill" in args.patch) window.infill = args.patch.snap_box_infill;
+            if("snap_to_edges" in args.patch) window.snapping = args.patch.snap_to_edges;
             return args.patch;
           case "live_redaction_backdrop": return image;
           case "list_walkthroughs": return mode === "overlay" ? [] : [structuredClone(detail)];
@@ -181,7 +185,9 @@ async function windowFor(browser, mode, scale, width, height, walkthrough = fals
               const bitmap = await createImageBitmap(await (await fetch(args.image)).blob());
               const saved = new OffscreenCanvas(bitmap.width,bitmap.height).getContext("2d");
               saved.drawImage(bitmap,0,0);
-              const center = saved.getImageData(bitmap.width/2-3, bitmap.height/2-3, 6, 6).data;
+              window.keptPixel = (x,y) => Array.from(saved.getImageData(x,y,1,1).data);
+              // The quadratic arrow from (225,135) to (675,405) bows upward.
+              const center = saved.getImageData(bitmap.width/2+4, bitmap.height/2-14, 6, 6).data;
               window.hasArrow = center.some((n,i) => i%4 === 0 && n>230 && center[i+1]<100 && center[i+2]<100);
               window.kept = [bitmap.width,bitmap.height];
               window.selection = args.selection;
@@ -365,6 +371,13 @@ async function testDrawing(browser) {
   const box=await canvas.evaluate(()=>window.ink.canvas.marks[0]);
   assert.deepEqual(box.points,[{x:60,y:60},{x:360,y:260}]);
   assert(box.pinned);
+  for (const [key, tool, r] of [["p","pen",2],["h","highlight",9]]) {
+    await canvas.keyboard.press(key);
+    await canvas.waitForFunction(tool => window.ink.tool===tool,tool);
+    await canvas.mouse.click(450,115);
+    await ink.locator(`circle[r="${r}"]`).waitFor();
+    assert.equal(await canvas.evaluate(() => window.ink.canvas.marks.at(-1)?.points.length),1);
+  }
   for(const [key,tool] of [["p","pen"],["h","highlight"],["a","arrow"],["r","redact"],["o","ellipse"]]){
     await canvas.keyboard.press(key);
     await canvas.waitForFunction(tool=>window.ink.tool===tool,tool);
@@ -386,6 +399,11 @@ async function testDrawing(browser) {
   });
   await canvas.keyboard.press("t");
   await canvas.waitForFunction(()=>window.ink.tool==="text");
+  await canvas.mouse.click(70,310);
+  await canvas.getByLabel("Text label").fill("Cancel instead");
+  await canvas.keyboard.press("Control+z");
+  await canvas.waitForFunction(()=>window.actions.at(-1)?.kind==="abort");
+  assert.equal(await canvas.getByLabel("Text label").count(),0);
   await canvas.mouse.click(75,310);
   await canvas.getByLabel("Text label").fill("Keep the label");
   await canvas.keyboard.press("Enter");
@@ -437,14 +455,95 @@ async function testDrawing(browser) {
   console.log("Live toolbar fit five viewport sizes. All eight tools, snapping, pinning, text entry and Esc passed.");
 }
 
+async function testAnnotation(browser) {
+  const page = await windowFor(browser, "snap", 1.25, 1536, 864, true);
+  const key = key => page.keyboard.press(key);
+  const button = name => page.getByRole("button", {name});
+  await page.waitForFunction(() => window.commands.includes("snap_ready"));
+  await page.mouse.move(100,120);
+  await page.mouse.down();
+  await page.mouse.move(420,760);
+  await page.mouse.up();
+  const edit = async () => {
+    await button("Annotate").click();
+    await page.waitForFunction(() => document.querySelector(".ow-snap__footer .ow-btn--primary:enabled"));
+  };
+  await edit();
+  const editor = page.locator(".ow-snap__canvas");
+  assert.deepEqual(await editor.evaluate(el => [el.width,el.height]),[400,800]);
+  const rect = await editor.boundingBox();
+  const xy = (x,y) => [rect.x + rect.width*x/400, rect.y + rect.height*y/800];
+  const click = (x,y) => page.mouse.click(...xy(x,y));
+  await key("b");
+  await key("i");
+  await key("s");
+  await page.waitForFunction(() => window.infill && window.snapping === false);
+  await click(100,100);
+  await page.getByText("No markup annotations").waitFor();
+  await key("p");
+  await click(50,50);
+  await key("h");
+  await page.mouse.move(...xy(40,100));
+  await page.mouse.down();
+  await page.mouse.move(...xy(40,250),{steps:10});
+  await page.mouse.move(...xy(180,250),{steps:10});
+  await page.mouse.up();
+  await key("t");
+  const label = page.getByLabel("Text label");
+  for (const cancel of ["Escape","Control+z"]) {
+    await click(90,350);
+    await label.fill("discard me");
+    await key("Tab");
+    assert(await label.isVisible());
+    await key(cancel);
+    assert.equal(await label.count(),0);
+    await page.getByText("1 pen, 1 highlight", {exact:true}).waitFor();
+  }
+  await click(90,350);
+  await label.fill("Save me • Español");
+  await key("Enter");
+  await page.getByText("1 pen, 1 highlight, 1 text", {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.kept),undefined);
+  await click(90,550);
+  await label.fill("Click elsewhere to finish");
+  await click(360,710);
+  assert.equal(await label.count(),0);
+  await page.getByText("1 pen, 1 highlight, 2 texts", {exact:true}).waitFor();
+  await key("Control+z");
+  await key("Control+z");
+  await button("Back to selection").click();
+  assert.equal(await button("Snap to edges").getAttribute("aria-pressed"),"false");
+  await button("Whole screen").click();
+  await edit();
+  await key("Control+y");
+  await page.getByText("1 pen, 1 highlight, 1 text", {exact:true}).waitFor();
+  assert.equal(await button("Infill").getAttribute("aria-pressed"),"true");
+  await button("Back to selection").click();
+  await button("Keep screenshot").click();
+  await page.waitForFunction(() => !!window.kept);
+  assert.deepEqual(await page.evaluate(() => window.kept), [1920,1080]);
+  const pixels = await page.evaluate(() => [
+    window.keptPixel(175,200), window.keptPixel(165,325),
+    window.keptPixel(255,275), window.keptPixel(220,515),
+  ]);
+  assert(pixels[0][0]>225 && pixels[0][1]<110, JSON.stringify(pixels));
+  assert(pixels[1][0]>215 && pixels[1][1]<200, JSON.stringify(pixels));
+  assert.deepEqual(pixels[2],[35,53,74,255]); // Inside the L, outside the highlighter stroke.
+  assert(pixels[3][0]>220 && pixels[3][1]<110, JSON.stringify(pixels));
+  await page.close();
+  console.log("Portrait markup kept labels, pen, highlighter, preferences and history after changing the crop.");
+}
+
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.OW_CHROMIUM_EXECUTABLE || undefined });
   try {
+    if (process.argv.includes("--annotation")) return await testAnnotation(browser);
     await checkReadyWindow(browser);
     if (process.argv.includes("--ready")) return;
     await testWaveform(browser);
     await testDrawing(browser);
     await testRedaction(browser);
+    await testAnnotation(browser);
     if(process.argv.includes("--drawing")) return;
     for (const scale of [1, 1.25, 1.5, 2]) {
       const page = await windowFor(browser, "walkthrough-column", scale, 324, Math.round(1040 * 0.74 / scale) + 28);

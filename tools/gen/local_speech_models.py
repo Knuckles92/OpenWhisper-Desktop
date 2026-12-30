@@ -60,7 +60,7 @@ use crate::catalog::{ModelArtifact, SpeechModelDescriptor};
 
 pub(crate) const EUROPEAN_LANGUAGES: &[&str] = &["en", "ru", "es", "fr", "pt", "auto"];
 /// The short list offered for engines that cover many more languages than a field can hold.
-const PRESET_LANGUAGES: &[&str] = &["en", "ru", "es", "fr", "pt", "zh", "auto"];
+pub(crate) const PRESET_LANGUAGES: &[&str] = &["en", "ru", "es", "fr", "pt", "zh", "auto"];
 const COHERE_LANGUAGES: &[&str] = &[
     "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ar", "zh", "ja", "ko", "vi", "el", "auto",
 ];
