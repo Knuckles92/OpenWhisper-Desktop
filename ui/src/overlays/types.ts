@@ -28,26 +28,6 @@ export type OverlayState =
   | "Error"
   | "CommandMode";
 
-export const ALL_OVERLAY_STATES: readonly OverlayState[] = [
-  "Hidden",
-  "Recording",
-  "RecordingPreview",
-  "Processing",
-  "CleaningUp",
-  "Streaming",
-  "Walkthrough",
-  "WalkthroughPaused",
-  "MomentEnabled",
-  "MomentDisabled",
-  "MomentCopied",
-  "MomentCanceled",
-  "MomentNotice",
-  "MomentLanguage",
-  "MomentLargeFileSplit",
-  "Error",
-  "CommandMode",
-] as const;
-
 export const LISTENING_STATES: ReadonlySet<OverlayState> = new Set<OverlayState>([
   "Recording",
   "RecordingPreview",
@@ -236,10 +216,6 @@ export function normalizeOverlayLook(value: string | null | undefined): OverlayL
   return LOOK_ALIAS_MAP[key] ?? DEFAULT_OVERLAY_LOOK;
 }
 
-export function getOverlayLookMeta(id: OverlayLookId): OverlayLookMeta {
-  return OVERLAY_LOOKS.find((l) => l.id === id) ?? OVERLAY_LOOKS[0];
-}
-
 // ---------------------------------------------------------------------------
 // Layout & timing constants (matching ARCHITECTURE.md amendment 17 & overlay_layout.h)
 // ---------------------------------------------------------------------------
@@ -257,18 +233,11 @@ export const OVERLAY_BASELINE_FROM_BOTTOM = 30.0;
 export const OVERLAY_RISE = 22.0;
 export const OVERLAY_MORPH_S = 0.5;
 export const OVERLAY_LOOK_HEIGHT = 56.0;
-export const OVERLAY_HEADER_HEIGHT = 36;
 export const OVERLAY_HEADER_LOOK_HEIGHT = 24.0;
 export const OVERLAY_HEADER_LOOK_MIN_WIDTH = 40.0;
 export const OVERLAY_TEXT_MARGIN = 12;
 export const OVERLAY_BADGE_HEIGHT = 18;
 export const OVERLAY_BADGE_MARGIN = 9;
-export const OVERLAY_TOP_ROW = OVERLAY_BADGE_MARGIN + OVERLAY_BADGE_HEIGHT;
-export const OVERLAY_LIVE_ROW = 28;
-export const OVERLAY_STATUS_HEIGHT = 20;
-export const OVERLAY_STATUS_FROM_BOTTOM = 25;
-export const OVERLAY_STATUS_INSET = 12;
-export const OVERLAY_PARK_MARGIN = 16;
 
 // ---------------------------------------------------------------------------
 // Geometry primitives
@@ -285,13 +254,6 @@ export interface Rect2D {
   width: number;
   height: number;
 }
-
-export interface Size2D {
-  width: number;
-  height: number;
-}
-
-export type OverlayAnchorMode = "cursor" | "top" | "bottom" | "remembered";
 
 export type OverlayPreviewLayout = "header" | "footer";
 
@@ -535,10 +497,6 @@ export function hueColorCss(
 export function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c * c * (3 - 2 * c);
-}
-
-export function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 export function lerpPoint(a: Point2D, b: Point2D, t: number): Point2D {

@@ -182,6 +182,12 @@ export function App() {
   const [pendingUpdateError, setPendingUpdateError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: ToastKind; message: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toastRef = useRef<HTMLDivElement>(null);
+  // A popover is drawn above open dialogs. Showing it again lifts it over newer ones.
+  useLayoutEffect(() => {
+    toastRef.current?.hidePopover?.();
+    toastRef.current?.showPopover?.();
+  }, [toast]);
 
   const notify = useCallback(
     (kindOrMsg: ToastKind | string, maybeMsg?: string) => {
@@ -280,11 +286,11 @@ export function App() {
     };
   }, [initialized, settings.selectedBackend, settings.selectedModelId, settings.computeDevice]);
 
-  // Sync Tauri desktop window geometry with layout mode & sidebar expansion
+  // Sync Tauri desktop window geometry with layout mode & text size
   useEffect(() => {
     if (!initialized) return;
     const mode = compactMode ? "compact" : hostMode ? "host" : "normal";
-    void windowSetLayoutMode(mode, !compactMode && !hostMode && sidebarOpen, settings.fontScale)
+    void windowSetLayoutMode(mode, settings.fontScale)
       .catch((error) => notify("error", String(error)));
     if (mode !== savedLayout.current) {
       savedLayout.current = mode;
@@ -292,7 +298,7 @@ export function App() {
         await updateSettings({ desktopMode: mode });
       }).catch(error => notify("error", "Could not remember the window mode. " + String(error)));
     }
-  }, [initialized, compactMode, hostMode, sidebarOpen, settings.fontScale, notify]);
+  }, [initialized, compactMode, hostMode, settings.fontScale, notify]);
 
   useEffect(() => {
     if (initialized) {
@@ -727,6 +733,7 @@ export function App() {
 
   return (
     <ThemeProvider
+      zoomWindow
       initialThemeMode={settings.themeMode}
       initialAccent={settings.accentColor}
       initialAccentPinned={settings.accentPinned}
@@ -1232,7 +1239,7 @@ export function App() {
 
         {/* Transient status toast */}
         {toast && (
-          <div className={`ow-toast ow-toast--${toast.kind}`} role="status">
+          <div ref={toastRef} popover="manual" className={`ow-toast ow-toast--${toast.kind}`} role="status">
             <span className="ow-toast__dot" />
             <span>{toast.message}</span>
           </div>

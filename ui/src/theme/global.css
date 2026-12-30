@@ -180,9 +180,9 @@ button:disabled {
 .ow-btn--primary:disabled,
 .ow-btn[data-tone="primary"]:disabled,
 #primaryButton:disabled {
-  background: var(--ow-slate-disabled);
-  color: var(--ow-slate-text-disabled);
-  border-color: var(--ow-slate-border);
+  background: var(--ow-surface-disabled);
+  color: var(--ow-text-muted);
+  border-color: var(--ow-border);
   opacity: 1;
 }
 
@@ -190,26 +190,26 @@ button:disabled {
 .ow-btn--neutral,
 .ow-btn[data-tone="neutral"] {
   background: transparent;
-  color: var(--ow-slate-text);
-  border-color: var(--ow-slate-border-strong);
+  color: var(--ow-text);
+  border-color: var(--ow-border-strong);
 }
 
 .ow-btn--neutral:hover:not(:disabled),
 .ow-btn[data-tone="neutral"]:hover:not(:disabled) {
-  background: var(--ow-slate-field);
-  border-color: var(--ow-slate-border-hover);
+  background: var(--ow-field);
+  border-color: var(--ow-border-hover);
 }
 
 .ow-btn--neutral:active:not(:disabled),
 .ow-btn[data-tone="neutral"]:active:not(:disabled) {
-  background: var(--ow-slate-raised);
+  background: var(--ow-surface-hover);
 }
 
 .ow-btn--neutral:disabled,
 .ow-btn[data-tone="neutral"]:disabled {
-  color: var(--ow-slate-text-disabled);
+  color: var(--ow-text-muted);
   background: transparent;
-  border-color: var(--ow-slate-border-subtle);
+  border-color: var(--ow-border-subtle);
   opacity: 1;
 }
 

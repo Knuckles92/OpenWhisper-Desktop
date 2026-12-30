@@ -148,10 +148,11 @@ fn open<R: Runtime>(window: &WebviewWindow<R>, document: ReaderDocument) -> Resu
     let app = window.app_handle();
     app.state::<ReaderWindows>()
         .open(window.label(), document, |label, title| {
+            let scale = crate::windows::text_scale(app);
             WebviewWindowBuilder::new(app, label, WebviewUrl::App(READER_URL.into()))
                 .title(title)
-                .inner_size(940.0, 760.0)
-                .min_inner_size(560.0, 440.0)
+                .inner_size(940.0 * scale, 760.0 * scale)
+                .min_inner_size(560.0 * scale, 440.0 * scale)
                 .decorations(true)
                 .resizable(true)
                 .maximizable(true)

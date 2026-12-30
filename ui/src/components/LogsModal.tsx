@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { beginLogReview, finishLogReview, openLogsFolder, readLogs, revealLogExport,
   type LogFilter, type LogPage, type LogPreview } from "../lib/ipc";
 import { daysLabel, levelFilter, logScopes, shortDate, sizeText, totals } from "../lib/logFilters";
+import { Dialog } from "./Dialog";
 import { LogShare } from "./LogShare";
 import { LogEntries } from "./LogEntries";
 import "./LogsModal.css";
@@ -57,7 +58,7 @@ export function LogsModal({ focusExport, onClose, onNotify }: Props) {
   const dayAnchor = useRef<string>("");
   const search = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const revision = useRef<number | null>(null);
   const page = result?.page;
   const ready = result?.filter === filter;
@@ -73,11 +74,8 @@ export function LogsModal({ focusExport, onClose, onNotify }: Props) {
   const filtered = !!active.search || active.level !== "all";
 
   useEffect(() => {
-    const old = document.activeElement;
-    dialog.current?.focus();
     return () => {
       if (revision.current != null) void finishLogReview(revision.current, "close").catch(() => {});
-      if (old instanceof HTMLElement) old.focus();
     };
   }, []);
 
@@ -167,24 +165,14 @@ export function LogsModal({ focusExport, onClose, onNotify }: Props) {
     else onClose();
   }
 
-  return <div className="ow-modal-backdrop log-backdrop" onMouseDown={e => {
-    if (e.target === e.currentTarget) dismiss();
-  }}>
-    <div className="log-window" ref={dialog} tabIndex={-1} role="dialog" aria-modal aria-label={review ? "Check before you share" : "Logs"}
-      aria-busy={busy || !ready} onMouseDown={e => {
+  return <Dialog ref={dialog} className="ow-modal-backdrop log-backdrop"
+    label={review ? "Check before you share" : "Logs"} onClose={dismiss}>
+    <div className="log-window" aria-busy={busy || !ready} onMouseDown={e => {
         if (menu && !(e.target as Element).closest(".log-menu,.log-export")) setMenu(false);
       }}
       onKeyDown={e => {
         const mod = e.ctrlKey || e.metaKey;
         const key = e.key.toLowerCase();
-        if (key === "tab") {
-          const nodes = Array.from(dialog.current!.querySelectorAll<HTMLElement>("button:enabled, input:enabled, [tabindex='0']"))
-            .filter(n => n.getClientRects().length);
-          if (e.shiftKey && (document.activeElement === nodes[0] || e.target === dialog.current)) {
-            e.preventDefault(); nodes.at(-1)?.focus();
-          } else if (!e.shiftKey && document.activeElement === nodes.at(-1)) { e.preventDefault(); nodes[0]?.focus(); }
-          return;
-        }
         if (key === "escape") dismiss();
         else if (mod && key === "s") { if (!review) toggleExport(); }
         else if ((mod && key === "r") || key === "f5") { if (!review && !busy) update({}); }
@@ -255,5 +243,5 @@ export function LogsModal({ focusExport, onClose, onNotify }: Props) {
         </div>
       </div>
     </div>
-  </div>;
+  </Dialog>;
 }

@@ -142,6 +142,8 @@ export function CustomTitleBar({
         : "History";
 
   const runAction = (fn: () => void) => {
+    // The chosen row is about to disappear. A pop-up it opens returns focus to the menu button.
+    menuBarRef.current?.querySelector<HTMLElement>(".ow-menubar-trigger--open")?.focus();
     setOpenMenu(null);
     setHostSubmenuOpen(false);
     fn();

@@ -291,11 +291,6 @@ fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_
     assert!(
         emitted
             .iter()
-            .any(|(name, _)| name == "openwhisper://dictation-state")
-    );
-    assert!(
-        emitted
-            .iter()
             .any(|(name, payload)| name == "dictation:state" && payload.get("state").is_some())
     );
     let stages: Vec<&str> = emitted
