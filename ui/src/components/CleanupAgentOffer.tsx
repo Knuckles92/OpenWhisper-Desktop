@@ -14,6 +14,11 @@ export function offerableAgents(agents: InstalledAgentInfo[]) {
   );
 }
 
+/** "Claude Code CLI" and "OpenAI Codex CLI" are longer than a button needs. */
+function shortName(agent: InstalledAgentInfo) {
+  return agent.name.replace(/^OpenAI /, "").replace(/ CLI$/, "");
+}
+
 /** Render only after setup closes and while the default runner is untouched. */
 export function CleanupAgentOffer({settings, onChange}: {
   settings: AppSettings;
@@ -49,21 +54,23 @@ export function CleanupAgentOffer({settings, onChange}: {
     }
   };
   if (!agents.length) return null;
+  const names = agents.map(shortName).join(" or ");
   return (
-    <Modal open title="Use a signed-in agent for AI cleanup?"
+    <Modal open title={`Use ${names} for AI cleanup?`}
       onClose={() => void answer()}
-      footer={<button className="ow-btn ow-btn--neutral" disabled={busy}
-        onClick={() => void answer()}>Keep OpenRouter</button>}>
-      <p>OpenRouter needs an API key. You can send completed dictation text to a signed-in
-        command-line agent instead. The agent may send text to its online service.</p>
-      <div className="ow-row ow-row--wrap">
+      footer={<>
+        <button type="button" className="ow-btn ow-btn--neutral ow-modal__aside" disabled={busy}
+          onClick={() => void answer()}>Keep OpenRouter</button>
         {agents.map(agent => (
-          <button key={agent.id} className="ow-btn ow-btn--primary" disabled={busy}
+          <button type="button" key={agent.id} className="ow-btn ow-btn--primary" disabled={busy}
             onClick={() => void answer(agent)}>
-            Use {agent.name}{settings.cleanupModelMemory[agent.id] ? " · " + settings.cleanupModelMemory[agent.id] : ""}
+            Use {shortName(agent)}{settings.cleanupModelMemory[agent.id] ? " · " + settings.cleanupModelMemory[agent.id] : ""}
           </button>
         ))}
-      </div>
+      </>}>
+      <p>AI cleanup is set to OpenRouter, which needs an API key. You’re already signed in
+        to {agents.map(shortName).join(" and ")} on this computer, so cleanup can use {agents.length > 1 ? "either one" : "it"} instead.</p>
+      <p className="ow-muted">Your finished dictation text goes to the one you pick, and it may send that text online. Your audio is not sent.</p>
       {error && <p role="alert">{error}</p>}
     </Modal>
   );

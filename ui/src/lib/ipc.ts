@@ -5166,7 +5166,7 @@ export async function stageBackupRestore(
   }
   return {
     staged: true,
-    message: `Staged sanitized restore from "${fileNameOrPath}". Restart OpenWhisper to apply atomically.`,
+    message: "Restart OpenWhisper to restore this backup.",
   };
 }
 

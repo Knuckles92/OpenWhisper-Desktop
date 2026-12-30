@@ -13,6 +13,7 @@ export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { AudioLevelMeter, type AudioLevelMeterProps } from "./AudioLevelMeter";
 export { StatusBanner, type StatusBannerProps, type BannerTone } from "./StatusBanner";
 export { Modal, type ModalProps } from "./Modal";
+export { useConfirm, type ConfirmRequest } from "./useConfirm";
 export {
   RecordingLookPreview,
   type RecordingLookPreviewProps,

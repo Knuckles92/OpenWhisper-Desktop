@@ -980,7 +980,7 @@ export function HistorySidebar({
                     className="ow-btn ow-btn--neutral"
                     onClick={() => void handleCopy(selectedEntry.rawText, "Copied original transcript")}
                   >
-                    Copy Original
+                    Copy original
                   </button>
                 )}
                 <button
@@ -1002,7 +1002,7 @@ export function HistorySidebar({
               <div className="ow-row" style={{ gap: "8px" }}>
                 <button
                   type="button"
-                  className="ow-btn ow-btn--danger"
+                  className="ow-btn ow-btn--danger-outline"
                   disabled={!!retrying}
                   onClick={() => { void requestDelete(selectedEntry); }}
                 >

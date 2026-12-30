@@ -100,7 +100,6 @@ function edit(hook: HookItem, patch: Record<string, unknown>): HookItem {
 
 const limits: Record<HookKind, number> = { webhook: 20, program: 20, filter: 10 };
 const normalButton = "ow-btn ow-btn--neutral ow-btn--sm";
-const primaryButton = "ow-btn ow-btn--primary ow-btn--sm";
 type LeaveHook = MutableRefObject<null | ((leave: () => void) => void)>;
 
 export function LeasedFilters({ leases, onOpen, now = Date.now() / 1000 }: {
@@ -388,11 +387,11 @@ function HookConfirmation({ action, draft, cancel, save, proceed }: {
     filter: "Your words will no longer pass through it.",
   };
   return <Modal open title={title} onClose={cancel} footer={<>
-    <button type="button" autoFocus className={normalButton} onClick={cancel}>Cancel</button>
-    <button type="button" className="ow-btn ow-btn--danger-outline ow-btn--sm" onClick={proceed}>
+    <button type="button" autoFocus className="ow-btn ow-btn--neutral" onClick={cancel}>Cancel</button>
+    <button type="button" className={"ow-btn " + (action === "delete" ? "ow-btn--danger" : action === "rotate" ? "ow-btn--primary" : "ow-btn--neutral")} onClick={proceed}>
       {action === "rotate" ? "Make new secret" : action === "delete" ? "Delete" : "Discard"}
     </button>
-    {action === "discard" && <button type="button" className={primaryButton} onClick={save}>Save</button>}
+    {action === "discard" && <button type="button" className="ow-btn ow-btn--primary" onClick={save}>Save</button>}
   </>}>
     {action === "rotate" ? "Your receiver will need the new secret to check signatures." :
       action === "delete" ? "Delete “" + draft.item.name + "”? " + consequences[draft.kind] :
@@ -459,12 +458,12 @@ function HookEditor({
   return (
     <Modal open title={isNew ? `Add ${noun}` : `Edit ${noun}`} onClose={onClose} footer={<>
       {!isNew && (
-        <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm" disabled={busy} onClick={onDelete}>
+        <button type="button" className="ow-btn ow-btn--danger-outline ow-modal__aside" disabled={busy} onClick={onDelete}>
           <Trash2 size={13} /> Delete
         </button>
       )}
-      <button type="button" className={normalButton} disabled={busy} onClick={onClose}>Cancel</button>
-      <button type="button" className={primaryButton} disabled={busy} onClick={onSave}>Save</button>
+      <button type="button" className="ow-btn ow-btn--neutral" disabled={busy} onClick={onClose}>Cancel</button>
+      <button type="button" className="ow-btn ow-btn--primary" disabled={busy} onClick={onSave}>Save</button>
     </>}>
       <div className="ow-list" inert={busy} style={{ gap: "12px" }}>
         <label className="ow-field">
@@ -577,7 +576,7 @@ function HookEditor({
 
         {draft.kind !== "filter" && (
           <fieldset className="ow-field" style={{ border: 0, padding: 0, margin: 0 }}>
-            <legend>When</legend>
+            <legend style={{ padding: 0, marginBottom: "6px" }}>When</legend>
             {eventTypes.map(([type, about]) => (
               <label key={type} className="ow-row" style={{ gap: "8px", fontSize: "12.5px" }}>
                 <input

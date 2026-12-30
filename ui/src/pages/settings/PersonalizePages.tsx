@@ -1232,7 +1232,6 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
       <Modal
         open={Boolean(editingRule)}
         title="Edit learned rule"
-        subtitle="Update the name or exact instruction for this cleanup rule."
         onClose={() => setEditingRule(null)}
         footer={
           <>

@@ -1,7 +1,7 @@
 import { RecoverHostRecords } from "./RecoverHostRecords";
 import { useCallback, useEffect, useState } from "react";
 import { Copy, FolderOpen, HardDrive, Link2, QrCode, Users } from "lucide-react";
-import { Badge, Modal, SettingTile } from "../../components";
+import { Badge, Modal, SettingTile, useConfirm } from "../../components";
 import { PairingRecovery } from "../../components/RemotePairing";
 import { formatBytes } from "../../lib/format";
 import {
@@ -312,6 +312,7 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
   const { core, onPatchCore, onNotify } = ctx;
   const [state, setState] = useKept<HostFolderState | null>("host_folders", null);
   const [busy, setBusy] = useState(false);
+  const { ask, confirmation } = useConfirm();
   const [confirmCleanup, setConfirmCleanup] = useState(false);
   const [cleanupStatus, setCleanupStatus] = useState("");
   const [editing, setEditing] = useState<{ computer?: ComputerFolder; path: string; reset: boolean } | null>(null);
@@ -370,7 +371,8 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
     }
   };
   const remove = async (computer: ComputerFolder) => {
-    if (busy || !window.confirm(`Delete all ${computer.records} stored records from ${computer.name}? This cannot be undone.`)) return;
+    if (busy || !await ask({ title: `Delete records from ${computer.name}?`, action: "Delete records", danger: true,
+      message: `This deletes ${computer.records === 1 ? "the 1 record" : `all ${computer.records} records`} stored here for ${computer.name}. This cannot be undone.` })) return;
     setBusy(true);
     try {
       await deleteHostStorage(computer.deviceId);
@@ -527,14 +529,15 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
           </button>
         </div>
       </SettingTile>
+      {confirmation}
       {confirmCleanup && temporary && <Modal open title="Clean temporary transfers?"
         onClose={() => { if (!busy) setConfirmCleanup(false); }}
-        footer={<div className="ow-row ow-row--wrap" style={{justifyContent:"flex-end"}}>
-          <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm" disabled={busy}
+        footer={<>
+          <button type="button" autoFocus className="ow-btn ow-btn--neutral" disabled={busy}
             onClick={() => setConfirmCleanup(false)}>Cancel</button>
-          <button type="button" className="ow-btn ow-btn--danger-outline ow-btn--sm" disabled={busy}
+          <button type="button" className="ow-btn ow-btn--danger" disabled={busy}
             onClick={() => void clean()}>{busy ? "Cleaning…" : "Discard temporary transfers"}</button>
-        </div>}>
+        </>}>
         <p>Remove all temporary uploads and export snapshots ({formatBytes(temporary.bytes)})?
           Paired computers will have to restart unfinished transfers. Saved records stay in place.</p>
       </Modal>}
@@ -542,14 +545,14 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
         <Modal open title={editing.computer ? `Save folder for ${editing.computer.name}` : "Main host folder"}
           onClose={() => { if (!busy) setEditing(null); }}
           footer={
-            <div className="ow-row ow-row--wrap" style={{ justifyContent:"flex-end" }}>
-              <button type="button" className="ow-btn ow-btn--ghost ow-btn--sm" disabled={busy}
+            <>
+              <button type="button" className="ow-btn ow-btn--neutral" disabled={busy}
                 onClick={() => setEditing(null)}>Cancel</button>
-              {count > 0 && <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+              {count > 0 && <button type="button" className="ow-btn ow-btn--neutral"
                 disabled={busy || !destination} onClick={() => void apply(false)}>New records only</button>}
-              <button type="button" className="ow-btn ow-btn--primary ow-btn--sm" disabled={busy || !destination}
+              <button type="button" className="ow-btn ow-btn--primary" disabled={busy || !destination}
                 onClick={() => void apply(count > 0)}>{busy ? "Updating…" : count > 0 ? "Move existing records" : "Save folder"}</button>
-            </div>
+            </>
           }>
           <div className="ow-host-folder-editor">
             {editing.reset ? (
@@ -561,7 +564,7 @@ export function HostStorageTile({ ctx }: { ctx: SettingsSharedContext }) {
                   <input className="ow-input" value={editing.path} placeholder="Enter a full folder path"
                     disabled={busy} onChange={e => { setError(""); setEditing({...editing, path: e.target.value}); }} />
                 </label>
-                <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
+                <button type="button" className="ow-btn ow-btn--neutral"
                   style={{ alignSelf: "flex-end" }} disabled={busy} onClick={() => void browse()}>Browse…</button>
               </div>
             )}

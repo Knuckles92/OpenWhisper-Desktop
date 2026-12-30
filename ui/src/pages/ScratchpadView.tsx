@@ -572,7 +572,7 @@ export function ScratchpadView({
       <textarea
         ref={textareaRef}
         className="ow-scratchpad__editor ow-selectable"
-        placeholder="Dictate or type freely here… Press 'Dictate & Append' to append voice paragraphs without overwriting existing notes."
+        placeholder="Type here, or press Dictate & Append to add what you say to the end."
         value={text}
         readOnly={!loaded || working}
         onChange={(e) => {
@@ -619,7 +619,7 @@ export function ScratchpadView({
     <div className="ow-page">
       <Card
         title="Voice Scratchpad"
-        subtitle="Draft, dictate-append, transform, and copy long-form voice notes before pasting"
+        subtitle="Dictate, edit and rewrite longer notes before you paste them"
         icon={<StickyNote size={18} />}
         actions={
           isTauriRuntime() ? (

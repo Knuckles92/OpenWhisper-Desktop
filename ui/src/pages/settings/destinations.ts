@@ -594,7 +594,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<SettingsDestinationMeta> = [
     chapterLabel: "MODELS & STORAGE",
     label: "Backup & restore",
     title: "Backup & data",
-    subtitle: "Local .owbackup archives, schedule calendar, sanitized restore, and OpenWhisper import.",
+    subtitle: "Local .owbackup archives, schedule calendar, restore, and OpenWhisper import.",
     keywords: [
       "backup",
       "restore",

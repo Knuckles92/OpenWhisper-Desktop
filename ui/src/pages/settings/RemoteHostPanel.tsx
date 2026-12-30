@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Box, Cpu, Download, Ellipsis, FileText, KeyRound, Laptop, MessageSquareText, Server, WandSparkles, Zap,
 } from "lucide-react";
-import { Modal, Switch } from "../../components";
+import { Modal, Switch, useConfirm } from "../../components";
 import {
   cancelRemotePairCode, generateRemotePairCode, getRemoteStatus, getServerStatuses,
   grantRemoteSession, respondRemotePairApproval, revokeRemoteClient, revokeRemoteSession,
@@ -48,6 +48,7 @@ export function RemoteHostPanel({ctx,target,tailnet,guided = false}: {
   const [busy, setBusy] = useState(false);
   const [rename, setRename] = useState<RemoteConnectedClient>();
   const [grant, setGrant] = useState("");
+  const { ask, confirmation } = useConfirm();
   const [now, setNow] = useState(Date.now);
   const [port, setPort] = useState(String(core.remote_host_port));
   const clients = status?.connectedClients ?? [];
@@ -144,12 +145,15 @@ export function RemoteHostPanel({ctx,target,tailnet,guided = false}: {
           <summary aria-label={`Options for ${client.name}`}><Ellipsis size={18}/></summary>
           <div onClick={e => e.currentTarget.closest("details")?.removeAttribute("open")}>
             <button onClick={() => setRename(client)}>Rename computer…</button>
-            <button onClick={() => {
-              if (window.confirm(`Remove ${client.name}? Its saved records will stay here.`)) void run(() => revokeRemoteClient(client.id));
+            <button onClick={async () => {
+              if (await ask({ title: `Remove ${client.name}?`, action: "Remove computer", danger: true,
+                message: "It will need to pair again to use this computer. Its saved records stay here." }))
+                void run(() => revokeRemoteClient(client.id));
             }}>Remove pairing…</button>
           </div>
         </details>
       </div>)}
+      {confirmation}
       {rename && <ComputerName ctx={ctx} name={rename.name} clientId={rename.id} close={() => setRename(undefined)} />}
     </section>
 
@@ -169,7 +173,7 @@ export function RemoteHostPanel({ctx,target,tailnet,guided = false}: {
         </div>)}
       </div>
       <small className="ow-route-footer">Paired computers get answers. Your API keys stay here. Paid services bill your account.</small>
-      {grant && <Modal open title="Grant a read-only MCP session?" onClose={() => setGrant("")}
+      {grant && <Modal open title="Allow a read-only MCP session?" onClose={() => setGrant("")}
         footer={<>
           <button className="ow-btn ow-btn--neutral" onClick={() => setGrant("")}>Cancel</button>
           <button className="ow-btn ow-btn--primary" disabled={busy || !clients.some(c=>c.id===grant)}
@@ -177,7 +181,7 @@ export function RemoteHostPanel({ctx,target,tailnet,guided = false}: {
               const next = await grantRemoteSession("mcp",15,grant);
               setGrant("");
               return next;
-            })}>Grant 15 minutes</button>
+            })}>Allow for 15 minutes</button>
         </>}>
         <p>This computer will let the selected computer start and stop a read-only session. The access token stays here.</p>
         <select className="ow-select" aria-label="Grant to computer" value={grant} onChange={e=>setGrant(e.target.value)}>

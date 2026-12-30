@@ -1266,7 +1266,6 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
       <Modal
         open={removeConfirmOpen}
         title={`Remove saved ${provider.label} key?`}
-        subtitle="The key will be deleted from your operating system credential store."
         onClose={() => setRemoveConfirmOpen(false)}
         footer={
           <>
@@ -1287,8 +1286,8 @@ export function ApiKeysPage({ ctx }: { ctx: SettingsSharedContext }) {
           </>
         }
       >
-        <p className="ow-muted" style={{ fontSize: "13px" }}>
-          Features using {provider.label} will stop working until you add a new key or configure{" "}
+        <p>
+          This deletes the key from this computer. Features using {provider.label} will stop working until you add a new key or configure{" "}
           <code className="ow-kbd">{provider.envVar}</code> in your environment.
         </p>
       </Modal>
