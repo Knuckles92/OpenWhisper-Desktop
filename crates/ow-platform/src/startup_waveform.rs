@@ -26,9 +26,30 @@ use windows_sys::{
     core::w,
 };
 
-const KEY: u32 = 0xff00ff;
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     u32::from_le_bytes([r, g, b, 0])
+}
+
+/// Color a pixel on the pill's rounded outline, with its color already scaled
+/// by its alpha as layered windows expect. The distance is from the center of
+/// the corner's arc. Pixels wholly inside the border need no change.
+fn corner_pixel(distance: f64, radius: f64, border: u32, background: u32) -> Option<u32> {
+    let inside = (radius - 0.5 - distance).clamp(0., 1.);
+    if inside >= 1. {
+        return None;
+    }
+    let alpha = (radius + 0.5 - distance).clamp(0., 1.);
+    let (edge, fill) = (border.to_le_bytes(), background.to_le_bytes());
+    let mix = |i: usize| {
+        let color = f64::from(edge[i]) * (1. - inside) + f64::from(fill[i]) * inside;
+        (color * alpha).round() as u8
+    };
+    Some(u32::from_be_bytes([
+        (alpha * 255.).round() as u8,
+        mix(0),
+        mix(1),
+        mix(2),
+    ]))
 }
 
 #[derive(PartialEq, Eq)]
@@ -43,6 +64,8 @@ pub struct StartupWaveform {
     owner: HWND,
     dc: HDC,
     bitmap: HBITMAP,
+    /// The bitmap's pixels, `size.cx` wide and `max_height` tall, top row first.
+    pixels: *mut u32,
     font: HFONT,
     preview_font: HFONT,
     preview_font_size: i32,
@@ -103,6 +126,7 @@ impl StartupWaveform {
                 owner,
                 dc: null_mut(),
                 bitmap: null_mut(),
+                pixels: null_mut(),
                 font: null_mut(),
                 preview_font: null_mut(),
                 preview_font_size: 0,
@@ -133,10 +157,26 @@ impl StartupWaveform {
                 return Err(io::Error::last_os_error());
             }
             band.dc = CreateCompatibleDC(screen);
-            band.bitmap = CreateCompatibleBitmap(screen, size.cx, band.max_height);
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size.cx,
+                    biHeight: -band.max_height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut pixels = null_mut();
+            band.bitmap =
+                CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            band.pixels = pixels.cast();
             ReleaseDC(null_mut(), screen);
             if band.dc.is_null()
                 || band.bitmap.is_null()
+                || band.pixels.is_null()
                 || SelectObject(band.dc, band.bitmap).is_null()
             {
                 return Err(io::Error::other("Could not allocate the recording surface"));
@@ -203,12 +243,41 @@ impl StartupWaveform {
         // SAFETY: The private memory DC has a selected brush and bitmap
         // large enough for every height up to max_height.
         unsafe {
-            SetDCBrushColor(dc, KEY);
-            Rectangle(dc, 0, 0, width + 1, height + 1);
             SetDCBrushColor(dc, self.border());
-            RoundRect(dc, 0, 0, width + 1, height + 1, self.px(24.), self.px(24.));
+            Rectangle(dc, 0, 0, width + 1, height + 1);
             SetDCBrushColor(dc, self.background());
-            RoundRect(dc, 1, 1, width, height, self.px(23.), self.px(23.));
+            Rectangle(dc, 1, 1, width, height);
+        }
+    }
+
+    /// GDI has no smoothed shapes and leaves alpha at zero. Make the frame
+    /// opaque and round its corners before each update.
+    fn round_corners(&mut self) {
+        let (width, height) = (self.size.cx as usize, self.size.cy as usize);
+        let radius = self.px(12.) as usize;
+        let (border, background) = (self.border(), self.background());
+        // SAFETY: The bitmap holds size.cx by max_height 32-bit pixels, and
+        // size.cy never exceeds max_height. It lives as long as this window.
+        // GdiFlush finishes this thread's drawing before we touch the pixels.
+        let pixels = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts_mut(self.pixels, width * height)
+        };
+        for pixel in pixels.iter_mut() {
+            *pixel |= 0xff00_0000;
+        }
+        let r = radius as f64;
+        for y in 0..radius {
+            for x in 0..radius {
+                let distance = (r - x as f64 - 0.5).hypot(r - y as f64 - 0.5);
+                let Some(color) = corner_pixel(distance, r, border, background) else {
+                    continue;
+                };
+                for row in [y, height - 1 - y] {
+                    pixels[row * width + x] = color;
+                    pixels[row * width + width - 1 - x] = color;
+                }
+            }
         }
     }
 
@@ -371,7 +440,8 @@ impl StartupWaveform {
         }
     }
 
-    fn present(&self, opacity: f64) -> io::Result<()> {
+    fn present(&mut self, opacity: f64) -> io::Result<()> {
+        self.round_corners();
         let mut origin = POINT::default();
         // SAFETY: User32 checks the borrowed owner, and origin lives through the call.
         unsafe {
@@ -383,7 +453,7 @@ impl StartupWaveform {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
             SourceConstantAlpha: (opacity.clamp(0., 1.) * 255.).round() as u8,
-            AlphaFormat: 0,
+            AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let dest = POINT {
             x: origin.x,
@@ -404,9 +474,9 @@ impl StartupWaveform {
                 &self.size,
                 self.dc,
                 &POINT::default(),
-                KEY,
+                0,
                 &blend,
-                ULW_COLORKEY | ULW_ALPHA,
+                ULW_ALPHA,
             ) == 0
             {
                 return Err(io::Error::last_os_error());
@@ -616,5 +686,22 @@ impl Drop for StartupWaveform {
                 DestroyWindow(self.hwnd);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_fade_smoothly_from_the_border_to_nothing() {
+        let (border, fill) = (rgb(70, 70, 72), rgb(28, 29, 30));
+        let at = |distance| corner_pixel(distance, 12., border, fill);
+        assert_eq!(at(16.), Some(0));
+        assert_eq!(at(12.5), Some(0));
+        assert_eq!(at(11.5), Some(0xff46_4648));
+        assert_eq!(at(10.5), None);
+        assert_eq!(at(12.), Some(0x8023_2324));
+        assert_eq!(at(11.), Some(0xff31_3233));
     }
 }
