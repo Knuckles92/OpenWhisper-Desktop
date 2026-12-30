@@ -1513,7 +1513,11 @@ mod tests {
         recorder.start().expect("start");
         assert!(injector.push_frames(vec![0.1_f32; 320]));
         assert!(injector.trigger_error("USB microphone disconnected"));
-        thread::sleep(Duration::from_millis(40));
+        // The error arrives on the capture thread, which a busy runner can delay.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen_errors.lock().unwrap().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
 
         assert_eq!(
             recorder.last_error().as_deref(),
