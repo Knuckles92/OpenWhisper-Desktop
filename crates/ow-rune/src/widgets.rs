@@ -594,11 +594,59 @@ pub fn modal_shell(
     on_close: fn(&mut AppState, &mut Tx),
     body: El,
 ) -> El {
+    modal_shell_inner(t, key, title, size, Some(on_close), true, body)
+}
+
+/// Modal shell with full focus trapping and inert background, without click-outside/Esc dismiss
+/// (used for Consent prompts, Confirmations, and Safe Quit guards that must answer explicitly).
+#[must_use]
+pub fn modal_shell_trapped(
+    t: &Theme,
+    key: &'static str,
+    title: impl Into<String>,
+    size: (f32, f32),
+    on_close: Option<fn(&mut AppState, &mut Tx)>,
+    body: El,
+) -> El {
+    modal_shell_inner(t, key, title, size, on_close, false, body)
+}
+
+fn modal_shell_inner(
+    t: &Theme,
+    key: &'static str,
+    title: impl Into<String>,
+    size: (f32, f32),
+    on_close: Option<fn(&mut AppState, &mut Tx)>,
+    click_outside_dismiss: bool,
+    body: El,
+) -> El {
     let title_str = title.into();
-    let dialog = col()
+    let mut header = row()
+        .key(format!("{key}-header"))
+        .w_full()
+        .h(54.0)
+        .px(20.0)
+        .center_y()
+        .justify_between()
+        .fill(t.rail)
+        .child(
+            text(title_str.clone())
+                .key(format!("{key}-title"))
+                .font(font(16.0, 650.0).tracking(-0.15).lh(22.0))
+                .color(t.text),
+        );
+    if let Some(close_fn) = on_close {
+        header = header.child(
+            icon_button(t, format!("{key}-close"), "Close", &icons::X, t.muted, 30.0)
+                .help("Close (Esc)")
+                .on_press(close_fn),
+        );
+    }
+
+    let mut dialog = col()
         .key(key)
         .role("dialog")
-        .label(title_str.clone())
+        .label(title_str)
         .size(size.0, size.1)
         .radius(16.0)
         .continuous_corners()
@@ -609,29 +657,15 @@ pub fn modal_shell(
         .shadow(2.0, 8.0, t.card_shadow())
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .transition_motion(MOTION_POP, MOTION_SNAP)
-        .child(
-            row()
-                .key(format!("{key}-header"))
-                .w_full()
-                .h(54.0)
-                .px(20.0)
-                .center_y()
-                .justify_between()
-                .fill(t.rail)
-                .child(
-                    text(title_str)
-                        .key(format!("{key}-title"))
-                        .font(font(16.0, 650.0).tracking(-0.15).lh(22.0))
-                        .color(t.text),
-                )
-                .child(
-                    icon_button(t, format!("{key}-close"), "Close", &icons::X, t.muted, 30.0)
-                        .help("Close (Esc)")
-                        .on_press(on_close),
-                ),
-        )
+        .child(header)
         .child(divider(t).key(format!("{key}-rule")))
         .child(body.grow(1.0).min_h(0.0).w_full());
+
+    if click_outside_dismiss && let Some(close_fn) = on_close {
+        dialog = dialog.modal_tx(true, close_fn);
+    } else {
+        dialog = dialog.modal_trap();
+    }
 
     col()
         .key(format!("{key}-scrim"))
@@ -642,6 +676,44 @@ pub fn modal_shell(
         .transition(Transition::opacity())
         .transition_motion(MOTION_SNAP, MOTION_INSTANT)
         .child(dialog)
+}
+
+/// Solid-red primary destructive CTA button matching `useConfirm` in `c438e1d`.
+#[must_use]
+pub fn solid_danger_button(
+    t: &Theme,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    mark: Option<&'static Icon>,
+) -> El {
+    let label_str = label.into();
+    let mut btn = row()
+        .key(key.into())
+        .role("button")
+        .label(label_str.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(34.0)
+        .px(14.0)
+        .gap(6.0)
+        .center()
+        .radius(9.0)
+        .continuous_corners()
+        .fill(t.red)
+        .border(t.hairline(), t.red.mix(Color::BLACK, 0.14))
+        .hover_brightness(1.08)
+        .press_scale(0.96)
+        .focus_ring(2.0, 1.5, t.danger_focus_ring())
+        .motion(MOTION_SNAP);
+    if let Some(m) = mark {
+        btn = btn.child(icon(m, 14.0).color(Color::WHITE).a11y_hidden());
+    }
+    btn.child(
+        text(label_str)
+            .font(font(12.8, 620.0).lh(17.0))
+            .color(Color::WHITE)
+            .a11y_hidden(),
+    )
 }
 
 #[must_use]

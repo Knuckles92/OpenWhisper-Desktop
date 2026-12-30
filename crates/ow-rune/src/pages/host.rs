@@ -34,7 +34,7 @@ use rune::{
 use std::f32::consts::TAU;
 
 #[must_use]
-pub fn view(s: &AppState, t: &Theme) -> El {
+pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     let rs = s.remote_status.as_ref();
     let hosting = rs.is_some_and(|r| r.host_mode_enabled);
     let port = rs.map_or(47821, |r| r.host_bind_port);
@@ -331,7 +331,7 @@ pub fn view(s: &AppState, t: &Theme) -> El {
     // Because `shell.rs` returns `pages::host::view` directly in `WindowMode::Host`,
     // render any active remote overlay modal (Rename, Folder Editor, Recover, Pair Modal)
     // and toasts right above the Host Dashboard!
-    if let Some(modal) = overlay_modal(s, t, [1200.0, 760.0]) {
+    if let Some(modal) = overlay_modal(s, t, size) {
         root = root.child(modal);
     }
 

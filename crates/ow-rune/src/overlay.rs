@@ -11,7 +11,7 @@
 use crate::icons;
 use crate::looks::BAND_H;
 use crate::state::{AppState, OVERLAY_PILL_W, OverlayPhase};
-use crate::theme::{MORPH, Theme, font, theme};
+use crate::theme::{MORPH, Theme, font};
 use crate::widgets::fmt_clock;
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{
@@ -94,9 +94,13 @@ pub(crate) fn compute_overlay_position(
 }
 
 pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
-    if rune::is_headless() || s.overlay_window.is_some() || s.settings.overlay_look == "hidden" {
+    if rune::is_headless() || s.settings.overlay_look == "hidden" {
         return;
     }
+    if s.overlay_window.as_ref().is_some_and(|w| !w.is_closed()) {
+        return;
+    }
+    s.overlay_window = None;
     let mut options = WindowOptions::default()
         .transparent(true)
         .borderless(true)
@@ -128,8 +132,12 @@ pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
         )
         .options(options)
         .poll(crate::poll)
+        .on_close(|s, _| {
+            s.overlay_window = None;
+        })
         .open_inactive(),
     );
+    handle.set_exclude_from_capture(true);
     s.overlay_window = Some(handle);
 }
 
@@ -142,8 +150,7 @@ pub fn close_overlay_when_idle(s: &mut AppState) {
 }
 
 fn overlay_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = s.dark_override.unwrap_or_else(|| cx.system_dark());
-    let t = theme(dark);
+    let t = crate::theme::theme_for_state(s, cx.system_dark());
     col()
         .key("overlay-window-root")
         .w_full()
@@ -344,8 +351,10 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
     let show_lang_chip = s.overlay_phase == OverlayPhase::Recording
         && lang_choices.len() >= 2
         && !active_lang.is_empty();
-    let show_hands_free = s.overlay_phase == OverlayPhase::Recording && s.settings.hands_free_latch;
-    let has_top_row = profile_badge.is_some() || show_lang_chip || show_hands_free;
+    let show_hands_free = s.overlay_phase == OverlayPhase::Recording && s.hands_free_active;
+    let destination_badge = s.overlay_destination.clone();
+    let has_top_row =
+        profile_badge.is_some() || show_lang_chip || show_hands_free || destination_badge.is_some();
 
     let top_row = if has_top_row {
         let mut left = row().gap(5.0).center_y().grow(1.0).min_w(0.0);
@@ -374,6 +383,23 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
                         .color(fg),
                     )
                     .child(text(pname).font(font(10.5, 640.0)).color(fg).truncate()),
+            );
+        }
+        if let Some(dest) = destination_badge {
+            left = left.child(
+                row()
+                    .key("ov-dest-badge")
+                    .px(7.0)
+                    .h(20.0)
+                    .center()
+                    .radius(10.0)
+                    .fill(t.purple_wash)
+                    .child(
+                        text(dest)
+                            .font(font(10.0, 620.0))
+                            .color(t.purple_text)
+                            .truncate(),
+                    ),
             );
         }
         if show_hands_free {
@@ -466,14 +492,17 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
         OverlayPhase::Idle => el(),
     };
 
-    let phase_label = match s.overlay_phase {
-        OverlayPhase::Recording => "Recording",
-        OverlayPhase::Transcribing => "Transcribing…",
-        OverlayPhase::Cleaning => "Cleaning up…",
-        OverlayPhase::Done => "Done",
-        OverlayPhase::Canceled => "Canceled",
-        OverlayPhase::Error => "Error",
-        OverlayPhase::Idle => "",
+    let phase_label: String = match s.overlay_phase {
+        OverlayPhase::Recording => "Recording".into(),
+        OverlayPhase::Transcribing => "Transcribing…".into(),
+        OverlayPhase::Cleaning => "Cleaning up…".into(),
+        OverlayPhase::Done => s.overlay_notice.clone().unwrap_or_else(|| "Done".into()),
+        OverlayPhase::Canceled => "Canceled".into(),
+        OverlayPhase::Error => s
+            .overlay_error_text
+            .clone()
+            .unwrap_or_else(|| "Error".into()),
+        OverlayPhase::Idle => String::new(),
     };
 
     let mut label_cluster = row().gap(7.0).center_y();
@@ -481,14 +510,17 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
         label_cluster = label_cluster.child(status_dot);
     }
     if show_status && !phase_label.is_empty() {
-        label_cluster = label_cluster.child(text(phase_label).font(font(12.0, 640.0)).color(
-            match s.overlay_phase {
-                OverlayPhase::Cleaning => t.purple_text,
-                OverlayPhase::Done => t.green_text,
-                OverlayPhase::Canceled | OverlayPhase::Error => t.red_text,
-                _ => t.text,
-            },
-        ));
+        label_cluster = label_cluster.child(
+            text(phase_label)
+                .font(font(12.0, 640.0))
+                .color(match s.overlay_phase {
+                    OverlayPhase::Cleaning => t.purple_text,
+                    OverlayPhase::Done => t.green_text,
+                    OverlayPhase::Canceled | OverlayPhase::Error => t.red_text,
+                    _ => t.text,
+                })
+                .truncate(),
+        );
     }
     if show_timer && s.overlay_phase == OverlayPhase::Recording {
         label_cluster = label_cluster.child(

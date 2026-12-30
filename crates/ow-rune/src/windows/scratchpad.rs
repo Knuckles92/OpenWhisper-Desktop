@@ -3,7 +3,7 @@
 
 use crate::icons;
 use crate::state::{AppState, ToastTone};
-use crate::theme::{Theme, font, theme};
+use crate::theme::{Theme, font};
 use crate::widgets::{badge, divider, icon_button, pill_button};
 use rune::{
     Cx, El, SharedWindowSpec, TextEdit, Tx, WindowOptions, col, el, icon, row, text, text_input,
@@ -12,11 +12,18 @@ use rune::{
 const SCRATCH_SIZE: (f32, f32) = (420.0, 520.0);
 
 pub fn open(s: &mut AppState, tx: &mut Tx) {
-    if rune::is_headless() || s.scratchpad_window.is_some() {
+    if rune::is_headless() {
         return;
     }
+    if let Some(existing) = &s.scratchpad_window {
+        if !existing.is_closed() {
+            existing.open();
+            return;
+        }
+        s.scratchpad_window = None;
+    }
     let options = WindowOptions::default()
-        .always_on_top(true)
+        .always_on_top(s.settings.scratchpad_always_on_top)
         .resizable(true)
         .min_size((340.0, 360.0));
 
@@ -28,7 +35,10 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
             window_view,
         )
         .options(options)
-        .poll(crate::poll),
+        .poll(crate::poll)
+        .on_close(|s, _| {
+            s.scratchpad_window = None;
+        }),
     );
     s.scratchpad_window = Some(handle);
     s.scratchpad_open = false;
@@ -41,8 +51,9 @@ pub fn close(s: &mut AppState) {
 }
 
 fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = s.dark_override.unwrap_or_else(|| cx.system_dark());
-    let t = theme(dark);
+    let t = crate::theme::theme_for_state(s, cx.system_dark());
+    let zoom = f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
+    cx.zoom(zoom);
     scratchpad_surface(s, &t)
 }
 

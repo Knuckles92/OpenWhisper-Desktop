@@ -307,7 +307,7 @@ fn history_row(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
         .on_press(move |s: &mut AppState| {
             s.editing_title = TextEdit::new(&open_entry.title);
             s.editing_notes = TextEdit::new(open_entry.annotations.as_deref().unwrap_or(""));
-            s.editing_summary = TextEdit::new("");
+            s.editing_summary = TextEdit::new(open_entry.annotations.as_deref().unwrap_or(""));
             s.editing_tags = TextEdit::new(open_entry.tags.join(", "));
             s.viewing_raw_tab = false;
             s.viewing_entry = Some(open_entry.clone());
@@ -684,12 +684,15 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                 .child(
                     danger_button(t, "viewer-del-btn", "Delete", Some(&icons::TRASH)).on_press(
                         move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.delete_history_entry(del_id.clone());
-                            } else {
-                                s.history.retain(|h| h.id != del_id);
-                                s.viewing_entry = None;
-                            }
+                            s.confirm_dialog = Some(crate::state::ConfirmDialogState {
+                                title: "Delete recording?".into(),
+                                message: "This permanently removes the transcript and any saved audio recording from History.".into(),
+                                confirm_label: "Delete Recording".into(),
+                                danger: true,
+                                action: crate::state::ConfirmAction::DeleteHistoryEntry {
+                                    id: del_id.clone(),
+                                },
+                            });
                         },
                     ),
                 ),

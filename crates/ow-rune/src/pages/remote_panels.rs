@@ -237,6 +237,47 @@ pub fn overlay_modal(s: &AppState, t: &Theme, size: [f32; 2]) -> Option<El> {
     None
 }
 
+/// Dismiss the top-most Remote Engine overlay modal (returns `true` if one was closed).
+pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
+    if s.rem_deep.model_confirm.is_some() {
+        s.rem_deep.model_confirm = None;
+        return true;
+    }
+    if s.rem_deep.rename_modal.is_some() {
+        s.rem_deep.rename_modal = None;
+        return true;
+    }
+    if s.rem_deep.invite_preview.is_some() {
+        s.rem_deep.invite_preview = None;
+        return true;
+    }
+    if s.rem_deep.folder_editor.is_some() {
+        s.rem_deep.folder_editor = None;
+        return true;
+    }
+    if s.rem_deep.recover_modal.open {
+        s.rem_deep.recover_modal.open = false;
+        return true;
+    }
+    if s.rem_deep.mcp_grant_modal_peer.is_some() {
+        s.rem_deep.mcp_grant_modal_peer = None;
+        return true;
+    }
+    if s.rem_deep.viewing_paired_meeting.is_some() {
+        s.rem_deep.viewing_paired_meeting = None;
+        return true;
+    }
+    if s.rem_deep.host_models_open {
+        s.rem_deep.host_models_open = false;
+        return true;
+    }
+    if s.remote_extra.pair_modal_open {
+        s.remote_extra.pair_modal_open = false;
+        return true;
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // Public Settings Remote Tab Extra Cards Entrypoint
 // ---------------------------------------------------------------------------
@@ -4113,9 +4154,13 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
                                     Some(&icons::TRASH),
                                 )
                                 .on_press(|s: &mut AppState| {
-                                    if let Some(b) = s.backend.clone() {
-                                        b.forget_remote_host();
-                                    }
+                                    s.confirm_dialog = Some(crate::state::ConfirmDialogState {
+                                        title: "Forget paired remote host?".into(),
+                                        message: "This removes the saved TLS pairing and returns dictation and AI routing to this computer.".into(),
+                                        confirm_label: "Forget Host".into(),
+                                        danger: true,
+                                        action: crate::state::ConfirmAction::ForgetRemoteHost,
+                                    });
                                 }),
                             ),
                     ),
@@ -4311,15 +4356,44 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
             );
         if mcp_active && let Some(tok) = mcp_token {
             let tok_cp = tok.clone();
+            let shown = if s.mcp_token_revealed {
+                tok
+            } else {
+                let tail: String = tok
+                    .chars()
+                    .rev()
+                    .take(4)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                format!("••••••••••••{tail}")
+            };
             mcp_left = mcp_left.child(
                 row()
                     .gap(6.0)
                     .center_y()
                     .child(
-                        text(format!("Token: {tok}"))
+                        text(format!("Token: {shown}"))
                             .font(font(11.0, 500.0))
                             .color(t.accent_soft)
                             .truncate(),
+                    )
+                    .child(
+                        pill_button(
+                            t,
+                            "pm-reveal-mcp-tok",
+                            if s.mcp_token_revealed {
+                                "Hide"
+                            } else {
+                                "Reveal"
+                            },
+                            None,
+                            false,
+                        )
+                        .on_press(|s: &mut AppState| {
+                            s.mcp_token_revealed = !s.mcp_token_revealed;
+                        }),
                     )
                     .child(
                         pill_button(t, "pm-copy-mcp-tok", "Copy", Some(&icons::COPY), false)
@@ -4359,13 +4433,16 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
                             } else {
                                 pill_button(t, "pm-gr-mcp", "Grant 15m", None, true).on_press(
                                     move |s: &mut AppState| {
-                                        if let Some(b) = s.backend.clone() {
-                                            b.grant_remote_session(
-                                                "mcp".into(),
-                                                peer_for_mcp.clone(),
-                                                Some(15),
-                                            );
-                                        }
+                                        s.confirm_dialog = Some(crate::state::ConfirmDialogState {
+                                            title: "Grant 15-minute Peer MCP access?".into(),
+                                            message: "Allows local MCP assistants on this computer to query records from your paired remote host (read-only) for 15 minutes.".into(),
+                                            confirm_label: "Grant 15m".into(),
+                                            danger: false,
+                                            action: crate::state::ConfirmAction::GrantPeerMcpSession {
+                                                peer_id: peer_for_mcp.clone(),
+                                                minutes: 15,
+                                            },
+                                        });
                                     },
                                 )
                             }),

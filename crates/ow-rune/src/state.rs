@@ -37,6 +37,7 @@ use ow_core::{DictationState, RecordingOverlayLook};
 use ow_walkthrough::desktop::{UiWalkthroughDetail, UiWalkthroughSummary};
 use rune::{LiveRev, LiveShape, Shape, TextEdit, Tx};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -155,6 +156,37 @@ pub struct QuitConfirmState {
     pub reasons: Vec<String>,
 }
 
+/// Action executed when the user confirms the unified confirmation dialog (`useConfirm` parity).
+#[derive(Clone, Debug)]
+pub enum ConfirmAction {
+    DownloadComponentWithHfConsent {
+        id: String,
+    },
+    ForgetRemoteHost,
+    GrantPeerMcpSession {
+        peer_id: Option<String>,
+        minutes: u64,
+    },
+    DeleteHistoryEntry {
+        id: String,
+    },
+    ClearLocalHistory,
+    DiscardWalkthroughEdits {
+        next_page: Option<Page>,
+        close_after: bool,
+    },
+}
+
+/// Unified confirmation dialog with solid-red destructive CTA (`c438e1d`).
+#[derive(Clone, Debug)]
+pub struct ConfirmDialogState {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub danger: bool,
+    pub action: ConfirmAction,
+}
+
 #[derive(Clone, Debug)]
 pub struct LogEntryRow {
     pub level: String,
@@ -184,7 +216,18 @@ pub struct AppState {
     pub logs_open: bool,
     pub setup_wizard_open: bool,
     pub quit_confirm: Option<QuitConfirmState>,
-    pub consent_prompt: Option<ConsentDialogState>,
+    pub consent_queue: VecDeque<ConsentDialogState>,
+    pub confirm_dialog: Option<ConfirmDialogState>,
+    pub desktop_palette: Option<ow_platform::desktop_theme::DesktopPalette>,
+    pub last_applied_window_mode: WindowMode,
+    pub main_handle: Option<rune::AppHandle<AppState>>,
+    pub tray: Option<Arc<Mutex<rune::tray::Tray>>>,
+    pub last_tray_sig: String,
+    pub file_drag_hover: bool,
+    pub client_only: bool,
+    pub update_needs_restart: bool,
+    pub mcp_token_revealed: bool,
+    pub last_color_scheme_applied: Option<u8>,
 
     // GPU Texture & Screenshot Cache
     pub media: MediaCache,
@@ -194,6 +237,8 @@ pub struct AppState {
     pub walkthrough_ready_window: Option<rune::WindowHandle>,
     pub snap_window: Option<rune::WindowHandle>,
     pub ink_window: Option<rune::WindowHandle>,
+    pub ink_bar_window: Option<rune::WindowHandle>,
+    pub ink_click_through_active: bool,
     pub call_card_window: Option<rune::WindowHandle>,
     pub scratchpad_window: Option<rune::WindowHandle>,
 
@@ -237,6 +282,10 @@ pub struct AppState {
     pub overlay_phase: OverlayPhase,
     pub overlay_age: f32,
     pub recording_secs: u64,
+    pub hands_free_active: bool,
+    pub overlay_notice: Option<String>,
+    pub overlay_error_text: Option<String>,
+    pub overlay_destination: Option<String>,
     pub live_preview_text: String,
     pub live_audio_level: f32,
     pub mic_test_active: bool,
@@ -376,12 +425,25 @@ impl AppState {
             logs_open: false,
             setup_wizard_open: false,
             quit_confirm: None,
-            consent_prompt: None,
+            consent_queue: VecDeque::new(),
+            confirm_dialog: None,
+            desktop_palette: None,
+            last_applied_window_mode: WindowMode::Normal,
+            main_handle: None,
+            tray: None,
+            last_tray_sig: String::new(),
+            file_drag_hover: false,
+            client_only: false,
+            update_needs_restart: false,
+            mcp_token_revealed: false,
+            last_color_scheme_applied: None,
             media: MediaCache::new(),
             walkthrough_column_window: None,
             walkthrough_ready_window: None,
             snap_window: None,
             ink_window: None,
+            ink_bar_window: None,
+            ink_click_through_active: false,
             call_card_window: None,
             scratchpad_window: None,
             walkthrough_ui: WalkthroughUiState::default(),
@@ -430,6 +492,10 @@ impl AppState {
             overlay_phase: OverlayPhase::Idle,
             overlay_age: 0.0,
             recording_secs: 0,
+            hands_free_active: false,
+            overlay_notice: None,
+            overlay_error_text: None,
+            overlay_destination: None,
             live_preview_text: String::new(),
             live_audio_level: 0.0,
             mic_test_active: false,
@@ -546,7 +612,22 @@ impl AppState {
         self.backend = Some(bridge);
         self.booting = false;
         self.boot_error = None;
+        self.client_only = snap.client_only;
+        self.desktop_palette = Some(snap.desktop_palette);
         self.settings = snap.settings;
+        self.page = match self.settings.last_tab_index {
+            1 => Page::Walkthrough,
+            2 => Page::Meeting,
+            _ => Page::QuickRecord,
+        };
+        self.window_mode = match self.settings.desktop_mode {
+            ow_core::window_layout::DesktopMode::Compact => WindowMode::Compact,
+            ow_core::window_layout::DesktopMode::Host => WindowMode::Host,
+            ow_core::window_layout::DesktopMode::Normal => WindowMode::Normal,
+        };
+        if self.settings.guided_setup_state == ow_core::window_layout::GuidedSetup::Pending {
+            self.setup_wizard_open = true;
+        }
         self.apply_theme_from_settings();
         self.look = ow_app::controller::parse_recording_overlay_look(&self.settings.overlay_look);
         self.custom_prompt_input = TextEdit::new(&self.settings.cleanup_custom_prompt);
@@ -1146,6 +1227,203 @@ impl AppState {
         tx.wake_after(Duration::ZERO);
     }
 
+    #[must_use]
+    pub fn active_consent(&self) -> Option<&ConsentDialogState> {
+        self.consent_queue.front()
+    }
+
+    pub fn push_consent(&mut self, prompt: ConsentDialogState) {
+        if let Some(existing) = self
+            .consent_queue
+            .iter_mut()
+            .find(|p| p.request_id == prompt.request_id)
+        {
+            *existing = prompt;
+        } else {
+            self.consent_queue.push_back(prompt);
+        }
+    }
+
+    pub fn remove_consent(&mut self, request_id: &str) {
+        self.consent_queue.retain(|p| p.request_id != request_id);
+    }
+
+    /// Always re-enables global hotkeys whenever any hotkey capture modal closes.
+    pub fn close_hotkey_capture(&mut self) {
+        self.hotkey_capture = None;
+        self.set_deep.binding_hotkey_modal = None;
+        if let Some(b) = self.backend.clone() {
+            b.set_hotkey_capture(false);
+        }
+    }
+
+    #[must_use]
+    pub fn has_unsaved_walkthrough_edits(&self) -> bool {
+        self.selected_walkthrough
+            .as_ref()
+            .is_some_and(|d| self.wt_deep.is_dirty(d))
+    }
+
+    /// Navigate primary workspace tabs with dirty-walkthrough protection and `last_tab_index` persistence.
+    pub fn navigate_to_page(&mut self, next: Page) {
+        if self.page == next {
+            self.menu = None;
+            return;
+        }
+        if self.page == Page::Walkthrough && self.has_unsaved_walkthrough_edits() {
+            self.confirm_dialog = Some(ConfirmDialogState {
+                title: "Unsaved walkthrough edits".into(),
+                message: "You have unsaved edits in your Walkthrough review. Discard them and switch tabs?".into(),
+                confirm_label: "Discard & Switch".into(),
+                danger: true,
+                action: ConfirmAction::DiscardWalkthroughEdits {
+                    next_page: Some(next),
+                    close_after: false,
+                },
+            });
+            return;
+        }
+        self.apply_page_switch(next);
+    }
+
+    pub fn apply_page_switch(&mut self, next: Page) {
+        self.page = next;
+        self.menu = None;
+        let idx: u8 = match next {
+            Page::QuickRecord => 0,
+            Page::Walkthrough => 1,
+            Page::Meeting => 2,
+        };
+        self.settings.last_tab_index = idx;
+        if let Some(b) = self.backend.clone() {
+            b.update_settings(ow_app::controller::UiAppSettingsPatch {
+                last_tab_index: Some(idx),
+                ..Default::default()
+            });
+            match next {
+                Page::Walkthrough => b.refresh_walkthroughs(),
+                Page::Meeting => b.refresh_meetings(),
+                Page::QuickRecord => {}
+            }
+        }
+    }
+
+    /// Switch between Normal, Compact, and Host Dashboard window modes with auto-refresh and persistence.
+    pub fn switch_window_mode(&mut self, mode: WindowMode) {
+        self.menu = None;
+        self.window_mode = mode;
+        let desktop_mode = match mode {
+            WindowMode::Normal => ow_core::window_layout::DesktopMode::Normal,
+            WindowMode::Compact => ow_core::window_layout::DesktopMode::Compact,
+            WindowMode::Host => ow_core::window_layout::DesktopMode::Host,
+        };
+        self.settings.desktop_mode = desktop_mode;
+        if let Some(b) = self.backend.clone() {
+            b.update_settings(ow_app::controller::UiAppSettingsPatch {
+                desktop_mode: Some(desktop_mode),
+                ..Default::default()
+            });
+            if mode == WindowMode::Host {
+                self.rem_deep.host_stats_loading = true;
+                self.rem_deep.host_storage_loading = true;
+                self.rem_deep.host_folders_loading = true;
+                b.refresh_host_dashboard_bundle();
+            }
+        }
+    }
+
+    /// Route files dropped onto the main window (`.py` plugins, `.owbackup` archives, or audio/video uploads).
+    pub fn handle_dropped_files(&mut self, files: &[std::path::PathBuf], tx: &mut Tx) {
+        self.file_drag_hover = false;
+        if files.is_empty() {
+            return;
+        }
+        let mut media_paths = Vec::new();
+        for path in files {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            match ext.as_str() {
+                "py" => {
+                    let p = path.to_string_lossy().into_owned();
+                    self.settings_open = true;
+                    self.settings_group = SettingsGroup::Automation;
+                    self.set_deep.show_home = false;
+                    self.set_deep.automate_tab = crate::state_settings::AutomateTab::Plugins;
+                    self.set_deep.plugin_local_path = TextEdit::new(&p);
+                    if let Some(b) = self.backend.clone() {
+                        self.set_deep.plugin_busy = true;
+                        b.add_plugin_from_file(p);
+                    } else {
+                        self.toast(
+                            format!("Queued plugin {}", path.display()),
+                            ToastTone::Info,
+                            tx,
+                        );
+                    }
+                }
+                "owbackup" => {
+                    let p = path.to_string_lossy().into_owned();
+                    self.settings_open = true;
+                    self.settings_group = SettingsGroup::StorageUpdates;
+                    self.set_deep.show_home = false;
+                    self.set_deep.storage_tab = crate::state_settings::StorageTab::StorageBackups;
+                    self.set_deep.restore_path_input = TextEdit::new(&p);
+                    if let Some(b) = self.backend.clone() {
+                        b.inspect_backup(p);
+                    } else {
+                        self.toast(
+                            format!("Inspecting backup {}", path.display()),
+                            ToastTone::Info,
+                            tx,
+                        );
+                    }
+                }
+                "wav" | "mp3" | "m4a" | "flac" | "ogg" | "opus" | "aac" | "wma" | "webm"
+                | "mp4" | "mkv" | "mov" | "avi" | "mpeg" | "mpg" | "m4v" => {
+                    media_paths.push(path.clone());
+                }
+                _ => {}
+            }
+        }
+        if !media_paths.is_empty() {
+            self.window_mode = WindowMode::Normal;
+            self.page = Page::QuickRecord;
+            if let Some(b) = self.backend.clone() {
+                let mut inputs = Vec::with_capacity(media_paths.len());
+                for p in &media_paths {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("audio.wav")
+                        .to_string();
+                    let bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    inputs.push(ow_app::controller::UiUploadFileInput {
+                        request_id: None,
+                        file_name: name,
+                        file_size_bytes: bytes,
+                        file_path: Some(p.to_string_lossy().into_owned()),
+                    });
+                }
+                let count = inputs.len();
+                b.enqueue_upload_files(inputs, self.settings.selected_model_id.clone());
+                self.toast(
+                    format!("Queued {count} dropped audio/video file(s) for transcription"),
+                    ToastTone::Info,
+                    tx,
+                );
+            } else {
+                self.toast(
+                    format!("Dropped {} audio file(s) (demo mode)", media_paths.len()),
+                    ToastTone::Info,
+                    tx,
+                );
+            }
+        }
+    }
+
     pub fn copy_text(&mut self, key: impl Into<String>, content: String, tx: &mut Tx) {
         tx.copy(content);
         self.copied_key = Some((key.into(), 1.6));
@@ -1415,6 +1693,21 @@ impl AppState {
             if let Some(theme_mode) = patch.theme_mode {
                 self.settings.theme_mode = theme_mode;
                 self.apply_theme_from_settings();
+            }
+            if let Some(accent) = patch.accent_color {
+                self.settings.accent_color = accent;
+            }
+            if let Some(scale) = patch.font_scale {
+                self.settings.font_scale = scale;
+            }
+            if let Some(parts) = patch.overlay_label_parts {
+                self.settings.overlay_label_parts = Some(parts);
+            }
+            if let Some(layout) = patch.preview_layout {
+                self.settings.preview_layout = layout;
+            }
+            if let Some(pt) = patch.preview_font_size_pt {
+                self.settings.preview_font_size_pt = pt;
             }
             if let Some(v) = patch.auto_paste {
                 self.settings.auto_paste = v;

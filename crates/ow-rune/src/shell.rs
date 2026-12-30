@@ -10,18 +10,65 @@ use crate::state::{AppState, DropdownMenu, Page, SettingsGroup, ToastTone};
 use crate::theme::{
     MORPH, MOTION_CALM, MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font, mono,
 };
-use crate::widgets::{badge, icon_button};
+use crate::widgets::icon_button;
 use crate::windows;
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, Transition, Tx, col, el, icon, row, text,
+    ChromeInsets, Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, Transition, Tx, col, el, icon,
+    row, text,
 };
 
 pub const WIDE_BREAKPOINT: f32 = 900.0;
 pub const HISTORY_WIDTH: f32 = 340.0;
 
+const DROP_EXTENSIONS: &[&str] = &[
+    "wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "wma", "webm", "mp4", "mkv", "mov", "avi",
+    "mpeg", "mpg", "m4v", "py", "owbackup",
+];
+
+fn attach_global_overlays(mut root: El, s: &AppState, t: &Theme) -> El {
+    if let Some(confirm) = &s.confirm_dialog {
+        root = root.child(pages::modals::confirm_dialog_modal(t, confirm));
+    }
+    if let Some(consent) = s.active_consent() {
+        root = root.child(pages::modals::consent_modal(s, t, consent));
+    }
+    if let Some(quit) = &s.quit_confirm {
+        root = root.child(pages::modals::quit_confirm_modal(t, quit));
+    }
+    if let Some(menu) = s.menu {
+        root = root.child(dropdown_overlay(s, t, menu));
+    }
+    if s.file_drag_hover {
+        root = root.child(
+            col()
+                .key("file-drop-overlay")
+                .pin(Some(12.0), Some(52.0), Some(12.0), Some(12.0))
+                .center()
+                .radius(16.0)
+                .fill(t.tint.alpha(0.92))
+                .border(2.0, t.accent)
+                .child(
+                    col()
+                        .items_center()
+                        .gap(8.0)
+                        .child(icon(&icons::UPLOAD, 32.0).color(t.accent_soft))
+                        .child(
+                            text("Drop audio/video to transcribe, .py to install plugin, or .owbackup to restore")
+                                .font(font(14.5, 620.0))
+                                .color(t.text),
+                        ),
+                ),
+        );
+    }
+    if let Some(toast) = &s.toast {
+        root = root.child(toast_banner(t, &toast.message, toast.tone));
+    }
+    root
+}
+
 #[must_use]
-pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
+pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> El {
     // Fullscreen headless preview scenes for Snap Picker / Markup / Live Ink overlays.
     if rune::is_headless()
         && let Some(preview) = s.headless_surface_preview
@@ -46,10 +93,107 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     }
 
     if s.window_mode == WindowMode::Compact {
-        return pages::compact::view(s, t);
+        let mode_bar = row()
+            .key("compact-titlebar-drag")
+            .w_full()
+            .h(chrome.height.max(36.0))
+            .pl(chrome.leading + 12.0)
+            .pr(chrome.trailing + 10.0)
+            .center_y()
+            .justify_between()
+            .fill(t.rail)
+            .window_drag()
+            .child(
+                row()
+                    .gap(7.0)
+                    .center_y()
+                    .child(icon(&icons::AUDIO_LINES, 14.0).color(t.accent_soft))
+                    .child(
+                        text("OpenWhisper · Compact")
+                            .font(font(12.5, 620.0))
+                            .color(t.text),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        icon_button(
+                            t,
+                            "cmp-bar-settings",
+                            "Settings",
+                            &icons::SLIDERS_HORIZONTAL,
+                            t.muted,
+                            26.0,
+                        )
+                        .on_press(|s: &mut AppState| {
+                            s.switch_window_mode(WindowMode::Normal);
+                            s.settings_open = true;
+                        }),
+                    )
+                    .child(
+                        icon_button(
+                            t,
+                            "cmp-bar-expand",
+                            "Return to Studio",
+                            &icons::MAXIMIZE,
+                            t.muted,
+                            26.0,
+                        )
+                        .on_press(|s: &mut AppState| s.switch_window_mode(WindowMode::Normal)),
+                    ),
+            );
+        let root = col()
+            .key("compact-mode-shell")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .child(mode_bar)
+            .child(pages::compact::view(s, t).grow(1.0).min_h(0.0).w_full());
+        return attach_global_overlays(root, s, t);
     }
     if s.window_mode == WindowMode::Host {
-        return pages::host::view(s, t);
+        let mode_bar = row()
+            .key("host-titlebar-drag")
+            .w_full()
+            .h(chrome.height.max(38.0))
+            .pl(chrome.leading + 14.0)
+            .pr(chrome.trailing + 10.0)
+            .center_y()
+            .justify_between()
+            .fill(t.rail)
+            .window_drag()
+            .child(
+                row()
+                    .gap(7.0)
+                    .center_y()
+                    .child(icon(&icons::SERVER, 14.0).color(t.purple_text))
+                    .child(
+                        text("OpenWhisper · Host Dashboard")
+                            .font(font(13.0, 620.0))
+                            .color(t.text),
+                    ),
+            )
+            .child(
+                icon_button(
+                    t,
+                    "host-bar-normal",
+                    "Return to Studio",
+                    &icons::ARROW_LEFT,
+                    t.muted,
+                    26.0,
+                )
+                .on_press(|s: &mut AppState| s.switch_window_mode(WindowMode::Normal)),
+            );
+        let root = col()
+            .key("host-mode-shell")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .child(mode_bar)
+            .child(pages::host::view(s, t, size).grow(1.0).min_h(0.0).w_full());
+        return attach_global_overlays(root, s, t);
     }
 
     let [w, _h] = size;
@@ -98,7 +242,76 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(header_bar(s, t, wide));
+        .accepts_extensions(DROP_EXTENSIONS)
+        .on_drop_hover(|s: &mut AppState, over, _| s.file_drag_hover = over)
+        .on_drop_files(|s: &mut AppState, files, tx| s.handle_dropped_files(files, tx))
+        .child(header_bar(s, t, wide, chrome));
+
+    if let Some(gpu_msg) = &s.remote_extra.gpu_crash_offer_message {
+        root = root.child(
+            row()
+                .key("global-gpu-crash-banner")
+                .w_full()
+                .px(16.0)
+                .py(7.0)
+                .gap(10.0)
+                .center_y()
+                .justify_between()
+                .fill(t.amber_wash)
+                .border(t.hairline(), t.amber.alpha(0.42))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(icon(&icons::WARNING, 14.0).color(t.amber_text))
+                        .child(
+                            text(gpu_msg.clone())
+                                .font(font(12.0, 540.0))
+                                .color(t.amber_text)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            crate::widgets::pill_button(
+                                t,
+                                "gpu-banner-cpu",
+                                "Switch to CPU",
+                                None,
+                                true,
+                            )
+                            .on_press(|s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.dismiss_gpu_crash_offer(true);
+                                } else {
+                                    s.remote_extra.gpu_crash_offer_message = None;
+                                }
+                            }),
+                        )
+                        .child(
+                            crate::widgets::pill_button(
+                                t,
+                                "gpu-banner-dismiss",
+                                "Dismiss",
+                                None,
+                                false,
+                            )
+                            .on_press(|s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.dismiss_gpu_crash_offer(false);
+                                } else {
+                                    s.remote_extra.gpu_crash_offer_message = None;
+                                }
+                            }),
+                        ),
+                ),
+        );
+    }
 
     let history_drawer = |shift: f32| {
         el().key("history-drawer")
@@ -197,14 +410,8 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     if s.profile_editor.is_some() {
         root = root.child(pages::extra_modals::profile_editor_modal(s, t, size));
     }
-    if s.action_editor.is_some() {
-        root = root.child(pages::extra_modals::action_editor_modal(s, t, size));
-    }
     if s.hotkey_capture.is_some() {
         root = root.child(pages::extra_modals::hotkey_capture_modal(s, t, size));
-    }
-    if s.meeting_extra.setup_open {
-        root = root.child(pages::extra_modals::meeting_setup_modal(s, t, size));
     }
     if s.update_modal.open {
         root = root.child(pages::extra_modals::app_update_modal(s, t, size));
@@ -233,21 +440,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     if let Some(el) = pages::remote_panels::overlay_modal(s, t, size) {
         root = root.child(el);
     }
-    if let Some(consent) = &s.consent_prompt {
-        root = root.child(pages::modals::consent_modal(t, consent));
-    }
-    if let Some(quit) = &s.quit_confirm {
-        root = root.child(pages::modals::quit_confirm_modal(t, quit));
-    }
-    if let Some(menu) = s.menu {
-        root = root.child(dropdown_overlay(s, t, menu));
-    }
-
-    if let Some(toast) = &s.toast {
-        root = root.child(toast_banner(t, &toast.message, toast.tone));
-    }
-
-    root
+    attach_global_overlays(root, s, t)
 }
 
 fn toast_banner(t: &Theme, message: &str, tone: ToastTone) -> El {
@@ -346,7 +539,7 @@ fn header_toggle_button(
     btn
 }
 
-fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
+fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
     let dark = t.dark;
     let model_label = s
         .runtime_status
@@ -355,34 +548,33 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
         .unwrap_or(&s.settings.selected_model_id);
     let device_label = s.runtime_status.device_active.as_str();
 
-    let mut left = row()
-        .key("hdr-left")
-        .gap(9.0)
-        .center_y()
-        .child(
-            row()
-                .key("hdr-brand")
-                .gap(8.0)
-                .center_y()
-                .child(
-                    el().key("hdr-logo")
-                        .size(26.0, 26.0)
-                        .radius(7.5)
-                        .continuous_corners()
-                        .center()
-                        .fill(t.tint)
-                        .border(t.hairline(), t.accent.alpha(0.32))
-                        .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
-                        .a11y_hidden(),
-                )
-                .child(
-                    text("OpenWhisper")
-                        .key("hdr-title")
-                        .font(font(14.0, 650.0).tracking(-0.15).lh(18.0))
-                        .color(t.text),
-                ),
-        )
-        .child(badge("Rune GPU", t.accent_soft, t.tint).key("hdr-engine-badge"));
+    let mut left = row().key("hdr-left").gap(9.0).center_y().child(
+        row()
+            .key("hdr-brand")
+            .gap(8.0)
+            .center_y()
+            .child(
+                el().key("hdr-logo")
+                    .size(26.0, 26.0)
+                    .radius(7.5)
+                    .continuous_corners()
+                    .center()
+                    .fill(t.tint)
+                    .border(t.hairline(), t.accent.alpha(0.32))
+                    .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
+                    .a11y_hidden(),
+            )
+            .child(
+                text(if s.client_only {
+                    "OpenWhisper Client"
+                } else {
+                    "OpenWhisper"
+                })
+                .key("hdr-title")
+                .font(font(14.0, 650.0).tracking(-0.15).lh(18.0))
+                .color(t.text),
+            ),
+    );
 
     if wide {
         let (dot_color, pill_fg, pill_bg, pill_border, pill_text, pill_help) = if s.booting {
@@ -517,38 +709,77 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
         }
     }
 
-    let right = row()
-        .key("hdr-right")
-        .gap(3.0)
-        .center_y()
+    let mut right = row().key("hdr-right").gap(3.0).center_y();
+    if let Some(upd) = s.update_outcome.as_ref().filter(|u| u.update_available) {
+        right = right.child(
+            row()
+                .key("hdr-update-pill")
+                .role("button")
+                .label(format!("Update {} available", upd.latest_version))
+                .help("Open Software Updates")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .h(24.0)
+                .px(9.0)
+                .gap(5.0)
+                .center_y()
+                .radius(12.0)
+                .fill(t.green_wash)
+                .border(t.hairline(), t.green.alpha(0.45))
+                .hover_brightness(1.08)
+                .press_scale(0.96)
+                .on_press(|s: &mut AppState| {
+                    s.update_modal.open = true;
+                })
+                .child(icon(&icons::DOWNLOAD, 11.0).color(t.green_text))
+                .child(
+                    text(format!("Update {}", upd.latest_version))
+                        .font(font(11.0, 620.0))
+                        .color(t.green_text),
+                ),
+        );
+    }
+
+    let theme_mode_now = s.settings.theme_mode.clone();
+    let (theme_tip, theme_icon) = match theme_mode_now.as_str() {
+        "system" => ("Theme: System (click for Dark)", &icons::MONITOR),
+        "dark" => ("Theme: Dark (click for Light)", &icons::MOON),
+        "light" => ("Theme: Light (click for System)", &icons::SUN),
+        _ => (
+            if dark {
+                "Switch to light theme"
+            } else {
+                "Switch to dark theme"
+            },
+            if dark { &icons::SUN } else { &icons::MOON },
+        ),
+    };
+
+    right = right
         .child(
             icon_button(
                 t,
                 "hdr-compact",
-                "Compact Mode",
+                "Compact Mode (Ctrl+Shift+C)",
                 &icons::MINIMIZE,
                 t.muted,
                 30.0,
             )
-            .on_press(|s: &mut AppState| {
-                s.menu = None;
-                s.window_mode = WindowMode::Compact;
-            }),
+            .on_press(|s: &mut AppState| s.switch_window_mode(WindowMode::Compact)),
         )
-        .child(
+        .child(if s.client_only {
+            el()
+        } else {
             icon_button(
                 t,
                 "hdr-host",
-                "Host Dashboard",
+                "Host Dashboard (Ctrl+Shift+H)",
                 &icons::SERVER,
                 t.muted,
                 30.0,
             )
-            .on_press(|s: &mut AppState| {
-                s.menu = None;
-                s.window_mode = WindowMode::Host;
-            }),
-        )
+            .on_press(|s: &mut AppState| s.switch_window_mode(WindowMode::Host))
+        })
         .child(header_sep(t, "hdr-sep-1"))
         .child(
             header_toggle_button(
@@ -581,7 +812,7 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
             header_toggle_button(
                 t,
                 "hdr-history",
-                "Toggle History",
+                "Toggle History (Ctrl+H)",
                 &icons::HISTORY,
                 s.history_open,
             )
@@ -589,35 +820,33 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool) -> El {
         )
         .child(header_sep(t, "hdr-sep-2"))
         .child(
-            icon_button(
-                t,
-                "hdr-theme",
-                if dark {
-                    "Switch to light theme"
-                } else {
-                    "Switch to dark theme"
+            icon_button(t, "hdr-theme", theme_tip, theme_icon, t.muted, 30.0).on_press(
+                move |s: &mut AppState, tx: &mut Tx| {
+                    let next_mode = match theme_mode_now.as_str() {
+                        "system" => "dark",
+                        "dark" => "light",
+                        _ => "system",
+                    };
+                    s.settings.theme_mode = next_mode.to_string();
+                    s.apply_theme_from_settings();
+                    tx.color_motion(MOTION_CALM);
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        theme_mode: Some(next_mode.into()),
+                        ..Default::default()
+                    });
                 },
-                if dark { &icons::SUN } else { &icons::MOON },
-                t.muted,
-                30.0,
-            )
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                let next_dark = !dark;
-                s.dark_override = Some(next_dark);
-                tx.color_motion(MOTION_CALM);
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    theme_mode: Some(if next_dark { "dark" } else { "light" }.into()),
-                    ..Default::default()
-                });
-            }),
+            ),
         );
 
+    let bar_h = chrome.height.max(44.0);
     row()
         .key("header-bar")
         .role("banner")
+        .window_drag()
         .w_full()
-        .h(46.0)
-        .px(14.0)
+        .h(bar_h)
+        .pl(chrome.leading + 14.0)
+        .pr(chrome.trailing + 12.0)
         .center_y()
         .justify_between()
         .fill(if t.dark {
@@ -733,8 +962,7 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 None
             },
             |s, _| {
-                s.page = Page::QuickRecord;
-                s.menu = None;
+                s.navigate_to_page(Page::QuickRecord);
             },
         ))
         .child(tile(
@@ -751,11 +979,7 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 None
             },
             |s, _| {
-                s.page = Page::Walkthrough;
-                s.menu = None;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_walkthroughs();
-                }
+                s.navigate_to_page(Page::Walkthrough);
             },
         ))
         .child(tile(
@@ -772,11 +996,7 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 None
             },
             |s, _| {
-                s.page = Page::Meeting;
-                s.menu = None;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_meetings();
-                }
+                s.navigate_to_page(Page::Meeting);
             },
         ))
         .child(el().key("rail-spacer").grow(1.0))
@@ -819,6 +1039,7 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 s.menu = None;
                 if let Some(b) = s.backend.clone() {
                     b.refresh_stats();
+                    b.get_usage();
                 }
             },
         ))
@@ -941,8 +1162,7 @@ fn bottom_tabs(s: &AppState, t: &Theme) -> El {
                 None
             },
             |s, _| {
-                s.page = Page::QuickRecord;
-                s.menu = None;
+                s.navigate_to_page(Page::QuickRecord);
             },
         ))
         .child(tab(
@@ -956,11 +1176,7 @@ fn bottom_tabs(s: &AppState, t: &Theme) -> El {
                 None
             },
             |s, _| {
-                s.page = Page::Walkthrough;
-                s.menu = None;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_walkthroughs();
-                }
+                s.navigate_to_page(Page::Walkthrough);
             },
         ))
         .child(tab(
@@ -974,11 +1190,7 @@ fn bottom_tabs(s: &AppState, t: &Theme) -> El {
                 None
             },
             |s, _| {
-                s.page = Page::Meeting;
-                s.menu = None;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_meetings();
-                }
+                s.navigate_to_page(Page::Meeting);
             },
         ))
         .child(tab(
@@ -1254,7 +1466,7 @@ mod tests {
                     Some(DropdownMenu::Look),
                 ] {
                     s.menu = menu;
-                    let _ = window(&s, &t, size);
+                    let _ = window(&s, &t, size, ChromeInsets::default());
                 }
             }
         }
@@ -1274,7 +1486,7 @@ mod tests {
             s,
             |s: &AppState, cx: &mut rune::Cx<AppState>| {
                 let t = theme(s.dark_override.unwrap_or(true));
-                window(s, &t, cx.window_size().into())
+                window(s, &t, cx.window_size().into(), cx.chrome_insets())
             },
             (1220.0, 760.0),
             rune::Env::new(true, 1.0),

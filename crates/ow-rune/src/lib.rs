@@ -32,11 +32,14 @@ use crate::app_models::{
 use crate::bridge::BackendBridge;
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, OverlayPhase, Page, SettingsGroup};
-use crate::theme::theme;
+use crate::theme::theme_for_state;
 use ow_app::call_watch::CallCard;
 use ow_app::controller::WalkthroughReady;
 use ow_core::RecordingOverlayLook;
-use rune::{App, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, QuitResponse, Tx};
+use rune::{
+    App, AppSpec, CloseResponse, Color, ColorScheme, Cx, El, Key, KeyEvent, QuitResponse, Titlebar,
+    Tx,
+};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tracing::{error, info};
@@ -49,10 +52,34 @@ pub struct LaunchConfig {
 }
 
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = s.dark_override.unwrap_or_else(|| cx.system_dark());
-    s.painted_dark.set(dark);
-    let t = theme(dark);
-    shell::window(s, &t, cx.window_size().into())
+    let t = theme_for_state(s, cx.system_dark());
+    s.painted_dark.set(t.dark);
+    cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
+    let zoom = f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
+    cx.zoom(zoom);
+    cx.titlebar_height(44.0 * zoom);
+    let insets = cx.chrome_insets();
+    shell::window(s, &t, cx.window_size().into(), insets)
+}
+
+fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+    let scale = f32::from(font_scale.clamp(90, 130)) / 100.0;
+    let (base_w, base_h) = match mode {
+        WindowMode::Normal => (1220.0_f32, 760.0_f32),
+        WindowMode::Compact => (440.0_f32, 620.0_f32),
+        WindowMode::Host => (1120.0_f32, 760.0_f32),
+    };
+    let mut w = (base_w * scale).round();
+    let mut h = (base_h * scale).round();
+    let displays = rune::displays();
+    if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
+        let (_, work_size) = d.work_area();
+        let max_w = ((f64::from(work_size.0) / d.scale.max(0.5)) as f32 - 32.0).max(400.0);
+        let max_h = ((f64::from(work_size.1) / d.scale.max(0.5)) as f32 - 32.0).max(480.0);
+        w = w.min(max_w);
+        h = h.min(max_h);
+    }
+    (w, h)
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
@@ -95,9 +122,33 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    // Sync native OS color scheme (dark/light titlebar & menus) whenever theme preference changes.
+    let scheme_code = match s.settings.theme_mode.as_str() {
+        "dark" => 1u8,
+        "light" => 2u8,
+        _ => 0u8,
+    };
+    if s.last_color_scheme_applied != Some(scheme_code) {
+        s.last_color_scheme_applied = Some(scheme_code);
+        tx.set_color_scheme(match scheme_code {
+            1 => ColorScheme::Dark,
+            2 => ColorScheme::Light,
+            _ => ColorScheme::System,
+        });
+    }
+
+    // Resize main window cleanly when switching between Normal, Compact, and Host Dashboard modes.
+    if !rune::is_headless() && s.window_mode != s.last_applied_window_mode {
+        s.last_applied_window_mode = s.window_mode;
+        let sz = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
+        tx.resize_window(sz);
+    }
+
     let changed = s.step(dt);
     overlay::close_overlay_when_idle(s);
     windows::sync_secondary_windows(s);
+    windows::ink::sync_click_through(s);
+    tray::sync_tray(s);
     if let Some(interval) = s.next_wake_interval() {
         tx.wake_after(interval);
     }
@@ -148,10 +199,41 @@ fn format_captured_key(ev: &KeyEvent) -> Option<String> {
     Some(parts.join("+"))
 }
 
+fn collect_quit_reasons(s: &AppState) -> Vec<String> {
+    let mut reasons: Vec<String> = s
+        .backend
+        .as_ref()
+        .map(|b| {
+            b.controller()
+                .busy_reasons()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if s.has_unsaved_walkthrough_edits() {
+        reasons.push("Unsaved Walkthrough review edits".into());
+    }
+    reasons
+}
+
 fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(hk) = &mut s.hotkey_capture {
         if ev.key == Key::Escape {
-            s.hotkey_capture = None;
+            if (ev.mods.ctrl || ev.mods.cmd) && ev.mods.alt {
+                let chord = if cfg!(target_os = "macos") {
+                    "Cmd+Alt+Escape".to_string()
+                } else {
+                    "Ctrl+Alt+Escape".to_string()
+                };
+                hk.candidate = chord.clone();
+                let fk = hk.field_key.clone();
+                if let Some(b) = s.backend.as_ref() {
+                    hk.conflict = Some(b.controller().detect_hotkey_conflicts(&chord, Some(&fk)));
+                }
+                return true;
+            }
+            s.close_hotkey_capture();
             return true;
         }
         if let Some(chord) = format_captured_key(ev) {
@@ -161,6 +243,84 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 hk.conflict = Some(b.controller().detect_hotkey_conflicts(&chord, Some(&fk)));
             }
             return true;
+        }
+    }
+
+    if s.set_deep.binding_hotkey_modal.is_some() && ev.key == Key::Escape {
+        s.close_hotkey_capture();
+        return true;
+    }
+
+    // Standard desktop window-local shortcuts (`Ctrl`/`Cmd` chords).
+    let primary_mod = ev.mods.ctrl || ev.mods.cmd;
+    if primary_mod && !ev.mods.alt {
+        let key_ch = match &ev.key {
+            Key::Command(c) => Some(c.to_ascii_lowercase()),
+            Key::Text(t) if t.len() == 1 => t.chars().next().map(|c| c.to_ascii_lowercase()),
+            _ => None,
+        };
+        if let Some(ch) = key_ch {
+            if ev.mods.shift {
+                match ch {
+                    'd' => {
+                        s.switch_window_mode(WindowMode::Normal);
+                        s.navigate_to_page(Page::QuickRecord);
+                        return true;
+                    }
+                    'c' => {
+                        let next = if s.window_mode == WindowMode::Compact {
+                            WindowMode::Normal
+                        } else {
+                            WindowMode::Compact
+                        };
+                        s.switch_window_mode(next);
+                        return true;
+                    }
+                    'h' if !s.client_only => {
+                        let next = if s.window_mode == WindowMode::Host {
+                            WindowMode::Normal
+                        } else {
+                            WindowMode::Host
+                        };
+                        s.switch_window_mode(next);
+                        return true;
+                    }
+                    _ => {}
+                }
+            } else {
+                match ch {
+                    ',' => {
+                        s.switch_window_mode(WindowMode::Normal);
+                        s.settings_open = !s.settings_open;
+                        if s.settings_open
+                            && let Some(b) = s.backend.clone()
+                        {
+                            b.refresh_models_and_runtime();
+                        } else {
+                            s.close_hotkey_capture();
+                        }
+                        return true;
+                    }
+                    'q' => {
+                        let reasons = collect_quit_reasons(s);
+                        if reasons.is_empty() {
+                            if let Some(b) = s.backend.clone() {
+                                b.shutdown();
+                            }
+                            tx.quit();
+                        } else {
+                            s.quit_confirm = Some(state::QuitConfirmState { reasons });
+                            tx.wake_after(Duration::ZERO);
+                        }
+                        return true;
+                    }
+                    'h' if !tx.text_focused() && s.window_mode == WindowMode::Normal => {
+                        s.history_open = !s.history_open;
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -177,6 +337,13 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.ink_session.is_some() {
+            if let Some(ink) = &mut s.ink_session
+                && ink.tool.is_some()
+            {
+                ink.tool = None;
+                windows::ink::sync_click_through(s);
+                return true;
+            }
             s.ink_session = None;
             windows::ink::close(s);
             return true;
@@ -185,27 +352,47 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.menu = None;
             return true;
         }
+        if s.confirm_dialog.is_some() {
+            s.confirm_dialog = None;
+            return true;
+        }
         if s.quit_confirm.is_some() {
             s.quit_confirm = None;
             return true;
         }
-        if s.consent_prompt.is_some() {
-            return false;
+        if let Some(front) = s.consent_queue.front().cloned() {
+            if let Some(b) = s.backend.clone() {
+                b.respond_consent(front.request_id, false);
+            } else {
+                s.consent_queue.pop_front();
+            }
+            return true;
         }
-        if s.action_editor.is_some() {
-            s.action_editor = None;
+        // Close nested overlay modals in strict top-down z-order BEFORE Settings underneath!
+        if pages::remote_panels::dismiss_top_overlay(s) {
+            return true;
+        }
+        if pages::settings_automate::dismiss_top_overlay(s) {
+            return true;
+        }
+        if pages::meeting_setup::dismiss_top_overlay(s) {
+            return true;
+        }
+        if pages::walkthrough::dismiss_top_overlay(s) {
+            return true;
+        }
+        if s.setup_wizard_open {
+            s.setup_wizard_open = false;
             return true;
         }
         if s.profile_editor.is_some() {
             s.profile_editor = None;
             return true;
         }
-        if s.log_review.is_some() {
-            s.log_review = None;
-            return true;
-        }
-        if s.meeting_extra.setup_open {
-            s.meeting_extra.setup_open = false;
+        if let Some(lr) = s.log_review.take() {
+            if let Some(b) = s.backend.clone() {
+                b.close_log_review(lr.review_id);
+            }
             return true;
         }
         if s.update_modal.open {
@@ -226,6 +413,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.settings_open {
             s.settings_open = false;
+            s.close_hotkey_capture();
             return true;
         }
         if s.stats_open {
@@ -256,28 +444,29 @@ fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
     {
         return CloseResponse::Close;
     }
+    let reasons = collect_quit_reasons(s);
+    if !reasons.is_empty() {
+        s.quit_confirm = Some(state::QuitConfirmState { reasons });
+        tx.wake_after(Duration::ZERO);
+        return CloseResponse::Defer;
+    }
     if let Some(bridge) = &s.backend {
-        let reasons = bridge.controller().busy_reasons();
-        if !reasons.is_empty() {
-            let reasons: Vec<String> = reasons.into_iter().map(str::to_string).collect();
-            s.quit_confirm = Some(state::QuitConfirmState { reasons });
-            tx.wake_after(Duration::ZERO);
-            return CloseResponse::Defer;
-        }
         bridge.shutdown();
     }
+    // Always terminate the process when not minimizing to tray; otherwise `keep_running()`
+    // would leave a dead background tray zombie with a shut-down backend.
+    tx.quit();
     CloseResponse::Close
 }
 
 fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
+    let reasons = collect_quit_reasons(s);
+    if !reasons.is_empty() {
+        s.quit_confirm = Some(state::QuitConfirmState { reasons });
+        tx.wake_after(Duration::ZERO);
+        return QuitResponse::Defer;
+    }
     if let Some(bridge) = &s.backend {
-        let reasons = bridge.controller().busy_reasons();
-        if !reasons.is_empty() {
-            let reasons: Vec<String> = reasons.into_iter().map(str::to_string).collect();
-            s.quit_confirm = Some(state::QuitConfirmState { reasons });
-            tx.wake_after(Duration::ZERO);
-            return QuitResponse::Defer;
-        }
         bridge.shutdown();
     }
     QuitResponse::Quit
@@ -542,17 +731,25 @@ pub fn run(config: LaunchConfig) {
             AppState::new_booting()
         }
     })
+    .titlebar(Titlebar::new(44.0))
+    .recover_panics(true)
     .on_key_capture(on_key_capture)
     .on_close_request(on_close_request)
     .on_quit_request(on_quit_request)
     .on_quit(on_quit);
 
     let handle = app.handle();
+    let main_handle_for_state = handle.clone();
+    handle.update(move |s, _| s.main_handle = Some(main_handle_for_state));
     let _tray_guard = if !offline {
         let tray = tray::install_tray(handle.clone());
-        if tray.is_some() {
+        if let Some(tray_arc) = &tray {
             app = app.keep_running();
-            handle.update(|s, _| s.tray_available = true);
+            let tray_state = std::sync::Arc::clone(tray_arc);
+            handle.update(move |s, _| {
+                s.tray_available = true;
+                s.tray = Some(tray_state);
+            });
         }
         tray
     } else {

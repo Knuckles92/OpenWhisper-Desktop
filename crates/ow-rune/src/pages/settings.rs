@@ -238,6 +238,9 @@ fn refresh_on_group_enter(s: &mut AppState, group: SettingsGroup) {
             b.refresh_core_settings();
             b.preview_mcp_setup(s.set_deep.mcp_format.setup_kind());
         }
+        SettingsGroup::Remote => {
+            b.refresh_remote_settings_bundle(s.settings.remote_paired_host.is_some());
+        }
         SettingsGroup::StorageUpdates => {
             b.get_app_info();
             b.refresh_save_folders();
@@ -1820,17 +1823,129 @@ fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
         grid = grid.child(r);
     }
 
+    let label_parts =
+        s.settings
+            .overlay_label_parts
+            .unwrap_or(ow_app::controller::UiOverlayLabelParts {
+                dot: true,
+                status: true,
+                timer: true,
+            });
+    let accent_now = s.settings.accent_color.trim().to_ascii_lowercase();
+    let mut accent_row = row().w_full().gap(8.0).center_y().flex_wrap();
+    for &(key, label, hex) in crate::theme::ACCENT_PRESETS {
+        let on = accent_now == key || (accent_now.is_empty() && key == "blue");
+        accent_row = accent_row.child(
+            row()
+                .key(format!("set-accent-{key}"))
+                .role("radio")
+                .label(format!("Accent {label}"))
+                .checked(on)
+                .focusable(true)
+                .px(10.0)
+                .h(32.0)
+                .gap(7.0)
+                .center_y()
+                .radius(9.0)
+                .fill(if on { t.tint } else { t.field })
+                .border(
+                    if on { 2.0 } else { 1.0 },
+                    if on { t.accent } else { t.border },
+                )
+                .hover_fill(t.hover)
+                .on_press(move |s: &mut AppState| {
+                    s.settings.accent_color = key.to_string();
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        accent_color: Some(key.to_string()),
+                        ..Default::default()
+                    });
+                })
+                .child(el().size(14.0, 14.0).radius(7.0).fill(Color::srgb(hex)))
+                .child(
+                    text(label)
+                        .font(font(12.0, if on { 620.0 } else { 480.0 }))
+                        .color(if on { t.text } else { t.muted }),
+                ),
+        );
+    }
+
+    let font_scale_str = s.settings.font_scale.to_string();
+    let hidden_look = s.settings.overlay_look == "hidden";
+
     page_wrap(
         "Recording Overlay & Appearance",
-        "Choose from all 11 GPU-rendered voice visualizations and live overlay labels.",
+        "Customize theme accent color, interface text zoom, live preview layout, and all 11 GPU voice visualizations.",
         t,
+    )
+    .child(
+        card(t)
+            .gap(12.0)
+            .child(section_label(t, "ACCENT COLOR & INTERFACE SCALE"))
+            .child(accent_row)
+            .child(divider(t))
+            .child(segmented_row(
+                t,
+                "set-font-scale",
+                "Interface text size",
+                "Scales typography, controls, and dialogs cleanly across the desktop app.",
+                &[
+                    ("90", "90%"),
+                    ("100", "100%"),
+                    ("115", "115%"),
+                    ("130", "130%"),
+                ],
+                &font_scale_str,
+                |s, v| {
+                    if let Ok(scale) = v.parse::<u16>() {
+                        s.settings.font_scale = scale;
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            font_scale: Some(scale),
+                            ..Default::default()
+                        });
+                    }
+                },
+            )),
     )
     .child(
         card(t)
             .gap(14.0)
             .child(section_label(t, "LIVE PREVIEW"))
             .child(preview_pill)
-            .child(section_label(t, "ALL 11 OVERLAY LOOKS"))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(section_label(t, "ALL 11 OVERLAY LOOKS"))
+                    .child(
+                        pill_button(
+                            t,
+                            "set-ov-hidden",
+                            if hidden_look {
+                                "Overlay Hidden"
+                            } else {
+                                "Hide Overlay"
+                            },
+                            Some(&icons::EYE_OFF),
+                            hidden_look,
+                        )
+                        .on_press(move |s: &mut AppState| {
+                            let next = if hidden_look {
+                                if s.settings.overlay_visible_look.is_empty() {
+                                    "bars".to_string()
+                                } else {
+                                    s.settings.overlay_visible_look.clone()
+                                }
+                            } else {
+                                "hidden".to_string()
+                            };
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                overlay_look: Some(next),
+                                ..Default::default()
+                            });
+                        }),
+                    ),
+            )
             .child(grid)
             .child(divider(t))
             .child(setting_switch(
@@ -1844,6 +1959,86 @@ fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
                         overlay_show_labels: Some(!show_labels),
                         ..Default::default()
                     });
+                },
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .opacity(if show_labels { 1.0 } else { 0.45 })
+                    .child(
+                        pill_button(t, "set-ov-dot", "Status dot", None, label_parts.dot)
+                            .on_press(move |s: &mut AppState| {
+                                let mut parts = label_parts;
+                                parts.dot = !parts.dot;
+                                s.settings.overlay_label_parts = Some(parts);
+                                s.dispatch_patch_settings(UiAppSettingsPatch {
+                                    overlay_label_parts: Some(parts),
+                                    ..Default::default()
+                                });
+                            }),
+                    )
+                    .child(
+                        pill_button(t, "set-ov-status", "Phase text", None, label_parts.status)
+                            .on_press(move |s: &mut AppState| {
+                                let mut parts = label_parts;
+                                parts.status = !parts.status;
+                                s.settings.overlay_label_parts = Some(parts);
+                                s.dispatch_patch_settings(UiAppSettingsPatch {
+                                    overlay_label_parts: Some(parts),
+                                    ..Default::default()
+                                });
+                            }),
+                    )
+                    .child(
+                        pill_button(t, "set-ov-timer", "Elapsed clock", None, label_parts.timer)
+                            .on_press(move |s: &mut AppState| {
+                                let mut parts = label_parts;
+                                parts.timer = !parts.timer;
+                                s.settings.overlay_label_parts = Some(parts);
+                                s.dispatch_patch_settings(UiAppSettingsPatch {
+                                    overlay_label_parts: Some(parts),
+                                    ..Default::default()
+                                });
+                            }),
+                    ),
+            )
+            .child(divider(t))
+            .child(segmented_row(
+                t,
+                "set-prev-layout",
+                "Live preview bubble position",
+                "Where live streaming words appear relative to the overlay pill.",
+                &[
+                    ("bottom_bar", "Above pill"),
+                    ("floating_card", "Below pill"),
+                    ("hidden", "Hidden"),
+                ],
+                &s.settings.preview_layout,
+                |s, v| {
+                    s.settings.preview_layout = v.to_string();
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        preview_layout: Some(v.to_string()),
+                        ..Default::default()
+                    });
+                },
+            ))
+            .child(segmented_row(
+                t,
+                "set-prev-font",
+                "Live preview text size",
+                "Font size of streaming captions above or below the overlay pill.",
+                &[("11", "11 pt"), ("13", "13 pt"), ("15", "15 pt"), ("18", "18 pt")],
+                &s.settings.preview_font_size_pt.to_string(),
+                |s, v| {
+                    if let Ok(pt) = v.parse::<u16>() {
+                        s.settings.preview_font_size_pt = pt;
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            preview_font_size_pt: Some(pt),
+                            ..Default::default()
+                        });
+                    }
                 },
             )),
     )

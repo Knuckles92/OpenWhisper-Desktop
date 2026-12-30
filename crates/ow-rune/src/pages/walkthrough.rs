@@ -55,6 +55,31 @@ pub fn overlay_modal(s: &AppState, t: &Theme, size: [f32; 2]) -> Option<El> {
     None
 }
 
+/// Dismiss the top-most Walkthrough overlay modal (returns `true` if one was closed).
+pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
+    if s.wt_deep.delete_confirm_id.is_some() {
+        s.wt_deep.delete_confirm_id = None;
+        return true;
+    }
+    if s.wt_deep.pending_library_action.is_some() {
+        s.wt_deep.pending_library_action = None;
+        return true;
+    }
+    if s.wt_deep.zoom_shot.is_some() {
+        s.wt_deep.zoom_shot = None;
+        return true;
+    }
+    if s.wt_deep.prompt_modal.is_some() {
+        s.wt_deep.prompt_modal = None;
+        return true;
+    }
+    if s.wt_deep.library_open {
+        s.wt_deep.library_open = false;
+        return true;
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // Main Walkthrough Page View
 // ---------------------------------------------------------------------------

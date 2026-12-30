@@ -486,8 +486,14 @@ pub fn log_review_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    pill_button(t, "lr-done", "Close", None, false)
-                        .on_press(|s: &mut AppState| s.log_review = None),
+                    pill_button(t, "lr-done", "Close", None, false).on_press(
+                        move |s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.close_log_review(id);
+                            }
+                            s.log_review = None;
+                        },
+                    ),
                 ),
         );
 
@@ -496,7 +502,13 @@ pub fn log_review_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "log-review-modal",
         "Review & Share Diagnostic Logs",
         ((w - 56.0).min(820.0), (h - 56.0).min(600.0)),
-        |s, _| s.log_review = None,
+        |s, _| {
+            if let Some(lr) = s.log_review.take()
+                && let Some(b) = s.backend.clone()
+            {
+                b.close_log_review(lr.review_id);
+            }
+        },
         body,
     )
 }
@@ -590,11 +602,23 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     .color(t.accent_soft),
                 )
                 .child(
-                    el().w_full()
+                    row()
+                        .w_full()
                         .h(8.0)
                         .radius(4.0)
                         .fill(t.field)
-                        .child(el().w(440.0 * frac).h(8.0).radius(4.0).fill(t.accent)),
+                        .child(
+                            el().key("upd-prog-fill")
+                                .grow(frac.max(0.001))
+                                .h(8.0)
+                                .radius(4.0)
+                                .fill(t.accent),
+                        )
+                        .child(
+                            el().key("upd-prog-rem")
+                                .grow((1.0 - frac).max(0.001))
+                                .h(8.0),
+                        ),
                 ),
         );
     }
@@ -619,6 +643,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             )
             .child(el().grow(1.0))
             .child(if available && !dl_url.is_empty() {
+                let target_ver = latest.clone();
                 pill_button(
                     t,
                     "upd-install",
@@ -633,7 +658,11 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .on_press(move |s: &mut AppState| {
                     if let Some(b) = s.backend.clone() {
                         s.update_modal.downloading = true;
-                        b.download_and_apply_update(dl_url.clone(), sha.clone());
+                        b.download_and_apply_update(
+                            dl_url.clone(),
+                            sha.clone(),
+                            target_ver.clone(),
+                        );
                     }
                 })
             } else {
@@ -949,7 +978,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                 instructions: ed.instructions.text.trim().to_string(),
                                 hotkey: ed.hotkey.text.trim().to_string(),
                                 use_learned_rules: ed.use_learned_rules,
-                                targets: Vec::new(),
+                                targets: ed.targets,
                                 color: ed.color,
                                 icon: ed.icon,
                             };
@@ -1269,14 +1298,14 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 pill_button(t, "hk-clear", "Clear Shortcut", None, false).on_press(
                     move |s: &mut AppState| {
                         apply_captured_hotkey(s, &field_key, String::new());
-                        s.hotkey_capture = None;
+                        s.close_hotkey_capture();
                     },
                 ),
             )
             .child(el().grow(1.0))
             .child(
                 pill_button(t, "hk-cancel", "Cancel", None, false)
-                    .on_press(|s: &mut AppState| s.hotkey_capture = None),
+                    .on_press(|s: &mut AppState| s.close_hotkey_capture()),
             )
             .child({
                 let fk = hk.field_key.clone();
@@ -1292,7 +1321,7 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                             return;
                         }
                         apply_captured_hotkey(s, &fk, val.clone());
-                        s.hotkey_capture = None;
+                        s.close_hotkey_capture();
                         s.toast(format!("Shortcut updated to {val}"), ToastTone::Success, tx);
                     },
                 )
@@ -1304,7 +1333,7 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "hotkey-capture-modal",
         "Record Global Hotkey",
         ((w - 64.0).min(500.0), (h - 64.0).min(360.0)),
-        |s, _| s.hotkey_capture = None,
+        |s, _| s.close_hotkey_capture(),
         body,
     )
 }
@@ -1353,6 +1382,7 @@ pub fn edit_profile_state(p: &CleanupProfile) -> ProfileEditorState {
         name: TextEdit::new(&p.name),
         instructions: TextEdit::new(&p.instructions),
         hotkey: TextEdit::new(&p.hotkey),
+        targets: p.targets.clone(),
         color: if p.color.is_empty() {
             "blue".into()
         } else {

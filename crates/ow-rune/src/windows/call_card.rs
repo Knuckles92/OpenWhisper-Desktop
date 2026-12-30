@@ -4,7 +4,7 @@
 
 use crate::icons;
 use crate::state::{AppState, ToastTone};
-use crate::theme::{Theme, font, theme};
+use crate::theme::{Theme, font};
 use crate::widgets::{badge, danger_button, icon_button, pill_button};
 use ow_app::call_watch::CallCard;
 use rune::{Cx, El, SharedWindowSpec, Tx, WindowOptions, col, el, icon, row, text};
@@ -12,22 +12,33 @@ use rune::{Cx, El, SharedWindowSpec, Tx, WindowOptions, col, el, icon, row, text
 const CALL_CARD_SIZE: (f32, f32) = (412.0, 168.0);
 
 pub fn open(s: &mut AppState, tx: &mut Tx) {
-    if rune::is_headless() || s.call_card_window.is_some() {
+    if rune::is_headless() {
         return;
     }
+    if s.call_card_window.as_ref().is_some_and(|w| !w.is_closed()) {
+        return;
+    }
+    s.call_card_window = None;
     let mut options = WindowOptions::default()
         .transparent(true)
         .borderless(true)
         .always_on_top(true)
         .resizable(false)
         .linux(|l| l.skip_taskbar(true))
-        .windows(|w| w.tool_window(true));
+        .windows(|w| {
+            w.tool_window(true)
+                .skip_taskbar(true)
+                .no_activate(true)
+                .undecorated_shadow(false)
+        });
 
     let displays = rune::displays();
     if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
-        let w = (f64::from(CALL_CARD_SIZE.0) * d.scale) as i32;
-        let x = d.position.0 + d.size.0 as i32 - w - (20.0 * d.scale) as i32;
-        let y = d.position.1 + (28.0 * d.scale) as i32;
+        let (work_origin, work_size) = d.work_area();
+        let w = (f64::from(CALL_CARD_SIZE.0) * d.scale).round() as i32;
+        let margin = (18.0 * d.scale).round() as i32;
+        let x = work_origin.0 + work_size.0 as i32 - w - margin;
+        let y = work_origin.1 + margin;
         options = options.position((x, y));
     }
 
@@ -35,6 +46,9 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         SharedWindowSpec::new("call-card", "OpenWhisper Call", CALL_CARD_SIZE, window_view)
             .options(options)
             .poll(crate::poll)
+            .on_close(|s, _| {
+                s.call_card_window = None;
+            })
             .open_inactive(),
     );
     s.call_card_window = Some(handle);
@@ -47,8 +61,7 @@ pub fn close(s: &mut AppState) {
 }
 
 fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = s.dark_override.unwrap_or_else(|| cx.system_dark());
-    let t = theme(dark);
+    let t = crate::theme::theme_for_state(s, cx.system_dark());
     col()
         .key("call-card-win-root")
         .w_full()

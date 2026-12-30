@@ -50,7 +50,7 @@ pub fn view(s: &AppState, t: &Theme) -> El {
     };
 
     let status_text = if recording {
-        if s.settings.hands_free_latch {
+        if s.hands_free_active {
             format!("Hands-free · {}", fmt_clock(s.recording_secs))
         } else {
             format!("Recording · {}", fmt_clock(s.recording_secs))

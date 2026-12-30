@@ -95,6 +95,8 @@ pub struct InitialBackendSnapshot {
     pub walkthrough_ready: Option<WalkthroughReady>,
     pub call_card: Option<CallCard>,
     pub log_lines: Vec<LogEntryRow>,
+    pub client_only: bool,
+    pub desktop_palette: ow_platform::desktop_theme::DesktopPalette,
 }
 
 pub fn read_recent_log_lines(paths: &AppPaths) -> Vec<LogEntryRow> {
@@ -231,12 +233,19 @@ impl BackendBridge {
 
         let wake_handle = handle.clone();
         let wake_ctrl = Arc::clone(&self.controller);
+        let wake_bridge = Arc::clone(self);
         if !self
             .controller
-            .start_single_instance_wake_server(move |_cmd| {
+            .start_single_instance_wake_server(move |cmd| {
                 wake_ctrl.hotkey_backend().refresh_keyboard();
                 wake_handle.show();
                 wake_handle.focus();
+                if cmd != ow_platform::single_instance::WAKE_COMMAND
+                    && let Ok(invite) = ow_remote::invite::InviteLink::parse(cmd)
+                    && crate::bridge_remote::push_startup_invite(invite)
+                {
+                    wake_bridge.take_startup_invite();
+                }
             })
         {
             warn!("Single-instance wake IPC listener unavailable");
@@ -1726,10 +1735,11 @@ impl BackendBridge {
     }
 
     pub fn respond_consent(self: &Arc<Self>, request_id: String, approved: bool) {
+        let rid = request_id.clone();
         self.run_blocking(
             move |ctrl| ctrl.respond_consent(&request_id, approved),
-            |s, _tx, _res| {
-                s.consent_prompt = None;
+            move |s, _tx, _res| {
+                s.remove_consent(&rid);
             },
         );
     }
@@ -2249,9 +2259,59 @@ impl BackendBridge {
     }
 
     pub fn download_component(self: &Arc<Self>, id: String) {
+        let id_check = id.clone();
         self.run_blocking(
             move |ctrl| {
-                let res = ctrl.download_component(&id, true);
+                let policy = ctrl.core_settings_snapshot().speech.hf_access_policy;
+                let needs_ask = policy == ow_core::HfAccessPolicy::Ask
+                    && !id_check.starts_with("nemo-")
+                    && !id_check.starts_with("whisper-runtime")
+                    && !id_check.starts_with("transcribe-");
+                if needs_ask {
+                    return (None, ctrl.list_components());
+                }
+                let accepted = policy == ow_core::HfAccessPolicy::Always;
+                let res = ctrl.download_component(&id_check, accepted);
+                let list = ctrl.list_components();
+                (Some(res), list)
+            },
+            move |s, tx, (res, list)| {
+                s.remote_extra.components = list;
+                match res {
+                    None => {
+                        s.confirm_dialog = Some(crate::state::ConfirmDialogState {
+                            title: "Download from Hugging Face?".into(),
+                            message: format!(
+                                "OpenWhisper will contact huggingface.co to download model '{id}'. Proceed?"
+                            ),
+                            confirm_label: "Allow & Download".into(),
+                            danger: false,
+                            action: crate::state::ConfirmAction::DownloadComponentWithHfConsent {
+                                id: id.clone(),
+                            },
+                        });
+                    }
+                    Some(res) => {
+                        let tone = if res.started {
+                            ToastTone::Success
+                        } else {
+                            ToastTone::Warning
+                        };
+                        s.toast(res.message, tone, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn download_component_with_consent(
+        self: &Arc<Self>,
+        id: String,
+        hf_consent_accepted: bool,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                let res = ctrl.download_component(&id, hf_consent_accepted);
                 let list = ctrl.list_components();
                 (res, list)
             },
@@ -2309,9 +2369,14 @@ impl BackendBridge {
         );
     }
 
-    pub fn download_and_apply_update(self: &Arc<Self>, url: String, sha256: String) {
+    pub fn download_and_apply_update(
+        self: &Arc<Self>,
+        url: String,
+        sha256: String,
+        latest_version: String,
+    ) {
         self.run_blocking(
-            move |ctrl| ctrl.download_and_apply_update(url, sha256, String::new()),
+            move |ctrl| ctrl.download_and_apply_update(url, sha256, latest_version),
             |s, tx, out| {
                 s.update_modal.downloading = false;
                 s.update_modal.progress_pct = if out.started { 100 } else { 0 };
@@ -2325,6 +2390,33 @@ impl BackendBridge {
                     },
                     tx,
                 );
+            },
+        );
+    }
+
+    pub fn close_log_review(self: &Arc<Self>, id: u64) {
+        let bridge = Arc::clone(self);
+        self.run_blocking(
+            move |_ctrl| {
+                bridge
+                    .log_reviews
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .close(id);
+            },
+            |_, _, _| {},
+        );
+    }
+
+    pub fn refresh_desktop_palette(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                let pref = ctrl.core_settings_snapshot().appearance.ui_theme;
+                ow_platform::desktop_theme::palette(pref)
+            },
+            |s, tx, palette| {
+                s.desktop_palette = Some(palette);
+                tx.wake_after(Duration::ZERO);
             },
         );
     }
@@ -2519,6 +2611,8 @@ impl BackendBridge {
         let walkthrough_ready = ctrl.walkthrough_ready();
         let call_card = ctrl.call_card();
         let log_lines = read_recent_log_lines(ctrl.paths());
+        let client_only = ctrl.client_only();
+        let desktop_palette = ow_platform::desktop_theme::palette(core.appearance.ui_theme);
 
         InitialBackendSnapshot {
             settings,
@@ -2568,6 +2662,8 @@ impl BackendBridge {
             walkthrough_ready,
             call_card,
             log_lines,
+            client_only,
+            desktop_palette,
         }
     }
 
@@ -2714,6 +2810,9 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     s.overlay_phase = OverlayPhase::Recording;
                     s.overlay_age = 0.0;
                     s.recording_secs = 0;
+                    s.hands_free_active = false;
+                    s.overlay_notice = None;
+                    s.overlay_error_text = None;
                     s.live_preview_text.clear();
                     s.voice = Voice::new();
                     overlay::open_overlay(s, tx);
@@ -2725,29 +2824,35 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     s.dictation_state = DictationState::Transcribing;
                     s.overlay_phase = OverlayPhase::Transcribing;
                     s.overlay_age = 0.0;
+                    s.hands_free_active = false;
                 }
                 "cleaning" | "cleanup" => {
                     s.dictation_state = DictationState::CleaningUp;
                     s.overlay_phase = OverlayPhase::Cleaning;
                     s.overlay_age = 0.0;
+                    s.hands_free_active = false;
                 }
                 "done" | "completed" => {
                     s.dictation_state = DictationState::Idle;
                     s.overlay_phase = OverlayPhase::Done;
                     s.overlay_age = 0.0;
+                    s.hands_free_active = false;
                 }
                 "canceled" | "cancelled" => {
                     s.dictation_state = DictationState::Idle;
                     s.overlay_phase = OverlayPhase::Canceled;
                     s.overlay_age = 0.0;
+                    s.hands_free_active = false;
                 }
                 "error" => {
                     s.dictation_state = DictationState::Idle;
                     s.overlay_phase = OverlayPhase::Error;
                     s.overlay_age = 0.0;
+                    s.hands_free_active = false;
                 }
                 _ => {
                     s.dictation_state = DictationState::Idle;
+                    s.hands_free_active = false;
                     if matches!(
                         s.overlay_phase,
                         OverlayPhase::Recording
@@ -2758,6 +2863,225 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                         s.overlay_age = 0.0;
                     }
                 }
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "dictation:hands-free" => {
+            if let Some(latched) = payload
+                .get("active")
+                .or_else(|| payload.get("latched"))
+                .or_else(|| payload.get("handsFree"))
+                .and_then(Value::as_bool)
+                .or_else(|| payload.as_bool())
+            {
+                s.hands_free_active = latched;
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+        "overlay:state" => {
+            if let Some(hf) = payload.get("handsFree").and_then(Value::as_bool) {
+                s.hands_free_active = hf;
+            }
+            if let Some(notice) = payload.get("noticeText").and_then(Value::as_str) {
+                s.overlay_notice = (!notice.trim().is_empty()).then(|| notice.to_string());
+            }
+            if let Some(err) = payload.get("errorText").and_then(Value::as_str) {
+                s.overlay_error_text = (!err.trim().is_empty()).then(|| err.to_string());
+            }
+            if let Some(dest) = payload.get("destinationLabel").and_then(Value::as_str) {
+                s.overlay_destination = (!dest.trim().is_empty()).then(|| dest.to_string());
+            }
+            if let Some(st) = payload.get("state").and_then(Value::as_str) {
+                match st {
+                    "Recording" | "recording" => {
+                        s.overlay_phase = OverlayPhase::Recording;
+                        overlay::open_overlay(s, tx);
+                    }
+                    "Transcribing" | "transcribing" => {
+                        s.overlay_phase = OverlayPhase::Transcribing;
+                        overlay::open_overlay(s, tx);
+                    }
+                    "Cleaning" | "cleaning" => {
+                        s.overlay_phase = OverlayPhase::Cleaning;
+                        overlay::open_overlay(s, tx);
+                    }
+                    "MomentNotice" | "Done" | "done" => {
+                        s.overlay_phase = OverlayPhase::Done;
+                        s.overlay_age = 0.0;
+                        overlay::open_overlay(s, tx);
+                    }
+                    "Error" | "error" => {
+                        s.overlay_phase = OverlayPhase::Error;
+                        s.overlay_age = 0.0;
+                        overlay::open_overlay(s, tx);
+                    }
+                    "Canceled" | "canceled" => {
+                        s.overlay_phase = OverlayPhase::Canceled;
+                        s.overlay_age = 0.0;
+                    }
+                    "Hidden" | "Idle" | "idle" => {
+                        s.overlay_phase = OverlayPhase::Idle;
+                        s.overlay_notice = None;
+                        s.overlay_error_text = None;
+                    }
+                    _ => {}
+                }
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "window:control" => {
+            let action = payload
+                .get("action")
+                .or_else(|| payload.get("command"))
+                .and_then(Value::as_str)
+                .or_else(|| payload.as_str())
+                .unwrap_or_default();
+            match action {
+                "show" | "focus" | "restore" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                }
+                "hide" | "minimize_to_tray" | "minimize" => {
+                    if let Some(h) = &s.main_handle {
+                        h.hide();
+                    }
+                }
+                "scratchpad" | "open_scratchpad" | "toggle_scratchpad" => {
+                    if s.scratchpad_window.as_ref().is_some_and(|w| !w.is_closed()) {
+                        crate::windows::scratchpad::close(s);
+                    } else {
+                        crate::windows::scratchpad::open(s, tx);
+                    }
+                }
+                "compact" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                    s.switch_window_mode(crate::app_models::WindowMode::Compact);
+                }
+                "host" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                    s.switch_window_mode(crate::app_models::WindowMode::Host);
+                }
+                "normal" | "standard" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                    s.switch_window_mode(crate::app_models::WindowMode::Normal);
+                }
+                "settings" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                    s.settings_open = true;
+                }
+                "stats" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                    s.stats_open = true;
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_stats();
+                        b.get_usage();
+                    }
+                }
+                "history" => {
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
+                    s.history_open = true;
+                }
+                "quick_record" => {
+                    s.apply_page_switch(crate::state::Page::QuickRecord);
+                }
+                "walkthrough" => {
+                    s.apply_page_switch(crate::state::Page::Walkthrough);
+                }
+                "meeting" => {
+                    s.apply_page_switch(crate::state::Page::Meeting);
+                }
+                _ => {}
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "openwhisper://hotkey-action" => {
+            let action = payload
+                .get("action")
+                .and_then(Value::as_str)
+                .or_else(|| payload.as_str())
+                .unwrap_or_default();
+            match action {
+                "scratchpad_toggle" | "scratchpad" => {
+                    if s.scratchpad_window.as_ref().is_some_and(|w| !w.is_closed()) {
+                        crate::windows::scratchpad::close(s);
+                    } else {
+                        crate::windows::scratchpad::open(s, tx);
+                    }
+                }
+                "minimize_tray" | "minimize_to_tray" => {
+                    if let Some(h) = &s.main_handle {
+                        h.hide();
+                    }
+                }
+                "snap" | "screenshot" => {
+                    if let Some(b) = s.backend.clone() {
+                        b.capture_snap_frame(SnapDestination::Standalone, false);
+                    }
+                }
+                "cancel" => {
+                    s.dispatch_cancel_dictation(tx);
+                }
+                _ => {}
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "updates:checked" => {
+            s.update_checking = false;
+            if let Ok(outcome) =
+                serde_json::from_value::<ow_app::phase8_dtos::UpdateCheckOutcome>(payload.clone())
+            {
+                if outcome.update_available && s.settings.notify_updates {
+                    s.toast(
+                        format!("OpenWhisper {} is available", outcome.latest_version),
+                        ToastTone::Info,
+                        tx,
+                    );
+                }
+                s.update_outcome = Some(outcome);
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        "updates:failed" => {
+            s.update_checking = false;
+            let msg = payload
+                .get("message")
+                .or_else(|| payload.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("Update check failed")
+                .to_string();
+            s.update_modal.status_message = Some(msg.clone());
+            s.toast(msg, ToastTone::Warning, tx);
+            tx.wake_after(Duration::ZERO);
+        }
+        "walkthrough:mark" => {
+            if let Some(b) = s.backend.clone()
+                && let Some(id) = payload
+                    .get("walkthroughId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| s.active_walkthrough.as_ref().map(|w| w.id.clone()))
+            {
+                b.load_walkthrough_detail(id);
             }
             tx.wake_after(Duration::ZERO);
         }
@@ -2976,7 +3300,7 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
         }
         "consent:request" => {
             if let Some(id) = payload.get("requestId").and_then(Value::as_str) {
-                s.consent_prompt = Some(ConsentDialogState {
+                s.push_consent(ConsentDialogState {
                     request_id: id.to_string(),
                     title: payload
                         .get("title")
@@ -2995,10 +3319,20 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                         .unwrap_or("action")
                         .to_string(),
                 });
+                if let Some(h) = &s.main_handle {
+                    h.show();
+                    h.focus();
+                }
+                tx.wake_after(Duration::ZERO);
             }
         }
         "consent:closed" => {
-            s.consent_prompt = None;
+            if let Some(id) = payload.get("requestId").and_then(Value::as_str) {
+                s.remove_consent(id);
+            } else {
+                s.consent_queue.pop_front();
+            }
+            tx.wake_after(Duration::ZERO);
         }
         "toast" => {
             if let Some(msg) = payload.get("message").and_then(Value::as_str) {

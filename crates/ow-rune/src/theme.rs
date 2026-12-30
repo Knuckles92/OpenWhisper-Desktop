@@ -280,6 +280,162 @@ pub fn speaker_tone(t: &Theme, index: usize) -> Color {
     }
 }
 
+/// Official accent color presets mirroring `ui/src/theme/tokens.css`.
+pub const ACCENT_PRESETS: &[(&str, &str, u32)] = &[
+    ("blue", "Blue", 0x0a84ff),
+    ("indigo", "Indigo", 0x5e5ce6),
+    ("violet", "Violet", 0xbf5af2),
+    ("emerald", "Emerald", 0x28c76f),
+    ("amber", "Amber", 0xff9f0a),
+    ("rose", "Rose", 0xff375f),
+];
+
+/// Build the resolved OpenWhisper theme applying accent color presets (`blue`, `indigo`,
+/// `violet`, `emerald`, `amber`, `rose`, or `#RRGGBB`) and optional Linux Omarchy desktop
+/// palette overrides (`desktopPalette.ts` parity).
+#[must_use]
+pub fn resolve_theme(
+    dark: bool,
+    accent_color: &str,
+    accent_pinned: bool,
+    palette: Option<&ow_platform::desktop_theme::DesktopPalette>,
+    theme_mode: &str,
+) -> Theme {
+    let mut t = theme(dark);
+
+    // Apply accent preset or custom hex first.
+    let key = accent_color.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "" | "blue" | "#0a84ff" | "#007aff" => {}
+        "indigo" => {
+            t.accent = Color::srgb(0x5e5ce6);
+            t.accent_soft = Color::srgb(0x8d8bff);
+            t.tint = Color::srgb(if dark { 0x1d1c36 } else { 0xededfc });
+        }
+        "violet" | "purple" => {
+            t.accent = Color::srgb(0xbf5af2);
+            t.accent_soft = Color::srgb(0xd591f8);
+            t.tint = Color::srgb(if dark { 0x2a1933 } else { 0xf6ebfd });
+        }
+        "emerald" | "green" => {
+            t.accent = Color::srgb(0x28c76f);
+            t.accent_soft = Color::srgb(0x5fe097);
+            t.tint = Color::srgb(if dark { 0x142b1f } else { 0xe6f9ee });
+        }
+        "amber" | "orange" => {
+            t.accent = Color::srgb(0xff9f0a);
+            t.accent_soft = Color::srgb(0xffc466);
+            t.tint = Color::srgb(if dark { 0x2c2114 } else { 0xfff4e5 });
+        }
+        "rose" | "pink" | "red" => {
+            t.accent = Color::srgb(0xff375f);
+            t.accent_soft = Color::srgb(0xff7a95);
+            t.tint = Color::srgb(if dark { 0x311720 } else { 0xffebf0 });
+        }
+        other => {
+            let custom = parse_hex_color(other, t.accent);
+            if custom != t.accent {
+                t.accent = custom;
+                t.accent_soft = if dark {
+                    custom.mix(Color::WHITE, 0.35)
+                } else {
+                    custom.mix(Color::BLACK, 0.14)
+                };
+                t.tint = t.bg.mix(custom, if dark { 0.22 } else { 0.14 });
+            }
+        }
+    }
+
+    // Apply Omarchy / desktop palette when active and populated.
+    let follows_desktop =
+        theme_mode == "omarchy" || (theme_mode == "system" && palette.is_some_and(|p| p.desktop));
+    if follows_desktop
+        && let Some(pal) = palette
+        && let (Some(bg_hex), Some(fg_hex)) = (
+            pal.colors.get("background").map(String::as_str),
+            pal.colors.get("foreground").map(String::as_str),
+        )
+    {
+        let bg = parse_hex_color(bg_hex, t.bg);
+        let fg = parse_hex_color(fg_hex, t.text);
+        let surface = pal
+            .colors
+            .get("surface")
+            .map(|h| parse_hex_color(h, bg.mix(fg, 0.06)))
+            .unwrap_or_else(|| bg.mix(fg, 0.06));
+        t.bg = bg;
+        t.rail = bg;
+        t.sunken = bg;
+        t.surface = surface;
+        t.field = surface;
+        t.hover = bg.mix(fg, 0.12);
+        t.border = bg.mix(fg, 0.24);
+        t.border_strong = bg.mix(fg, 0.34);
+        t.text = fg;
+        t.body = fg;
+        t.muted = bg.mix(fg, 0.72);
+        t.faint = bg.mix(fg, 0.48);
+        t.pill = bg.alpha(0.95);
+        t.pill_border = t.border;
+        if !accent_pinned && let Some(acc_hex) = pal.colors.get("accent") {
+            let acc = parse_hex_color(acc_hex, t.accent);
+            t.accent = acc;
+            t.accent_soft = acc;
+            t.tint = bg.mix(acc, 0.18);
+        }
+        if let Some(hex) = pal.colors.get("success") {
+            let col = parse_hex_color(hex, t.green);
+            t.green = col;
+            t.green_text = col;
+            t.green_wash = bg.mix(col, 0.18);
+        }
+        if let Some(hex) = pal.colors.get("danger") {
+            let col = parse_hex_color(hex, t.red);
+            t.red = col;
+            t.red_text = col;
+            t.red_wash = bg.mix(col, 0.18);
+        }
+        if let Some(hex) = pal.colors.get("warning") {
+            let col = parse_hex_color(hex, t.amber);
+            t.amber = col;
+            t.amber_text = col;
+            t.amber_wash = bg.mix(col, 0.18);
+        }
+        if let Some(hex) = pal.colors.get("purple") {
+            let col = parse_hex_color(hex, t.purple);
+            t.purple = col;
+            t.purple_text = col;
+            t.purple_wash = bg.mix(col, 0.18);
+        }
+    }
+
+    t
+}
+
+/// Resolve the active theme directly from `AppState` and the system dark flag.
+#[must_use]
+pub fn theme_for_state(s: &crate::state::AppState, system_dark: bool) -> Theme {
+    let dark = if s.settings.theme_mode == "omarchy"
+        || (s.settings.theme_mode == "system"
+            && s.desktop_palette.as_ref().is_some_and(|p| p.desktop))
+    {
+        match s.desktop_palette.as_ref().and_then(|p| p.mode) {
+            Some(ow_core::UiTheme::Light) => false,
+            Some(ow_core::UiTheme::Dark | ow_core::UiTheme::Omarchy) => true,
+            _ => s.dark_override.unwrap_or(system_dark),
+        }
+    } else {
+        s.dark_override.unwrap_or(system_dark)
+    };
+    resolve_theme(
+        dark,
+        &s.settings.accent_color,
+        s.settings.accent_pinned,
+        s.desktop_palette.as_ref(),
+        &s.settings.theme_mode,
+    )
+}
+
 /// Parse a `#RRGGBB` hex string into a Rune `Color`, falling back to `default`.
 #[must_use]
 pub fn parse_hex_color(hex: &str, default: Color) -> Color {

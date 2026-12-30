@@ -351,8 +351,15 @@ impl BackendBridge {
     }
 
     pub fn pick_action_program(self: &Arc<Self>, target: ProgramPickTarget) {
+        let pick_target = target.clone();
         self.run_blocking(
-            move |_ctrl| ow_app::adapters::pick_action_program(),
+            move |_ctrl| match pick_target {
+                ProgramPickTarget::PluginLocalFile => ow_app::adapters::pick_plugin_file(),
+                ProgramPickTarget::BackupArchive => ow_app::adapters::pick_backup_archive(),
+                ProgramPickTarget::ActionEditor | ProgramPickTarget::HookEditor => {
+                    ow_app::adapters::pick_action_program()
+                }
+            },
             move |s, tx, res| match res {
                 Ok(Some(path)) => match target {
                     ProgramPickTarget::ActionEditor => {

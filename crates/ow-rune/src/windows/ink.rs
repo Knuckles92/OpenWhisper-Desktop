@@ -9,7 +9,7 @@ use crate::app_models::{InkToolMode, SnapMark, SnapTool, snap_color};
 use crate::icons;
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, ToastTone};
-use crate::theme::{Theme, font, theme};
+use crate::theme::{Theme, font};
 use crate::widgets::{icon_button, pill_button, single_line_input};
 use ow_core::settings::SnapRedactStyle;
 use ow_walkthrough::live::Action as LiveDrawingAction;
@@ -22,11 +22,19 @@ use rune::{
 const DELAY_CYCLE: [u8; 6] = [0, 1, 2, 3, 5, 10];
 
 pub fn open(s: &mut AppState, tx: &mut Tx) {
-    if rune::is_headless() || s.ink_window.is_some() {
+    if rune::is_headless() {
         return;
     }
+    if s.ink_window.as_ref().is_some_and(|w| !w.is_closed())
+        && s.ink_bar_window.as_ref().is_some_and(|w| !w.is_closed())
+    {
+        sync_click_through(s);
+        return;
+    }
+    close(s);
+
     let displays = rune::displays();
-    let (pos, size) = displays
+    let (pos, size, scale) = displays
         .iter()
         .find(|d| d.primary)
         .or(displays.first())
@@ -37,38 +45,112 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
                     (d.size.0 as f64 / d.scale) as f32,
                     (d.size.1 as f64 / d.scale) as f32,
                 ),
+                d.scale,
             )
         })
-        .unwrap_or(((0, 0), (1280.0, 800.0)));
+        .unwrap_or(((0, 0), (1280.0, 800.0), 1.0));
 
-    let options = WindowOptions::default()
+    let click_through = s.ink_session.as_ref().is_none_or(|i| i.tool.is_none());
+    let canvas_options = WindowOptions::default()
         .transparent(true)
         .borderless(true)
         .always_on_top(true)
         .resizable(false)
+        .click_through(click_through)
         .position(pos)
         .linux(|l| l.skip_taskbar(true))
-        .windows(|w| w.tool_window(true));
+        .windows(|w| {
+            w.tool_window(true)
+                .skip_taskbar(true)
+                .no_activate(true)
+                .undecorated_shadow(false)
+        });
 
-    let handle = tx.open_shared_window(
-        SharedWindowSpec::new("ink", "OpenWhisper Live Ink", size, window_view)
-            .options(options)
+    let canvas_handle = tx.open_shared_window(
+        SharedWindowSpec::new("ink", "OpenWhisper Live Ink", size, canvas_window_view)
+            .options(canvas_options)
             .poll(crate::poll)
+            .on_close(|s, _| {
+                s.ink_window = None;
+            })
             .open_inactive(),
     );
-    s.ink_window = Some(handle);
+    let _ = canvas_handle.set_click_through(click_through);
+    s.ink_click_through_active = click_through;
+    s.ink_window = Some(canvas_handle);
+
+    // Separate always-interactive floating top toolbar pill so the canvas can pass clicks
+    // straight through to desktop apps whenever no drawing tool is armed (`live_windows.rs` parity).
+    let bar_w = 880.0_f32.min(size.0 - 24.0).max(520.0);
+    let bar_h = 64.0_f32;
+    let bar_x = pos.0 + (((f64::from(size.0) - f64::from(bar_w)) * 0.5) * scale).round() as i32;
+    let bar_y = pos.1 + (10.0 * scale).round() as i32;
+    let bar_options = WindowOptions::default()
+        .transparent(true)
+        .borderless(true)
+        .always_on_top(true)
+        .resizable(false)
+        .position((bar_x, bar_y))
+        .linux(|l| l.skip_taskbar(true))
+        .windows(|w| {
+            w.tool_window(true)
+                .skip_taskbar(true)
+                .no_activate(true)
+                .undecorated_shadow(false)
+        });
+    let bar_handle = tx.open_shared_window(
+        SharedWindowSpec::new(
+            "ink-bar",
+            "OpenWhisper Live Ink Controls",
+            (bar_w, bar_h),
+            toolbar_window_view,
+        )
+        .options(bar_options)
+        .poll(crate::poll)
+        .on_close(|s, _| {
+            s.ink_bar_window = None;
+        })
+        .open_inactive(),
+    );
+    bar_handle.set_exclude_from_capture(true);
+    s.ink_bar_window = Some(bar_handle);
+}
+
+/// Keep the fullscreen Ink canvas click-through whenever no tool is armed.
+pub fn sync_click_through(s: &mut AppState) {
+    let want = s.ink_session.as_ref().is_none_or(|i| i.tool.is_none());
+    if want != s.ink_click_through_active
+        && let Some(w) = &s.ink_window
+        && !w.is_closed()
+    {
+        let _ = w.set_click_through(want);
+        s.ink_click_through_active = want;
+    }
 }
 
 pub fn close(s: &mut AppState) {
     if let Some(w) = s.ink_window.take() {
         w.close();
     }
+    if let Some(w) = s.ink_bar_window.take() {
+        w.close();
+    }
+    s.ink_click_through_active = false;
 }
 
-fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = s.dark_override.unwrap_or_else(|| cx.system_dark());
-    let t = theme(dark);
-    ink_surface(s, &t, cx.window_size().into())
+fn canvas_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let t = crate::theme::theme_for_state(s, cx.system_dark());
+    ink_canvas_surface(s, &t, cx.window_size().into(), false)
+}
+
+fn toolbar_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let t = crate::theme::theme_for_state(s, cx.system_dark());
+    row()
+        .key("ink-bar-win-root")
+        .w_full()
+        .h_full()
+        .center()
+        .child(ink_toolbar_pill(s, &t))
 }
 
 fn tool_icon(tool: SnapTool) -> &'static Icon {
@@ -115,10 +197,13 @@ fn snap_ink_point(
     [nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)]
 }
 
-/// Reusable Live Ink overlay canvas + floating top toolbar (runs transparent fullscreen on
-/// desktop and renders over a sample backdrop in headless verification scenes).
+/// Reusable Live Ink overlay canvas + floating top toolbar (used in headless verification scenes).
 #[must_use]
-pub fn ink_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
+pub fn ink_surface(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
+    ink_canvas_surface(s, t, size, true)
+}
+
+fn ink_canvas_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2], include_toolbar: bool) -> El {
     let Some(ink) = &s.ink_session else {
         return el().key("ink-empty");
     };
@@ -343,8 +428,6 @@ pub fn ink_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
             }
         });
 
-    let toolbar = ink_toolbar(s, t);
-
     let mut root = el()
         .key("ink-root")
         .w_full()
@@ -352,8 +435,16 @@ pub fn ink_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
         .child(redact_backdrop)
         .child(drawing_layer)
         .child(labels)
-        .child(hit_surface)
-        .child(toolbar);
+        .child(hit_surface);
+    if include_toolbar {
+        root = root.child(
+            row()
+                .key("ink-toolbar-wrap")
+                .pin(Some(0.0), Some(16.0), Some(0.0), None)
+                .justify_center()
+                .child(ink_toolbar_pill(s, t)),
+        );
+    }
 
     // Hint pill for Region / Window capture area selection
     if matches!(ink.tool, Some(InkToolMode::Region | InkToolMode::Window)) {
@@ -409,7 +500,7 @@ pub fn ink_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
     root
 }
 
-fn ink_toolbar(s: &AppState, t: &Theme) -> El {
+fn ink_toolbar_pill(s: &AppState, t: &Theme) -> El {
     let Some(ink) = &s.ink_session else {
         return el();
     };
@@ -828,9 +919,5 @@ fn ink_toolbar(s: &AppState, t: &Theme) -> El {
             }),
         );
 
-    row()
-        .key("ink-toolbar-wrap")
-        .pin(Some(0.0), Some(16.0), Some(0.0), None)
-        .justify_center()
-        .child(bar)
+    bar
 }

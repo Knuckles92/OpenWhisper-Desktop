@@ -4,12 +4,16 @@
 use crate::app_models::{SetupWizardRole, SetupWizardStep};
 use crate::icons;
 use crate::looks::meter;
-use crate::state::{AppState, ConsentDialogState, DropdownMenu, QuitConfirmState, SettingsGroup};
+use crate::state::{
+    AppState, ConfirmAction, ConfirmDialogState, ConsentDialogState, DropdownMenu,
+    QuitConfirmState, SettingsGroup, ToastTone,
+};
 use crate::theme::{Theme, font};
 use crate::voice::Voice;
 use crate::widgets::{
-    badge, card, danger_button, divider, empty_state, modal_shell, pill_button, scroll_area,
-    search_field, section_label, single_line_input, switch,
+    badge, card, danger_button, divider, empty_state, modal_shell, modal_shell_trapped,
+    pill_button, scroll_area, search_field, section_label, single_line_input, solid_danger_button,
+    switch,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{El, Shape, TextEdit, Tx, canvas_with_live, col, el, icon, row, text, text_input};
@@ -240,9 +244,15 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 }
 
 #[must_use]
-pub fn consent_modal(t: &Theme, prompt: &ConsentDialogState) -> El {
+pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState) -> El {
     let allow_id = prompt.request_id.clone();
     let deny_id = prompt.request_id.clone();
+    let queued = s.consent_queue.len();
+    let title = if queued > 1 {
+        format!("{} (1 of {queued})", prompt.title)
+    } else {
+        prompt.title.clone()
+    };
     let body = col()
         .w_full()
         .padding(22.0)
@@ -265,7 +275,7 @@ pub fn consent_modal(t: &Theme, prompt: &ConsentDialogState) -> El {
                             if let Some(b) = s.backend.clone() {
                                 b.respond_consent(deny_id.clone(), false);
                             } else {
-                                s.consent_prompt = None;
+                                s.remove_consent(&deny_id);
                             }
                         },
                     ),
@@ -276,19 +286,154 @@ pub fn consent_modal(t: &Theme, prompt: &ConsentDialogState) -> El {
                             if let Some(b) = s.backend.clone() {
                                 b.respond_consent(allow_id.clone(), true);
                             } else {
-                                s.consent_prompt = None;
+                                s.remove_consent(&allow_id);
                             }
                         },
                     ),
                 ),
         );
 
-    modal_shell(
+    modal_shell_trapped(
         t,
         "consent-modal",
-        prompt.title.clone(),
-        (460.0, 240.0),
-        |s, _| s.consent_prompt = None,
+        title,
+        (460.0, 248.0),
+        Some(|s, _| {
+            if let Some(front) = s.consent_queue.front().cloned() {
+                if let Some(b) = s.backend.clone() {
+                    b.respond_consent(front.request_id, false);
+                } else {
+                    s.consent_queue.pop_front();
+                }
+            }
+        }),
+        body,
+    )
+}
+
+/// Unified confirmation dialog with solid-red destructive CTA (`useConfirm` parity).
+#[must_use]
+pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
+    let action = confirm.action.clone();
+    let confirm_btn = if confirm.danger {
+        solid_danger_button(t, "confirm-ok", confirm.confirm_label.clone(), None)
+    } else {
+        pill_button(
+            t,
+            "confirm-ok",
+            confirm.confirm_label.clone(),
+            Some(&icons::CHECK),
+            true,
+        )
+    }
+    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+        s.confirm_dialog = None;
+        match &action {
+            ConfirmAction::DownloadComponentWithHfConsent { id } => {
+                if let Some(b) = s.backend.clone() {
+                    b.download_component_with_consent(id.clone(), true);
+                }
+            }
+            ConfirmAction::ForgetRemoteHost => {
+                if let Some(b) = s.backend.clone() {
+                    b.forget_remote_host();
+                } else {
+                    s.settings.remote_paired_host = None;
+                    s.settings.remote_connected = false;
+                    s.toast("Forgot remote host", ToastTone::Info, tx);
+                }
+            }
+            ConfirmAction::GrantPeerMcpSession { peer_id, minutes } => {
+                if let Some(b) = s.backend.clone() {
+                    b.grant_remote_session(
+                        "mcp".into(),
+                        peer_id.clone(),
+                        Some((*minutes).min(u32::MAX as u64) as u32),
+                    );
+                }
+            }
+            ConfirmAction::DeleteHistoryEntry { id } => {
+                if let Some(b) = s.backend.clone() {
+                    b.delete_history_entry(id.clone());
+                } else {
+                    s.history.retain(|h| &h.id != id);
+                    if s.viewing_entry.as_ref().is_some_and(|e| &e.id == id) {
+                        s.viewing_entry = None;
+                    }
+                    s.toast("Recording deleted", ToastTone::Info, tx);
+                }
+            }
+            ConfirmAction::ClearLocalHistory => {
+                if let Some(b) = s.backend.clone() {
+                    b.run_blocking(
+                        |ctrl| ctrl.clear_local_history(true).map_err(|e| e.to_string()),
+                        |s, tx, res| match res {
+                            Ok(res) => {
+                                s.history.clear();
+                                s.viewing_entry = None;
+                                s.toast(
+                                    format!("Cleared {} local recording(s)", res.entries),
+                                    ToastTone::Info,
+                                    tx,
+                                );
+                            }
+                            Err(err) => s.toast(err, ToastTone::Danger, tx),
+                        },
+                    );
+                } else {
+                    s.history.clear();
+                    s.viewing_entry = None;
+                }
+            }
+            ConfirmAction::DiscardWalkthroughEdits {
+                next_page,
+                close_after,
+            } => {
+                if let Some(detail) = s.selected_walkthrough.clone() {
+                    s.wt_deep.discard_draft(&detail);
+                }
+                if let Some(next) = next_page {
+                    s.apply_page_switch(*next);
+                }
+                if *close_after {
+                    if let Some(b) = s.backend.clone() {
+                        b.shutdown();
+                    }
+                    tx.quit();
+                }
+            }
+        }
+    });
+
+    let body = col()
+        .w_full()
+        .padding(22.0)
+        .gap(16.0)
+        .child(
+            text(confirm.message.clone())
+                .font(font(13.5, 440.0).lh(20.5))
+                .color(t.body)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(10.0)
+                .child(
+                    pill_button(t, "confirm-cancel", "Cancel", None, false)
+                        .on_press(|s: &mut AppState| s.confirm_dialog = None),
+                )
+                .child(confirm_btn),
+        );
+
+    modal_shell_trapped(
+        t,
+        "confirm-dialog-modal",
+        confirm.title.clone(),
+        (460.0, 232.0),
+        Some(|s, _| s.confirm_dialog = None),
         body,
     )
 }
@@ -334,24 +479,23 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState) -> El {
                         .on_press(|s: &mut AppState| s.quit_confirm = None),
                 )
                 .child(
-                    danger_button(t, "quit-force", "Quit Anyway", Some(&icons::WARNING)).on_press(
-                        |s: &mut AppState, tx: &mut Tx| {
+                    solid_danger_button(t, "quit-force", "Quit Anyway", Some(&icons::WARNING))
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
                             if let Some(b) = s.backend.clone() {
                                 b.shutdown();
                             }
                             s.quit_confirm = None;
                             tx.quit();
-                        },
-                    ),
+                        }),
                 ),
         );
 
-    modal_shell(
+    modal_shell_trapped(
         t,
         "quit-confirm-modal",
         "Active Work in Progress",
         (480.0, 290.0),
-        |s, _| s.quit_confirm = None,
+        Some(|s, _| s.quit_confirm = None),
         body,
     )
 }
@@ -1096,13 +1240,13 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
             "Meet at two, actually three.",
         ))
         .child(level_card(
-            "standard",
+            "medium",
             "Standard",
             "Meet at two, actually three.",
             "Meet at 3.",
         ))
         .child(level_card(
-            "thorough",
+            "high",
             "Thorough",
             "hey could you maybe send over the Q3 deck when you get a chance today",
             "Could you send the Q3 deck today?",

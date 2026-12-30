@@ -57,6 +57,39 @@ pub fn overlay_modal(s: &AppState, t: &Theme, size: [f32; 2]) -> Option<El> {
     None
 }
 
+/// Dismiss the top-most Meeting overlay modal (returns `true` if one was closed).
+pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
+    if s.mtg_deep.delete_confirm_id.is_some() {
+        s.mtg_deep.delete_confirm_id = None;
+        return true;
+    }
+    if s.mtg_deep.setup.open {
+        s.mtg_deep.setup.open = false;
+        return true;
+    }
+    if s.mtg_deep.agent.setup_modal_open {
+        s.mtg_deep.agent.setup_modal_open = false;
+        return true;
+    }
+    if s.mtg_deep.recovery.modal_open {
+        s.mtg_deep.recovery.modal_open = false;
+        return true;
+    }
+    if s.mtg_deep.reader_editor.is_some() {
+        s.mtg_deep.reader_editor = None;
+        return true;
+    }
+    if s.mtg_deep.screenshots.gallery_open {
+        s.mtg_deep.screenshots.gallery_open = false;
+        return true;
+    }
+    if s.mtg_deep.archive_export.open {
+        s.mtg_deep.archive_export.open = false;
+        return true;
+    }
+    false
+}
+
 // -----------------------------------------------------------------------------
 // Shared Helpers & Progress Bar (grow-based, zero `.w_pct()` / `.clip()`)
 // -----------------------------------------------------------------------------
@@ -3172,7 +3205,7 @@ pub fn screenshots_strip(
                 }
                 if let Some(b) = s.backend.clone() {
                     s.mtg_deep.screenshots.capturing = true;
-                    b.request_meeting_snap(mid_snap.clone());
+                    b.open_meeting_snap_picker(mid_snap.clone());
                 } else {
                     let idx = s.mtg_deep.screenshots.shots.len() + 1;
                     let sid = format!("demo-shot-{idx}");
@@ -3435,7 +3468,7 @@ fn screenshots_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .radius(10.0)
             .fill(t.field)
             .border(1.0, t.border)
-            .pixels_fit(px, SurfaceFit::Fill)
+            .pixels_fit(px, SurfaceFit::Fit)
     } else {
         el().key("gal-loading")
             .w_full()

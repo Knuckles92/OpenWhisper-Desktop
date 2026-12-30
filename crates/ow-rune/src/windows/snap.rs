@@ -8,7 +8,7 @@
 use crate::app_models::{SNAP_PALETTE_RGBA, SnapDestination, SnapMark, SnapTool, snap_color};
 use crate::icons;
 use crate::state::{AppState, ToastTone};
-use crate::theme::{Theme, font, theme};
+use crate::theme::{Theme, font};
 use crate::widgets::{badge, fmt_clock, icon_button, pill_button, single_line_input};
 use ow_core::settings::SnapRedactStyle;
 use ow_walkthrough::live::Action as LiveDrawingAction;
@@ -24,9 +24,13 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     {
         b.snap_ready();
     }
-    if rune::is_headless() || s.snap_window.is_some() {
+    if rune::is_headless() {
         return;
     }
+    if s.snap_window.as_ref().is_some_and(|w| !w.is_closed()) {
+        return;
+    }
+    s.snap_window = None;
     let displays = rune::displays();
     let (pos, size) = displays
         .iter()
@@ -55,7 +59,11 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     let handle = tx.open_shared_window(
         SharedWindowSpec::new("snap", "OpenWhisper Snap", size, window_view)
             .options(options)
-            .poll(crate::poll),
+            .poll(crate::poll)
+            .on_close(|s, _| {
+                s.snap_window = None;
+                s.snap_session = None;
+            }),
     );
     s.snap_window = Some(handle);
 }
@@ -67,8 +75,7 @@ pub fn close(s: &mut AppState) {
 }
 
 fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = s.dark_override.unwrap_or_else(|| cx.system_dark());
-    let t = theme(dark);
+    let t = crate::theme::theme_for_state(s, cx.system_dark());
     snap_surface(s, &t, cx.window_size().into())
 }
 

@@ -762,6 +762,20 @@ pub fn pick_action_program() -> Result<Option<String>, String> {
     )
 }
 
+pub fn pick_plugin_file() -> Result<Option<String>, String> {
+    Ok(
+        pick_single_file("Python plugins (*.py)|*.py|All files (*.*)|*.*")?
+            .map(|p| p.to_string_lossy().into_owned()),
+    )
+}
+
+pub fn pick_backup_archive() -> Result<Option<String>, String> {
+    Ok(
+        pick_single_file("OpenWhisper backups (*.owbackup)|*.owbackup|All files (*.*)|*.*")?
+            .map(|p| p.to_string_lossy().into_owned()),
+    )
+}
+
 pub fn pick_walkthrough_wav() -> Result<Option<PathBuf>, String> {
     pick_single_file("WAV recordings (*.wav)|*.wav")
 }

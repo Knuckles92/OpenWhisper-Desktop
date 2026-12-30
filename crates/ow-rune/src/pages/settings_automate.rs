@@ -4170,6 +4170,79 @@ pub fn overlay_modal(s: &AppState, t: &Theme, size: [f32; 2]) -> Option<El> {
     None
 }
 
+/// Dismiss the top-most Settings nested overlay modal (returns `true` if one was closed).
+pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
+    if let Some(draft) = &mut s.set_deep.action_draft
+        && draft.confirm_rotate_secret
+    {
+        draft.confirm_rotate_secret = false;
+        return true;
+    }
+    if let Some(ed) = &mut s.set_deep.hook_editor
+        && ed.confirm_rotate_secret
+    {
+        ed.confirm_rotate_secret = false;
+        return true;
+    }
+    if s.set_deep.action_delete_confirm.is_some() {
+        s.set_deep.action_delete_confirm = None;
+        return true;
+    }
+    if s.set_deep.action_draft.is_some() {
+        s.set_deep.action_draft = None;
+        return true;
+    }
+    if s.set_deep.action_gallery_open {
+        s.set_deep.action_gallery_open = false;
+        return true;
+    }
+    if s.set_deep.hook_editor.is_some() {
+        s.set_deep.hook_editor = None;
+        return true;
+    }
+    if s.set_deep.plugin_trust_confirm.is_some() {
+        s.set_deep.plugin_trust_confirm = None;
+        return true;
+    }
+    if s.set_deep.plugin_remove_confirm.is_some() {
+        s.set_deep.plugin_remove_confirm = None;
+        return true;
+    }
+    if s.set_deep.plugin_details_id.is_some() {
+        s.set_deep.plugin_details_id = None;
+        return true;
+    }
+    if s.set_deep.mcp_confirm_start_open {
+        s.set_deep.mcp_confirm_start_open = false;
+        return true;
+    }
+    if s.set_deep.cleanup_runner_consent.is_some() {
+        s.set_deep.cleanup_runner_consent = None;
+        return true;
+    }
+    if s.set_deep.profile_trial.is_some() {
+        s.set_deep.profile_trial = None;
+        return true;
+    }
+    if s.set_deep.binding_hotkey_modal.is_some() {
+        s.close_hotkey_capture();
+        return true;
+    }
+    if s.set_deep.pending_folder_change.is_some() {
+        s.set_deep.pending_folder_change = None;
+        return true;
+    }
+    if s.set_deep.restore_confirm_open {
+        s.set_deep.restore_confirm_open = false;
+        return true;
+    }
+    if s.set_deep.reset_settings_confirm_open {
+        s.set_deep.reset_settings_confirm_open = false;
+        return true;
+    }
+    false
+}
+
 fn rotate_secret_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> Option<El> {
     if let Some(draft) = &s.set_deep.action_draft
         && draft.confirm_rotate_secret

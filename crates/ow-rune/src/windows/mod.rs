@@ -15,8 +15,59 @@ pub mod walkthrough_ready;
 
 use crate::state::AppState;
 
-/// Close any secondary windows whose underlying session has transitioned to idle/closed.
+/// Close any secondary windows whose underlying session has transitioned to idle/closed,
+/// and reap handles that the user already closed via the OS window frame so reopening works.
 pub fn sync_secondary_windows(s: &mut AppState) {
+    if s.walkthrough_column_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.walkthrough_column_window = None;
+    }
+    if s.walkthrough_ready_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.walkthrough_ready_window = None;
+    }
+    if s.snap_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.snap_window = None;
+        s.snap_session = None;
+    }
+    if s.ink_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.ink_window = None;
+    }
+    if s.ink_bar_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.ink_bar_window = None;
+    }
+    if s.call_card_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.call_card_window = None;
+    }
+    if s.scratchpad_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.scratchpad_window = None;
+    }
+    if s.overlay_window
+        .as_ref()
+        .is_some_and(rune::WindowHandle::is_closed)
+    {
+        s.overlay_window = None;
+    }
+
     if !s.walkthrough_recording && s.walkthrough_column_window.is_some() {
         walkthrough_column::close(s);
     }
@@ -26,7 +77,7 @@ pub fn sync_secondary_windows(s: &mut AppState) {
     if s.snap_session.is_none() && s.snap_window.is_some() {
         snap::close(s);
     }
-    if s.ink_session.is_none() && s.ink_window.is_some() {
+    if s.ink_session.is_none() && (s.ink_window.is_some() || s.ink_bar_window.is_some()) {
         ink::close(s);
     }
     if s.call_card.is_none() && s.call_card_window.is_some() {

@@ -278,6 +278,8 @@ fn input_settings_card(s: &AppState, t: &Theme) -> El {
     };
 
     let streaming = s.settings.streaming_enabled;
+    let live_preview_allowed =
+        s.runtime_status.live_preview_supported && !s.settings.echo_cancellation;
     let echo = s.settings.echo_cancellation;
     let auto_paste = s.settings.auto_paste;
 
@@ -298,19 +300,31 @@ fn input_settings_card(s: &AppState, t: &Theme) -> El {
             &icons::GLOBE,
             DropdownMenu::Lang,
         ))
-        .child(toggle_row(
-            t,
-            "qr-streaming-sw",
-            "Live preview",
-            "Stream words while you speak",
-            streaming,
-            move |s, _| {
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    streaming_enabled: Some(!streaming),
-                    ..Default::default()
-                });
-            },
-        ))
+        .child(
+            toggle_row(
+                t,
+                "qr-streaming-sw",
+                "Live preview",
+                if !s.runtime_status.live_preview_supported {
+                    "Unsupported by active model"
+                } else if echo {
+                    "Unavailable while echo cancellation is on"
+                } else {
+                    "Stream words while you speak"
+                },
+                streaming && live_preview_allowed,
+                move |s, _| {
+                    if !live_preview_allowed {
+                        return;
+                    }
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        streaming_enabled: Some(!streaming),
+                        ..Default::default()
+                    });
+                },
+            )
+            .opacity(if live_preview_allowed { 1.0 } else { 0.55 }),
+        )
         .child(toggle_row(
             t,
             "qr-autopaste-sw",
@@ -1346,22 +1360,32 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
                         s.copy_text(copy_id.clone(), content.clone(), tx);
                     }),
                 )
-                .child(
+                .child({
+                    let raw_content = if entry.raw_text.trim().is_empty() {
+                        entry.text.clone()
+                    } else {
+                        entry.raw_text.clone()
+                    };
+                    let raw_copy_key = format!("qr-res-raw-{id}");
+                    let raw_copied = s
+                        .copied_key
+                        .as_ref()
+                        .is_some_and(|(k, _)| k == &raw_copy_key);
                     pill_button(
                         t,
                         "qr-result-copy-raw",
-                        "Copy Raw",
-                        Some(&icons::AUDIO_LINES),
+                        if raw_copied { "Copied Raw" } else { "Copy Raw" },
+                        Some(if raw_copied {
+                            &icons::CHECK
+                        } else {
+                            &icons::AUDIO_LINES
+                        }),
                         false,
                     )
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        if let Some(b) = s.backend.clone() {
-                            b.copy_last_raw_dictation();
-                        } else if let Some(h) = s.history.first() {
-                            s.copy_text("qr-res-raw", h.raw_text.clone(), tx);
-                        }
-                    }),
-                )
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.copy_text(raw_copy_key.clone(), raw_content.clone(), tx);
+                    })
+                })
                 .child(
                     pill_button(
                         t,
@@ -1374,7 +1398,8 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
                         s.editing_title = rune::TextEdit::new(&entry_clone.title);
                         s.editing_notes =
                             rune::TextEdit::new(entry_clone.annotations.as_deref().unwrap_or(""));
-                        s.editing_summary = rune::TextEdit::new("");
+                        s.editing_summary =
+                            rune::TextEdit::new(entry_clone.annotations.as_deref().unwrap_or(""));
                         s.editing_tags = rune::TextEdit::new(entry_clone.tags.join(", "));
                         s.viewing_raw_tab = false;
                         s.viewing_entry = Some(entry_clone.clone());
