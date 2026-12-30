@@ -77,6 +77,11 @@ lucide!(
     r##"<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
 );
 lucide!(
+    CHEVRON_UP,
+    "chevron-up",
+    r##"<path d="m18 15-6-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+lucide!(
     CHEVRON_LEFT,
     "chevron-left",
     r##"<path d="m15 18-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##

@@ -58,6 +58,9 @@ pub struct InitialBackendSnapshot {
     pub runtime_status: UiRuntimeStatus,
     pub dictation_state: DictationState,
     pub history: Vec<UiHistoryEntry>,
+    pub retry_queue: Vec<UiHistoryEntry>,
+    pub transforms: Vec<ow_ai::text::transforms::TextTransform>,
+    pub scratchpad_draft: Option<String>,
     pub meetings: Vec<UiMeetingSummary>,
     pub selected_meeting: Option<UiMeetingDetail>,
     pub walkthroughs: Vec<UiWalkthroughSummary>,
@@ -1012,6 +1015,15 @@ impl BackendBridge {
     }
 
     pub fn enqueue_upload_files(self: &Arc<Self>, files: Vec<UiUploadFileInput>, model_id: String) {
+        self.enqueue_upload_batch(files, model_id, Default::default());
+    }
+
+    pub fn enqueue_upload_batch(
+        self: &Arc<Self>,
+        files: Vec<UiUploadFileInput>,
+        model_id: String,
+        options: ow_engine::batch::UploadOptions,
+    ) {
         let bridge_ref = Arc::clone(self);
         self.run_blocking(
             move |ctrl| {
@@ -1030,15 +1042,297 @@ impl BackendBridge {
                         });
                     }
                 }
-                ctrl.enqueue_upload_files(files, model_id)
+                ctrl.enqueue_upload_batch(files, model_id, options)
                     .map_err(|e| e.to_string())
             },
             |s, tx, res| match res {
                 Ok(jobs) => {
                     s.upload_jobs = jobs;
-                    s.toast("Queued audio file for transcription", ToastTone::Info, tx);
+                    s.quick_extra.staged_uploads.clear();
+                    s.toast(
+                        "Queued audio file(s) for transcription",
+                        ToastTone::Info,
+                        tx,
+                    );
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn pick_stage_upload_files(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.pick_upload_files().map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(picked) if !picked.is_empty() => {
+                    let count = picked.len();
+                    s.quick_extra.staged_uploads.extend(picked);
+                    s.toast(
+                        format!("Staged {count} file(s) — configure options or click Transcribe"),
+                        ToastTone::Info,
+                        tx,
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn refresh_retry_queue(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.recording_retry_queue().map_err(|e| e.to_string()),
+            |s, _, res| {
+                if let Ok(list) = res {
+                    s.retry_queue = list;
+                }
+            },
+        );
+    }
+
+    pub fn keep_failed_recording(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.keep_failed_recording(&id)
+                    .map(|_| id)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(id) => {
+                    s.retry_queue.retain(|r| r.id != id);
+                    s.toast("Kept recording in History", ToastTone::Info, tx);
+                    if let Some(b) = s.backend.clone() {
+                        b.query_history(
+                            s.history_last_query.clone(),
+                            s.history_starred_only,
+                            s.history_source_filter.clone(),
+                        );
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn retranscribe_recording(self: &Arc<Self>, id: String, scope: Option<String>) {
+        let ctrl = Arc::clone(&self.controller);
+        self.run_async(
+            async move {
+                let paired = match scope {
+                    Some(sc) => Some(
+                        ctrl.paired_audio(&sc, ow_core::host_records::HostedKind::Dictation, &id)
+                            .await
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    None => None,
+                };
+                let ctrl_bg = Arc::clone(&ctrl);
+                tokio::task::spawn_blocking(move || {
+                    let ui = ctrl_bg.get_settings();
+                    let destination = ow_app::controller::RecordingDestination {
+                        backend: ui.selected_backend,
+                        speech_destination: Some(ui.speech_destination),
+                        model: ui.selected_model_id,
+                        host: ui.remote_paired_host,
+                        cleanup_provider: ui.cleanup_enabled.then_some(ui.cleanup_provider),
+                        cleanup_model: ui.cleanup_enabled.then_some(ui.cleanup_model),
+                    };
+                    ctrl_bg
+                        .transcribe_saved_recording(&id, paired, destination)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            |s, tx, res| match res {
+                Ok(entry) => {
+                    s.retry_queue.retain(|r| r.id != entry.id);
+                    if let Some(row) = s.history.iter_mut().find(|r| r.id == entry.id) {
+                        *row = entry.clone();
+                    } else {
+                        s.history.insert(0, entry.clone());
+                    }
+                    if s.viewing_entry.as_ref().is_some_and(|v| v.id == entry.id) {
+                        s.viewing_entry = Some(entry);
+                    }
+                    s.toast("Re-transcribed recording", ToastTone::Success, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn load_record_annotation(self: &Arc<Self>, kind: ow_db::refs::RecordKind, id: String) {
+        let id_match = id.clone();
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.record_annotation(kind, &id, None)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, _, res| {
+                if let Ok(Some(ann)) = res
+                    && s.viewing_entry.as_ref().is_some_and(|e| e.id == id_match)
+                {
+                    if let Some(sum) = &ann.summary {
+                        s.editing_summary = rune::TextEdit::new(sum);
+                    }
+                    if let Some(notes) = &ann.notes {
+                        s.editing_notes = rune::TextEdit::new(notes);
+                    }
+                    if !ann.tags.is_empty() {
+                        s.editing_tags = rune::TextEdit::new(ann.tags.join(", "));
+                    }
+                    s.viewer_annotation = Some(ann);
+                }
+            },
+        );
+    }
+
+    pub fn open_record_reference(
+        self: &Arc<Self>,
+        kind: ow_db::refs::RecordKind,
+        id: String,
+        url: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.open_record_reference(kind, &id, &url)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn save_history_export(
+        self: &Arc<Self>,
+        format: ow_platform::export::HistoryFormat,
+        separate: bool,
+        documents: Vec<ow_platform::export::HistoryDocument>,
+    ) {
+        self.run_blocking(
+            move |ctrl| -> Result<Option<String>, String> {
+                if documents.is_empty() {
+                    return Err("Select at least one transcription.".into());
+                }
+                let picker = Arc::clone(&ctrl.file_picker);
+                let recordings = ctrl.save_folders().recordings;
+                if separate {
+                    let Some(folder) = picker.pick_folder()? else {
+                        return Ok(None);
+                    };
+                    ow_platform::export::save_history_folder(&folder, format, &documents)?;
+                    Ok(Some(folder.to_string_lossy().into_owned()))
+                } else {
+                    let [document] = documents.as_slice() else {
+                        return Err("Choose a single combined document.".into());
+                    };
+                    let ext = format.extension();
+                    let name = format!("openwhisper_history.{ext}");
+                    let suggested = recordings.parent().unwrap_or(&recordings).join(name);
+                    let Some(path) =
+                        picker.pick_export_destination(&suggested.to_string_lossy(), ext)?
+                    else {
+                        return Ok(None);
+                    };
+                    ow_platform::export::save_file(&path, document.content.as_bytes())?;
+                    Ok(Some(path.to_string_lossy().into_owned()))
+                }
+            },
+            |s, tx, res| match res {
+                Ok(Some(dest)) => {
+                    s.toast(format!("Saved export to {dest}"), ToastTone::Success, tx);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn save_single_document_to_disk(
+        self: &Arc<Self>,
+        suggested_name: String,
+        extension: String,
+        content: String,
+    ) {
+        self.run_blocking(
+            move |ctrl| -> Result<Option<String>, String> {
+                let recordings = ctrl.save_folders().recordings;
+                let suggested = recordings
+                    .parent()
+                    .unwrap_or(&recordings)
+                    .join(format!("{suggested_name}.{extension}"));
+                let Some(path) = ctrl
+                    .file_picker
+                    .pick_export_destination(&suggested.to_string_lossy(), &extension)?
+                else {
+                    return Ok(None);
+                };
+                ow_platform::export::save_file(&path, content.as_bytes())?;
+                Ok(Some(path.to_string_lossy().into_owned()))
+            },
+            |s, tx, res| match res {
+                Ok(Some(dest)) => s.toast(format!("Saved {dest}"), ToastTone::Success, tx),
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn save_scratchpad_draft(self: &Arc<Self>, text: String) {
+        self.run_blocking(
+            move |ctrl| {
+                let rev = ctrl.scratchpad.edit(text);
+                ctrl.scratchpad.flush(Some(rev)).map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(
+                        format!("Could not save scratchpad draft: {err}"),
+                        ToastTone::Warning,
+                        tx,
+                    );
+                }
+            },
+        );
+    }
+
+    pub fn restore_scratchpad_draft(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.scratchpad.load().map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(Some(draft)) => {
+                    s.scratchpad_undo_snapshot = Some(s.scratchpad_text.text.clone());
+                    s.scratchpad_text = rune::TextEdit::new(&draft);
+                    s.scratchpad_last_synced = draft;
+                    s.toast("Restored saved scratchpad draft", ToastTone::Info, tx);
+                }
+                Ok(None) => s.toast("No saved scratchpad draft found", ToastTone::Info, tx),
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn run_scratchpad_transform(self: &Arc<Self>, transform_id: String, text: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.transform_text(&transform_id, &text)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.scratchpad_transform_busy = false;
+                match res {
+                    Ok(out) => {
+                        s.scratchpad_undo_snapshot = Some(s.scratchpad_text.text.clone());
+                        s.scratchpad_text = rune::TextEdit::new(&out);
+                        s.scratchpad_save_debounce = 0.25;
+                        s.toast("Transform applied (Undo available)", ToastTone::Success, tx);
+                    }
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
             },
         );
     }
@@ -2611,6 +2905,9 @@ impl BackendBridge {
         let walkthrough_ready = ctrl.walkthrough_ready();
         let call_card = ctrl.call_card();
         let log_lines = read_recent_log_lines(ctrl.paths());
+        let retry_queue = ctrl.recording_retry_queue().unwrap_or_default();
+        let transforms = ctrl.list_transforms();
+        let scratchpad_draft = ctrl.scratchpad.load().ok().flatten();
         let client_only = ctrl.client_only();
         let desktop_palette = ow_platform::desktop_theme::palette(core.appearance.ui_theme);
 
@@ -2623,6 +2920,9 @@ impl BackendBridge {
             runtime_status,
             dictation_state,
             history,
+            retry_queue,
+            transforms,
+            scratchpad_draft,
             meetings,
             selected_meeting,
             walkthroughs,

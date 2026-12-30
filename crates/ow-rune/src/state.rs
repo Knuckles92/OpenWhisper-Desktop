@@ -307,12 +307,21 @@ pub struct AppState {
 
     // History & Transcript Viewer
     pub history: Vec<UiHistoryEntry>,
+    pub retry_queue: Vec<UiHistoryEntry>,
     pub history_query: TextEdit,
     pub history_last_query: String,
+    pub history_pending_query: String,
+    pub history_search_debounce_secs: f32,
     pub history_starred_only: bool,
     pub history_source_filter: Option<String>,
+    pub sidebar_show_history_override: bool,
     pub viewing_entry: Option<UiHistoryEntry>,
     pub viewing_raw_tab: bool,
+    pub viewer_find_open: bool,
+    pub viewer_find_query: TextEdit,
+    pub viewer_zoom_pct: u16,
+    pub viewer_wide: bool,
+    pub viewer_annotation: Option<ow_db::history::RecordAnnotation>,
     pub editing_title: TextEdit,
     pub editing_notes: TextEdit,
     pub editing_summary: TextEdit,
@@ -385,6 +394,11 @@ pub struct AppState {
 
     // Scratchpad & Logs
     pub scratchpad_text: TextEdit,
+    pub scratchpad_undo_snapshot: Option<String>,
+    pub scratchpad_last_synced: String,
+    pub scratchpad_save_debounce: f32,
+    pub scratchpad_transforms_open: bool,
+    pub scratchpad_transform_busy: bool,
     pub log_lines: Vec<LogEntryRow>,
     pub log_filter: TextEdit,
     pub log_level_filter: Option<String>,
@@ -513,12 +527,21 @@ impl AppState {
             tray_available: false,
             upload_jobs: Vec::new(),
             history: Vec::new(),
+            retry_queue: Vec::new(),
             history_query: TextEdit::new(""),
             history_last_query: String::new(),
+            history_pending_query: String::new(),
+            history_search_debounce_secs: 0.0,
             history_starred_only: false,
             history_source_filter: None,
+            sidebar_show_history_override: false,
             viewing_entry: None,
             viewing_raw_tab: false,
+            viewer_find_open: false,
+            viewer_find_query: TextEdit::new(""),
+            viewer_zoom_pct: 100,
+            viewer_wide: false,
+            viewer_annotation: None,
             editing_title: TextEdit::new(""),
             editing_notes: TextEdit::new(""),
             editing_summary: TextEdit::new(""),
@@ -590,6 +613,11 @@ impl AppState {
             update_checking: false,
             diagnostics: None,
             scratchpad_text: TextEdit::new(""),
+            scratchpad_undo_snapshot: None,
+            scratchpad_last_synced: String::new(),
+            scratchpad_save_debounce: 0.0,
+            scratchpad_transforms_open: false,
+            scratchpad_transform_busy: false,
             log_lines: Vec::new(),
             log_filter: TextEdit::new(""),
             log_level_filter: None,
@@ -638,6 +666,12 @@ impl AppState {
         self.runtime_status = snap.runtime_status;
         self.dictation_state = snap.dictation_state;
         self.history = snap.history;
+        self.retry_queue = snap.retry_queue;
+        self.set_deep.transforms = snap.transforms;
+        if let Some(draft) = snap.scratchpad_draft {
+            self.scratchpad_text = TextEdit::new(&draft);
+            self.scratchpad_last_synced = draft;
+        }
         self.meetings = snap.meetings;
         self.selected_meeting = snap.selected_meeting;
         self.walkthroughs = snap.walkthroughs;
@@ -708,6 +742,12 @@ impl AppState {
                 ..Default::default()
             })
             .unwrap_or_default();
+        self.retry_queue = ctrl.recording_retry_queue().unwrap_or_default();
+        self.set_deep.transforms = ctrl.list_transforms();
+        if let Ok(Some(draft)) = ctrl.scratchpad.load() {
+            self.scratchpad_text = TextEdit::new(&draft);
+            self.scratchpad_last_synced = draft;
+        }
         self.meetings = ctrl.list_meetings().unwrap_or_default();
         if let Some(first) = self.meetings.first() {
             self.selected_meeting = ctrl.get_meeting_detail(&first.id).ok().flatten();
@@ -1424,6 +1464,97 @@ impl AppState {
         }
     }
 
+    /// Open any history entry in the full Document Reader and hydrate its annotation record.
+    pub fn open_history_entry(&mut self, entry: UiHistoryEntry) {
+        let id = entry.id.clone();
+        self.editing_title = TextEdit::new(&entry.title);
+        self.editing_notes = TextEdit::new(entry.annotations.as_deref().unwrap_or(""));
+        self.editing_summary = TextEdit::new(entry.annotations.as_deref().unwrap_or(""));
+        self.editing_tags = TextEdit::new(entry.tags.join(", "));
+        self.viewing_raw_tab = false;
+        self.viewer_find_open = false;
+        self.viewer_find_query = TextEdit::new("");
+        self.viewer_annotation = None;
+        self.viewing_entry = Some(entry);
+        if let Some(b) = self.backend.clone() {
+            b.load_record_annotation(ow_db::refs::RecordKind::Transcription, id);
+        }
+    }
+
+    /// Enqueue audio/video files directly onto a chosen cleanup profile (e.g. dropped onto a profile tile).
+    pub fn enqueue_dropped_media_with_profile(
+        &mut self,
+        files: &[std::path::PathBuf],
+        profile_id: String,
+        tx: &mut Tx,
+    ) {
+        let mut inputs = Vec::new();
+        for path in files {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if matches!(
+                ext.as_str(),
+                "wav"
+                    | "mp3"
+                    | "m4a"
+                    | "flac"
+                    | "ogg"
+                    | "opus"
+                    | "aac"
+                    | "wma"
+                    | "webm"
+                    | "mp4"
+                    | "mkv"
+                    | "mov"
+                    | "avi"
+                    | "mpeg"
+                    | "mpg"
+                    | "m4v"
+            ) {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("audio.wav")
+                    .to_string();
+                let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                inputs.push(ow_app::controller::UiUploadFileInput {
+                    request_id: None,
+                    file_name: name,
+                    file_size_bytes: bytes,
+                    file_path: Some(path.to_string_lossy().into_owned()),
+                });
+            }
+        }
+        if inputs.is_empty() {
+            return;
+        }
+        let count = inputs.len();
+        if let Some(b) = self.backend.clone() {
+            let opts = ow_engine::batch::UploadOptions {
+                relation: self.quick_extra.upload_relation,
+                custom_instructions: self
+                    .quick_extra
+                    .upload_custom_instructions
+                    .text
+                    .trim()
+                    .to_string(),
+                custom_combine: self.quick_extra.upload_custom_combine,
+                profile_id: profile_id.clone(),
+                decode_on_host: self.quick_extra.upload_decode_on_host,
+            };
+            b.enqueue_upload_batch(inputs, self.settings.selected_model_id.clone(), opts);
+        } else {
+            self.toast(
+                format!("Queued {count} file(s) with profile {profile_id} (demo)"),
+                ToastTone::Info,
+                tx,
+            );
+        }
+    }
+
     pub fn copy_text(&mut self, key: impl Into<String>, content: String, tx: &mut Tx) {
         tx.copy(content);
         self.copied_key = Some((key.into(), 1.6));
@@ -1454,12 +1585,14 @@ impl AppState {
             || self.meeting_recording
             || self.walkthrough_ready.is_some()
             || self.call_card.is_some()
+            || self.history_search_debounce_secs > 0.0
+            || self.scratchpad_save_debounce > 0.0
             || self
                 .ink_session
                 .as_ref()
                 .is_some_and(|i| i.countdown_secs > 0.0)
         {
-            return Some(Duration::from_millis(250));
+            return Some(Duration::from_millis(120));
         }
         None
     }
@@ -1484,6 +1617,35 @@ impl AppState {
             if toast.remaining <= 0.0 {
                 self.toast = None;
                 rebuild = true;
+            }
+        }
+
+        // Debounced FTS5 history query (200 ms quiet window after typing).
+        if self.history_search_debounce_secs > 0.0 {
+            self.history_search_debounce_secs -= dt;
+            if self.history_search_debounce_secs <= 0.0 {
+                self.history_search_debounce_secs = 0.0;
+                self.history_last_query = self.history_pending_query.clone();
+                if let Some(b) = self.backend.clone() {
+                    b.query_history(
+                        self.history_last_query.clone(),
+                        self.history_starred_only,
+                        self.history_source_filter.clone(),
+                    );
+                }
+            }
+        }
+
+        // Debounced Scratchpad auto-save to disk (450 ms quiet window after typing).
+        if self.scratchpad_save_debounce > 0.0 {
+            self.scratchpad_save_debounce -= dt;
+            if self.scratchpad_save_debounce <= 0.0 {
+                self.scratchpad_save_debounce = 0.0;
+                let latest = self.scratchpad_text.text.clone();
+                self.scratchpad_last_synced = latest.clone();
+                if let Some(b) = self.backend.clone() {
+                    b.save_scratchpad_draft(latest);
+                }
             }
         }
 

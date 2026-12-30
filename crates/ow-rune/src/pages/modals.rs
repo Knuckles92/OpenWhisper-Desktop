@@ -21,95 +21,13 @@ use std::sync::Arc;
 
 #[must_use]
 pub fn scratchpad_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
-    let copied = s
-        .copied_key
-        .as_ref()
-        .is_some_and(|(k, _)| k == "scratchpad");
-
-    let body = col()
-        .w_full()
-        .h_full()
-        .padding(20.0)
-        .gap(12.0)
-        .child(
-            text("Dictate, draft, or paste text freely. Save to History when you want to keep a snapshot.")
-                .font(font(12.5, 420.0))
-                .color(t.muted),
-        )
-        .child(
-            el().w_full()
-                .grow(1.0)
-                .min_h(220.0)
-                .padding(14.0)
-                .radius(12.0)
-                .fill(t.field)
-                .border(1.0, t.border)
-                .child(
-                    text_input(&s.scratchpad_text, font(14.5, 430.0).lh(22.0))
-                        .key("scratchpad-editor")
-                        .label("Scratchpad text")
-                        .w_full()
-                        .color(t.text)
-                        .placeholder("Start typing or trigger dictation…", t.faint)
-                        .on_edit(|s: &mut AppState| &mut s.scratchpad_text),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(
-                            pill_button(
-                                t,
-                                "sp-copy",
-                                if copied { "Copied" } else { "Copy All" },
-                                Some(if copied { &icons::CHECK } else { &icons::COPY }),
-                                true,
-                            )
-                            .on_press(|s: &mut AppState, tx: &mut Tx| {
-                                let content = s.scratchpad_text.text.clone();
-                                s.copy_text("scratchpad", content, tx);
-                            }),
-                        )
-                        .child(
-                            pill_button(t, "sp-save", "Save to History", Some(&icons::SAVE), false)
-                                .on_press(|s: &mut AppState| {
-                                    let txt = s.scratchpad_text.text.trim().to_string();
-                                    if !txt.is_empty()
-                                        && let Some(b) = s.backend.clone()
-                                    {
-                                        b.save_scratchpad_entry(txt);
-                                    }
-                                }),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                "sp-popout",
-                                "Pop Out Window",
-                                Some(&icons::EXTERNAL_LINK),
-                                false,
-                            )
-                            .on_press(|s: &mut AppState, tx: &mut Tx| {
-                                crate::windows::scratchpad::open(s, tx);
-                            }),
-                        ),
-                )
-                .child(
-                    danger_button(t, "sp-clear", "Clear", Some(&icons::TRASH))
-                        .on_press(|s: &mut AppState| s.scratchpad_text = TextEdit::new("")),
-                ),
-        );
+    let body = crate::windows::scratchpad::scratchpad_body(s, t, true);
 
     modal_shell(
         t,
         "scratchpad-modal",
         "Scratchpad",
-        ((w - 56.0).min(720.0), (h - 56.0).min(520.0)),
+        ((w - 56.0).min(740.0), (h - 56.0).min(560.0)),
         |s, _| s.scratchpad_open = false,
         body,
     )
@@ -570,20 +488,35 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .justify_between()
         .fill(t.rail)
         .child(
-            row().gap(8.0).child(
-                pill_button(
-                    t,
-                    "wiz-all-settings",
-                    "All Settings",
-                    Some(&icons::SLIDERS_HORIZONTAL),
-                    false,
+            row()
+                .gap(8.0)
+                .child(
+                    pill_button(
+                        t,
+                        "wiz-all-settings",
+                        "All Settings",
+                        Some(&icons::SLIDERS_HORIZONTAL),
+                        false,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.setup_wizard_open = false;
+                        s.settings_open = true;
+                        s.settings_group = SettingsGroup::AudioSpeech;
+                    }),
                 )
-                .on_press(|s: &mut AppState| {
-                    s.setup_wizard_open = false;
-                    s.settings_open = true;
-                    s.settings_group = SettingsGroup::AudioSpeech;
-                }),
-            ),
+                .child(
+                    pill_button(t, "wiz-not-now", "Not now", None, false).on_press(
+                        |s: &mut AppState| {
+                            s.setup_wizard_open = false;
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                guided_setup_state: Some(
+                                    ow_core::window_layout::GuidedSetup::Skipped,
+                                ),
+                                ..Default::default()
+                            });
+                        },
+                    ),
+                ),
         )
         .child(
             row()
@@ -611,6 +544,12 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                 b.cancel_record_check();
                             }
                             s.setup_wizard_open = false;
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                guided_setup_state: Some(
+                                    ow_core::window_layout::GuidedSetup::Completed,
+                                ),
+                                ..Default::default()
+                            });
                         })
                 }),
         );
@@ -1113,30 +1052,63 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
                                 )),
                         )
                         .child(
-                            pill_button(
-                                t,
-                                "wiz-check-hotkey",
-                                if checking {
-                                    "Cancel Hotkey Check"
-                                } else {
-                                    "Test Record Hotkey"
-                                },
-                                Some(&icons::ZAP),
-                                checking,
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    if checking {
-                                        b.cancel_record_check();
-                                    } else {
-                                        s.setup_wizard.record_check_active = true;
-                                        s.setup_wizard.record_check_result = Some(
-                                            "Press your record hotkey now (10s window)…".into(),
-                                        );
-                                        b.check_record_shortcut();
-                                    }
-                                }
-                            }),
+                            row()
+                                .gap(6.0)
+                                .child(
+                                    pill_button(
+                                        t,
+                                        "wiz-rebind-hotkey",
+                                        "Change Hotkey",
+                                        Some(&icons::KEYBOARD),
+                                        false,
+                                    )
+                                    .on_press(
+                                        |s: &mut AppState| {
+                                            s.hotkey_capture =
+                                                Some(crate::app_models::HotkeyCaptureState {
+                                                    field_key: "recordToggleHotkey".into(),
+                                                    field_label: "Record / Stop Dictation".into(),
+                                                    candidate: s
+                                                        .settings
+                                                        .record_toggle_hotkey
+                                                        .clone(),
+                                                    conflict: None,
+                                                });
+                                            if let Some(b) = s.backend.clone() {
+                                                b.set_hotkey_capture(true);
+                                            }
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    pill_button(
+                                        t,
+                                        "wiz-check-hotkey",
+                                        if checking {
+                                            "Cancel Hotkey Check"
+                                        } else {
+                                            "Test Record Hotkey"
+                                        },
+                                        Some(&icons::ZAP),
+                                        checking,
+                                    )
+                                    .on_press(
+                                        move |s: &mut AppState| {
+                                            if let Some(b) = s.backend.clone() {
+                                                if checking {
+                                                    b.cancel_record_check();
+                                                } else {
+                                                    s.setup_wizard.record_check_active = true;
+                                                    s.setup_wizard.record_check_result = Some(
+                                                    "Press your record hotkey now (10s window)…"
+                                                        .into(),
+                                                );
+                                                    b.check_record_shortcut();
+                                                }
+                                            }
+                                        },
+                                    ),
+                                ),
                         ),
                 )
                 .child(if let Some(res) = &s.setup_wizard.record_check_result {
@@ -1251,6 +1223,42 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
             "hey could you maybe send over the Q3 deck when you get a chance today",
             "Could you send the Q3 deck today?",
         ))
+        .child(
+            row()
+                .w_full()
+                .padding(12.0)
+                .gap(10.0)
+                .center_y()
+                .justify_between()
+                .radius(10.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    text(format!(
+                        "Cleanup provider: {} ({}). Local models stay fully offline; cloud providers send only the transcript text.",
+                        s.settings.cleanup_provider, s.settings.cleanup_model
+                    ))
+                    .font(font(12.0, 440.0).lh(17.0))
+                    .color(t.muted)
+                    .wrap()
+                    .grow(1.0),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "wiz-cleanup-provider",
+                        "Configure AI",
+                        Some(&icons::SLIDERS_HORIZONTAL),
+                        false,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.setup_wizard_open = false;
+                        s.settings_open = true;
+                        s.set_deep.show_home = false;
+                        s.settings_group = SettingsGroup::AiCleanup;
+                    }),
+                ),
+        )
 }
 
 fn wizard_output_step(s: &AppState, t: &Theme) -> El {
@@ -1351,48 +1359,92 @@ fn wizard_output_step(s: &AppState, t: &Theme) -> El {
 }
 
 fn wizard_ready_step(s: &AppState, t: &Theme) -> El {
-    col()
-        .w_full()
-        .padding(20.0)
-        .gap(14.0)
-        .child(
-            card(t)
-                .gap(8.0)
+    let mut root = col().w_full().padding(20.0).gap(14.0);
+    if !s.runtime_status.ready {
+        root = root.child(
+            row()
+                .key("wiz-ready-not-ready")
+                .w_full()
+                .padding(14.0)
+                .gap(10.0)
+                .center_y()
+                .justify_between()
+                .radius(12.0)
+                .fill(t.amber_wash)
+                .border(1.0, t.amber.alpha(0.5))
                 .child(
-                    text("You're ready to dictate!")
-                        .font(font(16.0, 650.0))
-                        .color(t.text),
-                )
-                .child(
-                    text(format!(
-                        "Click the box below and press {} (or click Start Recording) to try a live dictation right here.",
-                        if s.settings.record_toggle_hotkey.is_empty() {
-                            "your record hotkey"
-                        } else {
-                            &s.settings.record_toggle_hotkey
-                        }
-                    ))
-                    .font(font(13.0, 430.0).lh(19.0))
-                    .color(t.body)
-                    .wrap()
-                    .w_full(),
-                )
-                .child(
-                    el().w_full()
-                        .min_h(110.0)
-                        .padding(12.0)
-                        .radius(10.0)
-                        .fill(t.field)
-                        .border(1.0, t.border)
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(icon(&icons::WARNING, 16.0).color(t.amber_text))
                         .child(
-                            text_input(&s.setup_wizard.try_text, font(14.0, 430.0).lh(21.0))
-                                .key("wiz-try-input")
-                                .label("Try dictating here")
-                                .w_full()
-                                .color(t.text)
-                                .placeholder("Try speaking a sentence here…", t.faint)
-                                .on_edit(|s: &mut AppState| &mut s.setup_wizard.try_text),
+                            text(if s.runtime_status.message.trim().is_empty() {
+                                "Speech runtime is still downloading or needs a model before live dictation can start.".to_string()
+                            } else {
+                                s.runtime_status.message.clone()
+                            })
+                            .font(font(12.5, 560.0))
+                            .color(t.text)
+                            .wrap(),
                         ),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "wiz-ready-back-speech",
+                        "Finish Speech Setup",
+                        Some(&icons::DOWNLOAD),
+                        true,
+                    )
+                    .on_press(|s: &mut AppState| s.setup_wizard.step = SetupWizardStep::Welcome),
                 ),
-        )
+        );
+    }
+
+    root.child(
+        card(t)
+            .gap(8.0)
+            .child(
+                text(if s.runtime_status.ready {
+                    "You're ready to dictate!"
+                } else {
+                    "Almost ready — finish speech setup above to test live dictation"
+                })
+                .font(font(16.0, 650.0))
+                .color(t.text),
+            )
+            .child(
+                text(format!(
+                    "Click the box below and press {} (or click Start Recording) to try a live dictation right here.",
+                    if s.settings.record_toggle_hotkey.is_empty() {
+                        "your record hotkey"
+                    } else {
+                        &s.settings.record_toggle_hotkey
+                    }
+                ))
+                .font(font(13.0, 430.0).lh(19.0))
+                .color(t.body)
+                .wrap()
+                .w_full(),
+            )
+            .child(
+                el().w_full()
+                    .min_h(110.0)
+                    .padding(12.0)
+                    .radius(10.0)
+                    .fill(t.field)
+                    .border(1.0, t.border)
+                    .child(
+                        text_input(&s.setup_wizard.try_text, font(14.0, 430.0).lh(21.0))
+                            .key("wiz-try-input")
+                            .label("Try dictating here")
+                            .w_full()
+                            .color(t.text)
+                            .placeholder("Try speaking a sentence here…", t.faint)
+                            .on_edit(|s: &mut AppState| &mut s.setup_wizard.try_text),
+                    ),
+            ),
+    )
 }

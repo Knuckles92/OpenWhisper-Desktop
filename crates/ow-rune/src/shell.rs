@@ -335,7 +335,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
         }
         root = root.child(workspace);
         if !s.history_open {
-            root = root.child(pages::history::edge_tab(t).key("history-edge-wrap"));
+            root = root.child(pages::history::edge_tab(s, t).key("history-edge-wrap"));
         }
     } else {
         root = root.child(page_row).child(bottom_tabs(s, t));

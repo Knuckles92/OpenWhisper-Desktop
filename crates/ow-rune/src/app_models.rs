@@ -658,16 +658,26 @@ pub struct HistoryCalendarState {
 /// History Export modal state.
 #[derive(Clone, Debug)]
 pub struct HistoryExportState {
-    pub format: String, // "markdown" | "json" | "csv" | "txt"
+    pub format: String,       // "md" | "json" | "csv" | "txt" | "srt" | "vtt"
+    pub include_text: String, // "cleaned" | "raw" | "both"
     pub starred_only: bool,
+    pub audio_only: bool,
+    pub separate_files: bool,
+    pub from_date: TextEdit,
+    pub to_date: TextEdit,
     pub last_preview: Option<String>,
 }
 
 impl Default for HistoryExportState {
     fn default() -> Self {
         Self {
-            format: "markdown".into(),
+            format: "md".into(),
+            include_text: "cleaned".into(),
             starred_only: false,
+            audio_only: false,
+            separate_files: false,
+            from_date: TextEdit::new(""),
+            to_date: TextEdit::new(""),
             last_preview: None,
         }
     }
@@ -836,12 +846,39 @@ impl Default for SetupWizardState {
 }
 
 /// Quick Record extended state (active recording profile, restyle preview, voice routing,
-/// and live component download progress).
-#[derive(Default)]
+/// upload batch options, result view toggles, and live component download progress).
 pub struct QuickRecordExtra {
     pub recording_profile: Option<ow_app::controller::UiRecordingProfile>,
     pub restyled_preview: Option<(String, String, String)>, // (entry_id, profile_name, text)
     pub restyle_busy: bool,
     pub voice_routing: Option<ow_automation::actions::routing::RoutingStatus>,
     pub downloads: std::collections::BTreeMap<String, DownloadProgressRow>,
+    pub upload_profile_id: String,
+    pub upload_relation: ow_engine::batch::BatchRelation,
+    pub upload_custom_instructions: TextEdit,
+    pub upload_custom_combine: bool,
+    pub upload_decode_on_host: bool,
+    pub staged_uploads: Vec<ow_app::controller::UiUploadFileInput>,
+    pub result_show_raw: bool,
+    pub result_stats_expanded: bool,
+}
+
+impl Default for QuickRecordExtra {
+    fn default() -> Self {
+        Self {
+            recording_profile: None,
+            restyled_preview: None,
+            restyle_busy: false,
+            voice_routing: None,
+            downloads: std::collections::BTreeMap::new(),
+            upload_profile_id: String::new(),
+            upload_relation: ow_engine::batch::BatchRelation::Separate,
+            upload_custom_instructions: TextEdit::new(""),
+            upload_custom_combine: false,
+            upload_decode_on_host: false,
+            staged_uploads: Vec::new(),
+            result_show_raw: false,
+            result_stats_expanded: false,
+        }
+    }
 }

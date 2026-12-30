@@ -6,8 +6,8 @@ use crate::icons;
 use crate::state::AppState;
 use crate::theme::{MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font, mono};
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, Span, TextEdit, Transition, Tx, col, el, icon, rich, row,
-    text, text_input,
+    Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Span, TextEdit, Transition, Tx, col, el,
+    icon, rich, row, text, text_input,
 };
 
 #[must_use]
@@ -133,8 +133,8 @@ pub fn ref_chip(s: &AppState, t: &Theme, key_prefix: &str, reference: &str) -> E
         )
 }
 
-/// Reusable inline audio playback bar with Play/Pause, Stop, interactive click-to-seek
-/// scrubber segments, and position / duration readout (mirrors `AudioPlayerBar.tsx`).
+/// Reusable inline audio playback bar with Play/Pause, Stop, smooth continuous pointer/drag
+/// scrubber, recording-conflict guard, and position / duration readout (mirrors `AudioPlayerBar.tsx`).
 #[must_use]
 pub fn audio_player_bar(
     s: &AppState,
@@ -146,6 +146,7 @@ pub fn audio_player_bar(
 ) -> El {
     let is_this_path = s.playback.path.as_deref() == Some(audio_path.as_str());
     let playing_this = s.playback.playing && is_this_path;
+    let recording_blocked = s.is_busy_dictating() || s.meeting_recording || s.walkthrough_recording;
     let pos_ms = if is_this_path {
         s.playback.position_ms
     } else {
@@ -158,6 +159,7 @@ pub fn audio_player_bar(
     };
     let pct = (pos_ms as f32 / dur_ms.max(1) as f32).clamp(0.0, 1.0);
     let play_path = audio_path.clone();
+    let scrub_path = audio_path.clone();
     let display_label = label.unwrap_or_else(|| {
         std::path::Path::new(&audio_path)
             .file_name()
@@ -166,48 +168,79 @@ pub fn audio_player_bar(
             .to_string()
     });
 
-    // 20-segment clickable seek track for instant scrubbing without native range slider quirks.
-    let mut track = row()
+    // Smooth continuous drag/click scrubber track using Rune's native `on_drag`.
+    let fill_frac = pct.max(0.002);
+    let rem_frac = (1.0 - pct).max(0.002);
+    let track = row()
         .key(format!("{key_prefix}-track"))
+        .role("slider")
+        .label(format!(
+            "Playback position {} of {}",
+            fmt_duration_ms(pos_ms as i64),
+            fmt_duration_ms(dur_ms as i64)
+        ))
+        .help(if recording_blocked {
+            "Pause active recording before scrubbing playback".to_string()
+        } else {
+            "Click or drag to seek audio".to_string()
+        })
+        .focusable(!recording_blocked)
+        .cursor(if recording_blocked {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
         .w_full()
-        .h(18.0)
-        .gap(2.5)
-        .center_y();
-    let segments = 20u64;
-    for i in 0..segments {
-        let frac = (i as f32 + 0.5) / segments as f32;
-        let filled = frac <= pct;
-        let target_ms = (dur_ms * i) / segments;
-        let seek_path = audio_path.clone();
-        track = track.child(
-            el().key(format!("{key_prefix}-seg-{i}"))
-                .role("button")
-                .label(format!("Seek to {}", fmt_duration_ms(target_ms as i64)))
-                .help(format!("Seek to {}", fmt_duration_ms(target_ms as i64)))
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .grow(1.0)
-                .h(if filled { 8.0 } else { 5.0 })
-                .radius(3.0)
-                .fill(if filled {
-                    t.accent
+        .h(20.0)
+        .center_y()
+        .opacity(if recording_blocked { 0.5 } else { 1.0 })
+        .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
+            if s.is_busy_dictating() || s.meeting_recording || s.walkthrough_recording {
+                return;
+            }
+            let frac = (d.x / d.w.max(1.0)).clamp(0.0, 1.0);
+            let target_ms = (dur_ms as f64 * f64::from(frac)).round() as u64;
+            s.playback.position_ms = target_ms;
+            s.playback.duration_ms = dur_ms;
+            s.playback.path = Some(scrub_path.clone());
+            if matches!(d.phase, Phase::Down | Phase::Up)
+                && let Some(b) = s.backend.clone()
+            {
+                if s.playback.playing {
+                    b.seek_audio(target_ms);
                 } else {
-                    t.border_strong.alpha(0.7)
-                })
-                .hover_fill(t.accent_soft)
-                .focus_ring(1.5, 1.0, t.focus_ring_color())
-                .motion(MOTION_INSTANT)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        if s.playback.path.as_deref() == Some(seek_path.as_str()) {
-                            b.seek_audio(target_ms);
+                    b.play_audio_at(scrub_path.clone(), target_ms);
+                }
+            }
+            tx.wake_after(std::time::Duration::ZERO);
+        })
+        .child(
+            row()
+                .w_full()
+                .h(6.0)
+                .center_y()
+                .radius(3.0)
+                .fill(t.border_strong.alpha(0.55))
+                .child(
+                    el().grow(fill_frac)
+                        .h_full()
+                        .radius(3.0)
+                        .fill(if playing_this {
+                            t.accent
                         } else {
-                            b.play_audio_at(seek_path.clone(), target_ms);
-                        }
-                    }
-                }),
+                            t.accent_soft
+                        }),
+                )
+                .child(
+                    el().size(12.0, 12.0)
+                        .radius(6.0)
+                        .fill(Color::WHITE)
+                        .border(2.0, t.accent)
+                        .shadow(1.0, 3.0, t.card_shadow())
+                        .a11y_hidden(),
+                )
+                .child(el().grow(rem_frac).h_full()),
         );
-    }
 
     row()
         .key(format!("{key_prefix}-player"))
@@ -232,7 +265,9 @@ pub fn audio_player_bar(
             icon_button(
                 t,
                 format!("{key_prefix}-play"),
-                if playing_this {
+                if recording_blocked {
+                    "Playback unavailable while recording"
+                } else if playing_this {
                     "Pause playback"
                 } else {
                     "Play audio"
@@ -242,9 +277,16 @@ pub fn audio_player_bar(
                 } else {
                     &icons::PLAY
                 },
-                if playing_this { t.accent_soft } else { t.text },
+                if recording_blocked {
+                    t.faint
+                } else if playing_this {
+                    t.accent_soft
+                } else {
+                    t.text
+                },
                 32.0,
             )
+            .opacity(if recording_blocked { 0.5 } else { 1.0 })
             .fill(if playing_this { t.tint } else { t.field })
             .border(
                 t.hairline(),
@@ -254,7 +296,15 @@ pub fn audio_player_bar(
                     t.border
                 },
             )
-            .on_press(move |s: &mut AppState| {
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                if s.is_busy_dictating() || s.meeting_recording || s.walkthrough_recording {
+                    s.toast(
+                        "Finish or pause active recording before playing audio",
+                        crate::state::ToastTone::Warning,
+                        tx,
+                    );
+                    return;
+                }
                 if let Some(b) = s.backend.clone() {
                     if playing_this {
                         b.toggle_pause_audio();

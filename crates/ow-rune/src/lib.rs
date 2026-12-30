@@ -110,16 +110,13 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         delta
     };
 
-    // Trigger live history search whenever the search text edits.
-    if s.history_query.text != s.history_last_query {
-        s.history_last_query = s.history_query.text.clone();
-        if let Some(bridge) = s.backend.clone() {
-            bridge.query_history(
-                s.history_last_query.clone(),
-                s.history_starred_only,
-                s.history_source_filter.clone(),
-            );
-        }
+    // Debounce live FTS5 history search (200 ms quiet window) and Scratchpad draft save (450 ms).
+    if s.history_query.text != s.history_pending_query {
+        s.history_pending_query = s.history_query.text.clone();
+        s.history_search_debounce_secs = 0.20;
+    }
+    if s.scratchpad_text.text != s.scratchpad_last_synced && s.scratchpad_save_debounce <= 0.0 {
+        s.scratchpad_save_debounce = 0.45;
     }
 
     // Sync native OS color scheme (dark/light titlebar & menus) whenever theme preference changes.
@@ -316,6 +313,10 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     }
                     'h' if !tx.text_focused() && s.window_mode == WindowMode::Normal => {
                         s.history_open = !s.history_open;
+                        return true;
+                    }
+                    'f' if s.viewing_entry.is_some() => {
+                        s.viewer_find_open = !s.viewer_find_open;
                         return true;
                     }
                     _ => {}

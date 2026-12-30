@@ -298,6 +298,82 @@ pub fn view(s: &AppState, t: &Theme) -> El {
         card = card.child(latest_transcript_card(s, t, entry));
     }
 
+    // Compact footer controls: Settings, Minimize to Tray, Quit
+    card = card.child(
+        row()
+            .key("compact-footer-controls")
+            .w_full()
+            .pt(6.0)
+            .center_y()
+            .justify_between()
+            .gap(6.0)
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        crate::widgets::pill_button(
+                            t,
+                            "compact-foot-settings",
+                            "Settings",
+                            Some(&icons::SLIDERS_HORIZONTAL),
+                            false,
+                        )
+                        .h(28.0)
+                        .px(9.0)
+                        .on_press(|s: &mut AppState| {
+                            s.switch_window_mode(WindowMode::Normal);
+                            s.settings_open = true;
+                        }),
+                    )
+                    .child(
+                        crate::widgets::pill_button(
+                            t,
+                            "compact-foot-tray",
+                            "Hide to Tray",
+                            Some(&icons::MINIMIZE),
+                            false,
+                        )
+                        .h(28.0)
+                        .px(9.0)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(h) = &s.main_handle {
+                                h.hide();
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                crate::widgets::danger_button(t, "compact-foot-quit", "Quit", Some(&icons::X))
+                    .h(28.0)
+                    .px(9.0)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        let mut reasons: Vec<String> = s
+                            .backend
+                            .as_ref()
+                            .map(|b| {
+                                b.controller()
+                                    .busy_reasons()
+                                    .into_iter()
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if s.has_unsaved_walkthrough_edits() {
+                            reasons.push("Unsaved Walkthrough review edits".into());
+                        }
+                        if reasons.is_empty() {
+                            if let Some(b) = s.backend.clone() {
+                                b.shutdown();
+                            }
+                            tx.quit();
+                        } else {
+                            s.quit_confirm = Some(crate::state::QuitConfirmState { reasons });
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
+                    }),
+            ),
+    );
+
     let mut root = col()
         .key("compact-view-root")
         .w_full()
@@ -841,15 +917,8 @@ fn latest_transcript_card(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El
                         .hover_fill(t.hover)
                         .press_scale(0.96)
                         .on_press(move |s: &mut AppState| {
-                            s.editing_title = rune::TextEdit::new(&open_entry.title);
-                            s.editing_notes = rune::TextEdit::new(
-                                open_entry.annotations.as_deref().unwrap_or(""),
-                            );
-                            s.editing_summary = rune::TextEdit::new("");
-                            s.editing_tags = rune::TextEdit::new(open_entry.tags.join(", "));
-                            s.viewing_raw_tab = false;
-                            s.viewing_entry = Some(open_entry.clone());
-                            s.window_mode = WindowMode::Normal;
+                            s.open_history_entry(open_entry.clone());
+                            s.switch_window_mode(WindowMode::Normal);
                         })
                         .child(icon(&icons::EXTERNAL_LINK, 11.5).color(t.muted))
                         .child(text("Details").font(font(11.5, 540.0)).color(t.muted)),
