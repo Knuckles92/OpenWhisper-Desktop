@@ -265,6 +265,15 @@ impl SnapMark {
                 surf.stroke_rect(rx, ry, rw, rh, thick as i32, rgba);
             }
             SnapTool::Ellipse => {
+                if self.infill {
+                    surf.fill_ellipse(
+                        rx as f32,
+                        ry as f32,
+                        rw as f32,
+                        rh as f32,
+                        [rgba[0], rgba[1], rgba[2], 36],
+                    );
+                }
                 surf.stroke_ellipse(rx as f32, ry as f32, rw as f32, rh as f32, thick, rgba);
             }
             SnapTool::Pen | SnapTool::Highlight => {
@@ -293,11 +302,41 @@ impl SnapMark {
                 let r = 15.0 * scale;
                 surf.fill_circle(x0, y0, r + 2.0, [255, 255, 255, 255]);
                 surf.fill_circle(x0, y0, r, rgba);
+                let label = self.step_num.max(1).to_string();
+                let txt_scale = (scale * 1.8).round().clamp(1.0, 4.0) as i32;
+                let (tw, th) = RgbaSurface::measure_text_scaled(&label, txt_scale);
+                let fg = if self.color_idx == 6 {
+                    [17, 17, 19, 255]
+                } else {
+                    [255, 255, 255, 255]
+                };
+                surf.draw_text_scaled(
+                    (x0 - tw as f32 * 0.5).round() as i32,
+                    (y0 - th as f32 * 0.5).round() as i32,
+                    &label,
+                    txt_scale,
+                    fg,
+                );
             }
             SnapTool::Text => {
-                let tw = ((self.text.len().max(4) as f32 * 9.0 + 22.0) * scale) as i32;
-                let th = (28.0 * scale) as i32;
+                let label = if self.text.trim().is_empty() {
+                    "Note"
+                } else {
+                    self.text.trim()
+                };
+                let txt_scale = (scale * 1.8).round().clamp(1.0, 4.0) as i32;
+                let (text_w, text_h) = RgbaSurface::measure_text_scaled(label, txt_scale);
+                let pad_x = (10.0 * scale).round() as i32;
+                let pad_y = (7.0 * scale).round() as i32;
+                let tw = (text_w + pad_x * 2).max((48.0 * scale) as i32);
+                let th = (text_h + pad_y * 2).max((26.0 * scale) as i32);
                 surf.fill_rounded_rect(rx, ry, tw, th, 6, rgba);
+                let fg = if self.color_idx == 7 {
+                    [255, 255, 255, 255]
+                } else {
+                    [16, 17, 20, 255]
+                };
+                surf.draw_text_scaled(rx + pad_x, ry + pad_y, label, txt_scale, fg);
             }
             SnapTool::Redact => {
                 surf.apply_redaction(rx, ry, rw, rh, &self.redact_style);
@@ -318,17 +357,36 @@ pub enum SnapDestination {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SnapDragMode {
+    #[default]
+    New,
+    Move,
+    ResizeNW,
+    ResizeN,
+    ResizeNE,
+    ResizeE,
+    ResizeSE,
+    ResizeS,
+    ResizeSW,
+    ResizeW,
+}
+
 /// Active fullscreen Snap Picker & GPU Screenshot Markup Canvas state.
 pub struct SnapSessionState {
     pub destination: SnapDestination,
+    pub original_frame: CachedImage,
     pub frame: CachedImage,
     /// Normalized selection rect `[x, y, w, h]` in `0.0..=1.0`.
     pub selection: [f32; 4],
     pub has_selection: bool,
+    pub drag_mode: SnapDragMode,
+    pub drag_origin_selection: [f32; 4],
     pub snapping: bool,
     pub editing_markup: bool,
     pub tool: SnapTool,
     pub color_idx: usize,
+    pub stroke_width: f32,
     pub infill: bool,
     pub redact_style: String,
     pub next_id: u64,
@@ -345,13 +403,17 @@ impl SnapSessionState {
     pub fn new(destination: SnapDestination, frame: CachedImage, start_in_markup: bool) -> Self {
         Self {
             destination,
+            original_frame: frame.clone(),
             frame,
             selection: [0.12, 0.12, 0.76, 0.74],
             has_selection: start_in_markup,
+            drag_mode: SnapDragMode::New,
+            drag_origin_selection: [0.12, 0.12, 0.76, 0.74],
             snapping: true,
             editing_markup: start_in_markup,
             tool: SnapTool::Arrow,
             color_idx: 0,
+            stroke_width: 3.5,
             infill: false,
             redact_style: "blackout".into(),
             next_id: 1,

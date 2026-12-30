@@ -15,8 +15,8 @@ use ow_core::settings::SnapRedactStyle;
 use ow_walkthrough::live::Action as LiveDrawingAction;
 use ow_walkthrough::snap::{PointF, Rect, snap_point};
 use rune::{
-    Color, Cx, Drag, El, Icon, Phase, Shape, SharedWindowSpec, SurfaceFit, Tx, WindowOptions,
-    canvas_with, el, icon, row, text,
+    Color, Cx, Drag, El, Icon, Key, KeyEvent, Phase, Shape, SharedWindowSpec, SurfaceFit, Tx,
+    WindowOptions, canvas_with, el, icon, row, text,
 };
 
 const DELAY_CYCLE: [u8; 6] = [0, 1, 2, 3, 5, 10];
@@ -70,6 +70,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         SharedWindowSpec::new("ink", "OpenWhisper Live Ink", size, canvas_window_view)
             .options(canvas_options)
             .poll(crate::poll)
+            .on_key_capture(on_ink_key)
             .on_close(|s, _| {
                 s.ink_window = None;
             })
@@ -107,6 +108,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         )
         .options(bar_options)
         .poll(crate::poll)
+        .on_key_capture(on_ink_key)
         .on_close(|s, _| {
             s.ink_bar_window = None;
         })
@@ -114,6 +116,155 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     );
     bar_handle.set_exclude_from_capture(true);
     s.ink_bar_window = Some(bar_handle);
+}
+
+fn trigger_ink_snap(s: &mut AppState, tx: &mut Tx) {
+    if s.wt_deep.ink_busy {
+        return;
+    }
+    let (wt_id, keep, region_rect, marks) = match &s.ink_session {
+        Some(i) => (
+            i.walkthrough_id.clone(),
+            i.keep_marks,
+            i.region_rect,
+            i.marks.clone(),
+        ),
+        None => return,
+    };
+    if let Some(b) = s.backend.clone() {
+        s.wt_deep.ink_busy = true;
+        b.capture_live_ink_snapshot(
+            wt_id,
+            s.wt_deep.ink_display_bounds,
+            region_rect,
+            marks,
+            keep,
+        );
+    } else {
+        let mut surf = crate::media::RgbaSurface::from_cached(&make_demo_screenshot(1, 960, 600));
+        for m in &marks {
+            m.rasterize(&mut surf);
+        }
+        s.media.insert("shot-ink", surf.into_cached());
+        s.toast("Snapped live ink drawing", ToastTone::Success, tx);
+        if !keep && let Some(i) = &mut s.ink_session {
+            i.marks.clear();
+        }
+    }
+}
+
+fn on_ink_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.ink_session.is_none() {
+        return false;
+    }
+    let ctrl = ev.mods.ctrl || ev.mods.cmd;
+    match &ev.key {
+        Key::Escape => {
+            if let Some(ink) = &mut s.ink_session
+                && ink.tool.is_some()
+            {
+                ink.tool = None;
+                sync_click_through(s);
+                return true;
+            }
+            s.ink_session = None;
+            close(s);
+            return true;
+        }
+        Key::Enter if !tx.text_focused() => {
+            trigger_ink_snap(s, tx);
+            return true;
+        }
+        _ => {}
+    }
+
+    let key_ch = match &ev.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(t) if t.len() == 1 => t.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    };
+    let Some(ch) = key_ch else {
+        return false;
+    };
+
+    if ctrl {
+        if let Some(ink) = &mut s.ink_session {
+            match ch {
+                'z' if ev.mods.shift => {
+                    if let Some(m) = ink.redo.pop() {
+                        ink.marks.push(m);
+                    }
+                    return true;
+                }
+                'z' => {
+                    if let Some(m) = ink.marks.pop() {
+                        ink.redo.push(m);
+                    }
+                    return true;
+                }
+                'y' => {
+                    if let Some(m) = ink.redo.pop() {
+                        ink.marks.push(m);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+
+    if tx.text_focused() {
+        return false;
+    }
+
+    if let Some(ink) = &mut s.ink_session {
+        let mut armed = false;
+        match ch {
+            'a' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Arrow));
+                armed = true;
+            }
+            'b' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Box));
+                armed = true;
+            }
+            'o' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Ellipse));
+                armed = true;
+            }
+            'p' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Pen));
+                armed = true;
+            }
+            'h' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Highlight));
+                armed = true;
+            }
+            't' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Text));
+                armed = true;
+            }
+            'n' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Step));
+                armed = true;
+            }
+            'r' => {
+                ink.tool = Some(InkToolMode::Draw(SnapTool::Redact));
+                armed = true;
+            }
+            '1'..='8' => {
+                ink.color_idx = (ch as u8 - b'1') as usize;
+                return true;
+            }
+            _ => {}
+        }
+        if armed {
+            sync_click_through(s);
+            return true;
+        }
+    }
+    false
 }
 
 /// Keep the fullscreen Ink canvas click-through whenever no tool is armed.

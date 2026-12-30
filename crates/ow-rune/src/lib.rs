@@ -142,6 +142,13 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
 
     let changed = s.step(dt);
+    let dirty_wt = s.has_unsaved_walkthrough_edits();
+    if dirty_wt != s.wt_deep.last_dirty_synced {
+        s.wt_deep.last_dirty_synced = dirty_wt;
+        if let Some(b) = s.backend.clone() {
+            b.set_walkthrough_review_dirty(dirty_wt);
+        }
+    }
     overlay::close_overlay_when_idle(s);
     windows::sync_secondary_windows(s);
     windows::ink::sync_click_through(s);

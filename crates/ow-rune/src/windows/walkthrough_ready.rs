@@ -225,7 +225,7 @@ pub fn ready_card(s: &AppState, t: &Theme) -> El {
     {
         el().size(88.0, 56.0)
             .radius(8.0)
-            .pixels_fit(px, SurfaceFit::Fill)
+            .pixels_fit(px, SurfaceFit::Fit)
             .border(1.0, t.border)
     } else {
         el().size(88.0, 56.0)

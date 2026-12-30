@@ -29,7 +29,9 @@ use ow_walkthrough::desktop::{
     LiveBoardEdit, UiWalkthroughDetail, UiWalkthroughSummary, WalkthroughDocumentAction,
 };
 use ow_walkthrough::library::PromptEdit;
-use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{
+    Color, DragItem, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text, text_input,
+};
 
 // ---------------------------------------------------------------------------
 // Public Overlay Modals (wired into `shell.rs`)
@@ -705,6 +707,7 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
 
 fn capture_settings_card(s: &AppState, t: &Theme) -> El {
     let ui = &s.walkthrough_ui;
+    let locked = s.walkthrough_recording;
     let styles = s.wt_deep.effective_styles();
     let matched_style = style_for_instructions(&ui.writeup_prompt.text, styles);
 
@@ -724,7 +727,7 @@ fn capture_settings_card(s: &AppState, t: &Theme) -> El {
                 .role("radio")
                 .label(format!("Capture delay {lbl}"))
                 .checked(on)
-                .focusable(true)
+                .focusable(!locked)
                 .grow(1.0)
                 .h(26.0)
                 .center()
@@ -732,6 +735,9 @@ fn capture_settings_card(s: &AppState, t: &Theme) -> El {
                 .fill(if on { t.tint } else { t.field })
                 .border(1.0, if on { t.accent.alpha(0.6) } else { t.border })
                 .on_press(move |s: &mut AppState| {
+                    if s.walkthrough_recording {
+                        return;
+                    }
                     s.walkthrough_ui.capture_delay_secs = sec;
                     persist_walkthrough_prefs(s);
                 })
@@ -776,34 +782,74 @@ fn capture_settings_card(s: &AppState, t: &Theme) -> El {
         );
     }
 
-    let mut writer_row = row().w_full().gap(5.0);
-    for (val, lbl) in [
-        ("claude_code", "Claude"),
-        ("codex", "Codex"),
-        ("opencode_cli", "OpenCode"),
-    ] {
+    let is_agent_installed = |id: &str| -> bool {
+        if s.backend.is_none() || s.installed_agents.is_empty() {
+            return true;
+        }
+        s.installed_agents.iter().any(|a| {
+            a.available
+                && (a.id == id
+                    || (id == "opencode_cli" && a.id == "opencode")
+                    || (id == "claude_code" && a.id == "claude"))
+        })
+    };
+    let mut writer_choices: Vec<(&'static str, &'static str, bool)> = vec![
+        ("claude_code", "Claude", is_agent_installed("claude_code")),
+        ("codex", "Codex", is_agent_installed("codex")),
+        (
+            "opencode_cli",
+            "OpenCode",
+            is_agent_installed("opencode_cli"),
+        ),
+    ];
+    if s.settings.remote_paired_host.is_some() {
+        writer_choices.push(("remote_host", "Paired Host", true));
+    }
+
+    let mut writer_row = row().w_full().gap(5.0).flex_wrap();
+    for (val, lbl, installed) in writer_choices {
         let on = ui.writer_agent == val;
         writer_row = writer_row.child(
             row()
                 .key(format!("wt-writer-{val}"))
                 .role("radio")
-                .label(lbl)
+                .label(if installed {
+                    lbl.to_string()
+                } else {
+                    format!("{lbl} (Not installed)")
+                })
+                .help(if installed {
+                    format!("Use {lbl} for AI write-ups")
+                } else {
+                    format!("{lbl} CLI was not detected on PATH")
+                })
                 .checked(on)
-                .focusable(true)
+                .focusable(!locked)
                 .grow(1.0)
-                .h(26.0)
+                .h(28.0)
+                .px(6.0)
+                .gap(4.0)
                 .center()
                 .radius(7.0)
+                .opacity(if installed { 1.0 } else { 0.65 })
                 .fill(if on { t.purple_wash } else { t.field })
                 .border(1.0, if on { t.purple.alpha(0.6) } else { t.border })
                 .on_press(move |s: &mut AppState| {
+                    if s.walkthrough_recording {
+                        return;
+                    }
                     s.walkthrough_ui.writer_agent = val.to_string();
                     persist_walkthrough_prefs(s);
                 })
                 .child(
-                    text(lbl)
-                        .font(font(11.0, if on { 620.0 } else { 480.0 }))
-                        .color(if on { t.purple_text } else { t.muted }),
+                    text(if installed {
+                        lbl.to_string()
+                    } else {
+                        format!("{lbl} (CLI?)")
+                    })
+                    .font(font(10.8, if on { 620.0 } else { 480.0 }))
+                    .color(if on { t.purple_text } else { t.muted })
+                    .truncate(),
                 ),
         );
     }
@@ -903,7 +949,19 @@ fn capture_settings_card(s: &AppState, t: &Theme) -> El {
 
     card(t)
         .gap(10.0)
-        .child(section_label(t, "CAPTURE & WRITE-UP"))
+        .opacity(if locked { 0.65 } else { 1.0 })
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(section_label(t, "CAPTURE & WRITE-UP"))
+                .child(if locked {
+                    badge("Locked while recording", t.amber_text, t.amber_wash)
+                } else {
+                    el()
+                }),
+        )
         .child(
             row()
                 .w_full()
@@ -925,6 +983,9 @@ fn capture_settings_card(s: &AppState, t: &Theme) -> El {
                     "Auto Mode",
                     ui.auto_mode,
                     |s, _| {
+                        if s.walkthrough_recording {
+                            return;
+                        }
                         s.walkthrough_ui.auto_mode = !s.walkthrough_ui.auto_mode;
                         persist_walkthrough_prefs(s);
                     },
@@ -1172,7 +1233,7 @@ fn library_row(s: &AppState, t: &Theme, item: &UiWalkthroughSummary) -> El {
     {
         el().size(52.0, 36.0)
             .radius(6.0)
-            .pixels_fit(px, SurfaceFit::Fill)
+            .pixels_fit(px, SurfaceFit::Fit)
             .border(1.0, t.border)
     } else {
         el().size(52.0, 36.0)
@@ -1449,7 +1510,7 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail) -> E
                 el().w(180.0)
                     .h(108.0)
                     .radius(8.0)
-                    .pixels_fit(px, SurfaceFit::Fill)
+                    .pixels_fit(px, SurfaceFit::Fit)
                     .border(1.0, t.border)
             } else {
                 el().w(180.0)
@@ -1819,7 +1880,7 @@ fn draft_recovery_view(
                 el().key(format!("draft-shot-{}", shot.id))
                     .size(132.0, 84.0)
                     .radius(8.0)
-                    .pixels_fit(px, SurfaceFit::Fill)
+                    .pixels_fit(px, SurfaceFit::Fit)
                     .border(1.0, t.border)
             } else {
                 el().key(format!("draft-shot-{}", shot.id))
@@ -2148,6 +2209,13 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
                 Some(&icons::EXTERNAL_LINK),
                 false,
             )
+            .help("Click to open PDF, or drag directly into another app")
+            .drag_out(|s: &AppState| {
+                s.wt_deep
+                    .review_pdf_path
+                    .as_ref()
+                    .map(|p| DragItem::new().file(p))
+            })
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if busy {
                     return;
@@ -2525,6 +2593,12 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
                                 Some(&icons::EXTERNAL_LINK),
                                 false,
                             )
+                            .drag_out(|s: &AppState| {
+                                s.wt_deep
+                                    .review_docx_path
+                                    .as_ref()
+                                    .map(|p| DragItem::new().file(p))
+                            })
                             .on_press(move |s: &mut AppState| {
                                 s.wt_deep.more_menu_open = false;
                                 if let Some(b) = s.backend.clone() {
@@ -2539,6 +2613,12 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
                         )
                         .child(
                             pill_button(t, "wt-more-md", "Open MD", Some(&icons::FILE_TEXT), false)
+                                .drag_out(|s: &AppState| {
+                                    s.wt_deep
+                                        .review_md_path
+                                        .as_ref()
+                                        .map(|p| DragItem::new().file(p))
+                                })
                                 .on_press(move |s: &mut AppState| {
                                     s.wt_deep.more_menu_open = false;
                                     if let Some(b) = s.backend.clone() {
@@ -2940,7 +3020,7 @@ fn spoken_storyboard_body(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail,
                     .w(212.0)
                     .h(126.0)
                     .radius(10.0)
-                    .pixels_fit(px, SurfaceFit::Fill)
+                    .pixels_fit(px, SurfaceFit::Fit)
                     .border(1.0, t.border)
             } else {
                 el().key(format!("sp-thumb-empty-{sid}"))
@@ -3861,7 +3941,7 @@ fn writeup_storyboard_body(
                     .w(204.0)
                     .h(120.0)
                     .radius(10.0)
-                    .pixels_fit(px, SurfaceFit::Fill)
+                    .pixels_fit(px, SurfaceFit::Fit)
                     .border(1.0, t.border)
                     .on_press(move |s: &mut AppState| {
                         open_zoom_for_shot(

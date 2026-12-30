@@ -108,6 +108,88 @@ fn snap_markup_rasterization_and_png_roundtrip() {
     }
 
     let summary = sn.markup_summary();
+    assert!(!summary.is_empty());
+
+    // Explicitly verify Step digits, Text callouts, and filled Ellipse paint interior pixels!
+    let blank = openwhisper_rune::media::RgbaSurface::new(240, 140, [0, 0, 0, 255]).into_cached();
+    let mut sn_check = SnapSessionState::new(SnapDestination::Standalone, blank, true);
+    sn_check.marks.push(SnapMark {
+        id: 101,
+        tool: SnapTool::Step,
+        color_idx: 3, // Blue circle with white digit "1"
+        stroke_width: 3.0,
+        start: [0.2, 0.5],
+        end: [0.2, 0.5],
+        points: Vec::new(),
+        step_num: 1,
+        text: String::new(),
+        infill: false,
+        redact_style: "blackout".into(),
+    });
+    sn_check.marks.push(SnapMark {
+        id: 102,
+        tool: SnapTool::Text,
+        color_idx: 4, // Yellow pill with dark text "OK"
+        stroke_width: 3.0,
+        start: [0.4, 0.35],
+        end: [0.4, 0.35],
+        points: Vec::new(),
+        step_num: 0,
+        text: "OK".into(),
+        infill: false,
+        redact_style: "blackout".into(),
+    });
+    sn_check.marks.push(SnapMark {
+        id: 103,
+        tool: SnapTool::Ellipse,
+        color_idx: 0, // Coral red with interior infill
+        stroke_width: 3.0,
+        start: [0.7, 0.25],
+        end: [0.95, 0.75],
+        points: Vec::new(),
+        step_num: 0,
+        text: String::new(),
+        infill: true,
+        redact_style: "blackout".into(),
+    });
+    let out = sn_check.export_composited();
+    // 1. White digit pixels inside Step badge around (48, 70)
+    let mut white_step_px = 0usize;
+    for y in 60..80 {
+        for x in 38..58 {
+            let i = (y * out.width as usize + x) * 4;
+            if out.rgba[i] > 240 && out.rgba[i + 1] > 240 && out.rgba[i + 2] > 240 {
+                white_step_px += 1;
+            }
+        }
+    }
+    assert!(
+        white_step_px > 5,
+        "Step badge should rasterize white digit pixels"
+    );
+
+    // 2. Dark glyph pixels inside yellow Text callout pill around (96..160, 49..80)
+    let mut dark_text_px = 0usize;
+    for y in 52..76 {
+        for x in 100..155 {
+            let i = (y * out.width as usize + x) * 4;
+            if out.rgba[i] < 40 && out.rgba[i + 1] < 40 && out.rgba[i + 2] < 40 {
+                dark_text_px += 1;
+            }
+        }
+    }
+    assert!(
+        dark_text_px > 5,
+        "Text callout should rasterize dark text glyph pixels"
+    );
+
+    // 3. Reddish infill pixel at the exact center of the filled Ellipse (198, 70)
+    let ci = (70 * out.width as usize + 198) * 4;
+    assert!(
+        out.rgba[ci] > 15,
+        "Filled ellipse center should receive semi-transparent infill tint, got {:?}",
+        &out.rgba[ci..ci + 4]
+    );
     assert!(summary.contains("Arrow") && summary.contains("Redact"));
     let exported = sn.export_composited();
     assert_eq!((exported.width, exported.height), (320, 200));

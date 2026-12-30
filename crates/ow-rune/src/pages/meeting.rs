@@ -9,9 +9,12 @@
 use crate::icons;
 use crate::pages::meeting_setup::{
     agent_card, build_reader_html, build_reader_markdown, build_reader_txt, custom_report_section,
-    finishing_card, processing_status_card, progress_bar, recovery_banner, screenshots_strip,
+    finishing_card, processing_status_card, recovery_banner, screenshots_strip,
 };
-use crate::state::{AppState, DropdownMenu, MeetingReaderTab, SettingsGroup, ToastTone};
+use crate::state::{
+    AppState, ConfirmAction, ConfirmDialogState, DropdownMenu, MeetingReaderTab, SettingsGroup,
+    ToastTone,
+};
 use crate::state_meeting::{
     FinishingMeetingState, MeetingReaderEditorState, MeetingSetupMode, NoteTakerChoice,
     ReaderEditorMode,
@@ -20,9 +23,9 @@ use crate::theme::{Theme, font, parse_hex_color, speaker_tone};
 use crate::widgets::{
     audio_player_bar, badge, card, danger_button, divider, empty_state, fmt_clock, heading,
     icon_button, markdown_view, panel, pill_button, ref_chip, scroll_area, section_label,
-    short_timestamp, single_line_input, switch,
+    short_timestamp, single_line_input, single_line_input_submit, switch,
 };
-use ow_app::controller::{UiMeetingDetail, UiMeetingSummary};
+use ow_app::controller::{UiAppSettingsPatch, UiMeetingDetail, UiMeetingSummary};
 use ow_app::phase8_dtos::{MeetingLineEdit, MeetingUpdatePatch};
 use ow_meeting::export::ReaderFormat;
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -68,6 +71,80 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, _content_w: f32) -> El {
 
 fn left_column(s: &AppState, t: &Theme) -> El {
     let mut column = col().gap(12.0).pb(18.0);
+    if !s.settings.meeting_mode_intro_seen && !s.mtg_deep.welcome_dismissed {
+        column = column.child(
+            col()
+                .key("mtg-welcome-banner")
+                .w_full()
+                .padding(12.0)
+                .gap(7.0)
+                .radius(12.0)
+                .fill(t.tint)
+                .border(1.0, t.accent.alpha(0.45))
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(icon(&icons::SPARKLES, 14.0).color(t.accent_soft))
+                                .child(
+                                    text("Welcome to Meeting Mode")
+                                        .font(font(13.0, 650.0))
+                                        .color(t.text),
+                                ),
+                        )
+                        .child(
+                            icon_button(
+                                t,
+                                "mtg-welcome-dismiss",
+                                "Dismiss welcome tip",
+                                &icons::X,
+                                t.muted,
+                                22.0,
+                            )
+                            .on_press(|s: &mut AppState| {
+                                s.mtg_deep.welcome_dismissed = true;
+                                s.dispatch_patch_settings(UiAppSettingsPatch {
+                                    meeting_mode_intro_seen: Some(true),
+                                    ..Default::default()
+                                });
+                            }),
+                        ),
+                )
+                .child(
+                    text("Records your mic + system audio locally with live captions, speaker labels, screenshots, and post-meeting AI notes.")
+                        .font(font(11.8, 430.0).lh(17.0))
+                        .color(t.body)
+                        .wrap()
+                        .w_full(),
+                ),
+        );
+    }
+    if s.settings.selected_backend == "remote" && !s.settings.remote_connected {
+        column = column.child(
+            row()
+                .key("mtg-remote-notice")
+                .w_full()
+                .padding(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(10.0)
+                .fill(t.amber_wash)
+                .border(1.0, t.amber.alpha(0.5))
+                .child(icon(&icons::WARNING, 14.0).color(t.amber_text))
+                .child(
+                    text("Paired Remote Engine is offline — Meeting Mode needs a connected host or local speech model.")
+                        .font(font(11.5, 500.0))
+                        .color(t.amber_text)
+                        .wrap()
+                        .grow(1.0),
+                ),
+        );
+    }
     if let Some(banner) = recovery_banner(s, t) {
         column = column.child(banner);
     }
@@ -632,6 +709,30 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
                     .child(
                         icon_button(
                             t,
+                            "mtg-test-conn-btn",
+                            if s.mtg_deep.connection_testing {
+                                "Testing meeting AI connection…"
+                            } else {
+                                "Test meeting AI / host connection"
+                            },
+                            &icons::WIFI,
+                            if s.mtg_deep.connection_testing {
+                                t.accent_soft
+                            } else {
+                                t.muted
+                            },
+                            28.0,
+                        )
+                        .on_press(|s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                s.mtg_deep.connection_testing = true;
+                                b.test_meeting_connection();
+                            }
+                        }),
+                    )
+                    .child(
+                        icon_button(
+                            t,
                             "mtg-check-recovery-btn",
                             "Scan for interrupted meetings",
                             &icons::HISTORY,
@@ -672,6 +773,48 @@ fn archive_card(s: &AppState, t: &Theme) -> El {
         .map(|m| m.id.clone())
         .collect();
 
+    let mut archive_actions = row().gap(4.0).center_y();
+    if !local_completed_ids.is_empty() {
+        archive_actions = archive_actions
+            .child(
+                pill_button(
+                    t,
+                    "mtg-archive-export-btn",
+                    "Export ZIP",
+                    Some(&icons::DOWNLOAD),
+                    false,
+                )
+                .h(26.0)
+                .px(8.0)
+                .on_press(move |s: &mut AppState| {
+                    s.mtg_deep.archive_export.selected_ids =
+                        local_completed_ids.iter().cloned().collect();
+                    s.mtg_deep.archive_export.saved_path = None;
+                    s.mtg_deep.archive_export.error = None;
+                    s.mtg_deep.archive_export.open = true;
+                }),
+            )
+            .child(
+                icon_button(
+                    t,
+                    "mtg-clear-past-btn",
+                    "Clear all past meetings",
+                    &icons::TRASH,
+                    t.muted,
+                    26.0,
+                )
+                .on_press(|s: &mut AppState| {
+                    s.confirm_dialog = Some(ConfirmDialogState {
+                        title: "Clear all past meetings?".into(),
+                        message: "This permanently removes all completed local meetings, transcripts, and recordings from this computer.".into(),
+                        confirm_label: "Clear Past Meetings".into(),
+                        danger: true,
+                        action: ConfirmAction::ClearPastMeetings,
+                    });
+                }),
+            );
+    }
+
     let mut c = card(t).key("mtg-archive-card").gap(8.0).child(
         row()
             .w_full()
@@ -685,24 +828,7 @@ fn archive_card(s: &AppState, t: &Theme) -> El {
                     .child(section_label(t, "PAST MEETINGS"))
                     .child(badge(format!("{}", s.meetings.len()), t.muted, t.field)),
             )
-            .child(if !local_completed_ids.is_empty() {
-                pill_button(
-                    t,
-                    "mtg-archive-export-btn",
-                    "Export ZIP",
-                    Some(&icons::DOWNLOAD),
-                    false,
-                )
-                .on_press(move |s: &mut AppState| {
-                    s.mtg_deep.archive_export.selected_ids =
-                        local_completed_ids.iter().cloned().collect();
-                    s.mtg_deep.archive_export.saved_path = None;
-                    s.mtg_deep.archive_export.error = None;
-                    s.mtg_deep.archive_export.open = true;
-                })
-            } else {
-                el()
-            }),
+            .child(archive_actions),
     );
 
     if s.meetings.is_empty() {
@@ -1034,17 +1160,32 @@ fn live_stage_pane(s: &AppState, t: &Theme) -> El {
                     },
                 )),
         )
-        .child(
+        .child({
+            let submit_title_id = save_title_id.clone();
             row()
                 .w_full()
                 .gap(8.0)
                 .child(
-                    single_line_input(
+                    single_line_input_submit(
                         t,
                         "mtg-live-title-in",
-                        "Meeting title…",
+                        "Meeting title… (Enter to save)",
                         &s.mtg_deep.live_title_input,
                         |s| &mut s.mtg_deep.live_title_input,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            let val = s.mtg_deep.live_title_input.text.trim().to_string();
+                            if !val.is_empty()
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.update_meeting(
+                                    submit_title_id.clone(),
+                                    MeetingUpdatePatch {
+                                        title: Some(val),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        },
                     )
                     .grow(1.0),
                 )
@@ -1070,8 +1211,8 @@ fn live_stage_pane(s: &AppState, t: &Theme) -> El {
                             );
                         }
                     }),
-                ),
-        )
+                )
+        })
         .child(
             row()
                 .w_full()
@@ -1082,7 +1223,12 @@ fn live_stage_pane(s: &AppState, t: &Theme) -> El {
                         .min_w(0.0)
                         .gap(4.0)
                         .child(text("Microphone").font(font(11.2, 560.0)).color(t.muted))
-                        .child(progress_bar(t, "mtg-live-mic-bar", mic_lvl, t.green, 8.0)),
+                        .child(segmented_audio_meter(
+                            t,
+                            "mtg-live-mic-bar",
+                            mic_lvl,
+                            t.green,
+                        )),
                 )
                 .child(
                     col()
@@ -1098,7 +1244,12 @@ fn live_stage_pane(s: &AppState, t: &Theme) -> El {
                             .font(font(11.2, 560.0))
                             .color(t.muted),
                         )
-                        .child(progress_bar(t, "mtg-live-sys-bar", sys_lvl, t.accent, 8.0)),
+                        .child(segmented_audio_meter(
+                            t,
+                            "mtg-live-sys-bar",
+                            sys_lvl,
+                            t.accent,
+                        )),
                 ),
         )
         .child(screenshots_strip(s, t, &active_id, true, paused));
@@ -1302,20 +1453,56 @@ fn live_stage_pane(s: &AppState, t: &Theme) -> El {
     ))
 }
 
+fn segmented_audio_meter(t: &Theme, key: &'static str, level: f32, base_color: Color) -> El {
+    let clamped = level.clamp(0.0, 1.0);
+    let segments = 18usize;
+    let lit = (clamped * segments as f32).round() as usize;
+    let mut bar = row().key(key).w_full().h(10.0).gap(2.0).center_y();
+    for i in 0..segments {
+        let on = i < lit;
+        let col_on = if i >= 15 {
+            t.red
+        } else if i >= 12 {
+            t.amber
+        } else {
+            base_color
+        };
+        bar = bar.child(
+            el().key(format!("{key}-s-{i}"))
+                .grow(1.0)
+                .h_full()
+                .radius(2.0)
+                .fill(if on { col_on } else { t.border.alpha(0.55) }),
+        );
+    }
+    bar
+}
+
 fn live_qa_block(s: &AppState, t: &Theme, meeting_id: &str) -> El {
     let ask_id = meeting_id.to_string();
+    let ask_submit_id = meeting_id.to_string();
     let busy = s.mtg_deep.qa_busy;
     let mut box_col = col().w_full().gap(10.0).child(
         row()
             .w_full()
             .gap(8.0)
             .child(
-                single_line_input(
+                single_line_input_submit(
                     t,
                     "mtg-qa-input",
-                    "Ask a question about decisions, blockers, or action items…",
+                    "Ask a question about decisions, blockers, or action items… (Enter)",
                     &s.meeting_question_input,
                     |s| &mut s.meeting_question_input,
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        let q = s.meeting_question_input.text.trim().to_string();
+                        if !q.is_empty()
+                            && !s.mtg_deep.qa_busy
+                            && let Some(b) = s.backend.clone()
+                        {
+                            s.mtg_deep.qa_busy = true;
+                            b.ask_meeting_question_deep(ask_submit_id.clone(), q);
+                        }
+                    },
                 )
                 .grow(1.0),
             )
@@ -1380,17 +1567,35 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
     let id_json = id.clone();
 
     let title_block = if s.mtg_deep.inline_title_editing && !read_only {
+        let id_title_submit = id_title_sv.clone();
         row()
             .w_full()
             .gap(6.0)
             .center_y()
             .child(
-                single_line_input(
+                single_line_input_submit(
                     t,
                     "mtg-inline-title-in",
                     "Meeting title…",
                     &s.mtg_deep.inline_title_draft,
                     |s| &mut s.mtg_deep.inline_title_draft,
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        let next = s.mtg_deep.inline_title_draft.text.trim().to_string();
+                        s.mtg_deep.inline_title_editing = false;
+                        if !next.is_empty() {
+                            if let Some(b) = s.backend.clone() {
+                                b.update_meeting(
+                                    id_title_submit.clone(),
+                                    MeetingUpdatePatch {
+                                        title: Some(next),
+                                        ..Default::default()
+                                    },
+                                );
+                            } else if let Some(sel) = &mut s.selected_meeting {
+                                sel.title = next;
+                            }
+                        }
+                    },
                 )
                 .grow(1.0),
             )
@@ -1525,89 +1730,46 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
         }
     }
 
+    if read_only && let Some(scope) = detail.origin_device_id.clone() {
+        let co_id = id.clone();
+        let co_busy = s.mtg_deep.checkout_busy;
+        header_actions = header_actions.child(
+            pill_button(
+                t,
+                "mtg-checkout-local",
+                if co_busy {
+                    "Copying…"
+                } else {
+                    "Copy to this Computer"
+                },
+                Some(&icons::DOWNLOAD),
+                true,
+            )
+            .on_press(move |s: &mut AppState| {
+                if s.mtg_deep.checkout_busy {
+                    return;
+                }
+                if let Some(b) = s.backend.clone() {
+                    s.mtg_deep.checkout_busy = true;
+                    b.checkout_paired_meeting(scope.clone(), co_id.clone(), true, true);
+                }
+            }),
+        );
+    }
+
+    let save_open = s.mtg_deep.reader_save_menu_open;
     header_actions = header_actions
         .child(
-            pill_button(t, "mtg-save-md", "MD", Some(&icons::DOWNLOAD), false).on_press(
-                move |s: &mut AppState, tx: &mut Tx| {
-                    if let Some(b) = s.backend.clone() {
-                        s.mtg_deep.reader_saving = true;
-                        b.save_reader_document(
-                            md_title.clone(),
-                            ReaderFormat::Md,
-                            md_content.clone(),
-                        );
-                    } else {
-                        s.copy_text("mtg-md-demo", md_content.clone(), tx);
-                        s.toast("Copied Markdown (demo)", ToastTone::Success, tx);
-                    }
-                },
-            ),
-        )
-        .child(
-            pill_button(t, "mtg-save-docx", "DOCX", Some(&icons::FILE_TEXT), false).on_press(
-                move |s: &mut AppState, tx: &mut Tx| {
-                    if let Some(b) = s.backend.clone() {
-                        s.mtg_deep.reader_saving = true;
-                        b.save_reader_docx(docx_title.clone(), docx_content.clone());
-                    } else {
-                        s.toast("DOCX export requires live backend", ToastTone::Info, tx);
-                    }
-                },
-            ),
-        )
-        .child(
-            pill_button(t, "mtg-save-pdf", "PDF", Some(&icons::FILE_TEXT), false).on_press(
-                move |s: &mut AppState, tx: &mut Tx| {
-                    if let Some(b) = s.backend.clone() {
-                        s.mtg_deep.reader_saving = true;
-                        b.save_reader_document(
-                            pdf_title.clone(),
-                            ReaderFormat::Pdf,
-                            pdf_content.clone(),
-                        );
-                    } else {
-                        s.toast("PDF export requires live backend", ToastTone::Info, tx);
-                    }
-                },
-            ),
-        )
-        .child(pill_button(t, "mtg-save-txt", "TXT", None, false).on_press(
-            move |s: &mut AppState, tx: &mut Tx| {
-                if let Some(b) = s.backend.clone() {
-                    s.mtg_deep.reader_saving = true;
-                    b.save_reader_document(
-                        txt_title.clone(),
-                        ReaderFormat::Txt,
-                        txt_content.clone(),
-                    );
-                } else {
-                    s.copy_text("mtg-txt-demo", txt_content.clone(), tx);
-                    s.toast("Copied TXT (demo)", ToastTone::Success, tx);
-                }
-            },
-        ))
-        .child(
-            pill_button(t, "mtg-save-html", "HTML", None, false).on_press(
-                move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        s.mtg_deep.reader_saving = true;
-                        b.save_reader_document(
-                            html_title.clone(),
-                            ReaderFormat::Html,
-                            html_content.clone(),
-                        );
-                    }
-                },
-            ),
-        )
-        .child(
-            pill_button(t, "mtg-exp-json", "JSON", None, false).on_press(
-                move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.export_meeting(id_json.clone(), "json".to_string());
-                    }
-                },
-            ),
+            pill_button(
+                t,
+                "mtg-save-menu-btn",
+                if save_open { "Save ▴" } else { "Save ▾" },
+                Some(&icons::DOWNLOAD),
+                save_open,
+            )
+            .on_press(|s: &mut AppState| {
+                s.mtg_deep.reader_save_menu_open = !s.mtg_deep.reader_save_menu_open;
+            }),
         )
         .child(
             danger_button(t, "mtg-del", "Delete", Some(&icons::TRASH)).on_press(
@@ -1617,7 +1779,7 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
             ),
         );
 
-    let header = col()
+    let mut header = col()
         .w_full()
         .px(20.0)
         .py(14.0)
@@ -1636,6 +1798,125 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
             .color(t.muted),
         )
         .child(header_actions);
+
+    if save_open {
+        header = header.child(
+            row()
+                .key("mtg-save-format-tray")
+                .w_full()
+                .padding(8.0)
+                .gap(6.0)
+                .flex_wrap()
+                .center_y()
+                .radius(10.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(section_label(t, "SAVE AS"))
+                .child(
+                    pill_button(t, "mtg-save-md", "Markdown", Some(&icons::DOWNLOAD), false)
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.mtg_deep.reader_save_menu_open = false;
+                            if let Some(b) = s.backend.clone() {
+                                s.mtg_deep.reader_saving = true;
+                                b.save_reader_document(
+                                    md_title.clone(),
+                                    ReaderFormat::Md,
+                                    md_content.clone(),
+                                );
+                            } else {
+                                s.copy_text("mtg-md-demo", md_content.clone(), tx);
+                                s.toast("Copied Markdown (demo)", ToastTone::Success, tx);
+                            }
+                        }),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "mtg-save-docx",
+                        "Word (.docx)",
+                        Some(&icons::FILE_TEXT),
+                        false,
+                    )
+                    .h(26.0)
+                    .px(8.0)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.mtg_deep.reader_save_menu_open = false;
+                        if let Some(b) = s.backend.clone() {
+                            s.mtg_deep.reader_saving = true;
+                            b.save_reader_docx(docx_title.clone(), docx_content.clone());
+                        } else {
+                            s.toast("DOCX export requires live backend", ToastTone::Info, tx);
+                        }
+                    }),
+                )
+                .child(
+                    pill_button(t, "mtg-save-pdf", "PDF", Some(&icons::FILE_TEXT), false)
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.mtg_deep.reader_save_menu_open = false;
+                            if let Some(b) = s.backend.clone() {
+                                s.mtg_deep.reader_saving = true;
+                                b.save_reader_document(
+                                    pdf_title.clone(),
+                                    ReaderFormat::Pdf,
+                                    pdf_content.clone(),
+                                );
+                            } else {
+                                s.toast("PDF export requires live backend", ToastTone::Info, tx);
+                            }
+                        }),
+                )
+                .child(
+                    pill_button(t, "mtg-save-txt", "Plain Text", None, false)
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.mtg_deep.reader_save_menu_open = false;
+                            if let Some(b) = s.backend.clone() {
+                                s.mtg_deep.reader_saving = true;
+                                b.save_reader_document(
+                                    txt_title.clone(),
+                                    ReaderFormat::Txt,
+                                    txt_content.clone(),
+                                );
+                            } else {
+                                s.copy_text("mtg-txt-demo", txt_content.clone(), tx);
+                                s.toast("Copied TXT (demo)", ToastTone::Success, tx);
+                            }
+                        }),
+                )
+                .child(
+                    pill_button(t, "mtg-save-html", "HTML", None, false)
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(move |s: &mut AppState| {
+                            s.mtg_deep.reader_save_menu_open = false;
+                            if let Some(b) = s.backend.clone() {
+                                s.mtg_deep.reader_saving = true;
+                                b.save_reader_document(
+                                    html_title.clone(),
+                                    ReaderFormat::Html,
+                                    html_content.clone(),
+                                );
+                            }
+                        }),
+                )
+                .child(
+                    pill_button(t, "mtg-exp-json", "JSON", None, false)
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(move |s: &mut AppState| {
+                            s.mtg_deep.reader_save_menu_open = false;
+                            if let Some(b) = s.backend.clone() {
+                                b.export_meeting(id_json.clone(), "json".to_string());
+                            }
+                        }),
+                ),
+        );
+    }
 
     // Inline Audio Player Bar (`crate::widgets::audio_player_bar` + `play_meeting_audio`)
     let playback_section = if let Some(path) = &detail.audio_path {

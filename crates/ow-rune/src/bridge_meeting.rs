@@ -1133,6 +1133,108 @@ impl BackendBridge {
         );
     }
 
+    pub fn skip_meeting_finalization(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.meeting_engine()
+                    .external_notes_for(&id)
+                    .is_some_and(|notes| notes.skip_finalization())
+            },
+            |s, tx, skipped| {
+                if skipped {
+                    s.toast(
+                        "Skipping remaining external note finalization",
+                        ToastTone::Info,
+                        tx,
+                    );
+                } else {
+                    s.toast(
+                        "Finalization cannot be skipped at this step",
+                        ToastTone::Warning,
+                        tx,
+                    );
+                }
+            },
+        );
+    }
+
+    pub fn test_meeting_connection(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move { ctrl.test_meeting_connection().await },
+            |s, tx, res| {
+                s.mtg_deep.connection_testing = false;
+                match res {
+                    Ok(msg) => {
+                        s.mtg_deep.connection_test_result = Some(msg.clone());
+                        s.toast(msg, ToastTone::Success, tx);
+                    }
+                    Err(err) => {
+                        s.mtg_deep.connection_test_result = Some(format!("Error: {err}"));
+                        s.toast(err, ToastTone::Danger, tx);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn checkout_paired_meeting(
+        self: &Arc<Self>,
+        scope: String,
+        id: String,
+        include_audio: bool,
+        include_screenshots: bool,
+    ) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move {
+                ctrl.checkout_paired_meeting(&scope, &id, include_audio, include_screenshots)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.mtg_deep.checkout_busy = false;
+                match res {
+                    Ok(detail) => {
+                        s.selected_meeting = Some(detail);
+                        s.toast(
+                            "Copied paired meeting to this computer",
+                            ToastTone::Success,
+                            tx,
+                        );
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_meetings();
+                        }
+                    }
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
+    pub fn clear_past_meetings(self: &Arc<Self>, recordings: bool) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.clear_past_meetings(recordings)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(cleared) => {
+                    s.selected_meeting = None;
+                    s.toast(
+                        format!("Cleared {} past meeting(s)", cleared.deleted.len()),
+                        ToastTone::Info,
+                        tx,
+                    );
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_meetings();
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
     pub fn set_meeting_thinking_levels(
         self: &Arc<Self>,
         live: ReasoningEffort,

@@ -303,6 +303,15 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
                     s.viewing_entry = None;
                 }
             }
+            ConfirmAction::ClearPastMeetings => {
+                if let Some(b) = s.backend.clone() {
+                    b.clear_past_meetings(true);
+                } else {
+                    s.meetings.clear();
+                    s.selected_meeting = None;
+                    s.toast("Cleared past meetings", ToastTone::Info, tx);
+                }
+            }
             ConfirmAction::DiscardWalkthroughEdits {
                 next_page,
                 close_after,

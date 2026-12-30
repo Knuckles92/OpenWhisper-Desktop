@@ -1223,6 +1223,8 @@ impl BackendBridge {
                     }
                     if let Some(b) = s.backend.clone() {
                         b.load_walkthrough_shot_thumbnails(wid.clone(), ids);
+                        b.hydrate_review_documents(wid.clone(), ver);
+                        b.load_walkthrough_annotation(wid.clone());
                         if ver > 1 {
                             b.get_walkthrough_writeup_screenshots(wid, ver);
                         }
@@ -1233,6 +1235,76 @@ impl BackendBridge {
                 }
             },
         );
+    }
+
+    /// Pre-populate on-disk PDF/Word/Markdown paths so Review & Library document buttons support
+    /// zero-blocking native OS `El::drag_out`.
+    pub fn hydrate_review_documents(self: &Arc<Self>, id: String, version: u32) {
+        let key = (id.clone(), version);
+        self.run_blocking(
+            move |ctrl| {
+                let pdf = ctrl
+                    .walkthrough_document_path(&id, version, WalkthroughDocumentAction::OpenPdf)
+                    .ok();
+                let docx = ctrl
+                    .walkthrough_document_path(&id, version, WalkthroughDocumentAction::OpenWord)
+                    .ok();
+                let md = ctrl
+                    .walkthrough_document_path(
+                        &id,
+                        version,
+                        WalkthroughDocumentAction::OpenMarkdown,
+                    )
+                    .ok();
+                (pdf, docx, md)
+            },
+            move |s, _, (pdf, docx, md)| {
+                s.wt_deep.review_doc_key = Some(key);
+                s.wt_deep.review_pdf_path = pdf;
+                s.wt_deep.review_docx_path = docx;
+                s.wt_deep.review_md_path = md;
+            },
+        );
+    }
+
+    /// Load persisted walkthrough annotation (summary, notes, tags, external links).
+    pub fn load_walkthrough_annotation(self: &Arc<Self>, id: String) {
+        let id_match = id.clone();
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.walkthrough_annotation(&id, None)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, _, res| {
+                if let Ok(ann) = res
+                    && s.selected_walkthrough
+                        .as_ref()
+                        .is_some_and(|w| w.id == id_match)
+                {
+                    s.wt_deep.review_annotation = ann;
+                }
+            },
+        );
+    }
+
+    /// Open a walkthrough external reference link through the validated OS URL opener.
+    pub fn open_walkthrough_reference(self: &Arc<Self>, id: String, url: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.open_walkthrough_reference(&id, &url)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    /// Inform the backend quit guard whether the Walkthrough review editor has unsaved edits.
+    pub fn set_walkthrough_review_dirty(self: &Arc<Self>, dirty: bool) {
+        self.controller().set_walkthrough_review_dirty(dirty);
     }
 
     /// Populate on-disk PDF/DOCX/MD paths (for native `El::drag_out`) and preview thumbnail for the

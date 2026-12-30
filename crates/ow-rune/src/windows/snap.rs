@@ -5,7 +5,9 @@
 //! committed via `close_snap` (`keep_snap`, `save_walkthrough_shot_markup`,
 //! `keep_meeting_screenshot`, or OS image clipboard).
 
-use crate::app_models::{SNAP_PALETTE_RGBA, SnapDestination, SnapMark, SnapTool, snap_color};
+use crate::app_models::{
+    SNAP_PALETTE_RGBA, SnapDestination, SnapDragMode, SnapMark, SnapTool, snap_color,
+};
 use crate::icons;
 use crate::state::{AppState, ToastTone};
 use crate::theme::{Theme, font};
@@ -14,8 +16,8 @@ use ow_core::settings::SnapRedactStyle;
 use ow_walkthrough::live::Action as LiveDrawingAction;
 use ow_walkthrough::snap::{PointF, Rect, snap_point};
 use rune::{
-    Color, Cx, Drag, El, Icon, Phase, Shape, SharedWindowSpec, SurfaceFit, Tx, WindowOptions,
-    canvas_with, el, icon, row, text,
+    Color, Cx, Drag, El, Icon, Key, KeyEvent, Phase, Shape, SharedWindowSpec, SurfaceFit, Tx,
+    WindowOptions, canvas_with, el, icon, row, text,
 };
 
 pub fn open(s: &mut AppState, tx: &mut Tx) {
@@ -60,12 +62,178 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         SharedWindowSpec::new("snap", "OpenWhisper Snap", size, window_view)
             .options(options)
             .poll(crate::poll)
+            .on_key_capture(on_snap_key)
             .on_close(|s, _| {
                 s.snap_window = None;
                 s.snap_session = None;
             }),
     );
     s.snap_window = Some(handle);
+}
+
+fn on_snap_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.snap_session.is_none() {
+        return false;
+    }
+    let ctrl = ev.mods.ctrl || ev.mods.cmd;
+    match &ev.key {
+        Key::Escape => {
+            if let Some(sn) = &mut s.snap_session
+                && sn.editing_markup
+            {
+                sn.frame = sn.original_frame.clone();
+                sn.editing_markup = false;
+                return true;
+            }
+            s.snap_session = None;
+            let target = s.wt_deep.snap_meeting_target.take();
+            if let Some(b) = s.backend.clone() {
+                b.close_snap(None, None, String::new(), target);
+            }
+            close(s);
+            return true;
+        }
+        Key::Enter if !tx.text_focused() => {
+            commit_snap_session(s, tx);
+            return true;
+        }
+        _ => {}
+    }
+
+    let key_ch = match &ev.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(t) if t.len() == 1 => t.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    };
+    let Some(ch) = key_ch else {
+        return false;
+    };
+
+    if ctrl {
+        if let Some(sn) = &mut s.snap_session {
+            match ch {
+                'z' if ev.mods.shift => {
+                    if let Some(m) = sn.redo.pop() {
+                        sn.marks.push(m);
+                    }
+                    return true;
+                }
+                'z' => {
+                    if let Some(m) = sn.marks.pop() {
+                        sn.redo.push(m);
+                    }
+                    return true;
+                }
+                'y' => {
+                    if let Some(m) = sn.redo.pop() {
+                        sn.marks.push(m);
+                    }
+                    return true;
+                }
+                'a' if !sn.editing_markup => {
+                    sn.has_selection = true;
+                    sn.selection = [0.0, 0.0, 1.0, 1.0];
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+
+    if tx.text_focused() {
+        return false;
+    }
+
+    if let Some(sn) = &mut s.snap_session {
+        match ch {
+            'a' => {
+                sn.tool = SnapTool::Arrow;
+                return true;
+            }
+            'b' => {
+                sn.tool = SnapTool::Box;
+                return true;
+            }
+            'o' => {
+                sn.tool = SnapTool::Ellipse;
+                return true;
+            }
+            'p' => {
+                sn.tool = SnapTool::Pen;
+                return true;
+            }
+            'h' => {
+                sn.tool = SnapTool::Highlight;
+                return true;
+            }
+            't' => {
+                sn.tool = SnapTool::Text;
+                return true;
+            }
+            'n' => {
+                sn.tool = SnapTool::Step;
+                return true;
+            }
+            'r' => {
+                sn.tool = SnapTool::Redact;
+                return true;
+            }
+            '1'..='8' => {
+                sn.color_idx = (ch as u8 - b'1') as usize;
+                return true;
+            }
+            's' => {
+                sn.snapping = !sn.snapping;
+                return true;
+            }
+            'i' => {
+                sn.infill = !sn.infill;
+                return true;
+            }
+            'c' if sn.editing_markup => {
+                sn.marks.clear();
+                sn.redo.clear();
+                sn.next_step = 1;
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn hit_test_selection_handle(nx: f32, ny: f32, sel: [f32; 4], w: f32, h: f32) -> SnapDragMode {
+    let tol_x = (14.0 / w.max(1.0)).clamp(0.008, 0.04);
+    let tol_y = (14.0 / h.max(1.0)).clamp(0.008, 0.04);
+    let [x, y, sw, sh] = sel;
+    let r = x + sw;
+    let b = y + sh;
+    let mx = x + sw * 0.5;
+    let my = y + sh * 0.5;
+    let near = |px: f32, py: f32| (nx - px).abs() <= tol_x && (ny - py).abs() <= tol_y;
+
+    if near(x, y) {
+        SnapDragMode::ResizeNW
+    } else if near(r, y) {
+        SnapDragMode::ResizeNE
+    } else if near(r, b) {
+        SnapDragMode::ResizeSE
+    } else if near(x, b) {
+        SnapDragMode::ResizeSW
+    } else if near(mx, y) {
+        SnapDragMode::ResizeN
+    } else if near(r, my) {
+        SnapDragMode::ResizeE
+    } else if near(mx, b) {
+        SnapDragMode::ResizeS
+    } else if near(x, my) {
+        SnapDragMode::ResizeW
+    } else if nx >= x && nx <= r && ny >= y && ny <= b {
+        SnapDragMode::Move
+    } else {
+        SnapDragMode::New
+    }
 }
 
 pub fn close(s: &mut AppState) {
@@ -289,14 +457,78 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                     &targets,
                 );
                 match d.phase {
-                    Phase::Down | Phase::Move => {
-                        snap.has_selection = true;
-                        snap.selection = [
-                            ax.min(bx),
-                            ay.min(by),
-                            (bx - ax).abs().max(0.01),
-                            (by - ay).abs().max(0.01),
-                        ];
+                    Phase::Down => {
+                        if snap.has_selection {
+                            snap.drag_mode =
+                                hit_test_selection_handle(sx, sy, snap.selection, w, h);
+                            snap.drag_origin_selection = snap.selection;
+                        } else {
+                            snap.drag_mode = SnapDragMode::New;
+                        }
+                        if snap.drag_mode == SnapDragMode::New {
+                            snap.has_selection = true;
+                            snap.selection = [ax, ay, 0.01, 0.01];
+                        }
+                    }
+                    Phase::Move => {
+                        let [ox, oy, ow, oh] = snap.drag_origin_selection;
+                        let or = ox + ow;
+                        let ob = oy + oh;
+                        let min_s = 0.02_f32;
+                        match snap.drag_mode {
+                            SnapDragMode::New => {
+                                snap.has_selection = true;
+                                snap.selection = [
+                                    ax.min(bx),
+                                    ay.min(by),
+                                    (bx - ax).abs().max(0.01),
+                                    (by - ay).abs().max(0.01),
+                                ];
+                            }
+                            SnapDragMode::Move => {
+                                let dx = nx - sx;
+                                let dy = ny - sy;
+                                let x = (ox + dx).clamp(0.0, (1.0 - ow).max(0.0));
+                                let y = (oy + dy).clamp(0.0, (1.0 - oh).max(0.0));
+                                snap.selection = [x, y, ow, oh];
+                            }
+                            SnapDragMode::ResizeNW => {
+                                let x = bx.min(or - min_s).clamp(0.0, 1.0);
+                                let y = by.min(ob - min_s).clamp(0.0, 1.0);
+                                snap.selection = [x, y, or - x, ob - y];
+                            }
+                            SnapDragMode::ResizeN => {
+                                let y = by.min(ob - min_s).clamp(0.0, 1.0);
+                                snap.selection = [ox, y, ow, ob - y];
+                            }
+                            SnapDragMode::ResizeNE => {
+                                let r = bx.max(ox + min_s).clamp(0.0, 1.0);
+                                let y = by.min(ob - min_s).clamp(0.0, 1.0);
+                                snap.selection = [ox, y, r - ox, ob - y];
+                            }
+                            SnapDragMode::ResizeE => {
+                                let r = bx.max(ox + min_s).clamp(0.0, 1.0);
+                                snap.selection = [ox, oy, r - ox, oh];
+                            }
+                            SnapDragMode::ResizeSE => {
+                                let r = bx.max(ox + min_s).clamp(0.0, 1.0);
+                                let b = by.max(oy + min_s).clamp(0.0, 1.0);
+                                snap.selection = [ox, oy, r - ox, b - oy];
+                            }
+                            SnapDragMode::ResizeS => {
+                                let b = by.max(oy + min_s).clamp(0.0, 1.0);
+                                snap.selection = [ox, oy, ow, b - oy];
+                            }
+                            SnapDragMode::ResizeSW => {
+                                let x = bx.min(or - min_s).clamp(0.0, 1.0);
+                                let b = by.max(oy + min_s).clamp(0.0, 1.0);
+                                snap.selection = [x, oy, or - x, b - oy];
+                            }
+                            SnapDragMode::ResizeW => {
+                                let x = bx.min(or - min_s).clamp(0.0, 1.0);
+                                snap.selection = [x, oy, or - x, oh];
+                            }
+                        }
                     }
                     Phase::Up => {
                         if d.cancelled() {
@@ -336,7 +568,7 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                         id,
                         tool: snap.tool,
                         color_idx: snap.color_idx,
-                        stroke_width: 3.5,
+                        stroke_width: snap.stroke_width,
                         start: [nx, ny],
                         end: [nx, ny],
                         points: vec![[nx, ny]],
@@ -505,9 +737,27 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                             pill_button(t, "snap-annotate", "Annotate", Some(&icons::EDIT), false)
                                 .on_press(|s: &mut AppState| {
                                     if let Some(sn) = &mut s.snap_session {
-                                        let cropped = sn.export_composited();
-                                        sn.frame = cropped;
-                                        sn.selection = [0.0, 0.0, 1.0, 1.0];
+                                        // Non-destructive crop: keep `original_frame` intact so
+                                        // switching back to Region restores the full screenshot.
+                                        let mut surf = crate::media::RgbaSurface::from_cached(
+                                            &sn.original_frame,
+                                        );
+                                        if sn.has_selection {
+                                            let x = (sn.selection[0] * surf.width as f32).round()
+                                                as u32;
+                                            let y = (sn.selection[1] * surf.height as f32).round()
+                                                as u32;
+                                            let w = (sn.selection[2] * surf.width as f32)
+                                                .round()
+                                                .max(8.0)
+                                                as u32;
+                                            let h = (sn.selection[3] * surf.height as f32)
+                                                .round()
+                                                .max(8.0)
+                                                as u32;
+                                            surf = surf.crop(x, y, w, h);
+                                        }
+                                        sn.frame = surf.into_cached();
                                         sn.editing_markup = true;
                                     }
                                 }),
@@ -526,11 +776,30 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                             pill_button(t, "snap-back-crop", "Region", Some(&icons::CROP), false)
                                 .on_press(|s: &mut AppState| {
                                     if let Some(sn) = &mut s.snap_session {
+                                        sn.frame = sn.original_frame.clone();
                                         sn.editing_markup = false;
                                     }
                                 }),
                         )
                 })
+                .child(
+                    pill_button(t, "snap-save-png", "Save PNG…", Some(&icons::SAVE), false)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            let Some(sn) = s.snap_session.as_ref() else {
+                                return;
+                            };
+                            let composited = sn.export_composited();
+                            if let Some(b) = s.backend.clone() {
+                                b.save_png_to_disk(composited);
+                            } else {
+                                s.toast(
+                                    "Save PNG requires a live backend session",
+                                    ToastTone::Info,
+                                    tx,
+                                );
+                            }
+                        }),
+                )
                 .child(
                     pill_button(
                         t,
@@ -665,6 +934,37 @@ fn markup_toolbar(s: &AppState, t: &Theme) -> El {
         .child(tools)
         .child(el().w(1.0).h(22.0).fill(t.border_strong))
         .child(color_or_redact)
+        .child(el().w(1.0).h(22.0).fill(t.border_strong))
+        .child({
+            let mut widths = row().key("snap-widths").gap(3.0).center_y();
+            for (lbl, w_px) in [("S", 2.0_f32), ("M", 3.5_f32), ("L", 6.0_f32)] {
+                let on = (snap.stroke_width - w_px).abs() < 0.5;
+                widths = widths.child(
+                    row()
+                        .key(format!("snap-w-{lbl}"))
+                        .role("radio")
+                        .label(format!("Stroke {lbl}"))
+                        .checked(on)
+                        .focusable(true)
+                        .size(24.0, 26.0)
+                        .center()
+                        .radius(6.0)
+                        .fill(if on { t.tint } else { t.field })
+                        .border(1.0, if on { t.accent } else { t.border })
+                        .on_press(move |s: &mut AppState| {
+                            if let Some(sn) = &mut s.snap_session {
+                                sn.stroke_width = w_px;
+                            }
+                        })
+                        .child(
+                            text(lbl)
+                                .font(font(10.5, if on { 700.0 } else { 520.0 }))
+                                .color(if on { t.accent_soft } else { t.muted }),
+                        ),
+                );
+            }
+            widths
+        })
         .child(el().w(1.0).h(22.0).fill(t.border_strong))
         .child(
             pill_button(

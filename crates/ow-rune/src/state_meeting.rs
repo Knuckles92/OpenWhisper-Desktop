@@ -514,6 +514,11 @@ pub struct MeetingDeepState {
     pub delete_confirm_id: Option<String>,
     pub archive_export: MeetingArchiveExportState,
     pub reader_saving: bool,
+    pub reader_save_menu_open: bool,
+    pub welcome_dismissed: bool,
+    pub connection_testing: bool,
+    pub connection_test_result: Option<String>,
+    pub checkout_busy: bool,
     pub active_audio_meeting_id: Option<String>,
 }
 
@@ -558,6 +563,11 @@ impl Default for MeetingDeepState {
             delete_confirm_id: None,
             archive_export: MeetingArchiveExportState::default(),
             reader_saving: false,
+            reader_save_menu_open: false,
+            welcome_dismissed: false,
+            connection_testing: false,
+            connection_test_result: None,
+            checkout_busy: false,
             active_audio_meeting_id: None,
         }
     }

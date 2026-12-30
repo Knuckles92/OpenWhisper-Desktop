@@ -1077,9 +1077,28 @@ pub fn finishing_card(s: &AppState, t: &Theme, run: &FinishingMeetingState) -> E
         )
         .child(meeting_steps_list(s, t, None, Some(steps), false));
 
-    if run.background_available {
-        box_col = box_col.child(
-            row().w_full().justify_end().child(
+    let can_skip = doc.is_some_and(|d| d.can_skip);
+    if can_skip || run.background_available {
+        let skip_id = run.id.clone();
+        let mut foot = row().w_full().justify_end().gap(8.0);
+        if can_skip {
+            foot = foot.child(
+                pill_button(
+                    t,
+                    "mtg-fin-skip",
+                    "Skip Waiting",
+                    Some(&icons::CHECK),
+                    false,
+                )
+                .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        b.skip_meeting_finalization(skip_id.clone());
+                    }
+                }),
+            );
+        }
+        if run.background_available {
+            foot = foot.child(
                 pill_button(
                     t,
                     "mtg-fin-bg",
@@ -1091,8 +1110,9 @@ pub fn finishing_card(s: &AppState, t: &Theme, run: &FinishingMeetingState) -> E
                     s.mtg_deep.background_dismissed.insert(leave_id.clone());
                     s.mtg_deep.finishing = None;
                 }),
-            ),
-        );
+            );
+        }
+        box_col = box_col.child(foot);
     }
     box_col
 }

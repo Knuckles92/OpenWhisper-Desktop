@@ -1252,6 +1252,30 @@ impl BackendBridge {
         );
     }
 
+    pub fn save_png_to_disk(self: &Arc<Self>, image: crate::media::CachedImage) {
+        self.run_blocking(
+            move |ctrl| -> Result<Option<String>, String> {
+                let png = rune::encode_png_rgba8(image.width, image.height, &image.rgba)
+                    .map_err(|e| format!("PNG encode failed: {e}"))?;
+                let captures = ctrl.save_folders().captures;
+                let suggested = captures.join("openwhisper_snap.png");
+                let Some(path) = ctrl
+                    .file_picker
+                    .pick_export_destination(&suggested.to_string_lossy(), "png")?
+                else {
+                    return Ok(None);
+                };
+                ow_platform::export::save_file(&path, &png)?;
+                Ok(Some(path.to_string_lossy().into_owned()))
+            },
+            |s, tx, res| match res {
+                Ok(Some(dest)) => s.toast(format!("Saved PNG to {dest}"), ToastTone::Success, tx),
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
     pub fn save_single_document_to_disk(
         self: &Arc<Self>,
         suggested_name: String,

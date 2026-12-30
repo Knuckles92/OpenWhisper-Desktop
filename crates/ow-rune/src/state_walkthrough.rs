@@ -372,6 +372,14 @@ pub struct WalkthroughDeepState {
     pub ready_hydrated_key: Option<(String, u32)>,
     pub ready_send_target: Option<String>,
 
+    // Cached saved document paths for native OS `El::drag_out` from Review & Library
+    pub review_doc_key: Option<(String, u32)>,
+    pub review_pdf_path: Option<std::path::PathBuf>,
+    pub review_docx_path: Option<std::path::PathBuf>,
+    pub review_md_path: Option<std::path::PathBuf>,
+    pub review_annotation: Option<ow_db::history::RecordAnnotation>,
+    pub last_dirty_synced: bool,
+
     // Safe fallback edit buffer so `on_edit` closures never panic
     pub fallback_edit: TextEdit,
 }
@@ -443,6 +451,12 @@ impl Default for WalkthroughDeepState {
             ink_error: None,
             ready_hydrated_key: None,
             ready_send_target: None,
+            review_doc_key: None,
+            review_pdf_path: None,
+            review_docx_path: None,
+            review_md_path: None,
+            review_annotation: None,
+            last_dirty_synced: false,
             fallback_edit: TextEdit::new(""),
         }
     }

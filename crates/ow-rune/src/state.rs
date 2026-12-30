@@ -171,6 +171,7 @@ pub enum ConfirmAction {
         id: String,
     },
     ClearLocalHistory,
+    ClearPastMeetings,
     DiscardWalkthroughEdits {
         next_page: Option<Page>,
         close_after: bool,
@@ -1342,7 +1343,10 @@ impl AppState {
             });
             match next {
                 Page::Walkthrough => b.refresh_walkthroughs(),
-                Page::Meeting => b.refresh_meetings(),
+                Page::Meeting => {
+                    b.refresh_meetings();
+                    b.list_recoverable_meetings();
+                }
                 Page::QuickRecord => {}
             }
         }

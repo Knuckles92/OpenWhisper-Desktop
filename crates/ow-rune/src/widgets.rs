@@ -636,6 +636,45 @@ pub fn single_line_input(
 }
 
 #[must_use]
+pub fn single_line_input_submit(
+    t: &Theme,
+    key: impl Into<String>,
+    hint: &'static str,
+    edit: &TextEdit,
+    lens: fn(&mut AppState) -> &mut TextEdit,
+    on_submit: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let key_str = key.into();
+    row()
+        .key(format!("{key_str}-box"))
+        .w_full()
+        .h(36.0)
+        .px(11.0)
+        .center_y()
+        .radius(9.0)
+        .continuous_corners()
+        .fill(t.field)
+        .border(t.hairline(), t.border)
+        .hover_border(t.border_strong)
+        .focus_within_ring(2.0, -1.0, t.focus_ring_color())
+        .focus_within_flat()
+        .motion(MOTION_INSTANT)
+        .child(
+            text_input(edit, font(13.0, 440.0).lh(20.0))
+                .key(key_str)
+                .label(hint)
+                .single_line()
+                .no_focus_ring()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(t.text)
+                .placeholder(hint, t.faint)
+                .on_edit(lens)
+                .on_submit(on_submit),
+        )
+}
+
+#[must_use]
 pub fn modal_shell(
     t: &Theme,
     key: &'static str,

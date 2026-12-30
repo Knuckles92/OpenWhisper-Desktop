@@ -335,7 +335,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                 el().w_full()
                     .h(92.0)
                     .radius(8.0)
-                    .pixels_fit(px, SurfaceFit::Fill)
+                    .pixels_fit(px, SurfaceFit::Fit)
                     .border(1.0, t.border)
             } else {
                 el().w_full()
@@ -815,6 +815,17 @@ fn mode_chip(t: &Theme, value: &'static str, label: &'static str, current: &str)
         .hover_fill(if on { t.tint } else { t.hover })
         .on_press(move |s: &mut AppState| {
             s.walkthrough_ui.snap_mode = value.to_string();
+            if let Some(b) = s.backend.clone() {
+                b.patch_walkthrough_core_settings(
+                    s.walkthrough_ui.auto_mode,
+                    s.walkthrough_ui.capture_delay_secs,
+                    s.walkthrough_ui.snap_mode.clone(),
+                    s.walkthrough_ui.minimize_to_tray,
+                    s.walkthrough_ui.follow_notes,
+                    s.walkthrough_ui.writer_agent.clone(),
+                    s.walkthrough_ui.writeup_prompt.text.clone(),
+                );
+            }
         })
         .child(
             text(label)
