@@ -12,7 +12,7 @@ use crate::fts::format_utc;
 use crate::legacy_compat;
 
 /// Current latest schema version applied by `ow-db`.
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 struct Migration {
     version: i64,
@@ -508,6 +508,11 @@ END;
         name: "history_transcript_version",
         sql: "ALTER TABLE transcription_history ADD COLUMN show_original INTEGER NOT NULL DEFAULT 0",
     },
+    Migration {
+        version: 9,
+        name: "history_retry_kept",
+        sql: "ALTER TABLE transcription_history ADD COLUMN retry_kept INTEGER",
+    },
 ];
 
 /// Record of an applied migration stored in `schema_migrations`.
@@ -668,6 +673,18 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                             }
                         }
                     }
+                }
+                9 => {
+                    // Python already tracks this choice. Preserve it across profile imports.
+                    let columns = legacy_compat::table_columns(&tx, "transcription_history")?;
+                    if !columns.iter().any(|c| c.name == "retry_kept") {
+                        tx.execute_batch(migration.sql)?;
+                    }
+                    tx.execute_batch(
+                        "CREATE INDEX IF NOT EXISTS idx_pending_recordings
+                        ON transcription_history(created_at DESC, id DESC)
+                        WHERE source='failed_recording' AND retry_kept IS NULL",
+                    )?;
                 }
                 _ => {
                     tx.execute_batch(migration.sql)?;
