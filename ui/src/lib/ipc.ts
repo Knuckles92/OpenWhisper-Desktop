@@ -651,14 +651,22 @@ export interface UploadJob {
 // Runtime detection
 // ---------------------------------------------------------------------------
 
+let displayZoom = 1;
+
 /** Run once before mounting. Reapplying on resize would use a ratio that
  * already includes our correction and can cause a zoom feedback loop. */
 export async function alignDesktopViewport(): Promise<void> {
   if (!isTauriRuntime() || !/^win/i.test(navigator.platform)) return;
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const current = getCurrentWebviewWindow();
-  const zoom = desktopZoom(await current.scaleFactor(), window.devicePixelRatio);
-  if (zoom !== 1) await current.setZoom(zoom);
+  displayZoom = desktopZoom(await current.scaleFactor(), window.devicePixelRatio);
+  if (displayZoom !== 1) await current.setZoom(displayZoom);
+}
+
+/** Zoom this window's page to the chosen text size, on top of the display correction. */
+export async function setTextZoom(percent: number): Promise<void> {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  await getCurrentWebviewWindow().setZoom(displayZoom * percent / 100);
 }
 
 export function isTauriRuntime(): boolean {
@@ -7936,9 +7944,18 @@ export async function listCleanupModels(provider: string, sort: string): Promise
   return provider === "openai" ? ["gpt-4o-mini"] : [];
 }
 
-export async function listInstalledAgents(): Promise<InstalledAgentInfo[]> {
+const AGENT_SCAN_MS = 60_000;
+let agentScan: { at: number; list: Promise<InstalledAgentInfo[]> } | null = null;
+
+/** Each scan starts several programs, so visits within a minute share one unless `again` is set. */
+export async function listInstalledAgents(again = false): Promise<InstalledAgentInfo[]> {
   if (isTauriRuntime()) {
-    return invoke("list_installed_agents");
+    if (again || !agentScan || Date.now() - agentScan.at > AGENT_SCAN_MS) {
+      const scan = { at: Date.now(), list: invoke("list_installed_agents") as Promise<InstalledAgentInfo[]> };
+      agentScan = scan;
+      scan.list.catch(() => { if (agentScan === scan) agentScan = null; });
+    }
+    return agentScan.list;
   }
   return mockInstalledAgents.map((a) => ({ ...a, models: [...a.models] }));
 }
@@ -8132,11 +8149,10 @@ export async function windowStartDragging(): Promise<void> {
 
 export async function windowSetLayoutMode(
   mode: MainWindowLayoutMode,
-  sidebarOpen = false,
   fontScale: FontScalePercent = 100
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke("window_set_layout_mode", { mode, sidebarOpen, fontScale });
+    await invoke("window_set_layout_mode", { mode, fontScale });
     return;
   }
   if ((mode === "compact" || mode === "host") && mockWindowMaximized) {

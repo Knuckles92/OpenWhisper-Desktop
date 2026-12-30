@@ -8,6 +8,7 @@ import {
   type MeetingSummary,
 } from "../lib/ipc";
 import { calendarDay as toDayKey, calendarHighlights, historyPages, meetingPages, localNotesId, type OpenTranscript } from "../lib/historyControls";
+import { Dialog } from "./Dialog";
 import { RefChip } from "./RefChip";
 import { CalendarMonthPicker, monthKey } from "./CalendarMonthPicker";
 import { locationLabel, mergeCopies, openMeeting, recordKey, usePairedRecords } from "../lib/pairedRecords";
@@ -347,11 +348,6 @@ export function HistoryCalendarModal({
         setMonthPickerOpen(true);
         return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
       if (e.target instanceof Element && e.target.closest("select, .ow-cal-agenda button, [role=button]")) return;
       if (e.key === "PageUp") {
         e.preventDefault();
@@ -393,7 +389,7 @@ export function HistoryCalendarModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, stepMonth, jumpToToday, selectedDayKey, selectedItems, openItem]);
+  }, [open, stepMonth, jumpToToday, selectedDayKey, selectedItems, openItem]);
 
   if (!open) return null;
 
@@ -404,7 +400,7 @@ export function HistoryCalendarModal({
   const selectedAudioSec = selectedItems.reduce((sum, i) => sum + i.durationSec, 0);
 
   return (
-    <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label="History Calendar" onClick={onClose}>
+    <Dialog label="History Calendar" onClose={onClose}>
       <div className="ow-cal-dialog" onClick={(e) => e.stopPropagation()}>
         {/* Top bar */}
         <div className="ow-cal-dialog__head">
@@ -666,6 +662,6 @@ export function HistoryCalendarModal({
           Arrow keys move between days &middot; Page Up and Page Down change the month &middot; T goes to today &middot; Enter opens the day&apos;s first recording
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

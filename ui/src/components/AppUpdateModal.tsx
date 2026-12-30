@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
+import { Dialog } from "./Dialog";
 import { UpdateInstaller } from "./UpdateInstaller";
 import {
   checkForUpdates,
@@ -57,18 +58,6 @@ export function AppUpdateModal({
     }
   }, [open, initialResult, runCheck]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !installing) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, installing, onClose]);
-
   if (!open) return null;
 
   const titleText = checking
@@ -90,7 +79,7 @@ export function AppUpdateModal({
         : "Checking installed version…";
 
   return (
-    <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label="Software Updates" onClick={() => !installing && onClose()}>
+    <Dialog label="Software Updates" onClose={() => !installing && onClose()}>
       <div className="ow-update-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="ow-update-dialog__head">
           <div>
@@ -170,6 +159,6 @@ export function AppUpdateModal({
           </div>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

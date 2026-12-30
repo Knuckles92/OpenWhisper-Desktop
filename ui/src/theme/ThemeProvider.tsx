@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getDesktopPalette, type AccentPreset, type FontScalePercent, type ThemeMode } from "../lib/ipc";
+import { getDesktopPalette, isTauriRuntime, setTextZoom, type AccentPreset, type FontScalePercent, type ThemeMode } from "../lib/ipc";
 import { EMPTY_PALETTE, resolvePalette, watchPalette } from "./desktopPalette";
 import "./tokens.css";
 import "./global.css";
@@ -64,6 +64,9 @@ export interface ThemeProviderProps {
   initialAccent?: AccentPreset;
   initialAccentPinned?: boolean;
   initialFontScale?: FontScalePercent;
+  /** Apply the text size by zooming the page, so everything grows together. Leave it off
+   * for windows the app sizes to their content: those only scale their fonts. */
+  zoomWindow?: boolean;
   onThemeChange?: (patch: {
     themeMode?: ThemeMode;
     accentColor?: AccentPreset;
@@ -77,6 +80,7 @@ export function ThemeProvider({
   initialAccent = "blue",
   initialAccentPinned = false,
   initialFontScale = 100,
+  zoomWindow = false,
   onThemeChange,
   children,
 }: ThemeProviderProps) {
@@ -130,11 +134,25 @@ export function ThemeProvider({
     root.setAttribute("data-accent", accent);
     root.setAttribute("data-desktop", omarchyDesktop ? "omarchy" : "classic");
     for (const [key, value] of Object.entries(styles)) root.style.setProperty(key, value);
-    root.style.setProperty("--ow-font-scale", String(fontScale / 100));
     return () => {
       for (const key of Object.keys(styles)) root.style.removeProperty(key);
     };
-  }, [resolvedTheme, accent, fontScale, styles, omarchyDesktop]);
+  }, [resolvedTheme, accent, styles, omarchyDesktop]);
+
+  useEffect(() => {
+    const scaleFonts = (percent: number) =>
+      document.documentElement.style.setProperty("--ow-font-scale", String(percent / 100));
+    if (!zoomWindow || !isTauriRuntime()) {
+      scaleFonts(fontScale);
+      return;
+    }
+    let active = true;
+    setTextZoom(fontScale).then(() => scaleFonts(100), error => {
+      console.warn("Could not zoom the window to the text size", error);
+      if (active) scaleFonts(fontScale);
+    });
+    return () => { active = false; };
+  }, [fontScale, zoomWindow]);
 
   const setThemeMode = useCallback(
     (mode: ThemeMode) => {

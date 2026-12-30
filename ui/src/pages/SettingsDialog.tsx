@@ -21,6 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Badge, RemotePairModal } from "../components";
+import { Dialog } from "../components/Dialog";
 import { useSpeechDownload } from "../components/SpeechDownloadPrompt";
 import { settingsSummary } from "../lib/settingsSummary";
 import { speechDownloadPlan } from "../lib/runtimeChoice";
@@ -203,6 +204,7 @@ export function SettingsDialog({
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
 
   // Nested modals managed by shell
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
   const [componentBusy, setComponentBusy] = useState<Record<string, boolean>>({});
 
@@ -324,11 +326,13 @@ export function SettingsDialog({
     };
   }, [open]);
 
-  // Keyboard shortcuts: Ctrl+K (Search Palette), Ctrl+F (Rail Filter), Esc (Close)
+  // Keyboard shortcuts: Ctrl+K (Search Palette), Ctrl+F (Rail Filter)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector(".ow-download-review")) return;
+      // Leave the keys to a dialog opened on top of this one.
+      const at = e.target instanceof Element ? e.target.closest("dialog") : null;
+      if (at && at !== dialogRef.current) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -350,24 +354,10 @@ export function SettingsDialog({
         }
         return;
       }
-      if (e.key === "Escape") {
-        if (paletteOpen) {
-          e.preventDefault();
-          setPaletteOpen(false);
-          return;
-        }
-        if (remoteModalOpen) {
-          return;
-        }
-        // A dialog opened by a page closes first.
-        if (document.querySelector(".ow-modal-backdrop")) return;
-        e.preventDefault();
-        onClose();
-      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, paletteOpen, remoteModalOpen, onClose]);
+  }, [open, paletteOpen]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -659,12 +649,11 @@ export function SettingsDialog({
   };
 
   return (
-    <div
+    <Dialog
+      ref={dialogRef}
       className="ow-sd-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="OpenWhisper Settings"
-      onClick={onClose}
+      label="OpenWhisper Settings"
+      onClose={() => paletteOpen ? setPaletteOpen(false) : onClose()}
     >
       <div className="ow-sd-window" data-page={destination} onClick={(e) => e.stopPropagation()}>
         {/* Top View Header */}
@@ -1080,6 +1069,6 @@ export function SettingsDialog({
       />
 
       {prompt}
-    </div>
+    </Dialog>
   );
 }

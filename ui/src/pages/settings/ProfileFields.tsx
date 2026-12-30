@@ -33,6 +33,7 @@ export function ProfileLibrary({ profiles, start, edit, create, remove, duplicat
           }}
           onKeyDown={event => {
             if (menu && event.key === "Escape") {
+              event.preventDefault();
               event.stopPropagation();
               setMenu(null);
               event.currentTarget.querySelector<HTMLButtonElement>(".ow-profile-tile__options")?.focus();
@@ -125,6 +126,7 @@ export function ProfileTargets({ apps, typed, change }: {
               select(expanded ? choices[index] : undefined);
             }
             if (e.key === "Escape" && open) {
+              e.preventDefault();
               e.stopPropagation();
               setOpen(false);
               setIndex(-1);

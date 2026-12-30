@@ -120,9 +120,10 @@ body.ow-window-transparent #root {
 /* Transient toast notification */
 .ow-toast {
   position: fixed;
-  bottom: 58px;
-  right: 18px;
+  inset: auto 18px 58px auto;
   z-index: 1400;
+  margin: 0;
+  overflow: visible;
   background: var(--ow-surface-elevated);
   color: var(--ow-text-heading);
   border: 1px solid var(--ow-border-strong);

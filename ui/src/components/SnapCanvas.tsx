@@ -664,6 +664,20 @@ export function SnapCanvas({
     onNotify?.("Cleared all marks (F9)");
   }, [items.length, commitItems, onNotify]);
 
+  // Capture, so the dialog around the canvas does not close on the same Escape.
+  useEffect(() => {
+    if (!pickingRegion) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPickingRegion(false);
+      setRegionDraft(null);
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [pickingRegion]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -676,13 +690,6 @@ export function SnapCanvas({
 
       const mod = e.ctrlKey || e.metaKey;
       if (isEditable || e.altKey || e.isComposing || e.defaultPrevented) return;
-
-      if (e.key === "Escape" && pickingRegion) {
-        e.preventDefault();
-        setPickingRegion(false);
-        setRegionDraft(null);
-        return;
-      }
 
       const action = resolveSnapShortcut(e.key, mod, e.shiftKey);
       if (!action) return;

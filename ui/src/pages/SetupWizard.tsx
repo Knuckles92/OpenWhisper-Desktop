@@ -1,5 +1,6 @@
 import { checkMicrophone, type MicVerdict } from "../lib/micMonitor";
 import { shortcutLabel } from "../lib/format";
+import { Dialog } from "../components/Dialog";
 import { MicrophoneOptions } from "../components/RecordingInputs";
 import { IS_MAC } from "../lib/platform";
 import { SpeechSetup } from "../components/SpeechSetup";
@@ -215,21 +216,6 @@ export function SetupWizard({
     catch (err) { emitNotify(onNotify, "error", String(err)); }
   }
 
-  // Escape closes wizard cleanly
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !panel.current?.querySelector('[role="dialog"]')
-          && !document.querySelector(".ow-modal-backdrop")) {
-        e.preventDefault();
-        setMicTesting(false);
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
   useEffect(() => {
     if (panel.current) panel.current.scrollTop = 0;
   }, [step]);
@@ -290,12 +276,10 @@ export function SetupWizard({
   };
 
   return (
-    <div
+    <Dialog
       className="ow-sd-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Set up OpenWhisper"
-      onClick={() => {
+      label="Set up OpenWhisper"
+      onClose={() => {
         setMicTesting(false);
         onClose();
       }}
@@ -911,6 +895,6 @@ export function SetupWizard({
           )}
         </footer>
       </div>
-    </div>
+    </Dialog>
   );
 }

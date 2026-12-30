@@ -1,4 +1,4 @@
-.ow-modal-backdrop:has(.ow-download-review) { z-index: 11000; padding: 8px; }
+.ow-modal-backdrop:has(.ow-download-review) { padding: 8px; }
 .ow-modal:has(.ow-download-review) { max-height: min(740px, calc(100vh - 20px)); }
 .ow-modal:has(.ow-download-review) .ow-modal__title { overflow-wrap: anywhere; }
 .ow-modal:has(.ow-download-review) .ow-modal__footer { flex-wrap: wrap; }

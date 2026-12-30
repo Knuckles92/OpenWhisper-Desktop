@@ -53,7 +53,6 @@ pub const MAIN_WINDOW_DEFAULT_WIDTH: f64 = 1216.0;
 pub const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 740.0;
 pub const MAIN_WINDOW_MIN_WIDTH: f64 = 650.0;
 pub const MAIN_WINDOW_MIN_HEIGHT: f64 = 660.0;
-pub const MAIN_WINDOW_SIDEBAR_WIDTH: f64 = 380.0;
 
 /// Compact Mode fixed geometry (logical pixels, non-resizable).
 pub const COMPACT_WINDOW_WIDTH: f64 = 420.0;
@@ -90,6 +89,18 @@ impl MainWindowLayoutMode {
     }
 }
 
+/// How much larger than 100% the user's text size is. Windows that zoom their page
+/// open this much larger.
+pub(crate) fn text_scale<R: tauri::Runtime>(app: &AppHandle<R>) -> f64 {
+    app.try_state::<Arc<AppController>>().map_or(1.0, |ctrl| {
+        f64::from(ctrl.core_settings_snapshot().appearance.ui_font_scale) / 100.0
+    })
+}
+
+fn scaled_size(size: f64, percent: u16, from: u16) -> f64 {
+    (size * f64::from(percent) / f64::from(from)).round()
+}
+
 /// Target geometry and constraints for a primary window layout mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MainWindowLayoutSpec {
@@ -103,20 +114,15 @@ pub struct MainWindowLayoutSpec {
 }
 
 impl MainWindowLayoutSpec {
-    /// Compute the target logical geometry for `(mode, sidebar_open)`.
+    /// Default logical geometry for a mode at 100% text size.
     #[must_use]
-    pub const fn for_mode(mode: MainWindowLayoutMode, sidebar_open: bool) -> Self {
+    pub const fn for_mode(mode: MainWindowLayoutMode) -> Self {
         match mode {
             MainWindowLayoutMode::Normal
             | MainWindowLayoutMode::Meeting
             | MainWindowLayoutMode::Walkthrough => Self {
                 mode,
-                width: MAIN_WINDOW_DEFAULT_WIDTH
-                    + if sidebar_open {
-                        MAIN_WINDOW_SIDEBAR_WIDTH
-                    } else {
-                        0.0
-                    },
+                width: MAIN_WINDOW_DEFAULT_WIDTH,
                 height: MAIN_WINDOW_DEFAULT_HEIGHT,
                 min_width: MAIN_WINDOW_MIN_WIDTH,
                 min_height: MAIN_WINDOW_MIN_HEIGHT,
@@ -141,6 +147,19 @@ impl MainWindowLayoutSpec {
                 resizable: true,
                 title: "OpenWhisper Host",
             },
+        }
+    }
+
+    /// The page is zoomed by the text size, so the window grows by the same amount.
+    #[must_use]
+    pub fn scaled(self, percent: u16) -> Self {
+        let scale = |size: f64| scaled_size(size, percent, 100);
+        Self {
+            width: scale(self.width),
+            height: scale(self.height),
+            min_width: scale(self.min_width),
+            min_height: scale(self.min_height),
+            ..self
         }
     }
 
@@ -662,7 +681,9 @@ fn show_secondary_window_with_focus(
     match kind {
         SecondaryWindowKind::Overlay => unreachable!("handled above"),
         SecondaryWindowKind::Scratchpad => {
+            let scale = text_scale(app);
             builder = builder
+                .inner_size(width * scale, height * scale)
                 .resizable(true)
                 .skip_taskbar(false)
                 .visible(false)
@@ -729,7 +750,7 @@ fn show_secondary_window_with_focus(
                 f64::from(rect.height).max(250.).min(work.height),
             );
             let _ = window.set_size(Size::Logical(size));
-            let _ = place_in_work_area(&window, &screen, Some(rect));
+            let _ = place_in_work_area(&window, &screen, size, Some(rect));
         }
         if focus {
             window.show().map_err(|err| err.to_string())?;
@@ -902,13 +923,20 @@ pub fn start_dragging_main_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|err| format!("failed to start dragging main window: {err}"))
 }
 
-/// Remember the user's window without History. A clamped sidebar must not shrink
-/// that window each time the user opens and closes it on a small monitor.
+/// The current mode and text size, and the size the user left each resizable mode at.
 #[derive(Default)]
 pub struct MainWindowLayout {
     mode: Option<DesktopMode>,
-    normal_size: Option<LogicalSize<f64>>,
-    normal_visible: bool,
+    scale: u16,
+    /// What was last asked for, to tell a small screen's limit from the user's own resize.
+    applied: Option<LogicalSize<f64>>,
+    normal: Option<SizedAt>,
+    host: Option<SizedAt>,
+}
+
+#[derive(Clone, Copy)]
+struct SizedAt {
+    size: LogicalSize<f64>,
     scale: u16,
 }
 
@@ -964,14 +992,21 @@ fn saved_window(win: &WebviewWindow, kind: WindowKind) -> Option<(Geometry, taur
 fn place_in_work_area(
     win: &WebviewWindow,
     monitor: &tauri::Monitor,
+    target: LogicalSize<f64>,
     restore: Option<Geometry>,
 ) -> Result<(), String> {
     if !allows_geometry() {
         return Ok(());
     }
-    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+    let (Ok(pos), Ok(outer), Ok(inner)) =
+        (win.outer_position(), win.outer_size(), win.inner_size())
+    else {
         return Ok(());
     };
+    // Linux applies a resize later, so add the frame to the size that was asked for.
+    let mut size = target.to_physical::<u32>(monitor.scale_factor());
+    size.width += outer.width.saturating_sub(inner.width);
+    size.height += outer.height.saturating_sub(inner.height);
     let area = monitor.work_area();
     let origin = monitor.position();
     let (x, y) = restore.map_or((pos.x, pos.y), |g| {
@@ -1016,7 +1051,7 @@ pub(crate) fn save_window_geometry(app: &AppHandle, label: &str) {
     let Some(ctrl) = app.try_state::<Arc<AppController>>() else {
         return;
     };
-    let Some(mut rect) = app
+    let Some(rect) = app
         .get_webview_window(label)
         .as_ref()
         .and_then(current_geometry)
@@ -1032,12 +1067,6 @@ pub(crate) fn save_window_geometry(app: &AppHandle, label: &str) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(mode) = layout.mode else { return };
-            if mode == DesktopMode::Normal
-                && !layout.normal_visible
-                && let Some(size) = layout.normal_size
-            {
-                rect.width = size.width.round() as u32;
-            }
             WindowKind::Main(mode)
         }
         SCRATCHPAD_WINDOW_LABEL => WindowKind::Scratchpad,
@@ -1072,54 +1101,66 @@ pub(crate) fn schedule_geometry_save(app: &AppHandle, label: &str) {
 }
 
 impl MainWindowLayout {
+    fn size_of(&mut self, mode: DesktopMode) -> Option<&mut Option<SizedAt>> {
+        match mode {
+            DesktopMode::Normal => Some(&mut self.normal),
+            DesktopMode::Host => Some(&mut self.host),
+            DesktopMode::Compact => None,
+        }
+    }
+
+    /// Move to `spec`'s mode at `scale` percent text size. `current` is the window's size
+    /// now, `saved` is the size from the last run, and `screen` is the room available.
     fn target(
         &mut self,
-        mode: MainWindowLayoutMode,
-        sidebar: bool,
+        spec: MainWindowLayoutSpec,
+        mode: DesktopMode,
         scale: u16,
         current: Option<LogicalSize<f64>>,
+        saved: Option<LogicalSize<f64>>,
+        screen: Option<LogicalSize<f64>>,
     ) -> MainWindowLayoutSpec {
-        if self.normal_visible
-            && let Some(size) = current
+        let previous_scale = self.scale;
+        let untouched = |size: &LogicalSize<f64>| {
+            self.applied.is_some_and(|applied| {
+                (size.width - applied.width).abs() < 2. && (size.height - applied.height).abs() < 2.
+            })
+        };
+        if let Some(size) = current.filter(|size| !untouched(size))
+            && let Some(slot) = self.mode.and_then(|mode| self.size_of(mode))
         {
-            self.normal_size = Some(size);
+            *slot = Some(SizedAt {
+                size,
+                scale: previous_scale,
+            });
         }
-        let mut spec = MainWindowLayoutSpec::for_mode(mode, sidebar);
-        let tabbed = !matches!(
-            mode,
-            MainWindowLayoutMode::Compact | MainWindowLayoutMode::Host
-        );
-        self.normal_visible = tabbed && !sidebar;
-        if tabbed {
-            if self.scale != scale {
-                self.scale = scale;
-                let extra = f64::from(scale) / 100.0 - 1.0;
-                // Only the rail, panels and rows scale. Gaps and window chrome stay fixed.
-                self.normal_size = Some(LogicalSize::new(
-                    (MAIN_WINDOW_DEFAULT_WIDTH + 1108.0 * extra).round(),
-                    (MAIN_WINDOW_DEFAULT_HEIGHT + 428.0 * extra).round(),
-                ));
-            }
-            if let Some(size) = self.normal_size {
-                spec.width = size.width
-                    + if sidebar {
-                        MAIN_WINDOW_SIDEBAR_WIDTH
-                    } else {
-                        0.0
-                    };
-                spec.height = size.height;
-            }
+        self.mode = Some(mode);
+        self.scale = scale;
+        let mut spec = spec.scaled(scale);
+        if let Some(slot) = self.size_of(mode)
+            && let Some(SizedAt { size, scale: from }) =
+                (*slot).or(saved.map(|size| SizedAt { size, scale }))
+        {
+            spec.width = scaled_size(size.width, scale, from).max(spec.min_width);
+            spec.height = scaled_size(size.height, scale, from).max(spec.min_height);
+            *slot = Some(SizedAt {
+                size: LogicalSize::new(spec.width, spec.height),
+                scale,
+            });
         }
+        if let Some(screen) = screen {
+            spec = spec.clamped_to_monitor(screen.width, screen.height);
+        }
+        self.applied = Some(LogicalSize::new(spec.width, spec.height));
         spec
     }
 }
 
-/// Apply a layout mode (`normal`, `compact`, `host`) and optional sidebar expansion to the
-/// primary window, updating resizability, minimum size, target size, and window title.
+/// Apply a layout mode (`normal`, `compact`, `host`) and text size to the primary window,
+/// updating resizability, minimum size, target size, and window title.
 pub fn set_main_window_layout_mode(
     app: &AppHandle,
     mode: MainWindowLayoutMode,
-    sidebar_open: bool,
     font_scale: u16,
 ) -> Result<(), String> {
     let win = main_window(app)?;
@@ -1150,29 +1191,18 @@ pub fn set_main_window_layout_mode(
         Some((rect, monitor)) => (Some(rect), Some(monitor)),
         None => (None, win.current_monitor().ok().flatten()),
     };
-    let mut spec = {
-        let mut layout = state.lock().map_err(|e| e.to_string())?;
-        let mut spec = layout.target(mode, sidebar_open, font_scale.clamp(90, 130), current);
-        if desktop != DesktopMode::Compact
-            && let Some(rect) = rect
-        {
-            spec.width = f64::from(rect.width).max(spec.min_width);
-            spec.height = f64::from(rect.height).max(spec.min_height);
-            if desktop == DesktopMode::Normal {
-                layout.normal_size = Some(LogicalSize::new(spec.width, spec.height));
-                if sidebar_open {
-                    spec.width += MAIN_WINDOW_SIDEBAR_WIDTH;
-                }
-            }
-        }
-        layout.mode = Some(desktop);
-        spec
-    };
-    if let Some(monitor) = &monitor {
+    let screen = monitor.as_ref().map(|monitor| {
         let scale = monitor.scale_factor().max(1.0);
-        let logical = monitor.work_area().size.to_logical::<f64>(scale);
-        spec = spec.clamped_to_monitor(logical.width, logical.height);
-    }
+        monitor.work_area().size.to_logical::<f64>(scale)
+    });
+    let spec = state.lock().map_err(|e| e.to_string())?.target(
+        MainWindowLayoutSpec::for_mode(mode),
+        desktop,
+        font_scale.clamp(90, 130),
+        current,
+        rect.map(|rect| LogicalSize::new(f64::from(rect.width), f64::from(rect.height))),
+        screen,
+    );
 
     let tabbed = matches!(
         mode,
@@ -1199,7 +1229,12 @@ pub fn set_main_window_layout_mode(
             .map_err(|err| format!("failed to resize main window: {err}"))?;
         // Keep the title bar and right edge reachable when expanding the window.
         if let Some(monitor) = monitor {
-            place_in_work_area(&win, &monitor, rect)?;
+            place_in_work_area(
+                &win,
+                &monitor,
+                LogicalSize::new(spec.width, spec.height),
+                rect,
+            )?;
         }
     }
 
@@ -1291,46 +1326,58 @@ mod tests {
     }
 
     #[test]
-    fn workspace_tabs_expand_and_allow_room_for_history() {
+    fn workspace_tabs_share_one_size_and_fit_small_screens() {
         for tab in ["normal", "walkthrough", "meeting"] {
-            let mode = MainWindowLayoutMode::parse(tab).unwrap();
-            let spec = MainWindowLayoutSpec::for_mode(mode, false);
+            let spec = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::parse(tab).unwrap());
             assert_eq!((spec.width, spec.height), (1216., 740.));
-            assert_eq!(
-                MainWindowLayoutSpec::for_mode(mode, true).width,
-                MAIN_WINDOW_DEFAULT_WIDTH + MAIN_WINDOW_SIDEBAR_WIDTH
-            );
             let small = spec.clamped_to_monitor(800., 600.);
             assert!(small.width <= 800. && small.height <= 600.);
         }
     }
 
     #[test]
-    fn sidebar_clamping_and_compact_mode_preserve_the_users_size() {
-        use MainWindowLayoutMode::{Compact, Normal};
+    fn text_size_scales_the_window_the_user_chose() {
+        use DesktopMode::{Compact, Normal};
+        let normal = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal);
+        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact);
+        let size = |spec: MainWindowLayoutSpec| (spec.width, spec.height);
+        let window = |w, h| Some(LogicalSize::new(w, h));
         let mut state = MainWindowLayout::default();
-        let large = state.target(Normal, false, 130, None);
-        assert!(
-            large.width > MAIN_WINDOW_DEFAULT_WIDTH && large.height > MAIN_WINDOW_DEFAULT_HEIGHT
-        );
-        let custom = LogicalSize::new(1120., 720.);
-        let expanded = state
-            .target(Normal, true, 130, Some(custom))
-            .clamped_to_monitor(1366., 768.);
-        assert_eq!(expanded.width, 1342.);
-        state.target(
-            Compact,
-            false,
-            130,
-            Some(LogicalSize::new(expanded.width, expanded.height)),
-        );
-        let restored = state.target(Normal, false, 130, Some(LogicalSize::new(420., 250.)));
-        assert_eq!((restored.width, restored.height), (1120., 720.));
+
+        // The configured size on screen at launch is not a choice; the saved one is.
+        let start = window(1216., 740.);
+        let spec = state.target(normal, Normal, 100, start, window(1000., 700.), None);
+        assert_eq!(size(spec), (1000., 700.));
+        let spec = state.target(normal, Normal, 130, window(1100., 800.), None, None);
+        assert_eq!(size(spec), (1430., 1040.));
+        assert_eq!((spec.min_width, spec.min_height), (845., 858.));
+
+        // Compact Mode grows with its text, and its size never becomes the studio's.
+        let spec = state.target(compact, Compact, 130, window(1430., 1040.), None, None);
+        assert_eq!(size(spec), (546., 325.));
+        assert_eq!((spec.min_width, spec.min_height), size(spec));
+        let saved = window(1430., 1040.);
+        let spec = state.target(normal, Normal, 100, window(546., 325.), saved, None);
+        assert_eq!(size(spec), (1100., 800.));
+    }
+
+    #[test]
+    fn a_small_screen_does_not_shrink_the_size_to_return_to() {
+        let normal = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal);
+        let screen = Some(LogicalSize::new(1366., 768.));
+        let mut state = MainWindowLayout::default();
+        state.target(normal, DesktopMode::Normal, 100, None, None, screen);
+        let current = Some(LogicalSize::new(1216., 700.));
+        let large = state.target(normal, DesktopMode::Normal, 130, current, None, screen);
+        assert_eq!((large.width, large.height), (1342., 720.));
+        let current = Some(LogicalSize::new(1342., 720.));
+        let back = state.target(normal, DesktopMode::Normal, 100, current, None, screen);
+        assert_eq!((back.width, back.height), (1216., 700.));
     }
 
     #[test]
     fn layout_spec_matches_upstream_openwhisper_geometry() {
-        let normal = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal, false);
+        let normal = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal);
         assert_eq!(normal.width, 1216.0);
         assert_eq!(normal.height, 740.0);
         assert_eq!(normal.min_width, 650.0);
@@ -1338,21 +1385,14 @@ mod tests {
         assert!(normal.resizable);
         assert_eq!(normal.title, "OpenWhisper");
 
-        let normal_sidebar = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Normal, true);
-        assert_eq!(normal_sidebar.width, 1216.0 + 380.0);
-        assert_eq!(normal_sidebar.height, 740.0);
-        assert_eq!(normal_sidebar.min_width, 650.0);
-        assert_eq!(normal_sidebar.min_height, 660.0);
-        assert!(normal_sidebar.resizable);
-
-        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact, true);
+        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact);
         assert_eq!(compact.width, 420.0);
         assert_eq!(compact.height, 250.0);
         assert_eq!(compact.min_width, 420.0);
         assert_eq!(compact.min_height, 250.0);
         assert!(!compact.resizable);
 
-        let host = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Host, false);
+        let host = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Host);
         assert_eq!(host.width, 1180.0);
         assert_eq!(host.height, 900.0);
         assert_eq!(host.min_width, 900.0);
@@ -1363,7 +1403,7 @@ mod tests {
 
     #[test]
     fn monitor_clamping_preserves_dimensions_on_1080p_and_clamps_on_small_laptop() {
-        let host = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Host, false);
+        let host = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Host);
         let full_hd = host.clamped_to_monitor(1920.0, 1080.0);
         assert_eq!(full_hd.width, 1180.0);
         assert_eq!(full_hd.height, 900.0);
@@ -1376,7 +1416,7 @@ mod tests {
         assert!(laptop.min_width <= laptop.width);
         assert!(laptop.min_height <= laptop.height);
 
-        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact, false)
+        let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact)
             .clamped_to_monitor(1366.0, 768.0);
         assert_eq!(compact.width, 420.0);
         assert_eq!(compact.height, 250.0);

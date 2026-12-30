@@ -2172,8 +2172,6 @@ impl AppController {
             .engine
             .set_dictating(state != DictationState::Idle);
         let state_val = serde_json::to_value(state).unwrap_or(Value::Null);
-        self.event_emitter
-            .emit("openwhisper://dictation-state", state_val.clone());
         let mut payload = json!({ "state": state_val });
         if state == DictationState::Recording {
             payload["profile"] = json!(self.recording_profile());

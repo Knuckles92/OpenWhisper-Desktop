@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 // Keep optional dialogs and editors out of the main entry, including in Vite dev mode.
 import "./components/components.css";
 import { AppUpdateModal } from "./components/AppUpdateModal";
@@ -73,7 +73,10 @@ const WalkthroughTab = lazy(() => import("./pages/WalkthroughTab").then(m => ({ 
 const MeetingModeTab = lazy(() => import("./pages/MeetingModeTab").then(m => ({ default: m.MeetingModeTab })));
 const WalkthroughLibraryModal = lazy(() => import("./components/WalkthroughLibraryModal").then(m => ({ default: m.WalkthroughLibraryModal })));
 const ScratchpadModal = lazy(() => import("./components/ScratchpadModal").then(m => ({ default: m.ScratchpadModal })));
-const SettingsDialog = lazy(() => import("./pages/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
+type SettingsDialogType = typeof import("./pages/SettingsDialog").SettingsDialog;
+let readySettingsDialog: SettingsDialogType | undefined;
+const loadSettingsDialog = () => import("./pages/SettingsDialog").then(m => (readySettingsDialog = m.SettingsDialog));
+const LazySettingsDialog = lazy(() => loadSettingsDialog().then(dialog => ({ default: dialog })));
 const InviteConfirm = lazy(() => import("./pages/settings/RemoteSharing").then(m => ({ default: m.InviteConfirm })));
 const SetupWizard = lazy(() => import("./pages/SetupWizard").then(m => ({ default: m.SetupWizard })));
 const MacPermissions = lazy(() => import("./components/MacPermissions").then(m => ({ default: m.MacPermissions })));
@@ -141,6 +144,8 @@ export function App() {
 
   // Secondary modal states
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  // Chosen when it opens, so a load that finishes later can't remount an open dialog.
+  const SettingsDialog = useMemo(() => readySettingsDialog ?? LazySettingsDialog, [settingsOpen]);
   const [settingsDestination, setSettingsDestination] = useState<string | undefined>(undefined);
   const [setupWizardOpen, setSetupWizardOpen] = useState<boolean>(false);
   const [statsOpen, setStatsOpen] = useState<boolean>(false);
@@ -177,6 +182,12 @@ export function App() {
   const [pendingUpdateError, setPendingUpdateError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: ToastKind; message: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toastRef = useRef<HTMLDivElement>(null);
+  // A popover is drawn above open dialogs. Showing it again lifts it over newer ones.
+  useLayoutEffect(() => {
+    toastRef.current?.hidePopover?.();
+    toastRef.current?.showPopover?.();
+  }, [toast]);
 
   const notify = useCallback(
     (kindOrMsg: ToastKind | string, maybeMsg?: string) => {
@@ -251,6 +262,14 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [initialized, settings.guidedSetupState, setupWizardOpen]);
 
+  // Load Settings once startup has settled. Rendering it directly matters too: React holds back
+  // a lazy component for 300 ms once its fallback has shown, even if the code is already here.
+  useEffect(() => {
+    if (!initialized) return;
+    const timer = window.setTimeout(() => void loadSettingsDialog().catch(() => {}), 1000);
+    return () => window.clearTimeout(timer);
+  }, [initialized]);
+
   // Refresh runtime readiness whenever engine selection changes
   useEffect(() => {
     const selection = engineSelection(settings);
@@ -267,11 +286,11 @@ export function App() {
     };
   }, [initialized, settings.selectedBackend, settings.selectedModelId, settings.computeDevice]);
 
-  // Sync Tauri desktop window geometry with layout mode & sidebar expansion
+  // Sync Tauri desktop window geometry with layout mode & text size
   useEffect(() => {
     if (!initialized) return;
     const mode = compactMode ? "compact" : hostMode ? "host" : "normal";
-    void windowSetLayoutMode(mode, !compactMode && !hostMode && sidebarOpen, settings.fontScale)
+    void windowSetLayoutMode(mode, settings.fontScale)
       .catch((error) => notify("error", String(error)));
     if (mode !== savedLayout.current) {
       savedLayout.current = mode;
@@ -279,7 +298,7 @@ export function App() {
         await updateSettings({ desktopMode: mode });
       }).catch(error => notify("error", "Could not remember the window mode. " + String(error)));
     }
-  }, [initialized, compactMode, hostMode, sidebarOpen, settings.fontScale, notify]);
+  }, [initialized, compactMode, hostMode, settings.fontScale, notify]);
 
   useEffect(() => {
     if (initialized) {
@@ -714,6 +733,7 @@ export function App() {
 
   return (
     <ThemeProvider
+      zoomWindow
       initialThemeMode={settings.themeMode}
       initialAccent={settings.accentColor}
       initialAccentPinned={settings.accentPinned}
@@ -1219,7 +1239,7 @@ export function App() {
 
         {/* Transient status toast */}
         {toast && (
-          <div className={`ow-toast ow-toast--${toast.kind}`} role="status">
+          <div ref={toastRef} popover="manual" className={`ow-toast ow-toast--${toast.kind}`} role="status">
             <span className="ow-toast__dot" />
             <span>{toast.message}</span>
           </div>

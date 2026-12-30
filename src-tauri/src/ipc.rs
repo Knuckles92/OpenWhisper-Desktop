@@ -2593,7 +2593,6 @@ pub fn window_start_dragging(app: AppHandle) -> Result<(), String> {
 pub fn window_set_layout_mode(
     app: AppHandle,
     mode: String,
-    sidebar_open: Option<bool>,
     font_scale: Option<u16>,
 ) -> Result<(), String> {
     let layout_mode = MainWindowLayoutMode::parse(&mode)
@@ -2602,12 +2601,7 @@ pub fn window_set_layout_mode(
     {
         return Err("Host Mode requires the full edition of OpenWhisper.".into());
     }
-    set_main_window_layout_mode(
-        &app,
-        layout_mode,
-        sidebar_open.unwrap_or(false),
-        font_scale.unwrap_or(100),
-    )
+    set_main_window_layout_mode(&app, layout_mode, font_scale.unwrap_or(100))
 }
 
 #[tauri::command]

@@ -1,288 +1,6 @@
 /* OpenWhisper core reusable component styles */
 
 /* ---------------------------------------------------------------------------
-   NavRail
-   --------------------------------------------------------------------------- */
-
-.ow-rail {
-  width: 248px;
-  min-width: 220px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--ow-rail);
-  border-right: 1px solid var(--ow-border-subtle);
-  transition: width 160ms ease, min-width 160ms ease;
-  height: 100%;
-  overflow: hidden;
-}
-
-.ow-rail--compact {
-  width: 68px;
-  min-width: 68px;
-}
-
-.ow-rail__brand {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.9rem 0.9rem 0.7rem;
-  border-bottom: 1px solid var(--ow-border-subtle);
-}
-
-.ow-rail--compact .ow-rail__brand {
-  justify-content: center;
-  padding: 0.9rem 0.45rem 0.7rem;
-}
-
-.ow-rail__brand-main {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-width: 0;
-}
-
-.ow-rail__logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--ow-accent), var(--ow-accent-pressed));
-  color: var(--ow-on-accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 2px 8px rgba(var(--ow-accent-rgb), 0.35);
-}
-
-.ow-rail__brand-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.ow-rail__title {
-  font-size: 0.98rem;
-  font-weight: 700;
-  color: var(--ow-text-heading);
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ow-rail__subtitle {
-  font-size: 0.75rem;
-  color: var(--ow-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ow-rail__list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 0.65rem 0.6rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.ow-rail__section-label {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ow-text-muted);
-  padding: 0.65rem 0.65rem 0.3rem;
-}
-
-.ow-rail__item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 0.68rem;
-  padding: 0.56rem 0.7rem;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ow-text-soft);
-  text-align: left;
-  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
-}
-
-.ow-rail--compact .ow-rail__item {
-  justify-content: center;
-  padding: 0.62rem;
-}
-
-.ow-rail__item:hover {
-  background: var(--ow-rail-hover);
-  color: var(--ow-text-heading);
-}
-
-.ow-rail__item--active {
-  background: var(--ow-accent-tint);
-  border-color: var(--ow-accent-tint-border);
-  color: var(--ow-text-heading);
-}
-
-.ow-rail__item--active:hover {
-  background: var(--ow-accent-tint-strong);
-}
-
-.ow-rail__item-icon {
-  width: 18px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--ow-text-secondary);
-}
-
-.ow-rail__item--active .ow-rail__item-icon {
-  color: var(--ow-accent);
-}
-
-.ow-rail__item-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-  gap: 1px;
-}
-
-.ow-rail__item-label {
-  font-size: 0.92rem;
-  font-weight: 600;
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ow-rail__item-value {
-  font-size: 0.76rem;
-  color: var(--ow-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ow-rail__item-badge {
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 0.1rem 0.44rem;
-  border-radius: 999px;
-  background: var(--ow-surface);
-  color: var(--ow-text-secondary-strong);
-  border: 1px solid var(--ow-border);
-}
-
-.ow-rail__item--active .ow-rail__item-badge {
-  background: rgba(var(--ow-accent-rgb), 0.18);
-  color: var(--ow-accent-soft);
-  border-color: rgba(var(--ow-accent-rgb), 0.32);
-}
-
-.ow-rail__footer {
-  padding: 0.65rem 0.75rem;
-  border-top: 1px solid var(--ow-border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-/* ---------------------------------------------------------------------------
-   DesktopHeader
-   --------------------------------------------------------------------------- */
-
-.ow-header {
-  min-height: 58px;
-  padding: 0.7rem 1.35rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  background: var(--ow-bg);
-  border-bottom: 1px solid var(--ow-border-subtle);
-  flex-shrink: 0;
-}
-
-.ow-header__left {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 0;
-}
-
-.ow-header__titles {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.ow-header__crumb {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ow-text-secondary);
-}
-
-.ow-header__title-row {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.ow-header__title {
-  font-size: 1.18rem;
-  font-weight: 700;
-  color: var(--ow-text-heading);
-  letter-spacing: -0.015em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ow-header__subtitle {
-  font-size: 0.84rem;
-  color: var(--ow-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ow-header__right {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  flex-shrink: 0;
-}
-
-.ow-header__search-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.38rem 0.68rem;
-  border-radius: 8px;
-  border: 1px solid var(--ow-border);
-  background: var(--ow-surface);
-  color: var(--ow-text-secondary);
-  font-size: 0.84rem;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
-}
-
-.ow-header__search-trigger:hover {
-  border-color: var(--ow-border-hover);
-  background: var(--ow-surface-hover);
-  color: var(--ow-text);
-}
-
-/* ---------------------------------------------------------------------------
    Card
    --------------------------------------------------------------------------- */
 
@@ -576,72 +294,6 @@
 }
 
 /* ---------------------------------------------------------------------------
-   SearchInput
-   --------------------------------------------------------------------------- */
-
-.ow-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 100%;
-}
-
-.ow-search__icon {
-  position: absolute;
-  left: 0.72rem;
-  color: var(--ow-text-secondary);
-  pointer-events: none;
-  display: inline-flex;
-}
-
-.ow-search__input {
-  width: 100%;
-  background: var(--ow-field);
-  color: var(--ow-text);
-  border: 1px solid var(--ow-border);
-  border-radius: 8px;
-  padding: 0.48rem 2.2rem 0.48rem 2.2rem;
-  font-size: 0.9rem;
-  transition: border-color 120ms ease, box-shadow 120ms ease;
-}
-
-.ow-search__input::placeholder {
-  color: var(--ow-text-muted);
-}
-
-.ow-search__input:focus {
-  outline: none;
-  border-color: var(--ow-accent);
-  box-shadow: 0 0 0 3px rgba(var(--ow-accent-rgb), 0.18);
-}
-
-.ow-search__trailing {
-  position: absolute;
-  right: 0.5rem;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-}
-
-.ow-search__clear {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: none;
-  background: var(--ow-surface-hover);
-  color: var(--ow-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-}
-
-.ow-search__clear:hover {
-  background: var(--ow-surface-active);
-  color: var(--ow-text-heading);
-}
-
-/* ---------------------------------------------------------------------------
    Badge
    --------------------------------------------------------------------------- */
 
@@ -913,6 +565,19 @@
   padding: 1.5rem;
 }
 
+/* The dialog element is the full-window backdrop; the panel is inside it. */
+dialog:is(.ow-modal-backdrop, .ow-sd-backdrop) {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+  outline: none;
+}
+dialog:is(.ow-modal-backdrop, .ow-sd-backdrop)::backdrop { background: none; }
+
 .ow-modal {
   width: min(560px, 100%);
   max-height: min(85vh, 720px);
@@ -928,9 +593,6 @@
 .ow-modal--wide {
   width: min(720px, 100%);
 }
-
-.ow-modal-backdrop:has(.ow-quit-review) { z-index: 12010; }
-body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 
 /* The compact recorder is only 250 logical pixels tall. */
 @media (max-height: 360px) {
@@ -977,68 +639,6 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
   padding: 0.85rem 1.2rem;
   border-top: 1px solid var(--ow-border-subtle);
   background: var(--ow-surface-sunken);
-}
-
-/* ---------------------------------------------------------------------------
-   AudioPlayerBar
-   --------------------------------------------------------------------------- */
-
-.ow-audio-player {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.65rem 0.85rem;
-  border-radius: 10px;
-  background: var(--ow-field);
-  border: 1px solid var(--ow-border);
-}
-
-.ow-audio-player__controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  flex-shrink: 0;
-}
-
-.ow-audio-player__track {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  flex: 1;
-  min-width: 0;
-}
-
-.ow-audio-player__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 0.78rem;
-}
-
-.ow-audio-player__label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: var(--ow-text-soft);
-  font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ow-audio-player__time {
-  color: var(--ow-text-secondary);
-  font-size: 0.75rem;
-  flex-shrink: 0;
-}
-
-.ow-audio-player__scrubber {
-  width: 100%;
-  height: 5px;
-  accent-color: var(--ow-accent);
-  cursor: pointer;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2858,7 +2458,7 @@ body:has(.ow-quit-review) .ow-toast { z-index: 12020; }
 .ow-stats-dialog {
   width: min(640px, 100%);
   max-height: min(88vh, 740px);
-  background: var(--ow-slate-bg);
+  background: var(--ow-bg);
   border: 1px solid var(--ow-border-strong);
   border-radius: 14px;
   box-shadow: var(--ow-shadow-lg);
@@ -3969,7 +3569,7 @@ button.ow-stats-feature-row:focus-visible {
 .ow-wt-lib-rail {
   width: clamp(215px, 29vw, 290px);
   flex-shrink: 0;
-  background: var(--ow-slate-rail);
+  background: var(--ow-rail);
   border-right: 1px solid var(--ow-border);
   padding: 14px;
   display: flex;
@@ -4019,7 +3619,7 @@ button.ow-stats-feature-row:focus-visible {
 }
 
 .ow-wt-lib-item:hover {
-  background: var(--ow-slate-rail-hover);
+  background: var(--ow-rail-hover);
 }
 
 .ow-wt-lib-item.is-selected {

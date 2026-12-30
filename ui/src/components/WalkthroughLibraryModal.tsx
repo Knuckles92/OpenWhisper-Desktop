@@ -7,6 +7,7 @@ import {
   type WalkthroughRetention, type WalkthroughSummary,
 } from "../lib/ipc";
 import { formatDurationSec, formatRelativeTime } from "../lib/format";
+import { Dialog } from "./Dialog";
 import { Modal } from "./Modal";
 import { RefChip } from "./RefChip";
 import { WalkthroughDraft } from "./WalkthroughDraft";
@@ -146,20 +147,6 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyCha
     else void apply(action);
   };
 
-  useLayoutEffect(() => {
-    if ((busy && !review.cancelWriteup) || pending) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        if (review.cancelWriteup) review.cancelWriteup();
-        else if (review.dirty) setPending({ kind: "close" });
-        else onClose();
-      }
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [busy, pending, review.dirty, review.cancelWriteup, onClose]);
-
   const [matching, setMatching] = useState<Set<string>>();
   useEffect(() => {
     if (!query.trim()) { setMatching(undefined); return; }
@@ -192,9 +179,8 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyCha
   const enabling = pending?.kind === "retention" && pending.days > 0;
 
   return <>
-    <div className="ow-modal-backdrop" role="dialog" aria-modal="true" aria-label="Walkthrough Library"
-      onClick={() => request({ kind: "close" })}>
-      <div className="ow-wt-lib-dialog" onClick={(e) => e.stopPropagation()} inert={!!pending}>
+    <Dialog label="Walkthrough Library" onClose={() => request({ kind: "close" })}>
+      <div className="ow-wt-lib-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="ow-wt-lib-dialog__body">
           <aside className="ow-wt-lib-rail">
             <div className="ow-wt-lib-rail__head">
@@ -266,7 +252,7 @@ function Library({ settings, initialWalkthroughId, onClose, onResume, onDirtyCha
             onClick={() => request({ kind: "close" })}>Close</button>
         </div>
       </div>
-    </div>
+    </Dialog>
     {pending && <Modal open title={enabling ? "Keep walkthroughs" : "Discard unsaved changes?"}
       onClose={() => setPending(undefined)}
       footer={<div className="ow-row" style={{ gap: 8 }}>

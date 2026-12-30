@@ -59,6 +59,7 @@ import {
 import { shortcutLabel } from "../../lib/format";
 import { actionSummary } from "./ActionsPage";
 import { resetStandardHotkeys } from "./hotkeyReset";
+import { useKept } from "../../lib/useKept";
 import type { SettingsSharedContext } from "./destinations";
 
 // ---------------------------------------------------------------------------
@@ -507,7 +508,7 @@ export function HotkeysPage({ ctx }: { ctx: SettingsSharedContext }) {
   const doubleTapKeep = settings.handsFreeLatch;
   const setDoubleTapKeep = (enabled: boolean) => void onUpdateSettings({ handsFreeLatch: enabled });
 
-  const [bindings, setBindings] = useState<Record<ShortcutKind, ShortcutRow[]> | null>(null);
+  const [bindings, setBindings] = useKept<Record<ShortcutKind, ShortcutRow[]> | null>("shortcuts", null);
   const [saving, setSaving] = useState("");
   const [resetOpen, setResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);

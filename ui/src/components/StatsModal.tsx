@@ -18,6 +18,7 @@ import {
   type UsagePeriod,
   type UsageSummary,
 } from "../lib/ipc";
+import { Dialog } from "./Dialog";
 import { SegmentedControl } from "./SegmentedControl";
 import { SettingTile } from "./SettingTile";
 import { HostClientStats, HostLiveStats, useHostTelemetry } from "./HostTelemetry";
@@ -217,18 +218,22 @@ export function StatsModal({
     };
   }, [open, scope, confirmReset]);
 
+  const dismiss = () => {
+    if (confirmReset) setConfirmReset(false);
+    else onClose();
+  };
+
+  // The separate window is a page, not a modal, so it handles Escape itself.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !standalone) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      e.stopPropagation();
-      if (confirmReset) setConfirmReset(false);
-      else onClose();
+      dismiss();
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose, confirmReset]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   if (!open) return null;
 
@@ -253,132 +258,127 @@ export function StatsModal({
     paired: `What ${pairedName ?? "the paired host"} did for the computers paired with it.`,
   }[scope];
 
-  return (
-    <div
-      className={standalone ? "ow-stats-window" : "ow-modal-backdrop"}
-      role="dialog"
-      aria-modal={!standalone}
-      aria-label="Stats"
-      onClick={standalone ? undefined : onClose}
-    >
-      <div className="ow-stats-dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="ow-stats-dialog__head">
-          <div>
-            <h2 className="ow-stats-dialog__title">Stats</h2>
-            <p className="ow-stats-dialog__subtitle">{subtitle}</p>
-          </div>
-          {!standalone && <button
-            type="button"
-            className="ow-btn ow-btn--ghost ow-btn--icon"
-            onClick={onClose}
-            aria-label="Close Stats"
-          >
-            <X size={16} />
-          </button>}
+  const panel = (
+    <div className="ow-stats-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="ow-stats-dialog__head">
+        <div>
+          <h2 className="ow-stats-dialog__title">Stats</h2>
+          <p className="ow-stats-dialog__subtitle">{subtitle}</p>
         </div>
+        {!standalone && <button
+          type="button"
+          className="ow-btn ow-btn--ghost ow-btn--icon"
+          onClick={onClose}
+          aria-label="Close Stats"
+        >
+          <X size={16} />
+        </button>}
+      </div>
 
-        <div className="ow-stats-dialog__controls">
-          <SegmentedControl<StatsScope>
-            compact
-            ariaLabel="Stats source"
-            value={scope}
-            onChange={next => { picked.current = true; setScope(next); }}
-            options={[
-              { value: "local", label: "This computer" },
-              { value: "paired", label: "Connected host" },
-              ...(!clientOnly ? [{ value: "host" as const, label: "Hosting" }] : []),
-            ]}
-          />
-          {hasEntries && <SegmentedControl<PeriodKey>
-            compact
-            ariaLabel="Stats period"
-            value={span}
-            onChange={setSpan}
-            options={[
-              { value: "week", label: "Week" },
-              { value: "month", label: "Month" },
-              { value: "all", label: "All time" },
-            ]}
-          />}
-        </div>
+      <div className="ow-stats-dialog__controls">
+        <SegmentedControl<StatsScope>
+          compact
+          ariaLabel="Stats source"
+          value={scope}
+          onChange={next => { picked.current = true; setScope(next); }}
+          options={[
+            { value: "local", label: "This computer" },
+            { value: "paired", label: "Connected host" },
+            ...(!clientOnly ? [{ value: "host" as const, label: "Hosting" }] : []),
+          ]}
+        />
+        {hasEntries && <SegmentedControl<PeriodKey>
+          compact
+          ariaLabel="Stats period"
+          value={span}
+          onChange={setSpan}
+          options={[
+            { value: "week", label: "Week" },
+            { value: "month", label: "Month" },
+            { value: "all", label: "All time" },
+          ]}
+        />}
+      </div>
 
-        <div ref={body} className="ow-stats-dialog__body">
-          {!clientOnly && scope === "host" && onToggleHostMode && (
-            <SettingTile title="Primarily use this computer as a host"
-              description="Open the Host Mode dashboard by default. Sharing is controlled separately in Remote engine."
-              checked={!!hostMode} onCheckedChange={onToggleHostMode} />
-          )}
-          {telemetry && scope === "host" && <HostLiveStats telemetry={telemetry} />}
-          {busy && <p role="status" className="ow-muted">Loading stats…</p>}
-          {problem && <p className="ow-muted">{problem}</p>}
-          {!problem && scope === "local" && usage && usagePeriod && (
-            <LocalStats usage={usage} period={usagePeriod} onOpen={onOpenFeature} />
-          )}
-          {!problem && scope !== "local" && shown && hostPeriod && (
-            <HostStatsView summary={shown} period={hostPeriod}
-              telemetry={scope === "host" ? telemetry ?? undefined : undefined}
-              onOpen={!clientOnly && scope === "host" ? onOpenFeature : undefined} />
-          )}
-        </div>
+      <div ref={body} className="ow-stats-dialog__body">
+        {!clientOnly && scope === "host" && onToggleHostMode && (
+          <SettingTile title="Primarily use this computer as a host"
+            description="Open the Host Mode dashboard by default. Sharing is controlled separately in Remote engine."
+            checked={!!hostMode} onCheckedChange={onToggleHostMode} />
+        )}
+        {telemetry && scope === "host" && <HostLiveStats telemetry={telemetry} />}
+        {busy && <p role="status" className="ow-muted">Loading stats…</p>}
+        {problem && <p className="ow-muted">{problem}</p>}
+        {!problem && scope === "local" && usage && usagePeriod && (
+          <LocalStats usage={usage} period={usagePeriod} onOpen={onOpenFeature} />
+        )}
+        {!problem && scope !== "local" && shown && hostPeriod && (
+          <HostStatsView summary={shown} period={hostPeriod}
+            telemetry={scope === "host" ? telemetry ?? undefined : undefined}
+            onOpen={!clientOnly && scope === "host" ? onOpenFeature : undefined} />
+        )}
+      </div>
 
-        <div className="ow-stats-dialog__foot">
-          {scope !== "paired" && (confirmReset ? (
-            <div className="ow-row" style={{ gap: "8px" }}>
-              <span className="ow-muted" style={{ fontSize: "12px" }}>
-                Set these counts back to zero? This cannot be undone.
-              </span>
-              <button
-                type="button"
-                className="ow-btn ow-btn--danger ow-btn--sm"
-                onClick={() => void reset()}
-              >
-                Reset
-              </button>
-              <button
-                type="button"
-                autoFocus
-                className="ow-btn ow-btn--neutral ow-btn--sm"
-                onClick={() => setConfirmReset(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
+      <div className="ow-stats-dialog__foot">
+        {scope !== "paired" && (confirmReset ? (
+          <div className="ow-row" style={{ gap: "8px" }}>
+            <span className="ow-muted" style={{ fontSize: "12px" }}>
+              Set these counts back to zero? This cannot be undone.
+            </span>
             <button
               type="button"
-              className="ow-btn ow-btn--neutral"
-              disabled={busy || !!problem || !hasEntries}
-              onClick={() => setConfirmReset(true)}
+              className="ow-btn ow-btn--danger ow-btn--sm"
+              onClick={() => void reset()}
             >
-              {scope === "host" ? "Reset host stats…" : "Reset stats…"}
+              Reset
             </button>
-          ))}
-          <div className="ow-row" style={{ gap: "8px", marginLeft: "auto" }}>
-            {!confirmReset && hasEntries && sections.length > 1 && (
-              <select aria-label="Go to Stats section" className="ow-btn ow-btn--neutral" value=""
-                style={{ maxWidth: "min(155px, 30vw)" }} onChange={event => {
-                  const area = body.current;
-                  if (!area) return;
-                  if (event.target.value === "top") area.scrollTop = 0;
-                  else area.querySelectorAll("h3")[Number(event.target.value)]?.scrollIntoView({ block: "start" });
-                }}>
-                <option disabled value="">Jump to…</option>
-                <option value="top">Overview</option>
-                {sections.map((title, i) => <option key={i} value={i}>{title}</option>)}
-              </select>
-            )}
-            {scope === "paired" && <button type="button" className="ow-btn ow-btn--neutral"
-              disabled={busy} onClick={() => setRevision(value => value + 1)}>
-              Refresh
-            </button>}
-            <button type="button" autoFocus className="ow-btn ow-btn--primary" onClick={onClose}>
-              Close
+            <button
+              type="button"
+              autoFocus
+              className="ow-btn ow-btn--neutral ow-btn--sm"
+              onClick={() => setConfirmReset(false)}
+            >
+              Cancel
             </button>
           </div>
+        ) : (
+          <button
+            type="button"
+            className="ow-btn ow-btn--neutral"
+            disabled={busy || !!problem || !hasEntries}
+            onClick={() => setConfirmReset(true)}
+          >
+            {scope === "host" ? "Reset host stats…" : "Reset stats…"}
+          </button>
+        ))}
+        <div className="ow-row" style={{ gap: "8px", marginLeft: "auto" }}>
+          {!confirmReset && hasEntries && sections.length > 1 && (
+            <select aria-label="Go to Stats section" className="ow-btn ow-btn--neutral" value=""
+              style={{ maxWidth: "min(155px, 30vw)" }} onChange={event => {
+                const area = body.current;
+                if (!area) return;
+                if (event.target.value === "top") area.scrollTop = 0;
+                else area.querySelectorAll("h3")[Number(event.target.value)]?.scrollIntoView({ block: "start" });
+              }}>
+              <option disabled value="">Jump to…</option>
+              <option value="top">Overview</option>
+              {sections.map((title, i) => <option key={i} value={i}>{title}</option>)}
+            </select>
+          )}
+          {scope === "paired" && <button type="button" className="ow-btn ow-btn--neutral"
+            disabled={busy} onClick={() => setRevision(value => value + 1)}>
+            Refresh
+          </button>}
+          <button type="button" autoFocus className="ow-btn ow-btn--primary" onClick={onClose}>
+            Close
+          </button>
         </div>
       </div>
     </div>
   );
+  return standalone
+    ? <div className="ow-stats-window" role="dialog" aria-modal="false" aria-label="Stats">{panel}</div>
+    : <Dialog label="Stats" onClose={dismiss}>{panel}</Dialog>;
 }
 
 function Fact({ label, value, note }: { label: string; value: string; note: string }) {
