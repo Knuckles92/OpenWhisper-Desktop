@@ -3,7 +3,7 @@
 // this installs the app and changes the user's profile and registry.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, createReadStream, cpSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, createReadStream, cpSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { basename, join, resolve } from "node:path";
@@ -101,13 +101,17 @@ try {
   check("the older version installs", install.status === 0, String(install.error ?? install.status));
   check("Windows lists the older version", displayVersion() === oldVersion, displayVersion());
 
+  // Runners are elevated, where WebView2 takes extra arguments only from machine policy.
+  const policy = spawnSync("reg", ["add", "HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments",
+    "/v", "openwhisper.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9333", "/f"], { encoding: "utf8" });
+  check("the test can watch the window", policy.status === 0, policy.stderr);
+
   offered = { zip: resolve(brokenZip), version: brokenVersion };
   spawn(join(app, "openwhisper.exe"), [], {
     detached: true, stdio: "ignore", cwd: app,
     env: {
       ...process.env,
       OPENWHISPER_UPDATE_FEED_URL: `${origin}/releases/latest`,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333",
     },
   }).unref();
   let page = await connect();
@@ -136,6 +140,15 @@ try {
   check("good: settings are kept and nothing newer is offered", settled.channel === "beta" && !settled.updateAvailable, JSON.stringify(settled));
   check("good: the uninstaller is kept", existsSync(join(app, "unins000.exe")));
   await page.screenshot({ path: join(out, "good-updated.png") });
+} catch (err) {
+  // Artifacts are awkward to read from a failed run, so leave the evidence in the log.
+  console.log(spawnSync("powershell", ["-NoProfile", "-Command",
+    "Get-CimInstance Win32_Process | Where-Object Name -match 'openwhisper|msedgewebview2' | Format-List Name,ProcessId,CommandLine | Out-String -Width 2000"],
+    { encoding: "utf8" }).stdout);
+  for (const dir of [join(data, "logs"), join(data, "updates")])
+    for (const name of existsSync(dir) ? readdirSync(dir) : [])
+      if (/\.(log|txt|json)$/.test(name)) console.log(`--- ${name}\n${readFileSync(join(dir, name), "utf8").slice(-4000)}`);
+  throw err;
 } finally {
   await browser?.contexts().flatMap(c => c.pages())[0]?.screenshot({ path: join(out, "last.png"), timeout: 5000 }).catch(() => {});
   if (existsSync(join(data, "logs"))) cpSync(join(data, "logs"), join(out, "logs"), { recursive: true });
