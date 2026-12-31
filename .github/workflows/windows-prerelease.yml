@@ -6,6 +6,7 @@ name: Windows Prerelease
 on:
   push:
     branches: ["claude/project-thread-xg8l05"]
+    paths: [.github/workflows/windows-prerelease.yml]
 
 permissions:
   contents: read
