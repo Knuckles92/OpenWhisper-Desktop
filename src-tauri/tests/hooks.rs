@@ -307,6 +307,64 @@ fn a_broken_filter_leaves_the_words_alone() {
 }
 
 #[test]
+fn cancel_interrupts_a_filter_and_does_not_send_words_to_the_next_filter() {
+    use ow_automation::hooks::{BoxFuture, HttpRequest, HttpTransport, HttpTransportError};
+    use std::sync::mpsc;
+
+    struct SlowFilter(mpsc::Sender<String>);
+    impl HttpTransport for SlowFilter {
+        fn send(
+            &self,
+            request: HttpRequest,
+        ) -> BoxFuture<'_, Result<HttpResponse, HttpTransportError>> {
+            Box::pin(async move {
+                self.0.send(request.url.clone()).unwrap();
+                if request.url.ends_with("/slow") {
+                    tokio::time::sleep(request.timeout).await;
+                    return Err(HttpTransportError::Timeout);
+                }
+                Ok(reply(200, &json!({})))
+            })
+        }
+    }
+
+    for stage in [FilterStage::BeforeCleanup, FilterStage::AfterCleanup] {
+        let f = app();
+        let c = &f.h.controller;
+        let (tx, rx) = mpsc::channel();
+        c.set_hook_ports(Arc::new(SlowFilter(tx)), f.programs.clone());
+        for name in ["slow", "later"] {
+            c.save_hook(filter(name, stage, &format!("http://127.0.0.1:9/{name}")))
+                .unwrap();
+        }
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| dictate(&f, "do not forward"));
+            assert!(
+                rx.recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .ends_with("/slow")
+            );
+            c.cancel_dictation().unwrap();
+            assert!(worker.join().unwrap().is_none());
+        });
+        assert!(rx.try_recv().is_err());
+        assert!(f.h.keys.actions().is_empty());
+        assert!(c.busy_reasons().is_empty());
+        assert!(
+            c.event_bus()
+                .recent(32, None)
+                .iter()
+                .all(|e| e.event_type != "filter.failed")
+        );
+
+        c.set_hook_ports(f.web.clone(), f.programs.clone());
+        f.web.set_handler(|_| Ok(reply(200, &json!({}))));
+        assert_eq!(dictate(&f, "next take").as_deref(), Some("next take"));
+        assert_eq!(f.web.captured_requests().len(), 2);
+    }
+}
+
+#[test]
 fn bad_hooks_are_refused_and_secrets_stay_out_of_settings() {
     let f = app();
     let c = &f.h.controller;

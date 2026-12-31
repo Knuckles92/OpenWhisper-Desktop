@@ -135,6 +135,52 @@ async fn a_slow_plugin_does_not_hold_up_dictation() {
     assert!(w.engine.recent(&slow)[0].result.contains("Timed out"));
 }
 
+#[tokio::test]
+async fn looking_for_python_cannot_outlive_the_filter_budget() {
+    use ow_automation::hooks::{
+        BoxFuture, MockHttpTransport, ProgramLauncher, ProgramOutput, ProgramSpec,
+    };
+
+    struct StalledProbe;
+    impl ProgramLauncher for StalledProbe {
+        fn run(&self, _: ProgramSpec) -> BoxFuture<'_, ProgramOutput> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    let mut settings = AppSettings::default();
+    let mut probe = plugin("probe", AFTER, "return {}");
+    probe.enabled = true;
+    settings.automation.automation_plugins = saved(std::slice::from_ref(&probe));
+    let snapshot = settings.clone();
+    let engine = Arc::new(PluginEngine::new(
+        Arc::new(StalledProbe),
+        Arc::new(move || snapshot.clone()),
+        Arc::new(|| vec!["test-python".into()]),
+    ));
+    let pipeline = TextFilterPipeline::new(
+        Arc::new(MockHttpTransport::new()),
+        Arc::new(StalledProbe),
+        FilterLeaseRegistry::new(),
+        EventBus::default(),
+    )
+    .with_plugins(engine.clone())
+    .with_stage_budget(Duration::from_millis(100));
+    let ctx = FilterContext {
+        mode: "dictation".into(),
+        ..Default::default()
+    };
+    let out = tokio::time::timeout(
+        Duration::from_secs(2),
+        pipeline.apply(FilterStage::AfterCleanup, "hello", &ctx, &settings, true),
+    )
+    .await
+    .expect("the stage must time out even when the interpreter probe never returns");
+    assert_eq!(out.text, "hello");
+    assert!(!out.canceled);
+    assert!(engine.recent(&probe)[0].result.contains("Timed out"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn checking_a_plugin_never_runs_it() {
     let Some(w) = world().await else { return };

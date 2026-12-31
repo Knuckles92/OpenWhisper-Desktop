@@ -288,6 +288,40 @@ fn start_profile_buttons_leave_unprofiled_uploads_alone() {
 }
 
 #[test]
+fn decode_positions_only_update_a_live_transcription() {
+    let mut rt = desktop((1220.0, 760.0));
+    send(&mut rt, "dictation:state", json!({"state": "transcribing"}));
+    send(&mut rt, "dictation:progress", json!({"percent":48}));
+    assert_eq!(rt.state.transcription_percent, Some(48));
+    assert_eq!(rt.state.transcription_label(), "Transcribing (48%)");
+    send(
+        &mut rt,
+        "overlay:state",
+        json!({"state":"MomentLargeFileSplit"}),
+    );
+    assert_eq!(rt.state.transcription_label(), "Splitting large recording…");
+    send(&mut rt, "overlay:state", json!({"state":"MomentCanceled"}));
+    send(&mut rt, "dictation:progress", json!({"percent":96}));
+    assert_eq!(rt.state.overlay_phase, OverlayPhase::Canceled);
+    assert!(rt.state.transcription_percent.is_none());
+    assert!(rt.state.overlay_notice.is_none());
+    send(
+        &mut rt,
+        "overlay:state",
+        json!({"state":"MomentCanceled", "noticeText":"Action canceled."}),
+    );
+    assert_eq!(rt.state.overlay_notice.as_deref(), Some("Action canceled."));
+    rt.state
+        .set_deep
+        .core
+        .insert("show_transcription_progress".into(), json!(false));
+    send(&mut rt, "dictation:state", json!({"state": "transcribing"}));
+    send(&mut rt, "dictation:progress", json!({"percent":48}));
+    assert!(rt.state.transcription_percent.is_none());
+    assert_eq!(rt.state.transcription_label(), "Transcribing…");
+}
+
+#[test]
 fn hotkey_take_survives_device_notice_cleanup_and_filtered_history() {
     let mut rt = desktop((1220.0, 760.0));
     send(
@@ -685,13 +719,6 @@ fn a_short_dialog_is_only_as_tall_as_its_words() {
 }
 
 #[test]
-fn meeting_screenshots_list_sits_beside_the_picture() {
-    let rt = scene("pop-meeting-gallery", (1170.0, 710.0));
-    let [_, _, w, _] = place(&rt, "gal-rail-scroll");
-    assert!((w - 132.0).abs() < 1.0, "the list is {w} wide");
-}
-
-#[test]
 fn settings_scrolls_its_list_to_the_open_page() {
     for (size, list, key) in [
         ((1170.0, 710.0), "settings-nav-scroll", "set-nav-Hotkeys"),
@@ -712,4 +739,47 @@ fn settings_scrolls_its_list_to_the_open_page() {
             "{key} is out of sight at {size:?}"
         );
     }
+}
+
+/// Left and right edges of the element with this key.
+fn span(rt: &Runtime<AppState>, key: &str) -> (f32, f32) {
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("Missing {key}"));
+    (found.rect[0], found.rect[0] + found.rect[2])
+}
+
+#[test]
+fn log_lines_start_right_beside_the_day_list() {
+    let mut rt = desktop((1170.0, 710.0));
+    rt.update(|s, _| {
+        pages::extra_modals::sample_logs(s);
+        s.logs_open = true;
+    });
+    rt.frame(0.25);
+    let (left, right) = span(&rt, "logs-days-scroll");
+    assert!((right - left - 158.0).abs() < 0.5);
+    let (lines, _) = span(&rt, "logs-scroll");
+    assert!(lines - right < 1.5, "{} px of empty space", lines - right);
+}
+
+#[test]
+fn screenshot_list_leaves_the_rest_of_the_gallery_to_the_picture() {
+    let mut rt = desktop((1170.0, 710.0));
+    rt.update(|s, _| {
+        let gallery = &mut s.mtg_deep.screenshots;
+        gallery.for_meeting_id = Some("m1".into());
+        gallery.shots = vec![ow_core::meeting_screenshots::MeetingScreenshot {
+            id: "a".repeat(32),
+            seconds: 5,
+        }];
+        gallery.gallery_open = true;
+    });
+    rt.frame(0.25);
+    let (left, right) = span(&rt, "gal-rail-scroll");
+    assert!((right - left - 176.0).abs() < 0.5);
+    let (picture, _) = span(&rt, "gal-loading");
+    assert!((picture - right - 14.0).abs() < 0.5);
 }

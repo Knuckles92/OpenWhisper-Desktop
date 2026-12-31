@@ -563,6 +563,25 @@ pub struct SpoolManifest {
     pub chunks: Vec<SpoolChunkRecord>,
 }
 
+impl SpoolManifest {
+    /// Minimum length of the continuous track, including gaps between registered chunks.
+    /// A crash can leave additional, unregistered audio at the end of the PCM.
+    pub(crate) fn registered_samples(&self, channel: AudioChannel) -> u64 {
+        let mut samples = 0;
+        let mut origin = None;
+        for chunk in self
+            .chunks
+            .iter()
+            .filter(|c| c.channel == channel.wire_name())
+        {
+            let first = *origin.get_or_insert(chunk.start_s);
+            samples = session_offset(first, chunk.start_s, samples)
+                .saturating_add(chunk.sample_count as u64);
+        }
+        samples
+    }
+}
+
 /// One spooled audio chunk recorded in `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpoolChunkRecord {
@@ -607,6 +626,17 @@ struct SessionTrack {
     samples: u64,
 }
 
+/// Keep the same tolerance for timestamp jitter during recording and recovery.
+pub(crate) fn session_offset(origin: f64, start_s: f64, samples: u64) -> u64 {
+    let offset = ((start_s - origin) * f64::from(TARGET_SAMPLE_RATE)).round_ties_even() as u64;
+    let tolerance = (TIMELINE_TOLERANCE_S * f64::from(TARGET_SAMPLE_RATE)) as u64;
+    if offset > samples.saturating_add(tolerance) {
+        offset
+    } else {
+        samples
+    }
+}
+
 impl SessionTrack {
     fn seal(&mut self, pcm: &Path, wav: PathBuf) -> MeetingResult<Option<PathBuf>> {
         self.file.flush()?;
@@ -645,9 +675,8 @@ impl SessionTrack {
         // The first callback sets the track's origin. Offline recognition adds
         // it back, so only gaps *between* chunks need silence in the WAV.
         let origin = *self.origin.get_or_insert(start_s);
-        let offset = ((start_s - origin) * f64::from(TARGET_SAMPLE_RATE)).round_ties_even() as u64;
-        let tolerance = (TIMELINE_TOLERANCE_S * f64::from(TARGET_SAMPLE_RATE)) as u64;
-        if offset > self.samples + tolerance {
+        let offset = session_offset(origin, start_s, self.samples);
+        if offset > self.samples {
             if offset > u64::from(u32::MAX) / 2 {
                 return Err(MeetingError::Capture(
                     "Meeting gap exceeds the WAV size limit.".into(),

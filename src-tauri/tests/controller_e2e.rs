@@ -85,6 +85,56 @@ fn try_cleanup_profile_uses_unsaved_instructions_without_delivery_or_storage() {
 }
 
 #[test]
+fn history_archive_and_export_do_not_stop_at_the_sidebar_limit() {
+    let h = build_harness(vec![]);
+    let c = &h.controller;
+    c.database()
+        .with_conn(|conn| {
+            // Tied timestamps also exercise the stable ID tie-breaker at page boundaries.
+            conn.execute_batch(
+                r#"WITH RECURSIVE takes(n) AS (
+                    VALUES (1) UNION ALL SELECT n+1 FROM takes WHERE n < 1003
+                )
+                INSERT INTO transcription_history
+                    (id, created_at, updated_at, raw_text, archived, metadata_json)
+                SELECT printf('take-%05d', n), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                       'hello', n = 1, CASE WHEN n = 1003 THEN '{"origin_device_id":"remote"}' END
+                FROM takes;"#,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let export = |ids| {
+        let json = c.export_history("json", ids).unwrap();
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let local: Vec<_> = (1..=1002).rev().map(|i| format!("take-{i:05}")).collect();
+    assert_eq!(export(None), local);
+    assert_eq!(
+        export(Some(vec![local[1000].clone()])),
+        [local[1000].clone()]
+    );
+    assert!(export(Some(vec![])).is_empty());
+
+    // Rune includes the device-owned card, excludes archived text and keeps
+    // annotations beyond the first two batches.
+    c.annotate_history_entry("take-00002", Some("Last visible".into()), None, None)
+        .unwrap();
+    let archive = c.history_archive().unwrap();
+    assert_eq!(archive[0].origin_device_id.as_deref(), Some("remote"));
+    assert!(archive[0].reference.is_none());
+    assert!(archive[1..].iter().all(|row| row.reference.is_some()));
+    assert!(archive[1..].iter().map(|row| &row.id).eq(&local[..1001]));
+    assert_eq!(archive[1001].annotations.as_deref(), Some("Last visible"));
+}
+
+#[test]
 fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_events() {
     let harness = build_harness(vec![]);
 

@@ -2033,6 +2033,46 @@ pub fn edit_action_state(a: &ow_app::controller::AutomationActionItem) -> Action
 }
 
 /// Default sample Log Review state for offline `--demo` / `--snap` inspection.
+/// Fill the Diagnostic Logs window with sample days and lines.
+pub fn sample_logs(s: &mut AppState) {
+    use ow_platform::logs::{LogDay, LogPage};
+    let day = |day: &str, records, warnings, errors| LogDay {
+        day: day.into(),
+        records,
+        problems: warnings + errors,
+        warnings,
+        errors,
+        bytes: 0,
+        problem_bytes: 0,
+    };
+    s.log_page = Some(LogPage {
+        days: vec![
+            day("2026-12-31", 58, 0, 1),
+            day("2026-12-30", 231, 0, 1),
+            day("2026-12-29", 157, 2, 0),
+            day("2026-12-28", 140, 0, 0),
+            day("2026-12-27", 112, 4, 0),
+        ],
+        ..Default::default()
+    });
+    s.log_lines = [
+        ("INFO", "11:21:05,499 - INFO - ow_audio::recorder - Dictation echo cancellation echo_status=Applied { lag_ms: 31.5, reduction_db: 0.32104608 }"),
+        ("INFO", "11:21:04,278 - INFO - ow_app::hotkeys_runtime - Record shortcut received kind=Triggered state=Recording"),
+        ("INFO", "11:20:59,404 - INFO - ow_app::hotkeys_runtime - Recording started from shortcut"),
+        ("INFO", "11:20:59,191 - INFO - ow_app::hotkeys_runtime - Record shortcut received kind=Triggered state=Idle"),
+        ("ERROR", "11:20:51,020 - ERROR - ow_engine::nemo - Could not load the speech model"),
+        ("INFO", "11:20:45,287 - INFO - ow_audio::recorder - Dictation echo cancellation echo_status=Uncorrelated"),
+        ("INFO", "11:20:44,830 - INFO - ow_app::hotkeys_runtime - Record shortcut received kind=Triggered state=Recording"),
+        ("INFO", "11:20:16,322 - INFO - ow_app::hotkeys_runtime - Recording started from shortcut"),
+        ("INFO", "11:20:16,213 - INFO - ow_app::hotkeys_runtime - Record shortcut received kind=Triggered state=Idle"),
+    ]
+    .map(|(level, line)| crate::state::LogEntryRow {
+        level: level.into(),
+        line: format!("2026-12-31 {line}"),
+    })
+    .into();
+}
+
 #[must_use]
 pub fn sample_log_review() -> LogReviewUiState {
     use ow_platform::logs::Kind as PK;

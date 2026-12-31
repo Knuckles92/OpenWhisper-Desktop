@@ -15,6 +15,7 @@
   {"key": "recording_overlay_dot", "label": "Recording overlay live dot", "group": "Appearance", "type": "boolean", "effect": "Applies immediately in the desktop app."},
   {"key": "recording_overlay_text", "label": "Recording overlay label", "group": "Appearance", "type": "boolean", "effect": "Applies immediately in the desktop app."},
   {"key": "recording_overlay_clock", "label": "Recording overlay clock", "group": "Appearance", "type": "boolean", "effect": "Applies immediately in the desktop app."},
+  {"key": "show_transcription_progress", "label": "Transcription progress percentage and bar", "group": "Appearance", "type": "boolean", "effect": "Applies immediately in the desktop app."},
   {"key": "ui_theme", "label": "Color theme", "group": "Appearance", "type": "string", "effect": "Applies immediately in the desktop app.", "choices": ["dark", "light", "system", "omarchy"], "resettable": true, "max_length": 20},
   {"key": "ui_font_scale", "label": "Interface text size", "group": "Appearance", "type": "integer", "effect": "Applies immediately in the desktop app.", "choices": [90, 100, 115, 130]},
   {"key": "compact_mode", "label": "Compact window mode", "group": "Appearance", "type": "boolean", "effect": "Applies immediately in the desktop app."},

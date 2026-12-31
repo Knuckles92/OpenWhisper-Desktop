@@ -123,10 +123,27 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
       selectedBackend: "parakeet", selectedModelId: "parakeet-v3", guidedSetupState: "completed",
     }));
   });
+  // The full tour also exercises upload cancellation.
+  const fullTour = process.argv.slice(2).every(flag => ["--screenshots", "--scaled"].includes(flag));
+  const startup = process.argv.includes("--startup");
+  if (startup || (!quickOnly && fullTour) || process.argv.includes("--meeting-finish") || process.argv.includes("--uploads")) {
+    await page.clock.install();
+  }
+  let clockPaused = false;
+  async function pausePreview() {
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2000));
+    clockPaused = true;
+  }
+  async function resumePreview() {
+    await page.clock.resume();
+    clockPaused = false;
+  }
+  // Measure first render before App's one-second Settings preload, even on a busy runner.
+  if (startup) await pausePreview();
   await page.goto(clientOnly ? "http://localhost/?edition=client" : "http://localhost/?pairedRecords=1");
   page.setDefaultTimeout(15000);
   await page.waitForSelector('[role="tab"]');
-  if (process.argv.includes("--startup")) {
+  if (startup) {
     const {statSync} = require("node:fs");
     const total = () => [...scripts].reduce((size, file) => size + statSync(path.join(dist, file)).size, 0);
     const quickBytes = total();
@@ -134,6 +151,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     console.log("Quick Record JS", quickBytes, initial);
     const secondary = /^(page-(settings|setup)|MeetingModeTab|Walkthrough(Tab|LibraryModal|Review|Column|ReadyWindow|Send)|SnapCanvas|Scratchpad(View|Modal))-/;
     assert.deepEqual(initial.filter(name => secondary.test(name)), [], "Quick Record loaded an unused page");
+    await resumePreview();
     const loaded = chunk => [...scripts].some(file => path.basename(file).startsWith(chunk + "-"));
     await page.keyboard.press("Control+,");
     await page.waitForSelector(".ow-sd-window");
@@ -145,7 +163,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.keyboard.press("Control+,");
     await page.waitForSelector(".ow-sd-window");
     await page.getByRole("button", {name:"Run guided setup"}).click();
-    const setup = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const setup = page.getByRole("dialog", {name:"Set up RustyWhisper"});
     await setup.waitFor();
     if (screenshots) await setup.screenshot({path:path.join(root,"target","ui-check","startup-setup.png")});
     assert([...scripts].some(name => name.includes("page-setup-")));
@@ -242,15 +260,16 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.locator({ "Quick Record": ".ow-qr-column", Walkthrough: "#walkthroughColumn", "Meeting Mode": "#meetingColumn" }[name]).waitFor();
   };
   async function check(view, selector = "body", capture = true) {
-    const clipped = await page.locator(selector).evaluate(async (container) => {
+    if (clockPaused) await page.clock.runFor(50);
+    const clipped = await page.locator(selector).evaluate(async (container, paused) => {
       await document.fonts.ready;
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      if (!paused) await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       return [container, ...container.querySelectorAll("*")]
         .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 4
           && !el.matches("select, textarea, input")
           && getComputedStyle(el).textOverflow !== "ellipsis")
         .map((el) => el.className || el.tagName);
-    });
+    }, clockPaused);
     if (screenshots && capture) {
       await page.screenshot({
         path: path.join(root, "target", "ui-check", `studio-${width}-${view}.png`),
@@ -418,7 +437,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         return send.call(this, event);
       };
     });
-    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const wizard = page.getByRole("dialog", {name:"Set up RustyWhisper"});
     const setup = async (hardware, hfAccessPolicy, id = model) => {
       await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [key, {
         selectedBackend:"parakeet", selectedModelId:id, computeDevice:"auto", hfAccessPolicy,
@@ -725,14 +744,15 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.getByLabel("Combine into one transcript").check();
     await button("Move file down").first().click();
     await check("upload-batch");
+    // Keep the worker pending until the canceling state has been observed.
+    await pausePreview();
     await button("Transcribe").click();
-    const locked = await card.getByRole("button", { name: "Stop" }).evaluate(async stop => {
-      stop.click();
-      await Promise.resolve();
-      return stop.disabled && document.querySelector("#successButton").disabled
-        && document.querySelector("#uploadFileCard").textContent.includes("Canceling…");
-    });
-    assert(locked, "Stop remains disabled and recording stays locked until cancellation completes");
+    const stop = card.getByRole("button", { name: "Stop" });
+    await stop.click();
+    await card.getByText("Canceling…", {exact:true}).waitFor();
+    assert(await stop.isDisabled(), "Stop remains disabled during cancellation");
+    assert(await page.locator("#successButton").isDisabled(), "Recording stays locked until cancellation completes");
+    await resumePreview();
     await card.getByText("Stopped", { exact: true }).first().waitFor();
     await button("Transcribe").click();
     const done = card.getByRole("button", { name: "Done" });
@@ -912,7 +932,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await main.waitFor();
     await choose("voice_model");
     assert.deepEqual(await values(page.getByLabel("Recording engine")), ["remote", "openai_api"]);
-    await main.getByText(/Get Full OpenWhisper/).waitFor();
+    await main.getByText(/Get Full RustyWhisper/).waitFor();
     await choose("downloads");
     assert.equal(await main.getByText(/Hugging Face|Add local model|This computer/).count(), 0);
     await button("Connect to a host").click();
@@ -958,7 +978,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await button("Close Stats").click();
     await page.keyboard.press("Control+,");
     await button("Run guided setup").click();
-    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const wizard = page.getByRole("dialog", {name:"Set up RustyWhisper"});
     await wizard.getByText(/Studio-GPU-Workstation/).first().waitFor();
     assert(await wizard.getByRole("button", {name:"Back"}).isDisabled());
     assert.equal(await wizard.getByRole("button", {name:/^Host /}).count(), 0);
@@ -1029,7 +1049,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await settings.getByText("http://127.0.0.1:9333/v1", {exact:true}).waitFor();
     assert.equal(await settings.getByPlaceholder(/Optional base URL/).count(), 0);
     await lookup("Meeting AI & insights");
-    await settings.getByRole("radio", {name:/^OpenWhisper/}).click();
+    await settings.getByRole("radio", {name:/^RustyWhisper/}).click();
     const meeting = settings.getByRole("combobox", {name:"Provider", exact:true});
     await meeting.selectOption(id);
     const meetingModel = settings.getByLabel("Model ID", {exact:true});
@@ -1203,7 +1223,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   if (process.argv.includes("--guided-roles")) {
     await page.keyboard.press("Control+,");
     await button("Run guided setup").click();
-    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const wizard = page.getByRole("dialog", {name:"Set up RustyWhisper"});
     const action = name => wizard.getByRole("button", {name, exact:typeof name === "string"});
     const next = () => wizard.locator(".ow-gs-footer").getByRole("button", {name:"Continue"}).click();
     const backend = () => page.evaluate(() => JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1"))?.selectedBackend);
@@ -1278,7 +1298,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   if (process.argv.includes("--desktop-preferences")) {
     const saved = (field, value) => page.waitForFunction(([field, value]) =>
       JSON.parse(localStorage.getItem("openwhisper.ui.mock.settings.v1"))?.[field] === value, [field, value]);
-    const wizard = page.getByRole("dialog", {name:"Set up OpenWhisper"});
+    const wizard = page.getByRole("dialog", {name:"Set up RustyWhisper"});
     await page.keyboard.press("Control+,");
     await button("Got it").first().click();
     await saved("whatsNewSeen", "2026-12-26");
@@ -1445,11 +1465,11 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
       assert(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement.closest(".ow-sd-window")),
         "Tab reached the page behind Settings");
     }
-    const prompt = page.getByRole("dialog", {name:"Quit OpenWhisper?"});
+    const prompt = page.getByRole("dialog", {name:"Quit RustyWhisper?"});
     const keep = prompt.getByRole("button", {name:"Keep working"});
     for (const key of ["Escape", "Enter"]) {
       await page.evaluate(requestId => window.sendEvent("consent:request", {
-        requestId, kind:"quit_busy", title:"Quit OpenWhisper?",
+        requestId, kind:"quit_busy", title:"Quit RustyWhisper?",
         destination:"a recording, a transcription, a component download",
         detail:"Quitting now will stop this work before it finishes.",
         allowLabel:"Quit anyway", denyLabel:"Keep working",
@@ -1479,7 +1499,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await page.evaluate(() => window.sendEvent("openwhisper://navigate", {destination:"history"}));
       }
       await page.evaluate(requestId => window.sendEvent("consent:request", {
-        requestId, kind:"quit_busy", title:"Quit OpenWhisper?",
+        requestId, kind:"quit_busy", title:"Quit RustyWhisper?",
         destination:"unsaved Walkthrough edits",
         detail:"Quitting now will discard your unsaved Walkthrough edits.",
         allowLabel:"Quit anyway", denyLabel:"Keep working",
@@ -1946,7 +1966,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     assert.equal(url, "http://127.0.0.1:8767/mcp");
     for (const [label, copyLabel, prefix] of [
       ["Claude Code", "Copy Claude Code command", "claude mcp add"],
-      ["Setup prompt", "Copy setup prompt", "Register OpenWhisper"],
+      ["Setup prompt", "Copy setup prompt", "Register RustyWhisper"],
       ["Cursor", "Copy Cursor JSON", "mcpServers"],
       ["ChatGPT", "Copy ChatGPT config", "[mcp_servers.openwhisper]"],
     ]) {
@@ -2338,7 +2358,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"hidden"});
     assert.equal(await button("End").count(), 0);
-    await page.getByRole("radio", {name:/OpenWhisper/}).click();
+    await page.getByRole("radio", {name:/RustyWhisper/}).click();
     await button("Start Meeting").click();
     await prepareFirstMeeting();
     await button("Approve for this meeting").click();
@@ -2446,12 +2466,16 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
     const notesText = await captured.innerText();
     for (const words of savedNotes) assert.equal(notesText.split(words).length, 2, words);
     await check("meeting-notes", "#meetingStagePane");
+    // Hold the mock report open across the tab switches. Otherwise a busy
+    // runner can finish the report before the background button is clicked.
+    await pausePreview();
     await button("End").click();
     const panel = page.getByRole("region", {name:"Meeting progress"});
     await panel.getByText("Step 1 of 6").waitFor();
     assert(await button("Start Meeting").isDisabled());
     assert.equal(await button("End").count(), 0);
     assert.equal(await button("Continue in the background").count(), 0);
+    await page.clock.fastForward(700);
     await panel.getByText("Step 4 of 6").waitFor();
     assert(await button("Start Meeting").isEnabled());
     await check("meeting-finishing", "#meetingStagePane");
@@ -2463,10 +2487,11 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
       await button(/View background progress/).waitFor();
       await button("Start Meeting").click();
       await button("End").waitFor();
-      await page.waitForTimeout(1800);
+      await page.clock.fastForward(1800);
       assert(await button("End").isVisible(), "Background completion must leave the new meeting on screen");
       await button("End").click();
     }
+    await resumePreview();
     await button("Close meeting wrap-up").waitFor();
     assert.equal(await page.locator(".ow-mtg-step-row").count(), 6);
     assert.equal(await page.locator(".ow-mtg-step-row[data-status=skipped]").count(), width === 1216 ? 4 : 3);
@@ -3307,7 +3332,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
   await check("sharing");
   await page.getByText("Just me", { exact: true }).first().click();
   await exerciseMeetingAgent();
-  await page.getByRole("radio", { name: /OpenWhisper/ }).click();
+  await page.getByRole("radio", { name: /RustyWhisper/ }).click();
   await button("Start Meeting").click();
   await prepareFirstMeeting();
   await button("Approve for this meeting").click();
@@ -3482,7 +3507,7 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         await button("Create backup…").click();
         await page.getByText("Latest backup saved").waitFor();
         assert.equal(await keep.inputValue(), "8");
-        assert.match(await page.getByPlaceholder(/path.to.archive/).inputValue(), /OpenWhisper-backup\.owbackup$/);
+        assert.match(await page.getByPlaceholder(/path.to.archive/).inputValue(), /RustyWhisper-backup\.owbackup$/);
         await check("backup-saved", ".ow-sd-scroll");
       }
       if (title === "Remote engine") {
@@ -3756,8 +3781,8 @@ async function exercise(browser, width, height, scale, deviceScaleFactor = 1, qu
         console.log("Fast judgments model selection and test passed", width, height);
       }
       if (title === "Dictionary") {
-        await button("Prioritize OpenWhisper").click();
-        await page.waitForSelector('[aria-label="Prioritize OpenWhisper"][aria-pressed="true"]');
+        await button("Prioritize RustyWhisper").click();
+        await page.waitForSelector('[aria-label="Prioritize RustyWhisper"][aria-pressed="true"]');
         await check("dictionary", ".ow-sd-scroll");
         await button("Undo Soren").click();
         await page.getByText(/1 new word\. Undo/).waitFor();

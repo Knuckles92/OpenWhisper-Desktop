@@ -338,6 +338,7 @@ pub struct AppState {
     pub recording_secs: u64,
     pub hands_free_active: bool,
     pub overlay_notice: Option<String>,
+    pub transcription_percent: Option<u8>,
     pub overlay_error_text: Option<String>,
     pub overlay_destination: Option<String>,
     pub live_preview_text: String,
@@ -586,6 +587,7 @@ impl AppState {
             recording_secs: 0,
             hands_free_active: false,
             overlay_notice: None,
+            transcription_percent: None,
             overlay_error_text: None,
             overlay_destination: None,
             live_preview_text: String::new(),
@@ -1960,6 +1962,22 @@ impl AppState {
         tx.copy(content);
         self.copied_key = Some((key.into(), 1.6));
         tx.wake_after(Duration::ZERO);
+    }
+
+    pub(crate) fn transcription_label(&self) -> String {
+        if let Some(notice) = self
+            .overlay_notice
+            .as_ref()
+            .filter(|s| *s != "Command Mode")
+        {
+            return notice.clone();
+        }
+        match self.transcription_percent {
+            Some(percent) if self.set_deep.core_bool("show_transcription_progress", true) => {
+                format!("Transcribing ({percent}%)")
+            }
+            _ => "Transcribing…".into(),
+        }
     }
 
     #[must_use]

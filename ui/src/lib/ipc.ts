@@ -1752,6 +1752,7 @@ export interface CoreSettings {
   typesafe_provider: "typesafe" | "openrouter" | "openai" | "text_model" | "remote_host";
   /** A short sound when a recording starts, stops or is canceled. */
   recording_sounds: boolean;
+  show_transcription_progress: boolean;
   remote_host_agent_ask: boolean;
   remote_host_fast_judgments: boolean;
   remote_host_hide_stats_names: boolean;
@@ -1855,6 +1856,7 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   typesafe_enabled: false,
   typesafe_provider: "typesafe",
   recording_sounds: true,
+  show_transcription_progress: true,
   remote_host_agent_ask: false,
   remote_host_fast_judgments: false,
   remote_host_hide_stats_names: false,
@@ -3936,6 +3938,7 @@ export interface AppEventMap {
   "updates:failed": null;
   "speech:status": RuntimeStatus;
   "dictation:state": DictationStateEvent;
+  "dictation:progress": { percent: number };
   "dictation:hands-free": { handsFree: boolean };
   /** An invite another launch of the app was given. */
   "remote:invite": null;

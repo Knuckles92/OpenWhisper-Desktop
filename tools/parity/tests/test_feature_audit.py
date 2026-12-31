@@ -71,3 +71,19 @@ class Audit(unittest.TestCase):
         report = differences.render([row("b", "x"), row("a", "q"), row("a", "p")])
         self.assertLess(report.index("### p"), report.index("### q"))
         self.assertLess(report.index("### q"), report.index("### x"))
+
+    def test_renamed_cpp_field_is_still_required_and_rendered(self):
+        item = {"id": "change", "features": ["A05-100a"], "openwhisper": "Reference.",
+                "openwhisper-cpp": "Current port.", "reason": "Platform.", "source": "Design"}
+        path = self.records / "one.json"
+
+        def check():
+            path.write_text(json.dumps(dict(area="a05-audio", package="M10.7", features={},
+                                            differences=[item])))
+            return feature_audit.audit(self.root)
+
+        result = check()
+        self.assertEqual(result["errors"], [])
+        self.assertIn("OpenWhisper_CPP. Current port.", differences.render(result["differences"]))
+        item["openwhisper-cpp"] = " "
+        self.assertIn("change: needs openwhisper-cpp", check()["errors"])

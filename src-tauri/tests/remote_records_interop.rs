@@ -11,6 +11,7 @@ use std::time::Duration;
 use openwhisper_app_lib::servers::ServerPortOverrides;
 use ow_engine::Transcript;
 use ow_meeting::capture::{AudioChannel, AudioFrame};
+use ow_platform::capture::FakeScreenCapture;
 use serde_json::{Value, json};
 
 fn python(root: &Path, mode: &str) -> Command {
@@ -33,7 +34,10 @@ fn python(root: &Path, mode: &str) -> Command {
 async fn python_receives_desktop_records_and_returns_a_dictation() {
     let tmp = tempfile::tempdir().unwrap();
     let h = common::make_harness(vec![], true);
-    let c = &h.controller;
+    // Persist pairing settings, but never transfer a screenshot of the test machine.
+    let c = &h
+        .controller
+        .with_screen_capture(Arc::new(FakeScreenCapture::dual_monitor_default()));
     let mut peer = python(tmp.path(), "serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

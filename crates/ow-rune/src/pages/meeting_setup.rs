@@ -11,8 +11,8 @@ use crate::state_meeting::{
 use crate::theme::{Theme, font};
 use crate::widgets::{
     badge, card, danger_button, divider, fmt_clock, fmt_thousands, icon_button, markdown_view,
-    modal_shell, modal_shell_fit, pill_button, ref_chip, scroll_area, scroll_fit, section_label,
-    short_timestamp, single_line_input, switch, with_footer,
+    modal_shell, modal_shell_fit, pill_button, ref_chip, scroll_fit, section_label,
+    short_timestamp, side_scroll, single_line_input, switch, with_footer,
 };
 use ow_app::controller::UiMeetingDetail;
 use ow_audio::meeting::setup::{CheckResult, Signal};
@@ -3195,14 +3195,7 @@ fn screenshots_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .gap(14.0)
-                .child(
-                    // `scroll_area` stretches, so a fixed-width list has to say it doesn't.
-                    scroll_area("gal-rail-scroll", rail)
-                        .grow(0.0)
-                        .flex_basis(132.0)
-                        .shrink_by(0.0)
-                        .h_full(),
-                )
+                .child(side_scroll("gal-rail-scroll", 176.0, rail))
                 .child(preview),
         )
         .child(

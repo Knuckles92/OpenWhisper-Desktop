@@ -1191,6 +1191,13 @@ pub fn with_footer(t: &Theme, content: El, footer: Option<El>) -> El {
         .child(footer.px(20.0).py(12.0).shrink_by(0.0))
 }
 
+/// A scrolling list of a fixed width beside other content in a row. A bare `scroll_area` grows,
+/// so in a row it would take an equal share of the width whatever `.w(..)` says.
+#[must_use]
+pub fn side_scroll(key: impl Into<String>, width: f32, child: El) -> El {
+    col().w(width).h_full().child(scroll_area(key, child))
+}
+
 #[must_use]
 pub fn empty_state(t: &Theme, mark: &'static Icon, title: &str, detail: &str) -> El {
     col()
