@@ -18,6 +18,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     if let Some(existing) = &s.scratchpad_window {
         if !existing.is_closed() {
             existing.open();
+            existing.focus();
             return;
         }
         s.scratchpad_window = None;
@@ -37,6 +38,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         .options(options)
         .poll(crate::poll)
         .on_close(|s, _| {
+            on_close(s);
             s.scratchpad_window = None;
         }),
     );
@@ -44,7 +46,15 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     s.scratchpad_open = false;
 }
 
+fn on_close(s: &mut AppState) {
+    if let Some(b) = &s.backend {
+        b.set_scratchpad_focus(false);
+    }
+    s.flush_scratchpad();
+}
+
 pub fn close(s: &mut AppState) {
+    on_close(s);
     if let Some(w) = s.scratchpad_window.take() {
         w.close();
     }
@@ -54,7 +64,16 @@ fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = crate::theme::theme_for_state(s, cx.system_dark());
     let zoom = f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
     cx.zoom(zoom);
-    scratchpad_surface(s, &t)
+    scratchpad_surface(s, &t).on_window_focus(|s: &mut AppState, focused, tx| {
+        if let Some(b) = &s.backend {
+            b.set_scratchpad_focus(focused);
+        }
+        if focused {
+            tx.focus("sp-win-editor", false);
+        } else {
+            s.flush_scratchpad();
+        }
+    })
 }
 
 #[must_use]
@@ -145,15 +164,19 @@ pub fn scratchpad_body(s: &AppState, t: &Theme, in_modal: bool) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(badge(format!("{words} words"), t.muted, t.field))
-                .child(badge(
-                    if s.scratchpad_save_debounce > 0.0 {
+                .child(if s.scratchpad_save_failed {
+                    pill_button(t, "sp-retry", "Retry save", Some(&icons::REFRESH), false)
+                        .on_press(|s: &mut AppState| s.flush_scratchpad())
+                } else {
+                    let label = if s.backend.is_none() {
+                        "Demo draft"
+                    } else if s.scratchpad_revision.is_some() {
                         "Saving draft…"
                     } else {
-                        "Draft auto-saved"
-                    },
-                    t.faint,
-                    t.surface,
-                )),
+                        "Draft saved"
+                    };
+                    badge(label, t.muted, t.surface)
+                }),
         )
         .child(
             row()
@@ -193,7 +216,7 @@ pub fn scratchpad_body(s: &AppState, t: &Theme, in_modal: bool) -> El {
                                 let cur = s.scratchpad_text.text.clone();
                                 s.scratchpad_undo_snapshot = Some(cur);
                                 s.scratchpad_text = TextEdit::new(&prev);
-                                s.scratchpad_save_debounce = 0.25;
+                                s.stage_scratchpad();
                                 s.toast("Restored previous scratchpad text", ToastTone::Info, tx);
                             }
                         }),
@@ -382,7 +405,7 @@ pub fn scratchpad_body(s: &AppState, t: &Theme, in_modal: bool) -> El {
                     s.scratchpad_undo_snapshot = Some(s.scratchpad_text.text.clone());
                 }
                 s.scratchpad_text = TextEdit::new("");
-                s.scratchpad_save_debounce = 0.2;
+                s.stage_scratchpad();
             },
         ),
     );
@@ -406,7 +429,11 @@ pub fn scratchpad_body(s: &AppState, t: &Theme, in_modal: bool) -> El {
                     .w_full()
                     .color(t.text)
                     .placeholder("Dictate or type quick notes here…", t.faint)
-                    .on_edit(|s: &mut AppState| &mut s.scratchpad_text),
+                    .on_edit(|s: &mut AppState| &mut s.scratchpad_text)
+                    .on_input_change(|s: &mut AppState, tx| {
+                        s.stage_scratchpad();
+                        tx.wake_after(std::time::Duration::ZERO);
+                    }),
             ),
     )
     .child(action_row)

@@ -26,15 +26,15 @@ const DROP_EXTENSIONS: &[&str] = &[
     "mpeg", "mpg", "m4v", "py", "owbackup",
 ];
 
-fn attach_global_overlays(mut root: El, s: &AppState, t: &Theme) -> El {
+fn attach_global_overlays(mut root: El, s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     if let Some(confirm) = &s.confirm_dialog {
-        root = root.child(pages::modals::confirm_dialog_modal(t, confirm));
+        root = root.child(pages::modals::confirm_dialog_modal(t, confirm, size[0]));
     }
     if let Some(consent) = s.active_consent() {
-        root = root.child(pages::modals::consent_modal(s, t, consent));
+        root = root.child(pages::modals::consent_modal(s, t, consent, size[0]));
     }
     if let Some(quit) = &s.quit_confirm {
-        root = root.child(pages::modals::quit_confirm_modal(t, quit));
+        root = root.child(pages::modals::quit_confirm_modal(t, quit, size[0]));
     }
     if let Some(menu) = s.menu {
         root = root.child(dropdown_overlay(s, t, menu));
@@ -90,6 +90,46 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
             }
             _ => {}
         }
+    }
+
+    if s.booting || s.boot_error.is_some() {
+        let mut root = col()
+            .key("startup")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .child(header_bar(s, t, size[0], chrome));
+        let mut body = col().w_full().grow(1.0).center().padding(28.0).gap(14.0);
+        if let Some(err) = &s.boot_error {
+            body = body
+                .child(icon(&icons::WARNING, 28.0).color(t.amber_text))
+                .child(
+                    text("OpenWhisper couldn't start")
+                        .font(font(21.0, 640.0))
+                        .color(t.text),
+                )
+                .child(
+                    text(err.clone())
+                        .font(font(14.0, 440.0))
+                        .color(t.body)
+                        .max_w(520.0)
+                        .wrap(),
+                )
+                .child(
+                    crate::widgets::pill_button(t, "boot-quit", "Quit", None, false)
+                        .on_press(crate::request_quit),
+                );
+        } else {
+            body = body
+                .child(icon(&icons::MIC, 32.0).color(t.accent_soft))
+                .child(
+                    text("Opening OpenWhisper…")
+                        .font(font(17.0, 600.0))
+                        .color(t.text),
+                );
+        }
+        root = root.child(body);
+        return root;
     }
 
     if s.window_mode == WindowMode::Compact {
@@ -151,7 +191,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
             .fill(t.bg)
             .child(mode_bar)
             .child(pages::compact::view(s, t).grow(1.0).min_h(0.0).w_full());
-        return attach_global_overlays(root, s, t);
+        return attach_global_overlays(root, s, t, size);
     }
     if s.window_mode == WindowMode::Host {
         let mode_bar = row()
@@ -193,7 +233,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
             .fill(t.bg)
             .child(mode_bar)
             .child(pages::host::view(s, t, size).grow(1.0).min_h(0.0).w_full());
-        return attach_global_overlays(root, s, t);
+        return attach_global_overlays(root, s, t, size);
     }
 
     let [w, _h] = size;
@@ -205,10 +245,11 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
     };
     let content_w = (w - beside - if wide { 100.0 } else { 0.0 }).max(320.0);
 
+    let columns = content_w >= 760.0;
     let main_page = match s.page {
-        Page::QuickRecord => pages::quick_record::view(s, t, wide, content_w),
-        Page::Walkthrough => pages::walkthrough::view(s, t, wide, content_w),
-        Page::Meeting => pages::meeting::view(s, t, wide, content_w),
+        Page::QuickRecord => pages::quick_record::view(s, t, columns, content_w),
+        Page::Walkthrough => pages::walkthrough::view(s, t, columns, content_w),
+        Page::Meeting => pages::meeting::view(s, t, columns, content_w),
     };
 
     let page_row = if wide {
@@ -245,7 +286,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
         .accepts_extensions(DROP_EXTENSIONS)
         .on_drop_hover(|s: &mut AppState, over, _| s.file_drag_hover = over)
         .on_drop_files(|s: &mut AppState, files, tx| s.handle_dropped_files(files, tx))
-        .child(header_bar(s, t, wide, chrome));
+        .child(header_bar(s, t, w, chrome));
 
     if let Some(gpu_msg) = &s.remote_extra.gpu_crash_offer_message {
         root = root.child(
@@ -440,7 +481,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
     if let Some(el) = pages::remote_panels::overlay_modal(s, t, size) {
         root = root.child(el);
     }
-    attach_global_overlays(root, s, t)
+    attach_global_overlays(root, s, t, size)
 }
 
 fn toast_banner(t: &Theme, message: &str, tone: ToastTone) -> El {
@@ -539,7 +580,9 @@ fn header_toggle_button(
     btn
 }
 
-fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
+fn header_bar(s: &AppState, t: &Theme, w: f32, chrome: ChromeInsets) -> El {
+    let available = w - chrome.leading - chrome.trailing - 26.0;
+    let wide = w >= WIDE_BREAKPOINT;
     let dark = t.dark;
     let model_label = s
         .runtime_status
@@ -564,7 +607,9 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                     .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
                     .a11y_hidden(),
             )
-            .child(
+            .child(if available < 405.0 {
+                el()
+            } else {
                 text(if s.client_only {
                     "OpenWhisper Client"
                 } else {
@@ -572,11 +617,11 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                 })
                 .key("hdr-title")
                 .font(font(14.0, 650.0).tracking(-0.15).lh(18.0))
-                .color(t.text),
-            ),
+                .color(t.text)
+            }),
     );
 
-    if wide {
+    if wide && !s.booting && s.boot_error.is_none() {
         let (dot_color, pill_fg, pill_bg, pill_border, pill_text, pill_help) = if s.booting {
             (
                 t.amber,
@@ -639,12 +684,7 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
             .focus_ring(2.0, 1.5, t.focus_ring_color())
             .motion(MOTION_SNAP)
             .on_press(|s: &mut AppState| {
-                s.settings_open = true;
-                s.settings_group = SettingsGroup::AudioSpeech;
-                s.menu = None;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_models_and_runtime();
-                }
+                crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
             })
             .child(
                 el().key("hdr-status-dot")
@@ -656,13 +696,15 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
             .child(
                 text(pill_text)
                     .key("hdr-status-text")
+                    .max_w((available - 520.0).clamp(96.0, 360.0))
+                    .truncate()
                     .font(font(11.5, 580.0).lh(15.0))
                     .color(pill_fg)
                     .a11y_hidden(),
             );
         left = left.child(status_pill);
 
-        if s.settings.remote_connected {
+        if available >= 940.0 && s.settings.remote_connected {
             left = left.child(
                 row()
                     .key("hdr-remote-badge")
@@ -683,9 +725,10 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                     ),
             );
         }
-        if s.server_statuses
-            .as_ref()
-            .is_some_and(|st| st.mcp_server.running)
+        if available >= 990.0
+            && s.server_statuses
+                .as_ref()
+                .is_some_and(|st| st.mcp_server.running)
         {
             left = left.child(
                 row()
@@ -710,7 +753,9 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
     }
 
     let mut right = row().key("hdr-right").gap(3.0).center_y();
-    if let Some(upd) = s.update_outcome.as_ref().filter(|u| u.update_available) {
+    if available >= 555.0
+        && let Some(upd) = s.update_outcome.as_ref().filter(|u| u.update_available)
+    {
         right = right.child(
             row()
                 .key("hdr-update-pill")
@@ -823,7 +868,7 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                 }
             }),
         )
-        .child(
+        .child(if wide {
             header_toggle_button(
                 t,
                 "hdr-history",
@@ -831,8 +876,10 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                 &icons::HISTORY,
                 s.history_open,
             )
-            .on_press(|s: &mut AppState| s.history_open = !s.history_open),
-        )
+            .on_press(|s: &mut AppState| s.history_open = !s.history_open)
+        } else {
+            el()
+        })
         .child(header_sep(t, "hdr-sep-2"))
         .child(
             icon_button(t, "hdr-theme", theme_tip, theme_icon, t.muted, 30.0).on_press(
@@ -877,7 +924,11 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                 .a11y_hidden(),
         )
         .child(left)
-        .child(right)
+        .child(if s.booting || s.boot_error.is_some() {
+            el()
+        } else {
+            right
+        })
 }
 
 fn nav_rail(s: &AppState, t: &Theme) -> El {
@@ -1296,7 +1347,11 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
             };
             for code in langs {
                 let label = ow_core::catalog::language_label(&code);
-                let on = s.settings.active_language == code || s.settings.language == code;
+                let on = if s.settings.active_language.is_empty() {
+                    s.settings.language == code
+                } else {
+                    s.settings.active_language == code
+                };
                 let code_clone = code.clone();
                 items = items.child(menu_row(t, format!("lang-{code}"), &label, on).on_press(
                     move |s: &mut AppState| {

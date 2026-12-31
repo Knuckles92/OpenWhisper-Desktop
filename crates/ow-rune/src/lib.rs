@@ -8,6 +8,7 @@ pub mod bridge_meeting;
 pub mod bridge_remote;
 pub mod bridge_settings;
 pub mod bridge_walkthrough;
+mod history_archive;
 pub mod icons;
 pub mod looks;
 pub mod media;
@@ -24,6 +25,9 @@ pub mod tray;
 pub mod voice;
 pub mod widgets;
 pub mod windows;
+
+#[cfg(test)]
+mod workflow_tests;
 
 use crate::app_models::{
     CallCardUiState, HistoryCalendarState, InkSessionState, SnapDestination, SnapMark,
@@ -102,7 +106,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                     }
                     return false;
                 }
-                elapsed.min(0.1)
+                elapsed
             }
             None => 1.0 / 60.0,
         };
@@ -110,13 +114,10 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         delta
     };
 
-    // Debounce live FTS5 history search (200 ms quiet window) and Scratchpad draft save (450 ms).
+    // Debounce live FTS5 history search (200 ms quiet window).
     if s.history_query.text != s.history_pending_query {
         s.history_pending_query = s.history_query.text.clone();
         s.history_search_debounce_secs = 0.20;
-    }
-    if s.scratchpad_text.text != s.scratchpad_last_synced && s.scratchpad_save_debounce <= 0.0 {
-        s.scratchpad_save_debounce = 0.45;
     }
 
     // Sync native OS color scheme (dark/light titlebar & menus) whenever theme preference changes.
@@ -142,6 +143,9 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
 
     let changed = s.step(dt);
+    if !s.needs_archive() {
+        s.archive = None;
+    }
     let dirty_wt = s.has_unsaved_walkthrough_edits();
     if dirty_wt != s.wt_deep.last_dirty_synced {
         s.wt_deep.last_dirty_synced = dirty_wt;
@@ -155,6 +159,8 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     tray::sync_tray(s);
     if let Some(interval) = s.next_wake_interval() {
         tx.wake_after(interval);
+    } else {
+        s.last_poll_instant = None;
     }
     changed
 }
@@ -169,7 +175,9 @@ fn format_captured_key(ev: &KeyEvent) -> Option<String> {
                 trimmed.to_uppercase()
             }
         }
+        Key::Command(' ') => "Space".into(),
         Key::Command(c) => c.to_ascii_uppercase().to_string(),
+        Key::Function(number) => format!("F{number}"),
         Key::Enter => "Enter".into(),
         Key::Tab => "Tab".into(),
         Key::Backspace => "Backspace".into(),
@@ -215,6 +223,9 @@ fn collect_quit_reasons(s: &AppState) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
+    if s.retry_batch.is_some() {
+        reasons.push("Retrying saved recordings".into());
+    }
     if s.has_unsaved_walkthrough_edits() {
         reasons.push("Unsaved Walkthrough review edits".into());
     }
@@ -267,8 +278,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if ev.mods.shift {
                 match ch {
                     'd' => {
-                        s.switch_window_mode(WindowMode::Normal);
-                        s.navigate_to_page(Page::QuickRecord);
+                        s.open_history_calendar();
                         return true;
                     }
                     'c' => {
@@ -306,16 +316,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         return true;
                     }
                     'q' => {
-                        let reasons = collect_quit_reasons(s);
-                        if reasons.is_empty() {
-                            if let Some(b) = s.backend.clone() {
-                                b.shutdown();
-                            }
-                            tx.quit();
-                        } else {
-                            s.quit_confirm = Some(state::QuitConfirmState { reasons });
-                            tx.wake_after(Duration::ZERO);
-                        }
+                        request_quit(s, tx);
                         return true;
                     }
                     'h' if !tx.text_focused() && s.window_mode == WindowMode::Normal => {
@@ -323,12 +324,14 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         return true;
                     }
                     'f' if s.viewing_entry.is_some() => {
-                        s.viewer_find_open = !s.viewer_find_open;
+                        s.viewer_find_open = true;
+                        tx.focus_when_shown_and_reveal("viewer-find-input", true);
                         return true;
                     }
                     'k' if s.window_mode == WindowMode::Normal => {
                         s.settings_open = true;
-                        s.set_deep.show_home = false;
+                        s.menu = None;
+                        tx.focus_when_shown_and_reveal("settings-search", true);
                         return true;
                     }
                     _ => {}
@@ -365,10 +368,6 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.menu = None;
             return true;
         }
-        if s.confirm_dialog.is_some() {
-            s.confirm_dialog = None;
-            return true;
-        }
         if s.quit_confirm.is_some() {
             s.quit_confirm = None;
             return true;
@@ -379,6 +378,10 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             } else {
                 s.consent_queue.pop_front();
             }
+            return true;
+        }
+        if s.confirm_dialog.is_some() {
+            s.confirm_dialog = None;
             return true;
         }
         // Close nested overlay modals in strict top-down z-order BEFORE Settings underneath!
@@ -412,6 +415,27 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.update_modal.open = false;
             return true;
         }
+        if s.logs_open {
+            s.logs_open = false;
+            return true;
+        }
+        if s.scratchpad_open {
+            s.scratchpad_open = false;
+            return true;
+        }
+        if s.settings_open {
+            if !s.settings_query.text.is_empty() {
+                s.settings_query = rune::TextEdit::new("");
+            } else {
+                s.settings_open = false;
+                s.close_hotkey_capture();
+            }
+            return true;
+        }
+        if s.stats_open {
+            s.stats_open = false;
+            return true;
+        }
         if s.history_calendar.is_some() {
             s.history_calendar = None;
             return true;
@@ -421,24 +445,15 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.viewing_entry.is_some() {
-            s.viewing_entry = None;
+            if s.viewer_find_open {
+                s.viewer_find_open = false;
+            } else {
+                s.viewing_entry = None;
+            }
             return true;
         }
-        if s.settings_open {
-            s.settings_open = false;
-            s.close_hotkey_capture();
-            return true;
-        }
-        if s.stats_open {
-            s.stats_open = false;
-            return true;
-        }
-        if s.scratchpad_open {
-            s.scratchpad_open = false;
-            return true;
-        }
-        if s.logs_open {
-            s.logs_open = false;
+        if s.history_open {
+            s.history_open = false;
             return true;
         }
         if s.is_busy_dictating() {
@@ -447,6 +462,18 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     false
+}
+
+fn request_quit(s: &mut AppState, tx: &mut Tx) {
+    let reasons = collect_quit_reasons(s);
+    if reasons.is_empty() {
+        s.shutdown();
+        tx.quit();
+    } else {
+        s.quit_confirm = Some(state::QuitConfirmState { reasons });
+        tx.focus_when_shown("quit-keep-open", true);
+        tx.wake_after(Duration::ZERO);
+    }
 }
 
 fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
@@ -463,9 +490,7 @@ fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
         tx.wake_after(Duration::ZERO);
         return CloseResponse::Defer;
     }
-    if let Some(bridge) = &s.backend {
-        bridge.shutdown();
-    }
+    s.shutdown();
     // Always terminate the process when not minimizing to tray; otherwise `keep_running()`
     // would leave a dead background tray zombie with a shut-down backend.
     tx.quit();
@@ -479,23 +504,19 @@ fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
         tx.wake_after(Duration::ZERO);
         return QuitResponse::Defer;
     }
-    if let Some(bridge) = &s.backend {
-        bridge.shutdown();
-    }
+    s.shutdown();
     QuitResponse::Quit
 }
 
 fn on_quit(s: &mut AppState, _tx: &mut Tx) {
-    if let Some(bridge) = &s.backend {
-        bridge.shutdown();
-    }
+    s.shutdown();
 }
 
 fn scene_recording(s: &mut AppState, look: RecordingOverlayLook, phase: OverlayPhase) {
     s.look = look;
     s.overlay_phase = OverlayPhase::Recording;
     s.live_preview_text =
-        "Moving OpenWhisper to a native Rune GPU UI drops launch time from 643 ms to 77 ms.".into();
+        "Please send the updated walkthrough to the team before our review on Thursday.".into();
     for _ in 0..180 {
         s.step(1.0 / 60.0);
     }
@@ -530,6 +551,20 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("history", |s| {
             s.history_open = true;
+        }),
+        ("result", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.show_dictation_result(entry);
+            }
+        }),
+        ("reader", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.open_history_entry(entry);
+            }
+        }),
+        ("export", |s| {
+            s.history_export = Some(pages::extra_modals::default_export_state());
+            s.load_archive();
         }),
         ("meeting", |s| {
             s.page = Page::Meeting;
@@ -727,6 +762,7 @@ fn make_spec() -> AppSpec<AppState> {
                 month: 12,
                 selected_day: Some((2026, 12, 29)),
             });
+            s.load_archive();
         }),
         ("log-review", |s| {
             s.log_review = Some(pages::extra_modals::sample_log_review());
@@ -787,15 +823,18 @@ pub fn run(config: LaunchConfig) {
             started = true;
             let data_dir = data_dir.clone();
             let boot_handle = boot_handle.clone();
+            let error_handle = boot_handle.clone();
             if let Err(err) = std::thread::Builder::new()
                 .name("ow-rune-boot".into())
                 .spawn(move || match BackendBridge::boot(data_dir) {
                     Ok(bridge) => {
                         let snap = bridge.collect_initial_snapshot();
-                        bridge.attach_and_start_services(boot_handle.clone());
+                        bridge.attach(boot_handle.clone());
+                        let ready = bridge.clone();
                         boot_handle.update(move |s, tx| {
-                            s.apply_initial_snapshot(bridge, snap, tx);
+                            s.apply_initial_snapshot(ready, snap, tx);
                         });
+                        bridge.start_services(boot_handle);
                         info!("OpenWhisper Rune desktop UI ready");
                     }
                     Err(err) => {
@@ -814,6 +853,10 @@ pub fn run(config: LaunchConfig) {
                 })
             {
                 error!("failed to spawn OpenWhisper boot thread: {err}");
+                error_handle.update(move |s, _| {
+                    s.booting = false;
+                    s.boot_error = Some(format!("Could not start OpenWhisper: {err}"));
+                });
             }
         });
     }

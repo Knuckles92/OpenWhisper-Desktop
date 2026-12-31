@@ -641,7 +641,6 @@ impl AppInfoDiagnostics {
 /// Unified Settings, Automation, Storage/Backups, and Stats deep UI state.
 pub struct SettingsDeepState {
     // Sync & top-level navigation
-    pub initial_synced: bool,
     pub show_home: bool,
     pub collapsed_chapters: std::collections::HashSet<&'static str>,
     pub whats_new_dismissed: bool,
@@ -775,7 +774,6 @@ impl Default for SettingsDeepState {
     fn default() -> Self {
         let today = Local::now().date_naive();
         Self {
-            initial_synced: false,
             show_home: true,
             collapsed_chapters: std::collections::HashSet::new(),
             whats_new_dismissed: false,

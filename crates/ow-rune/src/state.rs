@@ -143,22 +143,36 @@ pub struct ToastNotice {
     pub remaining: f32,
 }
 
-#[derive(Clone, Debug)]
-pub struct ConsentDialogState {
-    pub request_id: String,
-    pub title: String,
-    pub detail: String,
-    pub kind: String,
-}
+pub use ow_app::consent::ConsentRequestPayload as ConsentDialogState;
 
 #[derive(Clone, Debug)]
 pub struct QuitConfirmState {
     pub reasons: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub enum SavedRecordingAction {
+    Retry { queued: bool },
+    RetryAll { remaining: VecDeque<String> },
+    Transcribe { scope: Option<String> },
+}
+
+pub struct RetryBatch {
+    pub total: usize,
+    pub remaining: VecDeque<String>,
+    pub canceled: bool,
+    pub failed: usize,
+    pub destination: ow_app::controller::RecordingDestination,
+}
+
 /// Action executed when the user confirms the unified confirmation dialog (`useConfirm` parity).
 #[derive(Clone, Debug)]
 pub enum ConfirmAction {
+    SavedRecording {
+        id: String,
+        action: SavedRecordingAction,
+        destination: Box<ow_app::controller::RecordingDestination>,
+    },
     DownloadComponentWithHfConsent {
         id: String,
     },
@@ -169,8 +183,12 @@ pub enum ConfirmAction {
     },
     DeleteHistoryEntry {
         id: String,
+        delete_audio: Option<bool>,
+        failed_only: bool,
     },
-    ClearLocalHistory,
+    ClearLocalHistory {
+        delete_audio: bool,
+    },
     ClearPastMeetings,
     DiscardWalkthroughEdits {
         next_page: Option<Page>,
@@ -255,6 +273,8 @@ pub struct AppState {
     pub action_editor: Option<ActionEditorState>,
     pub hotkey_capture: Option<HotkeyCaptureState>,
     pub log_review: Option<LogReviewUiState>,
+    pub(crate) archive: Option<Result<crate::history_archive::Archive, String>>,
+    pub(crate) archive_generation: u64,
     pub history_calendar: Option<HistoryCalendarState>,
     pub history_day_filter: Option<(i32, u32, u32)>,
     pub history_export: Option<HistoryExportState>,
@@ -290,7 +310,7 @@ pub struct AppState {
     pub live_preview_text: String,
     pub live_audio_level: f32,
     pub mic_test_active: bool,
-    pub last_result_id: Option<String>,
+    pub last_result: Option<UiHistoryEntry>,
     pub pill_hover: bool,
     pub look: RecordingOverlayLook,
     pub voice: Voice,
@@ -309,6 +329,7 @@ pub struct AppState {
     // History & Transcript Viewer
     pub history: Vec<UiHistoryEntry>,
     pub retry_queue: Vec<UiHistoryEntry>,
+    pub retry_batch: Option<RetryBatch>,
     pub history_query: TextEdit,
     pub history_last_query: String,
     pub history_pending_query: String,
@@ -323,6 +344,7 @@ pub struct AppState {
     pub viewer_zoom_pct: u16,
     pub viewer_wide: bool,
     pub viewer_annotation: Option<ow_db::history::RecordAnnotation>,
+    pub viewer_notes_status: Option<Result<(), String>>,
     pub editing_title: TextEdit,
     pub editing_notes: TextEdit,
     pub editing_summary: TextEdit,
@@ -333,10 +355,15 @@ pub struct AppState {
     // Meetings
     pub meetings: Vec<UiMeetingSummary>,
     pub selected_meeting: Option<UiMeetingDetail>,
+    pub(crate) pending_meeting: Option<String>,
     pub active_meeting_id: Option<String>,
     pub meeting_recording: bool,
     pub meeting_paused: bool,
     pub meeting_elapsed_secs: u64,
+    pub meeting_tick: f32,
+    playback_tick: f32,
+    pub playback_polling: bool,
+    pub scrubbing: bool,
     pub meeting_tab: MeetingReaderTab,
     pub meeting_title_input: TextEdit,
     pub meeting_question_input: TextEdit,
@@ -398,6 +425,8 @@ pub struct AppState {
     pub scratchpad_undo_snapshot: Option<String>,
     pub scratchpad_last_synced: String,
     pub scratchpad_save_debounce: f32,
+    pub scratchpad_revision: Option<u64>,
+    pub scratchpad_save_failed: bool,
     pub scratchpad_transforms_open: bool,
     pub scratchpad_transform_busy: bool,
     pub log_lines: Vec<LogEntryRow>,
@@ -475,6 +504,8 @@ impl AppState {
             action_editor: None,
             hotkey_capture: None,
             log_review: None,
+            archive: None,
+            archive_generation: 0,
             history_calendar: None,
             history_day_filter: None,
             history_export: None,
@@ -490,7 +521,7 @@ impl AppState {
             headless_surface_preview: None,
             settings: default_ui_settings(),
             profiles: Vec::new(),
-            selected_profile_id: "plain-dictation".into(),
+            selected_profile_id: String::new(),
             devices: Vec::new(),
             models: Vec::new(),
             runtime_status: UiRuntimeStatus {
@@ -517,7 +548,7 @@ impl AppState {
             live_preview_text: String::new(),
             live_audio_level: 0.0,
             mic_test_active: false,
-            last_result_id: None,
+            last_result: None,
             pill_hover: false,
             look: RecordingOverlayLook::Bars,
             voice: Voice::new(),
@@ -532,6 +563,7 @@ impl AppState {
             upload_jobs: Vec::new(),
             history: Vec::new(),
             retry_queue: Vec::new(),
+            retry_batch: None,
             history_query: TextEdit::new(""),
             history_last_query: String::new(),
             history_pending_query: String::new(),
@@ -546,6 +578,7 @@ impl AppState {
             viewer_zoom_pct: 100,
             viewer_wide: false,
             viewer_annotation: None,
+            viewer_notes_status: None,
             editing_title: TextEdit::new(""),
             editing_notes: TextEdit::new(""),
             editing_summary: TextEdit::new(""),
@@ -559,10 +592,15 @@ impl AppState {
             },
             meetings: Vec::new(),
             selected_meeting: None,
+            pending_meeting: None,
             active_meeting_id: None,
             meeting_recording: false,
             meeting_paused: false,
             meeting_elapsed_secs: 0,
+            meeting_tick: 0.0,
+            playback_tick: 0.0,
+            playback_polling: false,
+            scrubbing: false,
             meeting_tab: MeetingReaderTab::Transcript,
             meeting_title_input: TextEdit::new(""),
             meeting_question_input: TextEdit::new(""),
@@ -620,6 +658,8 @@ impl AppState {
             scratchpad_undo_snapshot: None,
             scratchpad_last_synced: String::new(),
             scratchpad_save_debounce: 0.0,
+            scratchpad_revision: None,
+            scratchpad_save_failed: false,
             scratchpad_transforms_open: false,
             scratchpad_transform_busy: false,
             log_lines: Vec::new(),
@@ -683,6 +723,9 @@ impl AppState {
         self.selected_meeting = snap.selected_meeting;
         self.walkthroughs = snap.walkthroughs;
         self.selected_walkthrough = snap.selected_walkthrough;
+        if let Some(detail) = &self.selected_walkthrough {
+            self.wt_deep.sync_from_detail(detail, true);
+        }
         self.dictionary = snap.dictionary;
         self.snippets = snap.snippets;
         self.app_styles = snap.app_styles;
@@ -716,6 +759,24 @@ impl AppState {
         self.walkthrough_ui.writeup_prompt = TextEdit::new(&snap.walkthrough_writeup_instructions);
         self.walkthrough_ui.snap_mode = snap.walkthrough_snap_mode;
         self.log_lines = snap.log_lines;
+        // An idle profile may not emit any further events until the first edit.
+        // Initialize these controls before a user can act on placeholder defaults.
+        if let Some(b) = self.backend.clone() {
+            crate::bridge_settings::initialize(self, &b);
+            b.sync_meeting_tab_state();
+            b.walkthrough_styles();
+            if let Some(detail) = &self.selected_walkthrough {
+                b.load_walkthrough_shot_thumbnails(
+                    detail.id.clone(),
+                    detail.shots.iter().map(|shot| shot.id.clone()).collect(),
+                );
+            }
+            if self.window_mode == WindowMode::Host {
+                b.refresh_host_dashboard_bundle();
+            } else {
+                b.take_startup_invite();
+            }
+        }
         if let Some(card) = snap.walkthrough_ready {
             self.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
             crate::windows::walkthrough_ready::open(self, tx);
@@ -881,16 +942,6 @@ impl AppState {
         ];
         self.profiles = vec![
             CleanupProfile {
-                id: "standard-cleanup".into(),
-                name: "Standard cleanup".into(),
-                instructions: "Fixes punctuation, grammar, and removes filler words.".into(),
-                hotkey: String::new(),
-                use_learned_rules: true,
-                targets: Vec::new(),
-                color: String::new(),
-                icon: String::new(),
-            },
-            CleanupProfile {
                 id: "email".into(),
                 name: "Email".into(),
                 instructions: "Formats spoken thoughts into a crisp email with a subject line."
@@ -912,7 +963,7 @@ impl AppState {
                 icon: String::new(),
             },
         ];
-        self.selected_profile_id = "standard-cleanup".into();
+        self.selected_profile_id.clear();
         self.history = vec![
             UiHistoryEntry {
                 id: "sample-1".into(),
@@ -947,9 +998,9 @@ impl AppState {
                 origin_device_id: None,
                 origin_device_name: None,
                 reference: Some("R-041".into()),
-                title: "Overlay frame budget check".into(),
-                text: "The GPU overlay launches in under 80 ms and uses a third of the memory while keeping all eleven looks smooth.".into(),
-                raw_text: "the GPU overlay launches in under 80 ms and uses a third of the memory while keeping all eleven looks smooth".into(),
+                title: "Recording overlay review".into(),
+                text: "Check the recording overlay on both monitors and make sure the live preview stays visible when switching between apps.".into(),
+                raw_text: "check the recording overlay on both monitors and um make sure the live preview stays visible when switching between apps".into(),
                 version: None,
                 ai_text: None,
                 created_at: "2026-12-29T13:20:00Z".into(),
@@ -1026,7 +1077,7 @@ impl AppState {
                     speaker_color: "#0a84ff".into(),
                     start_sec: 4.0,
                     end_sec: 14.0,
-                    text: "Startup dropped from 643 ms down to 77 ms with Rune, so let's wire the real backend on a dedicated branch.".into(),
+                    text: "Let's compare startup times on the same machine, then review the results together before we ship.".into(),
                 },
                 ow_app::controller::UiMeetingSpeakerSegment {
                     id: "seg-2".into(),
@@ -1361,6 +1412,9 @@ impl AppState {
     /// Switch between Normal, Compact, and Host Dashboard window modes with auto-refresh and persistence.
     pub fn switch_window_mode(&mut self, mode: WindowMode) {
         self.menu = None;
+        if (mode == WindowMode::Host && self.client_only) || self.window_mode == mode {
+            return;
+        }
         self.window_mode = mode;
         let desktop_mode = match mode {
             WindowMode::Normal => ow_core::window_layout::DesktopMode::Normal,
@@ -1474,20 +1528,226 @@ impl AppState {
         }
     }
 
-    /// Open any history entry in the full Document Reader and hydrate its annotation record.
+    /// Live timings only arrive on the completion event, never in a History query.
+    pub fn show_dictation_result(&mut self, entry: UiHistoryEntry) {
+        self.quick_extra.result_show_raw = false;
+        self.quick_extra.restyled_preview = None;
+        self.last_result = Some(entry);
+    }
+
+    pub fn clear_local_history_view(&mut self) {
+        self.history.retain(|e| e.origin_device_id.is_some());
+        self.retry_queue.clear();
+        self.last_result = None;
+        if self
+            .viewing_entry
+            .as_ref()
+            .is_some_and(|e| e.origin_device_id.is_none())
+        {
+            self.viewing_entry = None;
+        }
+    }
+
+    pub fn select_meeting(&mut self, id: String) {
+        if let Some(b) = &self.backend {
+            self.pending_meeting = Some(id.clone());
+            b.load_meeting_detail(id);
+        }
+    }
+
+    /// Capture the destination the user reviewed. The controller checks the
+    /// same values again under its runtime lock before decoding saved audio.
+    pub fn review_saved_recording(&mut self, id: String, action: SavedRecordingAction) {
+        let ui = &self.settings;
+        let destination = ow_app::controller::RecordingDestination {
+            backend: ui.selected_backend.clone(),
+            speech_destination: (ui.selected_backend == "openai_api")
+                .then(|| ui.speech_destination.clone()),
+            model: ui.selected_model_id.clone(),
+            host: ui.remote_paired_host.clone(),
+            cleanup_provider: ui.cleanup_enabled.then(|| {
+                ui.cleanup_installed_agent_id
+                    .clone()
+                    .unwrap_or_else(|| ui.cleanup_provider.clone())
+            }),
+            cleanup_model: ui.cleanup_enabled.then(|| ui.cleanup_model.clone()),
+        };
+        let retry = !matches!(action, SavedRecordingAction::Transcribe { .. });
+        if retry
+            && destination.cleanup_provider.is_none()
+            && ow_core::catalog::is_local_backend(&destination.backend)
+        {
+            self.run_saved_recording(id, action, destination);
+            return;
+        }
+        let mut message = if let SavedRecordingAction::RetryAll { remaining } = &action {
+            format!(
+                "Retry {} recordings and update each successful transcript in History.",
+                remaining.len() + 1
+            )
+        } else if retry {
+            "A successful retry updates this entry in History.".to_owned()
+        } else {
+            "This creates a new transcript and keeps the original in History.".to_owned()
+        };
+        let audio = match destination.backend.as_str() {
+            "remote" => format!(
+                "Audio will be sent to {}.",
+                destination
+                    .host
+                    .as_deref()
+                    .unwrap_or("your paired computer")
+            ),
+            "openai_api" => format!("{} Using {}.", ui.speech_destination, destination.model),
+            _ => format!(
+                "Audio will be transcribed locally with {}.",
+                destination.model
+            ),
+        };
+        message.push_str(&format!("\n\n{audio}"));
+        if let Some(provider) = &destination.cleanup_provider {
+            let model = destination
+                .cleanup_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
+            message.push_str(&format!(
+                "\nText will be sent to {provider}{model} for cleanup."
+            ));
+        }
+        self.confirm_dialog = Some(ConfirmDialogState {
+            title: if retry {
+                "Retry recording?"
+            } else {
+                "Transcribe again?"
+            }
+            .into(),
+            confirm_label: if retry { "Retry" } else { "Transcribe again" }.into(),
+            message,
+            danger: false,
+            action: ConfirmAction::SavedRecording {
+                id,
+                action,
+                destination: Box::new(destination),
+            },
+        });
+    }
+
+    pub fn toggle_retry_all(&mut self) {
+        if let Some(batch) = &mut self.retry_batch {
+            batch.canceled = true;
+            return;
+        }
+        let mut ids = self
+            .retry_queue
+            .iter()
+            .filter(|e| e.audio_path.is_some())
+            .map(|e| e.id.clone());
+        if let Some(id) = ids.next() {
+            let remaining = ids.collect();
+            self.review_saved_recording(id, SavedRecordingAction::RetryAll { remaining });
+        }
+    }
+
+    pub fn run_saved_recording(
+        &mut self,
+        id: String,
+        action: SavedRecordingAction,
+        destination: ow_app::controller::RecordingDestination,
+    ) {
+        if self.retry_batch.is_some() {
+            return;
+        }
+        let action = if let SavedRecordingAction::RetryAll { remaining } = action {
+            self.retry_batch = Some(RetryBatch {
+                total: remaining.len() + 1,
+                remaining,
+                canceled: false,
+                failed: 0,
+                destination: destination.clone(),
+            });
+            SavedRecordingAction::Retry { queued: true }
+        } else {
+            action
+        };
+        if let Some(b) = &self.backend {
+            b.process_saved_recording(id, action, destination, self.retry_batch.is_some());
+        }
+    }
+
+    pub fn advance_retry_batch(&mut self, failed: bool, tx: &mut Tx) {
+        let Some(batch) = &mut self.retry_batch else {
+            return;
+        };
+        batch.failed += usize::from(failed);
+        if !batch.canceled
+            && let Some(id) = batch.remaining.pop_front()
+        {
+            if let Some(b) = &self.backend {
+                b.process_saved_recording(
+                    id,
+                    SavedRecordingAction::Retry { queued: true },
+                    batch.destination.clone(),
+                    true,
+                );
+            }
+            return;
+        }
+        let successful = batch.total - batch.failed - batch.remaining.len();
+        let message = format!(
+            "{} transcribed, {} failed, {} skipped",
+            successful,
+            batch.failed,
+            batch.remaining.len()
+        );
+        let tone = if batch.failed > 0 {
+            ToastTone::Warning
+        } else {
+            ToastTone::Info
+        };
+        self.retry_batch = None;
+        self.toast(message, tone, tx);
+    }
+
+    pub fn open_history_calendar(&mut self) {
+        if self.window_mode != WindowMode::Normal {
+            self.switch_window_mode(WindowMode::Normal);
+        }
+        self.menu = None;
+        let today = chrono::Local::now().date_naive();
+        let day = self
+            .history_day_filter
+            .unwrap_or((today.year(), today.month(), today.day()));
+        self.history_calendar = Some(HistoryCalendarState {
+            year: day.0,
+            month: day.1,
+            selected_day: Some(day),
+        });
+        self.load_archive();
+    }
+
+    /// Open a history entry in the reader and hydrate its annotations.
     pub fn open_history_entry(&mut self, entry: UiHistoryEntry) {
         let id = entry.id.clone();
         self.editing_title = TextEdit::new(&entry.title);
-        self.editing_notes = TextEdit::new(entry.annotations.as_deref().unwrap_or(""));
-        self.editing_summary = TextEdit::new(entry.annotations.as_deref().unwrap_or(""));
+        // History rows contain an abbreviated preview, never an editable draft.
+        self.editing_notes = TextEdit::new("");
+        self.editing_summary = TextEdit::new("");
         self.editing_tags = TextEdit::new(entry.tags.join(", "));
         self.viewing_raw_tab = false;
         self.viewer_find_open = false;
         self.viewer_find_query = TextEdit::new("");
         self.viewer_annotation = None;
+        self.viewer_notes_status = None;
+        let local = entry.origin_device_id.is_none();
         self.viewing_entry = Some(entry);
-        if let Some(b) = self.backend.clone() {
-            b.load_record_annotation(ow_db::refs::RecordKind::Transcription, id);
+        if local {
+            if let Some(b) = &self.backend {
+                b.load_record_annotation(ow_db::refs::RecordKind::Transcription, id);
+            } else {
+                self.viewer_notes_status = Some(Ok(()));
+            }
         }
     }
 
@@ -1592,7 +1852,8 @@ impl AppState {
         }
         if self.toast.is_some()
             || self.copied_key.is_some()
-            || self.meeting_recording
+            || (self.meeting_recording && !self.meeting_paused)
+            || self.playback.playing
             || self.walkthrough_ready.is_some()
             || self.call_card.is_some()
             || self.history_search_debounce_secs > 0.0
@@ -1660,12 +1921,29 @@ impl AppState {
         if self.scratchpad_save_debounce > 0.0 {
             self.scratchpad_save_debounce -= dt;
             if self.scratchpad_save_debounce <= 0.0 {
-                self.scratchpad_save_debounce = 0.0;
-                let latest = self.scratchpad_text.text.clone();
-                self.scratchpad_last_synced = latest.clone();
-                if let Some(b) = self.backend.clone() {
-                    b.save_scratchpad_draft(latest);
-                }
+                self.flush_scratchpad();
+                rebuild = true;
+            }
+        }
+
+        if self.meeting_recording && !self.meeting_paused {
+            self.meeting_tick += dt;
+            if self.meeting_tick >= 1.0 {
+                self.meeting_elapsed_secs += self.meeting_tick.floor() as u64;
+                self.meeting_tick = self.meeting_tick.fract();
+                rebuild = true;
+            }
+        }
+
+        // The player emits transport changes, not clock ticks or end-of-file.
+        if self.playback.playing && !self.scrubbing && !self.playback_polling {
+            self.playback_tick += dt;
+            if self.playback_tick >= 0.1
+                && let Some(b) = &self.backend
+            {
+                self.playback_tick = 0.0;
+                self.playback_polling = true;
+                b.refresh_playback_async();
             }
         }
 
@@ -1856,6 +2134,99 @@ impl AppState {
         }
     }
 
+    pub fn append_scratchpad_reply(&mut self, words: &str) {
+        if words.trim().is_empty() {
+            return;
+        }
+        let edit = &mut self.scratchpad_text;
+        let separator = if edit.text.trim().is_empty() {
+            ""
+        } else if edit.text.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        edit.set_caret(edit.text.len());
+        edit.insert(&format!("{separator}{}", words.trim()));
+        self.stage_scratchpad();
+    }
+
+    pub fn insert_scratchpad_dictation(&mut self, words: &str) {
+        let edit = &mut self.scratchpad_text;
+        let (start, end) = edit.range();
+        let context = ow_platform::focus::TextContext {
+            before: edit.text[..start].into(),
+            selected: edit.selected().into(),
+            after: edit.text[end..].into(),
+            caret_known: true,
+            selection_known: true,
+            source: "scratchpad".into(),
+        };
+        edit.insert(&ow_platform::focus::join_with_context(
+            words,
+            Some(&context),
+        ));
+        self.stage_scratchpad();
+    }
+
+    /// Record edits in UI order before debouncing the disk write. Shutdown and
+    /// backups can then flush the latest revision even during the quiet period.
+    pub fn stage_scratchpad(&mut self) {
+        if self.scratchpad_last_synced == self.scratchpad_text.text {
+            return;
+        }
+        self.scratchpad_last_synced
+            .clone_from(&self.scratchpad_text.text);
+        if let Some(b) = &self.backend {
+            self.scratchpad_revision = Some(
+                b.controller()
+                    .scratchpad
+                    .edit(self.scratchpad_last_synced.clone()),
+            );
+            self.scratchpad_save_failed = false;
+            self.scratchpad_save_debounce = 0.45;
+        }
+    }
+
+    pub fn flush_scratchpad(&mut self) {
+        self.stage_scratchpad();
+        self.scratchpad_save_debounce = 0.0;
+        if let (Some(revision), Some(b)) = (self.scratchpad_revision, &self.backend) {
+            self.scratchpad_save_failed = false;
+            b.flush_scratchpad(revision);
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stage_scratchpad();
+        if let Some(b) = &self.backend {
+            b.shutdown();
+        }
+    }
+
+    /// The controller stores only named profiles. An empty selection uses the
+    /// default cleanup switch, which selecting a named format must leave alone.
+    pub fn start_profile_id(&self) -> &str {
+        if !self.selected_profile_id.is_empty() {
+            &self.selected_profile_id
+        } else if self.settings.cleanup_enabled {
+            "standard-cleanup"
+        } else {
+            ""
+        }
+    }
+
+    pub fn choose_start_profile(&mut self, id: &str) {
+        if let Some(b) = &self.backend {
+            b.select_cleanup_profile(id.to_owned());
+        } else if matches!(id, "" | "standard-cleanup") {
+            self.selected_profile_id.clear();
+            self.settings.cleanup_enabled = !id.is_empty();
+        } else {
+            self.selected_profile_id = id.to_owned();
+        }
+    }
+
     pub fn dispatch_toggle_dictation(&mut self, tx: &mut Tx) {
         if self.backend.is_none() {
             if self.overlay_phase == OverlayPhase::Recording {
@@ -1878,10 +2249,10 @@ impl AppState {
             return;
         };
         if self.dictation_state == DictationState::Recording
-            || self.overlay_phase == OverlayPhase::Recording
+            && self.overlay_phase == OverlayPhase::Recording
         {
             bridge.stop_dictation();
-        } else {
+        } else if self.dictation_state == DictationState::Idle && !self.is_busy_dictating() {
             bridge.start_dictation(None);
         }
     }

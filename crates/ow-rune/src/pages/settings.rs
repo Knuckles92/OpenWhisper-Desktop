@@ -38,20 +38,36 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let dw = (w - 48.0).min(1020.0);
     let dh = (h - 48.0).min(700.0);
 
-    let nav = settings_nav(s, t);
-    let content = scroll_area("settings-body-scroll", settings_page_content(s, t, wide));
+    let section = if !s.settings_query.text.trim().is_empty() {
+        "search"
+    } else if s.set_deep.show_home {
+        "home"
+    } else {
+        s.settings_group.label()
+    };
+    let content = scroll_area(
+        format!("settings-body-{section}"),
+        settings_page_content(s, t, wide),
+    );
 
     let body = if wide {
         row()
             .w_full()
             .h_full()
-            .child(nav)
+            .child(settings_nav(s, t))
             .child(el().w(1.0).h_full().fill(t.border))
             .child(content.grow(1.0).min_w(0.0).h_full())
     } else {
         col()
             .w_full()
             .h_full()
+            .child(
+                col()
+                    .w_full()
+                    .px(12.0)
+                    .pt(10.0)
+                    .child(settings_search(s, t)),
+            )
             .child(compact_nav_strip(s, t))
             .child(divider(t))
             .child(content.grow(1.0).min_h(0.0).w_full())
@@ -72,17 +88,25 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     )
 }
 
-fn settings_nav(s: &AppState, t: &Theme) -> El {
-    let mut list = col().w(244.0).h_full().fill(t.rail).padding(12.0).gap(6.0);
-    list = list.child(search_field(
+fn settings_search(s: &AppState, t: &Theme) -> El {
+    search_field(
         t,
         "settings-search",
         "Search settings… (Ctrl+K)",
         &s.settings_query,
         |s| &mut s.settings_query,
         Some(|s, _| s.settings_query = TextEdit::new("")),
-    ));
+    )
+}
 
+fn settings_nav(s: &AppState, t: &Theme) -> El {
+    let list = col()
+        .w(244.0)
+        .h_full()
+        .fill(t.rail)
+        .padding(12.0)
+        .gap(6.0)
+        .child(settings_search(s, t));
     let mut items = col()
         .key("settings-nav-scroll")
         .w_full()
@@ -109,6 +133,7 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         .radius(9.0)
         .fill(if home_on { t.tint } else { t.rail })
         .on_press(|s: &mut AppState| {
+            s.settings_query = TextEdit::new("");
             s.set_deep.show_home = true;
             if let Some(b) = s.backend.clone() {
                 b.refresh_settings_deep_all(s.set_deep.mcp_format.setup_kind());
@@ -263,9 +288,7 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
                     .radius(9.0)
                     .fill(if on { t.tint } else { t.rail })
                     .on_press(move |s: &mut AppState| {
-                        s.set_deep.show_home = false;
-                        s.settings_group = group;
-                        refresh_on_group_enter(s, group);
+                        open_group(s, group);
                     });
                 if !on {
                     btn = btn.hover_fill(t.hover);
@@ -295,7 +318,9 @@ fn compact_nav_strip(s: &AppState, t: &Theme) -> El {
         .py(8.0)
         .gap(6.0)
         .fill(t.rail)
-        .scroll(ScrollSpec::default())
+        .key("settings-tabs")
+        .scroll_x()
+        .scroll_mouse_drag(true)
         .child(
             pill_button(
                 t,
@@ -305,6 +330,7 @@ fn compact_nav_strip(s: &AppState, t: &Theme) -> El {
                 s.set_deep.show_home,
             )
             .on_press(|s: &mut AppState| {
+                s.settings_query = TextEdit::new("");
                 s.set_deep.show_home = true;
             }),
         );
@@ -319,13 +345,23 @@ fn compact_nav_strip(s: &AppState, t: &Theme) -> El {
                 on,
             )
             .on_press(move |s: &mut AppState| {
-                s.set_deep.show_home = false;
-                s.settings_group = group;
-                refresh_on_group_enter(s, group);
+                open_group(s, group);
             }),
         );
     }
     strip
+}
+
+pub(crate) fn open_group(s: &mut AppState, group: SettingsGroup) {
+    if s.window_mode != crate::app_models::WindowMode::Normal {
+        s.switch_window_mode(crate::app_models::WindowMode::Normal);
+    }
+    s.settings_query = TextEdit::new("");
+    s.settings_open = true;
+    s.set_deep.show_home = false;
+    s.settings_group = group;
+    s.menu = None;
+    refresh_on_group_enter(s, group);
 }
 
 fn refresh_on_group_enter(s: &mut AppState, group: SettingsGroup) {

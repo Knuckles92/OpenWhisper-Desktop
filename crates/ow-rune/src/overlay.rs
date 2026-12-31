@@ -172,13 +172,15 @@ fn active_profile_badge(s: &AppState) -> Option<(String, bool)> {
             return Some((name.to_string(), is_ai));
         }
     }
-    if s.settings.cleanup_enabled
-        && s.selected_profile_id != "plain-dictation"
-        && let Some(p) = s.profiles.iter().find(|p| p.id == s.selected_profile_id)
-    {
-        return Some((p.name.clone(), true));
+    match s.start_profile_id() {
+        "" => None,
+        "standard-cleanup" => Some(("Standard cleanup".into(), true)),
+        id => s
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.name.clone(), true)),
     }
-    None
 }
 
 /// Resolve effective label visibility from `overlay_show_labels` and `overlay_label_parts`.
@@ -493,11 +495,23 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
     };
 
     let phase_label: String = match s.overlay_phase {
-        OverlayPhase::Recording => "Recording".into(),
-        OverlayPhase::Transcribing => "Transcribing…".into(),
-        OverlayPhase::Cleaning => "Cleaning up…".into(),
+        OverlayPhase::Recording => s
+            .overlay_notice
+            .clone()
+            .unwrap_or_else(|| "Recording".into()),
+        OverlayPhase::Transcribing => s
+            .overlay_notice
+            .clone()
+            .unwrap_or_else(|| "Transcribing…".into()),
+        OverlayPhase::Cleaning => s
+            .overlay_notice
+            .clone()
+            .unwrap_or_else(|| "Cleaning up…".into()),
         OverlayPhase::Done => s.overlay_notice.clone().unwrap_or_else(|| "Done".into()),
-        OverlayPhase::Canceled => "Canceled".into(),
+        OverlayPhase::Canceled => s
+            .overlay_notice
+            .clone()
+            .unwrap_or_else(|| "Canceled".into()),
         OverlayPhase::Error => s
             .overlay_error_text
             .clone()
@@ -594,10 +608,8 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
             );
     } else if s.overlay_phase == OverlayPhase::Done {
         let latest_text = s
-            .last_result_id
-            .as_deref()
-            .and_then(|id| s.history.iter().find(|e| e.id == id))
-            .or_else(|| s.history.first())
+            .last_result
+            .as_ref()
             .map(|e| e.text.clone())
             .filter(|txt| !txt.trim().is_empty());
         if let Some(txt) = latest_text {

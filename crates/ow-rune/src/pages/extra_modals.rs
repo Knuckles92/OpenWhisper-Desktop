@@ -1,4 +1,4 @@
-//! Full-parity modal dialogs: History Calendar, History Export, Log Review & Redaction,
+//! Modal dialogs: History Calendar, History Export, Log Review & Redaction,
 //! App Update, Meeting Setup, Cleanup Profile Editor, Automation Action Editor, Interactive
 //! Hotkey Capture, and Remote Host Pairing.
 
@@ -14,7 +14,7 @@ use crate::widgets::{
 };
 use chrono::{Datelike as _, NaiveDate};
 use ow_ai::text::profiles::CleanupProfile;
-use ow_app::controller::{AutomationActionInput, UiAppSettingsPatch};
+use ow_app::controller::{AutomationActionInput, UiAppSettingsPatch, UiHistoryEntry};
 use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text, text_input};
 use std::collections::HashMap;
 
@@ -22,35 +22,53 @@ use std::collections::HashMap;
 // 1. 2-Column History Calendar & Day Agenda Modal
 // -----------------------------------------------------------------------------
 
+fn archive_status(
+    s: &AppState,
+    t: &Theme,
+    w: f32,
+    key: &'static str,
+    title: &'static str,
+    close: fn(&mut AppState, &mut Tx),
+) -> El {
+    let body = col().center().padding(16.0).gap(12.0);
+    let body = if matches!(s.archive, Some(Err(_))) {
+        body.child(text("Couldn’t load history").color(t.text))
+            .child(
+                pill_button(t, "archive-retry", "Try again", None, true)
+                    .on_press(|s: &mut AppState| s.load_archive()),
+            )
+    } else {
+        body.child(text("Loading history…").color(t.muted))
+    };
+    modal_shell(t, key, title, ((w - 32.0).min(380.0), 190.0), close, body)
+}
+
 #[must_use]
 pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let Some(cal) = s.history_calendar else {
         return el();
     };
-    let today = chrono::Utc::now().date_naive();
+    let Some(Ok(archive)) = &s.archive else {
+        return archive_status(s, t, w, "history-calendar", "History Calendar", |s, _| {
+            s.history_calendar = None
+        });
+    };
+    let today = chrono::Local::now().date_naive();
     let mut dict_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
     let mut mtg_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
     let mut month_totals: HashMap<(i32, u32), usize> = HashMap::new();
 
-    for entry in &s.history {
-        if entry.created_at.len() >= 10
-            && let Ok(d) = NaiveDate::parse_from_str(&entry.created_at[..10], "%Y-%m-%d")
-        {
-            *dict_counts
-                .entry((d.year(), d.month(), d.day()))
-                .or_insert(0) += 1;
-            *month_totals.entry((d.year(), d.month())).or_insert(0) += 1;
-        }
+    for d in archive.days.iter().flatten() {
+        *dict_counts
+            .entry((d.year(), d.month(), d.day()))
+            .or_insert(0) += 1;
+        *month_totals.entry((d.year(), d.month())).or_insert(0) += 1;
     }
-    for m in &s.meetings {
-        if m.started_at.len() >= 10
-            && let Ok(d) = NaiveDate::parse_from_str(&m.started_at[..10], "%Y-%m-%d")
-        {
-            *mtg_counts
-                .entry((d.year(), d.month(), d.day()))
-                .or_insert(0) += 1;
-            *month_totals.entry((d.year(), d.month())).or_insert(0) += 1;
-        }
+    for d in archive.meeting_days.iter().flatten() {
+        *mtg_counts
+            .entry((d.year(), d.month(), d.day()))
+            .or_insert(0) += 1;
+        *month_totals.entry((d.year(), d.month())).or_insert(0) += 1;
     }
 
     let first = NaiveDate::from_ymd_opt(cal.year, cal.month, 1)
@@ -202,11 +220,17 @@ pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
-    let active_day = cal.selected_day.or(s.history_day_filter).unwrap_or((
-        today.year(),
-        today.month(),
-        today.day(),
-    ));
+    let active_day = cal
+        .selected_day
+        .filter(|&(y, m, _)| (y, m) == (cal.year, cal.month))
+        .unwrap_or_else(|| {
+            let day = if (cal.year, cal.month) == (today.year(), today.month()) {
+                today.day()
+            } else {
+                busiest.map_or(1, |(day, _)| day)
+            };
+            (cal.year, cal.month, day)
+        });
 
     let mut grid = col().w_full().gap(5.0);
     let mut day_cursor: i32 = 1 - (first_wd as i32);
@@ -330,16 +354,18 @@ pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     // Right Column: Day Agenda (Dictations + Meetings on `active_day`)
     let (ay, am, ad) = active_day;
-    let day_prefix = format!("{ay:04}-{am:02}-{ad:02}");
-    let day_dicts: Vec<_> = s
-        .history
+    let date = NaiveDate::from_ymd_opt(ay, am, ad);
+    let day_dicts: Vec<_> = archive
+        .entries
         .iter()
-        .filter(|e| e.created_at.starts_with(&day_prefix))
+        .zip(&archive.days)
+        .filter_map(|(e, day)| (*day == date).then_some(e))
         .collect();
-    let day_mtgs: Vec<_> = s
+    let day_mtgs: Vec<_> = archive
         .meetings
         .iter()
-        .filter(|m| m.started_at.starts_with(&day_prefix))
+        .zip(&archive.meeting_days)
+        .filter_map(|(m, day)| (*day == date).then_some(m))
         .collect();
 
     let mut agenda_list = col().w_full().gap(6.0);
@@ -368,9 +394,7 @@ pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     .on_press(move |s: &mut AppState| {
                         s.history_calendar = None;
                         s.navigate_to_page(crate::state::Page::Meeting);
-                        if let Some(b) = s.backend.clone() {
-                            b.load_meeting_detail(mid.clone());
-                        }
+                        s.select_meeting(mid.clone());
                     })
                     .child(
                         row()
@@ -497,6 +521,13 @@ pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     )
                     .grow(1.0)
                     .on_press(move |s: &mut AppState| {
+                        s.navigate_to_page(crate::state::Page::QuickRecord);
+                        s.history_query = TextEdit::new("");
+                        s.history_starred_only = false;
+                        s.history_source_filter = None;
+                        if let Some(b) = &s.backend {
+                            b.query_history(String::new(), false, None);
+                        }
                         s.history_day_filter = Some(active_day);
                         s.history_open = true;
                         s.history_calendar = None;
@@ -510,13 +541,25 @@ pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 )),
         );
 
-    let body = row()
-        .w_full()
-        .h_full()
-        .padding(18.0)
-        .gap(16.0)
-        .child(left_col)
-        .child(right_col);
+    let body = if w < 780.0 || h < 590.0 {
+        scroll_area(
+            "calendar-scroll",
+            col()
+                .w_full()
+                .padding(12.0)
+                .gap(12.0)
+                .child(left_col.w_full())
+                .child(right_col.w_full().h(300.0)),
+        )
+    } else {
+        row()
+            .w_full()
+            .h_full()
+            .padding(18.0)
+            .gap(16.0)
+            .child(left_col)
+            .child(right_col)
+    };
 
     modal_shell(
         t,
@@ -764,27 +807,296 @@ fn parse_export_format(fmt: &str) -> ow_platform::export::HistoryFormat {
 fn filter_export_entries<'a>(
     s: &'a AppState,
     exp: &HistoryExportState,
-) -> Vec<&'a ow_app::controller::UiHistoryEntry> {
-    let from = exp.from_date.text.trim();
-    let to = exp.to_date.text.trim();
-    s.history
+) -> Result<Vec<&'a ow_app::controller::UiHistoryEntry>, &'static str> {
+    let Some(Ok(archive)) = &s.archive else {
+        return Err("History is unavailable");
+    };
+    let parse = |value: &str| {
+        let value = value.trim();
+        if value.is_empty() {
+            Ok(None)
+        } else {
+            value
+                .parse::<NaiveDate>()
+                .map(Some)
+                .map_err(|_| "Enter a valid date in YYYY-MM-DD format")
+        }
+    };
+    let from = parse(&exp.from_date.text)?;
+    let to = parse(&exp.to_date.text)?;
+    if from.zip(to).is_some_and(|(start, end)| start > end) {
+        return Err("From date must be on or before To date");
+    }
+    Ok(archive
+        .entries
         .iter()
-        .filter(|h| {
-            if exp.starred_only && !h.starred {
-                return false;
+        .zip(&archive.days)
+        .filter_map(|(entry, day)| {
+            if exp.starred_only && !entry.starred || exp.audio_only && entry.audio_path.is_none() {
+                return None;
             }
-            if exp.audio_only && h.audio_path.is_none() {
-                return false;
+            if from.is_some() || to.is_some() {
+                let date = (*day)?;
+                if from.is_some_and(|start| date < start) || to.is_some_and(|end| date > end) {
+                    return None;
+                }
             }
-            if !from.is_empty() && h.created_at.len() >= 10 && &h.created_at[..10] < from {
-                return false;
-            }
-            if !to.is_empty() && h.created_at.len() >= 10 && &h.created_at[..10] > to {
-                return false;
-            }
-            true
+            Some(entry)
         })
-        .collect()
+        .collect())
+}
+
+fn export_rows<'a>(
+    s: &'a AppState,
+    exp: &HistoryExportState,
+) -> Result<Vec<&'a UiHistoryEntry>, &'static str> {
+    let mut rows = filter_export_entries(s, exp)?;
+    if let Some(selected) = &exp.selected_ids {
+        rows.retain(|entry| selected.contains(&entry.id));
+        if rows.is_empty() {
+            return Err("Select at least one recording that matches the filters");
+        }
+    } else if rows.is_empty() {
+        return Err("No recordings match the export filters");
+    }
+    Ok(rows)
+}
+
+fn run_history_export(s: &mut AppState, tx: &mut Tx, save_to_disk: bool) {
+    let Some(exp) = &s.history_export else { return };
+    let matching = match export_rows(s, exp) {
+        Ok(rows) => rows,
+        Err(err) => {
+            s.toast(err, ToastTone::Warning, tx);
+            return;
+        }
+    };
+    let fmt = parse_export_format(&exp.format);
+    let separate = save_to_disk && exp.separate_files;
+    let docs = build_history_export_documents(&matching, fmt, &exp.include_text, separate);
+    let Some(first) = docs.first() else { return };
+    if let Some(e) = &mut s.history_export {
+        e.last_preview = Some(first.content.chars().take(600).collect());
+    }
+    if !save_to_disk {
+        tx.copy(first.content.clone());
+        s.toast("Export copied to clipboard", ToastTone::Success, tx);
+    } else if let Some(b) = s.backend.clone() {
+        b.save_history_export(fmt, separate, docs);
+    } else {
+        s.toast(
+            "Disk export requires a live backend session",
+            ToastTone::Info,
+            tx,
+        );
+    }
+}
+
+fn export_picker(t: &Theme, exp: &HistoryExportState, entries: &[&UiHistoryEntry]) -> El {
+    const PAGE_SIZE: usize = 6;
+    let mut list = col().key("exp-picker").w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(
+                text("Choose individual recordings")
+                    .font(font(12.5, 560.0))
+                    .color(t.text),
+            )
+            .child(switch(
+                t,
+                "exp-choose",
+                "Choose individual recordings",
+                exp.selected_ids.is_some(),
+                |s, _| {
+                    if let Some(e) = &mut s.history_export {
+                        e.selected_ids = if e.selected_ids.is_some() {
+                            None
+                        } else {
+                            Some(Default::default())
+                        };
+                        e.selection_page = 0;
+                        e.selection_search = TextEdit::new("");
+                    }
+                },
+            )),
+    );
+    let Some(selected) = &exp.selected_ids else {
+        return list;
+    };
+    // Search only narrows the picker. Keep choices from other searches and pages.
+    let selected_count = entries
+        .iter()
+        .filter(|entry| selected.contains(&entry.id))
+        .count();
+    let query = exp.selection_search.text.trim().to_lowercase();
+    let visible: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            query.is_empty()
+                || entry.title.to_lowercase().contains(&query)
+                || entry.text.to_lowercase().contains(&query)
+                || entry.raw_text.to_lowercase().contains(&query)
+        })
+        .collect();
+    let pages = visible.len().div_ceil(PAGE_SIZE);
+    let page = exp.selection_page.min(pages.saturating_sub(1));
+    list = list
+        .child(single_line_input(
+            t,
+            "exp-search",
+            "Search recordings…",
+            &exp.selection_search,
+            |s| {
+                let e = s.history_export.as_mut().expect("history export");
+                e.selection_page = 0;
+                &mut e.selection_search
+            },
+        ))
+        .child(
+            text(format!(
+                "{selected_count} selected for export · {} shown by search",
+                visible.len()
+            ))
+            .font(font(11.5, 520.0))
+            .color(t.muted),
+        );
+    for entry in visible.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+        let id = entry.id.clone();
+        let checked = selected.contains(&id);
+        let title = [
+            entry.title.as_str(),
+            entry.text.as_str(),
+            entry.raw_text.as_str(),
+        ]
+        .into_iter()
+        .find(|v| !v.trim().is_empty())
+        .unwrap_or("Empty transcript");
+        let stamp = crate::widgets::short_timestamp(&entry.created_at);
+        let label = format!(
+            "{stamp}  ·  {}",
+            title.trim().chars().take(96).collect::<String>()
+        )
+        .replace(['\r', '\n'], " ");
+        list = list.child(
+            row()
+                .key(format!("exp-row-{id}"))
+                .role("checkbox")
+                .checked(checked)
+                .label(label.clone())
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if checked { t.tint } else { t.surface })
+                .hover_fill(t.hover)
+                .on_press(move |s: &mut AppState| {
+                    if let Some(ids) = s
+                        .history_export
+                        .as_mut()
+                        .and_then(|e| e.selected_ids.as_mut())
+                        && !ids.remove(&id)
+                    {
+                        ids.insert(id.clone());
+                    }
+                })
+                .child(
+                    el().size(16.0, 16.0)
+                        .radius(4.0)
+                        .center()
+                        .border(1.0, if checked { t.accent } else { t.border_strong })
+                        .child(if checked {
+                            icon(&icons::CHECK, 12.0).color(t.accent_soft)
+                        } else {
+                            el()
+                        }),
+                )
+                .child(
+                    text(label)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(font(12.5, 480.0))
+                        .color(t.text)
+                        .truncate(),
+                ),
+        );
+    }
+    if pages > 1 {
+        let mut pager = row()
+            .key("exp-pager")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(
+                text(format!("Page {} of {pages}", page + 1))
+                    .color(t.muted)
+                    .font(font(12.0, 520.0)),
+            );
+        if page > 0 {
+            pager = pager.child(
+                pill_button(t, "exp-prev", "Previous", None, false).on_press(
+                    move |s: &mut AppState| {
+                        if let Some(e) = &mut s.history_export {
+                            e.selection_page = page - 1;
+                        }
+                    },
+                ),
+            );
+        }
+        if page + 1 < pages {
+            pager = pager.child(pill_button(t, "exp-next", "Next", None, false).on_press(
+                move |s: &mut AppState| {
+                    if let Some(e) = &mut s.history_export {
+                        e.selection_page = page + 1;
+                    }
+                },
+            ));
+        }
+        list = list.child(pager);
+    }
+    list
+}
+
+#[cfg(test)]
+#[test]
+fn export_uses_inclusive_local_days_and_ignores_the_sidebar_query() {
+    use chrono::TimeZone;
+    let mut state = crate::default_offline_state();
+    state.history.truncate(1);
+    let stamp = chrono::Local
+        .with_ymd_and_hms(2025, 1, 2, 23, 57, 0)
+        .unwrap();
+    state.history[0].created_at = stamp.to_utc().to_rfc3339();
+    let mut invalid = state.history[0].clone();
+    invalid.created_at = "✓bad times🕐".to_owned();
+    invalid.id = "invalid".into();
+    state.history.push(invalid);
+    state.history_export = Some(default_export_state());
+    state.load_archive();
+    state.history.clear();
+    let mut exp = default_export_state();
+    assert_eq!(filter_export_entries(&state, &exp).unwrap().len(), 2);
+    assert_eq!(export_rows(&state, &exp).unwrap().len(), 2);
+    exp.selected_ids = Some(Default::default());
+    assert!(export_rows(&state, &exp).is_err());
+    exp.selected_ids = Some(["invalid".to_owned()].into());
+    exp.selection_search = TextEdit::new("other search");
+    let selected = export_rows(&state, &exp).unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].id, "invalid");
+    exp.from_date = TextEdit::new("2025-01-02");
+    assert!(export_rows(&state, &exp).is_err());
+    exp.to_date = TextEdit::new("2025-01-02");
+    assert_eq!(filter_export_entries(&state, &exp).unwrap().len(), 1);
+    exp.to_date = TextEdit::new("2025-01-01");
+    assert!(filter_export_entries(&state, &exp).is_err());
+    exp.to_date = TextEdit::new("2025-02-30");
+    assert!(filter_export_entries(&state, &exp).is_err());
 }
 
 #[must_use]
@@ -833,7 +1145,12 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
-    let matching_count = filter_export_entries(s, exp).len();
+    if !matches!(s.archive, Some(Ok(_))) {
+        return archive_status(s, t, w, "history-export", "Export History", |s, _| {
+            s.history_export = None
+        });
+    }
+    let matching = filter_export_entries(s, exp);
 
     let mut body = col()
         .w_full()
@@ -896,11 +1213,17 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                 .color(t.text),
                         )
                         .child(
-                            text(format!(
-                                "{matching_count} recording(s) match current filters"
-                            ))
+                            text(match &matching {
+                                Ok(rows) if rows.len() == 1 => "1 recording matches".to_owned(),
+                                Ok(rows) => format!("{} recordings match", rows.len()),
+                                Err(err) => err.to_string(),
+                            })
                             .font(font(11.5, 420.0))
-                            .color(t.muted),
+                            .color(if matching.is_err() {
+                                t.amber_text
+                            } else {
+                                t.muted
+                            }),
                         ),
                 )
                 .child(switch(
@@ -943,7 +1266,10 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .center_y()
                 .justify_between()
                 .child(
-                    text("Save separate file per recording (into a folder)")
+                    text("Save each recording as a separate file")
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .wrap()
                         .font(font(12.5, 560.0))
                         .color(t.text),
                 )
@@ -959,91 +1285,34 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     },
                 )),
         )
+        .child(export_picker(
+            t,
+            exp,
+            matching.as_deref().unwrap_or_default(),
+        ))
         .child(
             row()
                 .w_full()
                 .gap(8.0)
+                .flex_wrap()
                 .child(
                     pill_button(
                         t,
                         "exp-save-disk",
                         if exp.separate_files {
-                            "Save Folder to Disk…"
+                            "Save to Folder…"
                         } else {
-                            "Save File to Disk…"
+                            "Save File…"
                         },
                         Some(&icons::SAVE),
                         true,
                     )
                     .grow(1.0)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        let Some(exp_cfg) = s.history_export.clone() else {
-                            return;
-                        };
-                        let matching = filter_export_entries(s, &exp_cfg);
-                        if matching.is_empty() {
-                            s.toast(
-                                "No recordings match the export filters",
-                                ToastTone::Warning,
-                                tx,
-                            );
-                            return;
-                        }
-                        let fmt = parse_export_format(&exp_cfg.format);
-                        let docs = build_history_export_documents(
-                            &matching,
-                            fmt,
-                            &exp_cfg.include_text,
-                            exp_cfg.separate_files,
-                        );
-                        let preview = docs
-                            .first()
-                            .map(|d| d.content.chars().take(600).collect::<String>());
-                        if let Some(e) = &mut s.history_export {
-                            e.last_preview = preview;
-                        }
-                        if let Some(b) = s.backend.clone() {
-                            b.save_history_export(fmt, exp_cfg.separate_files, docs);
-                        } else {
-                            s.toast(
-                                "Disk export requires a live backend session",
-                                ToastTone::Info,
-                                tx,
-                            );
-                        }
-                    }),
+                    .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, true)),
                 )
                 .child(
                     pill_button(t, "exp-run", "Copy to Clipboard", Some(&icons::COPY), false)
-                        .on_press(|s: &mut AppState, tx: &mut Tx| {
-                            let Some(exp_cfg) = s.history_export.clone() else {
-                                return;
-                            };
-                            let matching = filter_export_entries(s, &exp_cfg);
-                            if matching.is_empty() {
-                                s.toast(
-                                    "No recordings match the export filters",
-                                    ToastTone::Warning,
-                                    tx,
-                                );
-                                return;
-                            }
-                            let fmt = parse_export_format(&exp_cfg.format);
-                            let docs = build_history_export_documents(
-                                &matching,
-                                fmt,
-                                &exp_cfg.include_text,
-                                false,
-                            );
-                            if let Some(first) = docs.first() {
-                                tx.copy(first.content.clone());
-                                if let Some(e) = &mut s.history_export {
-                                    e.last_preview =
-                                        Some(first.content.chars().take(600).collect());
-                                }
-                                s.toast("Export copied to clipboard", ToastTone::Success, tx);
-                            }
-                        }),
+                        .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, false)),
                 ),
         );
 
@@ -1064,7 +1333,14 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         t,
         "history-export",
         "Export History",
-        ((w - 48.0).min(620.0), (h - 48.0).min(580.0)),
+        (
+            (w - 48.0).min(620.0),
+            (h - 48.0).min(if exp.selected_ids.is_some() {
+                920.0
+            } else {
+                614.0
+            }),
+        ),
         |s, _| s.history_export = None,
         scroll_area("exp-scroll", body),
     )
@@ -1358,7 +1634,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    if s.update_modal.downloading || s.update_modal.progress_pct > 0 {
+    if s.update_modal.downloading {
         let frac = (f32::from(s.update_modal.progress_pct) / 100.0).clamp(0.0, 1.0);
         body = body.child(
             col()
@@ -1407,20 +1683,23 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .fill(t.green_wash)
                 .border(1.0, t.green.alpha(0.5))
                 .child(
-                    text("An update has been staged on disk. Restart OpenWhisper to run the new version.")
+                    text("The updater is ready. Quit OpenWhisper to continue installation.")
                         .font(font(12.5, 560.0))
                         .color(t.green_text)
                         .wrap()
                         .grow(1.0),
                 )
                 .child(
-                    pill_button(t, "upd-restart-now", "Quit to Restart", Some(&icons::REFRESH), true)
-                        .on_press(|s: &mut AppState, tx: &mut Tx| {
-                            if let Some(b) = s.backend.clone() {
-                                b.shutdown();
-                            }
-                            tx.quit();
-                        }),
+                    pill_button(
+                        t,
+                        "upd-restart-now",
+                        "Quit to Restart",
+                        Some(&icons::REFRESH),
+                        true,
+                    )
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        crate::request_quit(s, tx);
+                    }),
                 ),
         );
     }
@@ -1538,48 +1817,56 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     }
                 }),
             )
-            .child(if s.update_modal.downloading {
-                let tx_id = s.update_modal.transaction_id.clone().unwrap_or_default();
-                danger_button(t, "upd-cancel-dl", "Cancel", Some(&icons::X)).on_press(
-                    move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.cancel_app_update(tx_id.clone());
-                        } else {
-                            s.update_modal.downloading = false;
-                        }
-                    },
-                )
-            } else {
-                el()
-            })
+            .child(
+                if s.update_modal.downloading
+                    && let Some(tx_id) = s.update_modal.transaction_id.clone()
+                {
+                    danger_button(t, "upd-cancel-dl", "Cancel", Some(&icons::X)).on_press(
+                        move |s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.cancel_app_update(tx_id.clone());
+                            } else {
+                                s.update_modal.downloading = false;
+                            }
+                        },
+                    )
+                } else {
+                    el()
+                },
+            )
             .child(el().grow(1.0))
-            .child(if available && !dl_url.is_empty() {
-                let target_ver = latest.clone();
-                pill_button(
-                    t,
-                    "upd-install",
-                    if s.update_modal.downloading {
-                        "Downloading…"
-                    } else {
-                        "Download & Install"
-                    },
-                    Some(&icons::DOWNLOAD),
-                    true,
-                )
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        s.update_modal.downloading = true;
-                        b.download_and_apply_update(
-                            dl_url.clone(),
-                            sha.clone(),
-                            target_ver.clone(),
-                        );
-                    }
-                })
-            } else {
-                pill_button(t, "upd-close-btn", "Done", Some(&icons::CHECK), true)
-                    .on_press(|s: &mut AppState| s.update_modal.open = false)
-            }),
+            .child(
+                if available
+                    && !dl_url.is_empty()
+                    && !s.update_needs_restart
+                    && !s.update_modal.downloading
+                {
+                    let target_ver = latest.clone();
+                    pill_button(
+                        t,
+                        "upd-install",
+                        "Download & Install",
+                        Some(&icons::DOWNLOAD),
+                        true,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            s.update_modal.transaction_id = None;
+                            s.update_modal.progress_pct = 0;
+                            s.update_modal.status_message = None;
+                            s.update_modal.downloading = true;
+                            b.download_and_apply_update(
+                                dl_url.clone(),
+                                sha.clone(),
+                                target_ver.clone(),
+                            );
+                        }
+                    })
+                } else {
+                    pill_button(t, "upd-close-btn", "Done", Some(&icons::CHECK), true)
+                        .on_press(|s: &mut AppState| s.update_modal.open = false)
+                },
+            ),
     );
 
     modal_shell(

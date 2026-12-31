@@ -7,6 +7,57 @@ use openwhisper_rune::theme::theme;
 use openwhisper_rune::voice::Voice;
 use rune::Shape;
 
+#[cfg(windows)]
+#[test]
+fn ui_thread_has_stack_space_for_the_recording_overlay() {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(env!("CARGO_BIN_EXE_openwhisper-rune")).unwrap();
+    // The OS sets the initial thread's stack from the executable's PE header.
+    // A test harness worker or RUST_MIN_STACK would miss a linker regression.
+    file.seek(SeekFrom::Start(0x3c)).unwrap();
+    let mut offset = [0; 4];
+    file.read_exact(&mut offset).unwrap();
+    file.seek(SeekFrom::Start(u64::from(u32::from_le_bytes(offset))))
+        .unwrap();
+    let mut header = [0; 104];
+    file.read_exact(&mut header).unwrap();
+    assert_eq!(&header[..4], b"PE\0\0");
+    let reserve = match u16::from_le_bytes(header[24..26].try_into().unwrap()) {
+        0x20b => u64::from_le_bytes(header[96..104].try_into().unwrap()),
+        0x10b => u64::from(u32::from_le_bytes(header[96..100].try_into().unwrap())),
+        _ => panic!("Unexpected Windows executable format"),
+    };
+    assert!(reserve >= 16 * 1024 * 1024, "UI stack reserve {reserve}");
+}
+
+#[test]
+fn desktop_help_includes_the_settings_channel_command() {
+    let profile = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_openwhisper-rune"))
+        .args(["--help", "--list-scenes"])
+        .env("OPENWHISPER_DATA_DIR", profile.path())
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("--channel"));
+    assert_eq!(profile.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn native_worker_handles_its_pipe_before_desktop_startup() {
+    // An empty pipe is an invalid load request. The extra tooling flag makes
+    // a dispatch regression fail safely instead of launching the desktop.
+    let profile = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_openwhisper-rune"))
+        .args(["--openwhisper-native-worker", "--list-scenes"])
+        .env("OPENWHISPER_DATA_DIR", profile.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert_eq!(profile.path().read_dir().unwrap().count(), 0);
+}
+
 #[test]
 fn all_eleven_overlay_looks_render_in_dark_and_light() {
     let voice = Voice::sample();

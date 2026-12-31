@@ -638,6 +638,7 @@ impl BackendBridge {
             |s, tx, res| match res {
                 Ok(Some((link, preview))) => {
                     let host_name = preview.host_name.clone();
+                    s.switch_window_mode(crate::app_models::WindowMode::Normal);
                     s.rem_deep.invite_paste_input = rune::TextEdit::new(&link);
                     s.rem_deep.invite_preview = Some((link, preview));
                     s.rem_deep.invite_accept_busy = false;

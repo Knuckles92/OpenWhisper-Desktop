@@ -1700,8 +1700,7 @@ pub fn agent_card(s: &AppState, t: &Theme, selectable: bool) -> El {
                 30.0,
             )
             .on_press(|s: &mut AppState| {
-                s.settings_open = true;
-                s.settings_group = SettingsGroup::Automation;
+                crate::pages::settings::open_group(s, SettingsGroup::Automation);
             }),
         );
 

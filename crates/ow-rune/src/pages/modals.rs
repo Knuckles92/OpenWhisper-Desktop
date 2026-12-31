@@ -11,9 +11,8 @@ use crate::state::{
 use crate::theme::{Theme, font};
 use crate::voice::Voice;
 use crate::widgets::{
-    badge, card, danger_button, divider, empty_state, modal_shell, modal_shell_trapped,
-    pill_button, scroll_area, search_field, section_label, single_line_input, solid_danger_button,
-    switch,
+    badge, card, divider, empty_state, modal_shell, modal_shell_trapped, pill_button, scroll_area,
+    search_field, section_label, single_line_input, solid_danger_button, switch,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{El, Shape, TextEdit, Tx, canvas_with_live, col, el, icon, row, text, text_input};
@@ -291,10 +290,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         return false;
                     }
                 }
-                if !q.is_empty() && !row.line.to_ascii_lowercase().contains(&q) {
-                    return false;
-                }
-                true
+                q.is_empty() || row.line.to_ascii_lowercase().contains(&q)
             })
             .take(250)
             .collect();
@@ -360,7 +356,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 }
 
 #[must_use]
-pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState) -> El {
+pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState, w: f32) -> El {
     let allow_id = prompt.request_id.clone();
     let deny_id = prompt.request_id.clone();
     let queued = s.consent_queue.len();
@@ -369,51 +365,71 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState) -> El
     } else {
         prompt.title.clone()
     };
+    let mut info = col().w_full().gap(10.0);
+    if !prompt.destination.is_empty() {
+        info = info.child(
+            text(prompt.destination.clone())
+                .font(font(13.5, 600.0))
+                .color(t.accent_soft)
+                .w_full()
+                .wrap(),
+        );
+    }
+    info = info.child(
+        text(prompt.detail.clone())
+            .font(font(14.0, 440.0).lh(21.0))
+            .color(t.body)
+            .wrap()
+            .w_full(),
+    );
+    let mut actions = row().w_full().justify_end().gap(8.0).flex_wrap().child(
+        pill_button(t, "consent-deny", prompt.deny_label.clone(), None, false).on_press(
+            move |s: &mut AppState| {
+                if let Some(b) = &s.backend {
+                    b.respond_consent(deny_id.clone(), false);
+                } else {
+                    s.remove_consent(&deny_id);
+                }
+            },
+        ),
+    );
+    if prompt.kind == "meeting_system_audio" {
+        let retry_id = prompt.request_id.clone();
+        actions = actions.child(
+            pill_button(t, "consent-retry", "Retry", Some(&icons::REFRESH), false).on_press(
+                move |s: &mut AppState| {
+                    if let Some(b) = &s.backend {
+                        b.retry_system_audio(retry_id.clone());
+                    } else {
+                        s.remove_consent(&retry_id);
+                    }
+                },
+            ),
+        );
+    }
+    actions = actions.child(
+        pill_button(t, "consent-allow", prompt.allow_label.clone(), None, true).on_press(
+            move |s: &mut AppState| {
+                if let Some(b) = &s.backend {
+                    b.respond_consent(allow_id.clone(), true);
+                } else {
+                    s.remove_consent(&allow_id);
+                }
+            },
+        ),
+    );
     let body = col()
         .w_full()
-        .padding(22.0)
+        .padding(20.0)
         .gap(16.0)
-        .child(
-            text(prompt.detail.clone())
-                .font(font(14.0, 440.0).lh(21.0))
-                .color(t.body)
-                .wrap()
-                .w_full(),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(10.0)
-                .child(
-                    danger_button(t, "consent-deny", "Deny", Some(&icons::X)).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.respond_consent(deny_id.clone(), false);
-                            } else {
-                                s.remove_consent(&deny_id);
-                            }
-                        },
-                    ),
-                )
-                .child(
-                    pill_button(t, "consent-allow", "Approve", Some(&icons::CHECK), true).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.respond_consent(allow_id.clone(), true);
-                            } else {
-                                s.remove_consent(&allow_id);
-                            }
-                        },
-                    ),
-                ),
-        );
+        .child(scroll_area("consent-info", info))
+        .child(actions);
 
     modal_shell_trapped(
         t,
         "consent-modal",
         title,
-        (460.0, 248.0),
+        ((w - 24.0).min(520.0), 320.0),
         Some(|s, _| {
             if let Some(front) = s.consent_queue.front().cloned() {
                 if let Some(b) = s.backend.clone() {
@@ -429,7 +445,7 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState) -> El
 
 /// Unified confirmation dialog with solid-red destructive CTA (`useConfirm` parity).
 #[must_use]
-pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
+pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> El {
     let action = confirm.action.clone();
     let confirm_btn = if confirm.danger {
         solid_danger_button(t, "confirm-ok", confirm.confirm_label.clone(), None)
@@ -445,6 +461,13 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
     .on_press(move |s: &mut AppState, tx: &mut Tx| {
         s.confirm_dialog = None;
         match &action {
+            ConfirmAction::SavedRecording {
+                id,
+                action,
+                destination,
+            } => {
+                s.run_saved_recording(id.clone(), action.clone(), *destination.clone());
+            }
             ConfirmAction::DownloadComponentWithHfConsent { id } => {
                 if let Some(b) = s.backend.clone() {
                     b.download_component_with_consent(id.clone(), true);
@@ -468,25 +491,40 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
                     );
                 }
             }
-            ConfirmAction::DeleteHistoryEntry { id } => {
+            ConfirmAction::DeleteHistoryEntry {
+                id,
+                delete_audio,
+                failed_only,
+            } => {
                 if let Some(b) = s.backend.clone() {
-                    b.delete_history_entry(id.clone());
+                    b.delete_history_entry(
+                        id.clone(),
+                        *failed_only || delete_audio.unwrap_or(false),
+                        *failed_only,
+                    );
                 } else {
+                    s.retry_queue.retain(|h| &h.id != id);
                     s.history.retain(|h| &h.id != id);
+                    if s.last_result.as_ref().is_some_and(|e| &e.id == id) {
+                        s.last_result = None;
+                    }
                     if s.viewing_entry.as_ref().is_some_and(|e| &e.id == id) {
                         s.viewing_entry = None;
                     }
                     s.toast("Recording deleted", ToastTone::Info, tx);
                 }
             }
-            ConfirmAction::ClearLocalHistory => {
+            ConfirmAction::ClearLocalHistory { delete_audio } => {
+                let delete_audio = *delete_audio;
                 if let Some(b) = s.backend.clone() {
                     b.run_blocking(
-                        |ctrl| ctrl.clear_local_history(true).map_err(|e| e.to_string()),
+                        move |ctrl| {
+                            ctrl.clear_local_history(delete_audio)
+                                .map_err(|e| e.to_string())
+                        },
                         |s, tx, res| match res {
                             Ok(res) => {
-                                s.history.clear();
-                                s.viewing_entry = None;
+                                s.clear_local_history_view();
                                 s.toast(
                                     format!("Cleared {} local recording(s)", res.entries),
                                     ToastTone::Info,
@@ -497,8 +535,7 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
                         },
                     );
                 } else {
-                    s.history.clear();
-                    s.viewing_entry = None;
+                    s.clear_local_history_view();
                 }
             }
             ConfirmAction::ClearPastMeetings => {
@@ -521,26 +558,63 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
                     s.apply_page_switch(*next);
                 }
                 if *close_after {
-                    if let Some(b) = s.backend.clone() {
-                        b.shutdown();
-                    }
+                    s.shutdown();
                     tx.quit();
                 }
             }
         }
     });
 
+    let audio_choice = match &confirm.action {
+        ConfirmAction::ClearLocalHistory { delete_audio } => Some(*delete_audio),
+        ConfirmAction::DeleteHistoryEntry { delete_audio, .. } => *delete_audio,
+        _ => None,
+    };
+    let mut details = col().w_full().gap(16.0).child(
+        text(confirm.message.clone())
+            .font(font(13.5, 440.0).lh(20.5))
+            .color(t.body)
+            .wrap()
+            .w_full(),
+    );
+    if let Some(delete_audio) = audio_choice {
+        details = details.child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Also delete saved audio")
+                        .font(font(13.0, 520.0))
+                        .color(t.text),
+                )
+                .child(switch(
+                    t,
+                    "confirm-delete-audio",
+                    "Also delete saved audio",
+                    delete_audio,
+                    |s, _| {
+                        if let Some(dialog) = &mut s.confirm_dialog {
+                            match &mut dialog.action {
+                                ConfirmAction::ClearLocalHistory { delete_audio }
+                                | ConfirmAction::DeleteHistoryEntry {
+                                    delete_audio: Some(delete_audio),
+                                    ..
+                                } => {
+                                    *delete_audio = !*delete_audio;
+                                }
+                                _ => {}
+                            }
+                        }
+                    },
+                )),
+        );
+    }
     let body = col()
         .w_full()
-        .padding(22.0)
-        .gap(16.0)
-        .child(
-            text(confirm.message.clone())
-                .font(font(13.5, 440.0).lh(20.5))
-                .color(t.body)
-                .wrap()
-                .w_full(),
-        )
+        .padding(20.0)
+        .gap(12.0)
+        .child(scroll_area("confirm-details", details))
         .child(
             row()
                 .w_full()
@@ -557,14 +631,23 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState) -> El {
         t,
         "confirm-dialog-modal",
         confirm.title.clone(),
-        (460.0, 232.0),
+        (
+            (w - 24.0).min(460.0),
+            if matches!(confirm.action, ConfirmAction::SavedRecording { .. }) {
+                328.0
+            } else if audio_choice.is_some() {
+                264.0
+            } else {
+                232.0
+            },
+        ),
         Some(|s, _| s.confirm_dialog = None),
         body,
     )
 }
 
 #[must_use]
-pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState) -> El {
+pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState, w: f32) -> El {
     let mut reasons = col().w_full().gap(6.0);
     for (i, reason) in quit.reasons.iter().enumerate() {
         reasons = reasons.child(
@@ -606,9 +689,7 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState) -> El {
                 .child(
                     solid_danger_button(t, "quit-force", "Quit Anyway", Some(&icons::WARNING))
                         .on_press(|s: &mut AppState, tx: &mut Tx| {
-                            if let Some(b) = s.backend.clone() {
-                                b.shutdown();
-                            }
+                            s.shutdown();
                             s.quit_confirm = None;
                             tx.quit();
                         }),
@@ -619,7 +700,7 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState) -> El {
         t,
         "quit-confirm-modal",
         "Active Work in Progress",
-        (480.0, 290.0),
+        ((w - 24.0).min(480.0), 290.0),
         Some(|s, _| s.quit_confirm = None),
         body,
     )
@@ -707,8 +788,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     )
                     .on_press(|s: &mut AppState| {
                         s.setup_wizard_open = false;
-                        s.settings_open = true;
-                        s.settings_group = SettingsGroup::AudioSpeech;
+                        crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
                     }),
                 )
                 .child(
@@ -1460,9 +1540,7 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                     )
                     .on_press(|s: &mut AppState| {
                         s.setup_wizard_open = false;
-                        s.settings_open = true;
-                        s.set_deep.show_home = false;
-                        s.settings_group = SettingsGroup::AiCleanup;
+                        crate::pages::settings::open_group(s, SettingsGroup::AiCleanup);
                     }),
                 ),
         )

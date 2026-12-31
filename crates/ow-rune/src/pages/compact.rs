@@ -9,15 +9,13 @@
 
 use crate::app_models::WindowMode;
 use crate::icons;
-use crate::looks::{ALL_LOOKS, look_label, meter};
-use crate::state::{AppState, DropdownMenu, OverlayPhase, ToastTone};
+use crate::looks::{look_label, meter};
+use crate::state::{AppState, DropdownMenu, OverlayPhase};
 use crate::theme::{Theme, font, profile_tone, profile_wash};
 use crate::widgets::{badge, fmt_clock, fmt_duration_ms, icon_button, ref_chip};
-use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry};
+use ow_app::controller::UiHistoryEntry;
 use ow_core::DictationState;
-use rune::{
-    Color, Cycle, El, ScrollSpec, Shape, Transition, Tx, canvas_with_live, col, el, icon, row, text,
-};
+use rune::{Color, Cycle, El, ScrollSpec, Shape, Tx, canvas_with_live, col, el, icon, row, text};
 use std::sync::Arc;
 
 const RECORD_BREATHE: Cycle = Cycle {
@@ -153,7 +151,7 @@ pub fn view(s: &AppState, t: &Theme) -> El {
                         .press_scale(0.95)
                         .on_press(|s: &mut AppState| {
                             s.menu = None;
-                            s.window_mode = WindowMode::Normal;
+                            s.switch_window_mode(WindowMode::Normal);
                         })
                         .child(icon(&icons::MAXIMIZE, 12.5).color(t.accent_soft))
                         .child(text("Expand").font(font(11.5, 620.0)).color(t.accent_soft)),
@@ -270,8 +268,8 @@ pub fn view(s: &AppState, t: &Theme) -> El {
         .key("compact-card")
         .w_full()
         .max_w(500.0)
-        .padding(18.0)
-        .gap(12.0)
+        .padding(12.0)
+        .gap(8.0)
         .radius(16.0)
         .continuous_corners()
         .fill(t.surface)
@@ -289,11 +287,7 @@ pub fn view(s: &AppState, t: &Theme) -> El {
     }
 
     // Latest transcript card with 1-click Copy & Copy Raw
-    let latest_entry = s
-        .last_result_id
-        .as_deref()
-        .and_then(|id| s.history.iter().find(|e| e.id == id))
-        .or_else(|| s.history.first());
+    let latest_entry = s.last_result.as_ref().or_else(|| s.history.first());
     if let Some(entry) = latest_entry {
         card = card.child(latest_transcript_card(s, t, entry));
     }
@@ -329,15 +323,23 @@ pub fn view(s: &AppState, t: &Theme) -> El {
                         crate::widgets::pill_button(
                             t,
                             "compact-foot-tray",
-                            "Hide to Tray",
+                            if s.tray_available {
+                                "Hide to Tray"
+                            } else {
+                                "Minimize"
+                            },
                             Some(&icons::MINIMIZE),
                             false,
                         )
                         .h(28.0)
                         .px(9.0)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(h) = &s.main_handle {
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            if s.tray_available
+                                && let Some(h) = &s.main_handle
+                            {
                                 h.hide();
+                            } else {
+                                tx.minimize();
                             }
                         }),
                     ),
@@ -347,34 +349,12 @@ pub fn view(s: &AppState, t: &Theme) -> El {
                     .h(28.0)
                     .px(9.0)
                     .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        let mut reasons: Vec<String> = s
-                            .backend
-                            .as_ref()
-                            .map(|b| {
-                                b.controller()
-                                    .busy_reasons()
-                                    .into_iter()
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if s.has_unsaved_walkthrough_edits() {
-                            reasons.push("Unsaved Walkthrough review edits".into());
-                        }
-                        if reasons.is_empty() {
-                            if let Some(b) = s.backend.clone() {
-                                b.shutdown();
-                            }
-                            tx.quit();
-                        } else {
-                            s.quit_confirm = Some(crate::state::QuitConfirmState { reasons });
-                            tx.wake_after(std::time::Duration::ZERO);
-                        }
+                        crate::request_quit(s, tx);
                     }),
             ),
     );
 
-    let mut root = col()
+    col()
         .key("compact-view-root")
         .w_full()
         .h_full()
@@ -391,51 +371,10 @@ pub fn view(s: &AppState, t: &Theme) -> El {
                         .w_full()
                         .min_h(440.0)
                         .center()
-                        .padding(18.0)
+                        .padding(8.0)
                         .child(card),
                 ),
-        );
-
-    if let Some(menu) = s.menu {
-        root = root.child(compact_dropdown_overlay(s, t, menu));
-    }
-
-    if let Some(toast) = &s.toast {
-        let (dot_color, border_color) = match toast.tone {
-            ToastTone::Success => (t.green, t.green.alpha(0.5)),
-            ToastTone::Warning => (t.amber, t.amber.alpha(0.5)),
-            ToastTone::Danger => (t.red, t.red.alpha(0.6)),
-            ToastTone::Info => (t.accent, t.border_strong),
-        };
-        root = root.child(
-            row()
-                .key("compact-toast-wrap")
-                .pin(Some(0.0), Some(14.0), Some(0.0), None)
-                .justify_center()
-                .transition(Transition::offset(0.0, -10.0))
-                .child(
-                    row()
-                        .key("compact-toast")
-                        .role("status")
-                        .px(14.0)
-                        .h(34.0)
-                        .gap(8.0)
-                        .center()
-                        .radius(17.0)
-                        .fill(t.surface)
-                        .border(1.0, border_color)
-                        .shadow(8.0, 22.0, t.shadow)
-                        .child(el().size(7.0, 7.0).radius(3.5).fill(dot_color))
-                        .child(
-                            text(toast.message.clone())
-                                .font(font(12.0, 540.0))
-                                .color(t.text),
-                        ),
-                ),
-        );
-    }
-
-    root
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -486,7 +425,7 @@ fn transport_button(
 }
 
 fn build_profile_strip(s: &AppState, t: &Theme) -> El {
-    let plain_on = !s.settings.cleanup_enabled || s.selected_profile_id == "plain-dictation";
+    let plain_on = s.start_profile_id().is_empty();
     let mut chips = row().w_full().gap(6.0).flex_wrap();
 
     chips = chips.child(
@@ -517,11 +456,7 @@ fn build_profile_strip(s: &AppState, t: &Theme) -> El {
             .hover_brightness(if t.dark { 1.1 } else { 0.98 })
             .press_scale(0.96)
             .on_press(|s: &mut AppState| {
-                s.selected_profile_id = "plain-dictation".into();
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    cleanup_enabled: Some(false),
-                    ..Default::default()
-                });
+                s.choose_start_profile("");
             })
             .child(icon(&icons::AUDIO_LINES, 12.0).color(if plain_on {
                 profile_tone(t, 0)
@@ -535,16 +470,19 @@ fn build_profile_strip(s: &AppState, t: &Theme) -> El {
             ),
     );
 
-    for (idx, p) in s.profiles.iter().take(6).enumerate() {
-        let active = s.settings.cleanup_enabled && s.selected_profile_id == p.id;
+    let formats = std::iter::once(("standard-cleanup", "Standard"))
+        .chain(s.profiles.iter().map(|p| (p.id.as_str(), p.name.as_str())));
+    for (idx, (profile_id, name)) in formats.enumerate() {
+        let active = s.start_profile_id() == profile_id;
         let tone = profile_tone(t, idx + 1);
         let wash = profile_wash(t, idx + 1);
-        let id = p.id.clone();
+        let id = profile_id.to_owned();
         chips = chips.child(
             row()
-                .key(format!("compact-profile-{}", p.id))
+                .key(format!("compact-profile-{profile_id}"))
                 .role("radio")
-                .label(p.name.clone())
+                .label(name.to_owned())
+                .max_w(260.0)
                 .checked(active)
                 .focusable(true)
                 .px(10.0)
@@ -557,18 +495,13 @@ fn build_profile_strip(s: &AppState, t: &Theme) -> El {
                 .hover_brightness(if t.dark { 1.1 } else { 0.98 })
                 .press_scale(0.96)
                 .on_press(move |s: &mut AppState| {
-                    s.selected_profile_id = id.clone();
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        cleanup_enabled: Some(true),
-                        ..Default::default()
-                    });
-                    if let Some(b) = s.backend.clone() {
-                        b.select_cleanup_profile(id.clone());
-                    }
+                    s.choose_start_profile(&id);
                 })
                 .child(icon(&icons::WAND_SPARKLES, 11.5).color(if active { tone } else { t.muted }))
                 .child(
-                    text(p.name.clone())
+                    text(name.to_owned())
+                        .min_w(0.0)
+                        .truncate()
                         .font(font(11.5, if active { 640.0 } else { 500.0 }))
                         .color(if active { t.text } else { t.muted }),
                 ),
@@ -923,169 +856,5 @@ fn latest_transcript_card(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El
                         .child(icon(&icons::EXTERNAL_LINK, 11.5).color(t.muted))
                         .child(text("Details").font(font(11.5, 540.0)).color(t.muted)),
                 ),
-        )
-}
-
-fn compact_dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
-    let mut sheet = col()
-        .key("compact-dropdown-sheet")
-        .w(290.0)
-        .max_h(340.0)
-        .padding(8.0)
-        .gap(4.0)
-        .radius(14.0)
-        .continuous_corners()
-        .fill(t.surface)
-        .border(1.0, t.border_strong)
-        .shadow(14.0, 40.0, t.shadow);
-
-    let mut items = col().key("compact-dropdown-list").w_full().gap(2.0);
-    match menu {
-        DropdownMenu::Mic | DropdownMenu::MeetingMic => {
-            sheet = sheet.child(
-                text("Select Microphone")
-                    .font(font(12.5, 620.0))
-                    .color(t.muted)
-                    .px(10.0)
-                    .py(6.0),
-            );
-            let current = s.settings.audio_input_device_id.as_deref();
-            items = items.child(
-                menu_row(
-                    t,
-                    "compact-mic-default",
-                    "System Default",
-                    current.is_none(),
-                )
-                .on_press(|s: &mut AppState| {
-                    s.menu = None;
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        audio_input_device_id: Some(None),
-                        ..Default::default()
-                    });
-                }),
-            );
-            for (idx, dev) in s.devices.iter().enumerate() {
-                let id = dev.id.clone();
-                let on = current == Some(id.as_str());
-                items = items.child(
-                    menu_row(t, format!("compact-mic-{idx}-{}", dev.id), &dev.name, on).on_press(
-                        move |s: &mut AppState| {
-                            s.menu = None;
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                audio_input_device_id: Some(Some(id.clone())),
-                                ..Default::default()
-                            });
-                        },
-                    ),
-                );
-            }
-        }
-        DropdownMenu::Lang => {
-            sheet = sheet.child(
-                text("Dictation Language")
-                    .font(font(12.5, 620.0))
-                    .color(t.muted)
-                    .px(10.0)
-                    .py(6.0),
-            );
-            let langs: Vec<String> = if s.settings.language_options.is_empty() {
-                vec![
-                    "auto".into(),
-                    "en".into(),
-                    "es".into(),
-                    "de".into(),
-                    "fr".into(),
-                ]
-            } else {
-                s.settings.language_options.clone()
-            };
-            for code in langs {
-                let label = ow_core::catalog::language_label(&code);
-                let on = s.settings.active_language == code || s.settings.language == code;
-                let code_clone = code.clone();
-                items = items.child(
-                    menu_row(t, format!("compact-lang-{code}"), &label, on).on_press(
-                        move |s: &mut AppState| {
-                            s.menu = None;
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                active_language: Some(code_clone.clone()),
-                                language: Some(code_clone.clone()),
-                                ..Default::default()
-                            });
-                        },
-                    ),
-                );
-            }
-        }
-        DropdownMenu::Look => {
-            sheet = sheet.child(
-                text("Recording Overlay Look")
-                    .font(font(12.5, 620.0))
-                    .color(t.muted)
-                    .px(10.0)
-                    .py(6.0),
-            );
-            for (look, key, name) in ALL_LOOKS {
-                let on = s.look == look;
-                items = items.child(
-                    menu_row(t, format!("compact-look-{key}"), name, on).on_press(
-                        move |s: &mut AppState| {
-                            s.look = look;
-                            s.menu = None;
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                overlay_look: Some(key.to_string()),
-                                ..Default::default()
-                            });
-                        },
-                    ),
-                );
-            }
-        }
-    }
-
-    sheet = sheet.child(
-        col()
-            .key("compact-dropdown-scroll")
-            .w_full()
-            .max_h(276.0)
-            .scroll(ScrollSpec::default())
-            .child(items),
-    );
-
-    col()
-        .key("compact-dropdown-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center()
-        .fill(Color::BLACK.alpha(0.32))
-        .on_press(|s: &mut AppState| s.menu = None)
-        .child(sheet)
-}
-
-fn menu_row(t: &Theme, key: impl Into<String>, label: &str, selected: bool) -> El {
-    row()
-        .key(key.into())
-        .role("menuitemradio")
-        .label(label.to_string())
-        .checked(selected)
-        .focusable(true)
-        .w_full()
-        .h(34.0)
-        .px(10.0)
-        .center_y()
-        .justify_between()
-        .radius(8.0)
-        .fill(if selected { t.tint } else { t.surface })
-        .hover_fill(if selected { t.tint } else { t.hover })
-        .child(
-            text(label.to_string())
-                .font(font(12.5, if selected { 620.0 } else { 460.0 }))
-                .color(t.text)
-                .truncate(),
-        )
-        .child(
-            icon(&icons::CHECK, 13.5)
-                .color(t.accent_soft)
-                .opacity(if selected { 1.0 } else { 0.0 }),
         )
 }

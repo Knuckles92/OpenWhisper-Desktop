@@ -87,8 +87,9 @@ pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
 // ---------------------------------------------------------------------------
 
 #[must_use]
-pub fn view(s: &AppState, t: &Theme, wide: bool, _content_w: f32) -> El {
-    let board = storyboard_pane(s, t);
+pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
+    let board_width = content_w - if wide { 408.0 } else { 28.0 };
+    let board = storyboard_pane(s, t, board_width);
     if wide {
         row()
             .key("walkthrough-wide")
@@ -1326,7 +1327,7 @@ fn library_row(s: &AppState, t: &Theme, item: &UiWalkthroughSummary) -> El {
 // Right Stage: Automatic Writing / Live Capture / Draft Recovery / Full Review
 // ---------------------------------------------------------------------------
 
-fn storyboard_pane(s: &AppState, t: &Theme) -> El {
+fn storyboard_pane(s: &AppState, t: &Theme, width: f32) -> El {
     // 1. Automatic post-finish AI write-up progress stage
     if let Some(job) = &s.wt_deep.writing_job
         && job.automatic
@@ -1361,7 +1362,7 @@ fn storyboard_pane(s: &AppState, t: &Theme) -> El {
             .child(draft_recovery_view(s, t, detail, false));
     }
 
-    review_view(s, t, detail, false)
+    review_view(s, t, detail, false, width)
 }
 
 fn writing_status_banner(
@@ -1953,7 +1954,14 @@ fn draft_recovery_view(
 // Full Walkthrough Review & Write-up Storyboard View
 // ---------------------------------------------------------------------------
 
-fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library: bool) -> El {
+fn review_view(
+    s: &AppState,
+    t: &Theme,
+    detail: &UiWalkthroughDetail,
+    in_library: bool,
+    width: f32,
+) -> El {
+    let stacked = width < 660.0;
     let id = detail.id.clone();
     let versions = detail_versions(detail);
     let has_writeups = versions.len() > 1;
@@ -2026,7 +2034,7 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
         title_row = title_row.child(ref_chip(s, t, "wt-rev", ref_code));
     }
 
-    let mut top_controls = row().gap(6.0).center_y();
+    let mut top_controls = row().flex_wrap().gap(6.0).center_y();
     if has_writeups {
         let wid_switch = id.clone();
         top_controls = top_controls.child(
@@ -2150,6 +2158,7 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
     let writeup_id = id.clone();
     let actions_bar = row()
         .w_full()
+        .flex_wrap()
         .gap(6.0)
         .center_y()
         .child(
@@ -2314,11 +2323,10 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
         .py(15.0)
         .gap(10.0)
         .child(
-            row()
+            (if stacked { col() } else { row().center_y() })
                 .key("wt-rev-head-top")
                 .w_full()
                 .gap(10.0)
-                .center_y()
                 .justify_between()
                 .child(
                     col().grow(1.0).min_w(0.0).gap(4.0).child(title_row).child(
@@ -2760,7 +2768,7 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
     }
 
     let body = match mode {
-        ReviewViewMode::Spoken => spoken_storyboard_body(s, t, detail, busy),
+        ReviewViewMode::Spoken => spoken_storyboard_body(s, t, detail, busy, stacked),
         ReviewViewMode::Writeup => writeup_storyboard_body(
             s,
             t,
@@ -2800,6 +2808,7 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
         let show_save_redo =
             mode == ReviewViewMode::Spoken && (s.settings.walkthrough_ai_writeup || has_writeups);
         let mut bar_actions = row()
+            .flex_wrap()
             .gap(8.0)
             .center_y()
             .child(
@@ -2870,6 +2879,8 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
             row()
                 .key("wt-dirty-bar")
                 .w_full()
+                .flex_wrap()
+                .gap(6.0)
                 .px(20.0)
                 .py(11.0)
                 .center_y()
@@ -2897,7 +2908,13 @@ fn review_view(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, in_library
 // Spoken Storyboard Body (Reorder, Include/Exclude, Inline Narration + Tail)
 // ---------------------------------------------------------------------------
 
-fn spoken_storyboard_body(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, busy: bool) -> El {
+fn spoken_storyboard_body(
+    s: &AppState,
+    t: &Theme,
+    detail: &UiWalkthroughDetail,
+    busy: bool,
+    stacked: bool,
+) -> El {
     let synced = s.wt_deep.is_synced_with(detail);
     let shot_count = if synced {
         s.wt_deep.draft_shots.len()
@@ -2932,6 +2949,8 @@ fn spoken_storyboard_body(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail,
                     row()
                         .key("wt-spoken-md-hdr")
                         .w_full()
+                        .flex_wrap()
+                        .gap(6.0)
                         .center_y()
                         .justify_between()
                         .child(
@@ -3159,6 +3178,8 @@ fn spoken_storyboard_body(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail,
             let mut right_col = col().grow(1.0).min_w(0.0).gap(8.0).child(
                 row()
                     .w_full()
+                    .flex_wrap()
+                    .gap(6.0)
                     .center_y()
                     .justify_between()
                     .child(
@@ -3182,7 +3203,12 @@ fn spoken_storyboard_body(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail,
                             .child(if shot.window_title.is_empty() {
                                 el()
                             } else {
-                                badge(shot.window_title.clone(), t.muted, t.field)
+                                badge(
+                                    shot.window_title.chars().take(22).collect::<String>(),
+                                    t.muted,
+                                    t.field,
+                                )
+                                .help(shot.window_title.clone())
                             }),
                     )
                     .child(
@@ -3253,14 +3279,17 @@ fn spoken_storyboard_body(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail,
                 );
             }
 
-            let mut row_card = card(t).key(format!("wt-shot-card-{sid}")).child(
-                row()
+            let image_row = row().gap(12.0).child(grip_col).child(thumb_col);
+            let layout = if stacked {
+                col()
                     .w_full()
                     .gap(12.0)
-                    .child(grip_col)
-                    .child(thumb_col)
-                    .child(right_col),
-            );
+                    .child(image_row)
+                    .child(right_col.w_full())
+            } else {
+                image_row.w_full().child(right_col)
+            };
+            let mut row_card = card(t).key(format!("wt-shot-card-{sid}")).child(layout);
             if !included {
                 row_card = row_card.opacity(0.62);
             }
@@ -4502,8 +4531,9 @@ fn review_send_popover(
 // ---------------------------------------------------------------------------
 
 fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
-    let modal_w = (w - 56.0).clamp(640.0, 1140.0);
-    let modal_h = (h - 56.0).clamp(480.0, 780.0);
+    let modal_w = (w - 32.0).min(1140.0);
+    let modal_h = (h - 32.0).min(780.0);
+    let stacked = modal_w < 790.0;
 
     let query = s.wt_deep.library_query.text.trim().to_ascii_lowercase();
     let filtered: Vec<&UiWalkthroughSummary> = s
@@ -4749,7 +4779,13 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         if detail.status == "interrupted" {
             draft_recovery_view(s, t, detail, true)
         } else if matches!(detail.status.as_str(), "ready" | "completed") {
-            review_view(s, t, detail, true)
+            review_view(
+                s,
+                t,
+                detail,
+                true,
+                if stacked { modal_w } else { modal_w - 311.0 },
+            )
         } else {
             col().w_full().h_full().center().child(empty_state(
                 t,
@@ -4767,12 +4803,26 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         ))
     };
 
-    let body = row()
-        .w_full()
-        .h_full()
-        .child(left_rail)
-        .child(el().w(1.0).h_full().fill(t.border))
-        .child(right_stage.grow(1.0).min_w(0.0).h_full());
+    let body = if stacked {
+        col()
+            .key("wt-lib-narrow-scroll")
+            .w_full()
+            .h_full()
+            .scroll(ScrollSpec::default())
+            .child(
+                col()
+                    .w_full()
+                    .child(left_rail.w_full().h(316.0))
+                    .child(right_stage.w_full().h(650.0)),
+            )
+    } else {
+        row()
+            .w_full()
+            .h_full()
+            .child(left_rail)
+            .child(el().w(1.0).h_full().fill(t.border))
+            .child(right_stage.grow(1.0).min_w(0.0).h_full())
+    };
 
     modal_shell(
         t,

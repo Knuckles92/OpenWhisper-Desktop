@@ -1,11 +1,11 @@
 # OpenWhisper Native Rune UI (`crates/ow-rune`)
 
-Full native GPU-accelerated desktop UI for OpenWhisper built with [Rune](https://github.com/anomalyco/rune) (`wgpu` / DirectX 12 / Metal / Vulkan) and wired directly in Rust to `ow-app`'s `AppController` (zero WebView2, zero JSON IPC round-trips).
+The native OpenWhisper desktop uses [Rune](https://github.com/anomalyco/rune) and calls the shared `ow-app` controller directly. See [the Python comparison](../../docs/audit/rune.md) for verified workflows and remaining checks.
 
 ## Architecture
 
 - **`crates/ow-app`**: UI-agnostic desktop backend (`AppController`, speech router, meetings, walkthrough capture/export, remote engine, MCP/HTTP servers, hotkeys, backups, call watch, logging). Shared by both `openwhisper-rune` and `src-tauri`.
-- **`crates/ow-rune` (`openwhisper-rune`)**: Pure-Rust (`#![forbid(unsafe_code)]`) GPU desktop shell covering every OpenWhisper window, mode, and modal:
+- **`crates/ow-rune` (`openwhisper-rune`)** implements the desktop shell in safe Rust.
   - **Main Studio Window**: Quick Record (36-bar GPU mic meter, live preview, upload queue, AI Cleanup Profiles), Walkthrough (thumbnails, Auto Mode, Capture Delay, Snap Mode, Writer Agent, Send to Agent, MD/PDF/DOCX), Meeting Mode (interactive waveform scrubber, speaker transcript, screenshots strip, inline Notes editor, Insights & Q&A, Setup), Slide-over History (FTS5 search, Calendar filter, Export modal, Transcript Viewer with playback & notes), Stats, and categorized/searchable Settings (9 groups, Profiles Editor, Automation Actions CRUD + Test, interactive Hotkey Capture with conflict checking, Call Detection app rules, Runtime Components manager).
   - **Layout Modes**: Full Studio, **Compact Mode**, and **Remote Engine Host Dashboard**.
   - **Native Secondary Windows (`src/windows/`)**:
@@ -30,6 +30,8 @@ cargo run -p openwhisper-rune -- --data-dir "$env:TEMP\openwhisper-rune-dev"
 cargo run -p openwhisper-rune -- --demo
 ```
 
+The `--data-dir` option separates settings, history and recordings. Windows profiles share the downloads under `%LOCALAPPDATA%\OpenWhisper-Rust\speech-models` and `%LOCALAPPDATA%\OpenWhisper-Rust\components`. On Windows x64 the current Python and Rust catalogs both use the Qwen3-ASR GGUF for transcribe.cpp. An older Qwen Safetensors directory cannot be used as that model.
+
 ## Headless Visual Verification & Video Recording
 
 Requires `--features snap-tooling` (guarded at startup so tooling flags never open a GUI window without the feature):
@@ -39,9 +41,9 @@ Requires `--features snap-tooling` (guarded at startup so tooling flags never op
 cargo run -p openwhisper-rune --features snap-tooling -- --scene quick --snap out.png --size 1440x900
 
 # Available scenes:
-# quick, recording, aurora, fish, cleaning, history, meeting, walkthrough,
+# quick, recording, aurora, fish, cleaning, result, history, reader, export, meeting, walkthrough,
 # walkthrough-column, walkthrough-ready, snap, snap-markup, ink, call-card,
-# compact, host, calendar, log-review, actions, settings, stats, light
+# compact, host, calendar, log-review, actions, settings, settings-home, stats, light
 
 # 60 fps headless GPU video from a Rune input script
 cargo run -p openwhisper-rune --features snap-tooling -- --scene quick --script script.json --video demo.mp4 --duration 15 --fps 60 --size 1440x900
@@ -54,5 +56,6 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p ow-app --lib
 cargo test -p openwhisper-rune
+cargo test -p openwhisper-rune --features snap-tooling
 cargo test -p openwhisper-app --lib
 ```

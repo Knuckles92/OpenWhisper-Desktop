@@ -25,6 +25,7 @@ ow-ai.workspace = true
 ow-app.workspace = true
 ow-audio.workspace = true
 ow-automation.workspace = true
+ow-cli.workspace = true
 ow-core.workspace = true
 ow-db.workspace = true
 ow-engine.workspace = true

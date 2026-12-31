@@ -4,7 +4,6 @@
 //! (Cleaned vs Raw tabs, Find bar with match count, Zoom, Readable/Wide toggle, Reading time,
 //! Save to Disk MD/TXT/HTML, real hydrated annotations & clickable external references).
 
-use crate::app_models::HistoryCalendarState;
 use crate::icons;
 use crate::pages::extra_modals::default_export_state;
 use crate::shell::HISTORY_WIDTH;
@@ -15,7 +14,6 @@ use crate::widgets::{
     modal_shell, pill_button, ref_chip, scroll_area, search_field, section_label, short_timestamp,
     single_line_input,
 };
-use chrono::Datelike as _;
 use ow_app::controller::{UiHistoryEntry, UiHistoryEntryPatch};
 use ow_db::history::TranscriptVersion;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -265,9 +263,7 @@ fn meetings_sidebar(s: &AppState, t: &Theme) -> El {
                     )
                     .hover_fill(if active { t.tint } else { t.hover })
                     .on_press(move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.load_meeting_detail(mid.clone());
-                        }
+                        s.select_meeting(mid.clone());
                     })
                     .child(
                         row()
@@ -411,12 +407,7 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                         26.0,
                     )
                     .on_press(|s: &mut AppState| {
-                        let today = chrono::Utc::now().date_naive();
-                        s.history_calendar = Some(HistoryCalendarState {
-                            year: today.year(),
-                            month: today.month(),
-                            selected_day: s.history_day_filter,
-                        });
+                        s.open_history_calendar();
                     }),
                 )
                 .child(
@@ -430,6 +421,7 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                     )
                     .on_press(|s: &mut AppState| {
                         s.history_export = Some(default_export_state());
+                        s.load_archive();
                     }),
                 )
                 .child(
@@ -444,10 +436,10 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                     .on_press(|s: &mut AppState| {
                         s.confirm_dialog = Some(ConfirmDialogState {
                             title: "Clear all local history?".into(),
-                            message: "This permanently removes all local transcriptions and saved audio files from this computer. Paired host history is not affected.".into(),
+                            message: "This removes all local transcripts. History on paired computers is kept.".into(),
                             confirm_label: "Clear Local History".into(),
                             danger: true,
-                            action: ConfirmAction::ClearLocalHistory,
+                            action: ConfirmAction::ClearLocalHistory { delete_audio: false },
                         });
                     }),
                 )
@@ -460,7 +452,7 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
     let search = search_field(
         t,
         "history-search-input",
-        "Search transcripts (FTS5)…",
+        "Search transcripts…",
         &s.history_query,
         |s| &mut s.history_query,
         Some(|s, _| {
@@ -566,8 +558,15 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
     }
 
     let q_lower = s.history_query.text.trim().to_ascii_lowercase();
-    let visible: Vec<&UiHistoryEntry> = s
-        .history
+    let entries = if s.history_day_filter.is_some() {
+        s.archive
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(&[][..], |a| a.entries.as_slice())
+    } else {
+        &s.history
+    };
+    let visible: Vec<&UiHistoryEntry> = entries
         .iter()
         .filter(|e| {
             if s.history_starred_only && !e.starred {
@@ -578,13 +577,13 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
             {
                 return false;
             }
-            if let Some((fy, fm, fd)) = s.history_day_filter {
-                let prefix = format!("{fy:04}-{fm:02}-{fd:02}");
-                if !e.created_at.starts_with(&prefix) {
-                    return false;
-                }
+            if let Some((fy, fm, fd)) = s.history_day_filter
+                && crate::widgets::local_day(&e.created_at)
+                    != chrono::NaiveDate::from_ymd_opt(fy, fm, fd)
+            {
+                return false;
             }
-            if s.backend.is_none() && !q_lower.is_empty() {
+            if (s.backend.is_none() || s.history_day_filter.is_some()) && !q_lower.is_empty() {
                 return e.text.to_ascii_lowercase().contains(&q_lower)
                     || e.title.to_ascii_lowercase().contains(&q_lower);
             }
@@ -595,7 +594,7 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
     let mut list = col().w_full().px(10.0).pb(16.0).gap(6.0);
 
     // Failed recordings retry queue (`recording_retry_queue()`)
-    if !s.retry_queue.is_empty() {
+    if !s.retry_queue.is_empty() || s.retry_batch.is_some() {
         let mut rq_card = col()
             .key("hist-retry-queue")
             .w_full()
@@ -621,6 +620,27 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                             ),
                     )
                     .child(
+                        if s.retry_batch.is_some()
+                            || s.retry_queue.iter().any(|e| e.audio_path.is_some())
+                        {
+                            let label = match &s.retry_batch {
+                                Some(batch) if batch.canceled => "Stopping…".to_owned(),
+                                Some(batch) => format!(
+                                    "Cancel {}/{}",
+                                    batch.total - batch.remaining.len(),
+                                    batch.total
+                                ),
+                                None => "Retry all".to_owned(),
+                            };
+                            pill_button(t, "hist-retry-all", label, None, false)
+                                .h(26.0)
+                                .px(7.0)
+                                .on_press(|s: &mut AppState| s.toggle_retry_all())
+                        } else {
+                            el()
+                        },
+                    )
+                    .child(
                         icon_button(
                             t,
                             "hist-rq-refresh",
@@ -640,7 +660,6 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
             let rid = item.id.clone();
             let keep_id = item.id.clone();
             let del_id = item.id.clone();
-            let scope = item.origin_device_id.clone();
             rq_card = rq_card.child(
                 col()
                     .key(format!("hist-rq-{}", item.id))
@@ -676,7 +695,9 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                         row()
                             .w_full()
                             .gap(5.0)
-                            .child(
+                            .child(if item.audio_path.is_none() {
+                                text("Audio missing").font(font(11.0, 500.0)).color(t.amber_text)
+                            } else if s.retry_batch.is_some() { el() } else {
                                 pill_button(
                                     t,
                                     format!("rq-retry-{}", item.id),
@@ -687,11 +708,9 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                                 .h(24.0)
                                 .px(8.0)
                                 .on_press(move |s: &mut AppState| {
-                                    if let Some(b) = s.backend.clone() {
-                                        b.retranscribe_recording(rid.clone(), scope.clone());
-                                    }
-                                }),
-                            )
+                                    s.review_saved_recording(rid.clone(), crate::state::SavedRecordingAction::Retry { queued: true });
+                                })
+                            })
                             .child(
                                 pill_button(t, format!("rq-keep-{}", item.id), "Keep", None, false)
                                     .h(24.0)
@@ -719,6 +738,8 @@ fn history_sidebar(s: &AppState, t: &Theme) -> El {
                                         danger: true,
                                         action: ConfirmAction::DeleteHistoryEntry {
                                             id: del_id.clone(),
+                                            delete_audio: None,
+                                            failed_only: true,
                                         },
                                     });
                                 }),
@@ -1010,9 +1031,13 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
     };
     let copy_payload = shown_text.clone();
     let save_id = entry.id.clone();
-    let ann_id = entry.id.clone();
+    let local = entry.origin_device_id.is_none();
+    let can_edit = local && matches!(s.viewer_notes_status, Some(Ok(())));
     let retry_id = entry.id.clone();
     let retry_scope = entry.origin_device_id.clone();
+    let failed = entry.source == "failed_recording";
+    let has_audio = entry.audio_path.is_some();
+    let optional_audio = has_audio && entry.origin_device_id.is_none();
     let del_id = entry.id.clone();
     let audio_path = entry.audio_path.clone();
     let zoom_pct = s.viewer_zoom_pct.clamp(85, 175);
@@ -1078,7 +1103,7 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
 
     let reader_toolbar = row()
         .key("viewer-reader-toolbar")
-        .w_full()
+        .w_full().flex_wrap()
         .center_y()
         .justify_between()
         .gap(8.0)
@@ -1098,7 +1123,12 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                     .h(26.0)
                     .px(8.0)
                     .help("Find in transcript (Ctrl+F)")
-                    .on_press(|s: &mut AppState| s.viewer_find_open = !s.viewer_find_open),
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.viewer_find_open = !s.viewer_find_open;
+                        if s.viewer_find_open {
+                            tx.focus_when_shown_and_reveal("viewer-find-input", true);
+                        }
+                    }),
                 )
                 .child(
                     pill_button(t, "viewer-zoom-out", "−", None, false)
@@ -1282,13 +1312,17 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                 .w_full()
                 .gap(6.0)
                 .child(text("Title").font(font(12.0, 550.0)).color(t.muted))
-                .child(single_line_input(
-                    t,
-                    "viewer-title-edit",
-                    "Recording title",
-                    &s.editing_title,
-                    |s| &mut s.editing_title,
-                )),
+                .child(if local {
+                    single_line_input(
+                        t,
+                        "viewer-title-edit",
+                        "Recording title",
+                        &s.editing_title,
+                        |s| &mut s.editing_title,
+                    )
+                } else {
+                    text(entry.title.clone()).color(t.text).wrap().w_full()
+                }),
         )
         .child(row().w_full().justify_center().child(text_box));
 
@@ -1360,22 +1394,31 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
         if !parts.is_empty() {
             content = content.child(
                 text(parts.join(" · "))
+                    .key("viewer-recording-info")
+                    .w_full()
+                    .wrap()
                     .font(mono(11.0, 500.0))
                     .color(t.faint),
             );
         }
     }
 
-    if !s.profiles.is_empty() {
-        let mut restyle_strip = row().w_full().gap(6.0).center_y().flex_wrap().child(
-            text(if s.quick_extra.restyle_busy {
-                "Restyling…"
-            } else {
-                "Restyle:"
-            })
-            .font(font(12.0, 560.0))
-            .color(t.muted),
-        );
+    if local && entry.source == "dictation" && !entry.raw_text.trim().is_empty() {
+        let mut restyle_strip = row()
+            .key("viewer-restyle")
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .flex_wrap()
+            .child(
+                text(if s.quick_extra.restyle_busy {
+                    "Restyling…"
+                } else {
+                    "Restyle:"
+                })
+                .font(font(12.0, 560.0))
+                .color(t.muted),
+            );
         for p in s.profiles.iter().take(6) {
             let eid = entry.id.clone();
             let pid = p.id.clone();
@@ -1413,9 +1456,10 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
         ));
     }
 
-    content = content
-        .child(
+    if can_edit {
+        content = content.child(
             col()
+                .key("viewer-annotations")
                 .w_full()
                 .gap(6.0)
                 .child(
@@ -1475,97 +1519,111 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
                                 .on_edit(|s: &mut AppState| &mut s.editing_notes),
                         ),
                 ),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(
-                            pill_button(
-                                t,
-                                "viewer-copy-btn",
-                                if copied { "Copied" } else { "Copy" },
-                                Some(if copied { &icons::CHECK } else { &icons::COPY }),
-                                true,
-                            )
-                            .on_press(
-                                move |s: &mut AppState, tx: &mut Tx| {
-                                    s.copy_text(copy_key.clone(), copy_payload.clone(), tx);
-                                },
-                            ),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                "viewer-save-btn",
-                                "Save Title & Notes",
-                                Some(&icons::SAVE),
-                                false,
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                let title = s.editing_title.text.clone();
-                                let summary = s.editing_summary.text.trim().to_string();
-                                let notes = s.editing_notes.text.trim().to_string();
-                                let tags: Vec<String> = s
-                                    .editing_tags
-                                    .text
-                                    .split(',')
-                                    .map(|p| p.trim().to_string())
-                                    .filter(|p| !p.is_empty())
-                                    .collect();
-                                if let Some(b) = s.backend.clone() {
-                                    b.retitle_history_entry(save_id.clone(), title);
-                                    b.annotate_history_entry(
-                                        ann_id.clone(),
-                                        if summary.is_empty() {
-                                            None
-                                        } else {
-                                            Some(summary)
-                                        },
-                                        if notes.is_empty() { None } else { Some(notes) },
-                                        if tags.is_empty() { None } else { Some(tags) },
-                                    );
-                                }
-                            }),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                "viewer-retry-btn",
-                                "Re-transcribe",
-                                Some(&icons::REFRESH),
-                                false,
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.retranscribe_recording(
-                                        retry_id.clone(),
-                                        retry_scope.clone(),
-                                    );
-                                }
-                            }),
-                        ),
-                )
-                .child(
-                    danger_button(t, "viewer-del-btn", "Delete", Some(&icons::TRASH)).on_press(
-                        move |s: &mut AppState| {
-                            s.confirm_dialog = Some(crate::state::ConfirmDialogState {
-                                title: "Delete recording?".into(),
-                                message: "This permanently removes the transcript and any saved audio recording from History.".into(),
-                                confirm_label: "Delete Recording".into(),
-                                danger: true,
-                                action: crate::state::ConfirmAction::DeleteHistoryEntry {
-                                    id: del_id.clone(),
-                                },
-                            });
-                        },
-                    ),
-                ),
         );
+    } else if local {
+        let message = match &s.viewer_notes_status {
+            Some(Err(err)) => format!("Couldn’t load notes. {err}"),
+            _ => "Loading notes…".to_owned(),
+        };
+        content = content.child(
+            text(message)
+                .key("viewer-annotation-status")
+                .font(font(12.5, 440.0))
+                .color(t.muted)
+                .w_full()
+                .wrap(),
+        );
+    }
+
+    content = content.child(
+        row()
+            .key("viewer-actions")
+            .w_full()
+            .flex_wrap()
+            .gap(8.0)
+            .center_y()
+            .child(
+                pill_button(
+                    t,
+                    "viewer-copy-btn",
+                    if copied { "Copied" } else { "Copy" },
+                    Some(if copied { &icons::CHECK } else { &icons::COPY }),
+                    true,
+                )
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.copy_text(copy_key.clone(), copy_payload.clone(), tx);
+                }),
+            )
+            .child(if can_edit {
+                pill_button(
+                    t,
+                    "viewer-save-btn",
+                    "Save Title & Notes",
+                    Some(&icons::SAVE),
+                    false,
+                )
+                .on_press(move |s: &mut AppState| {
+                    let title = s.editing_title.text.clone();
+                    let summary = s.editing_summary.text.trim().to_string();
+                    let notes = s.editing_notes.text.trim().to_string();
+                    let tags: Vec<String> = s
+                        .editing_tags
+                        .text
+                        .split(',')
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect();
+                    if let Some(b) = s.backend.clone() {
+                        b.save_history_edits(save_id.clone(), title, summary, notes, tags);
+                    }
+                })
+            } else {
+                el()
+            })
+            .child(if has_audio && s.retry_batch.is_none() {
+                pill_button(
+                    t,
+                    "viewer-retry-btn",
+                    if failed { "Retry" } else { "Re-transcribe" },
+                    Some(&icons::REFRESH),
+                    false,
+                )
+                .on_press(move |s: &mut AppState| {
+                    use crate::state::SavedRecordingAction;
+                    let action = if failed {
+                        SavedRecordingAction::Retry { queued: false }
+                    } else {
+                        SavedRecordingAction::Transcribe {
+                            scope: retry_scope.clone(),
+                        }
+                    };
+                    s.review_saved_recording(retry_id.clone(), action);
+                })
+            } else {
+                el()
+            })
+            .child(
+                danger_button(t, "viewer-del-btn", "Delete", Some(&icons::TRASH)).on_press(
+                    move |s: &mut AppState| {
+                        s.confirm_dialog = Some(crate::state::ConfirmDialogState {
+                            title: "Delete recording?".into(),
+                            message: if optional_audio || !has_audio {
+                                "This permanently removes the transcript from History.".into()
+                            } else {
+                                "This permanently removes the transcript and its audio.".into()
+                            },
+                            confirm_label: "Delete Recording".into(),
+                            danger: true,
+                            action: crate::state::ConfirmAction::DeleteHistoryEntry {
+                                id: del_id.clone(),
+                                delete_audio: optional_audio.then_some(false),
+                                failed_only: false,
+                            },
+                        });
+                    },
+                ),
+            ),
+    );
 
     modal_shell(
         t,

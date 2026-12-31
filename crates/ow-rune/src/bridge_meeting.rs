@@ -60,14 +60,6 @@ pub fn meeting_processing_failed(detail: &UiMeetingDetail) -> bool {
 
 /// Process all Meeting Mode backend events on Rune's UI thread.
 pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut rune::Tx) {
-    // Lazily bootstrap Meeting deep state on the first backend event after startup.
-    if !s.mtg_deep.initialized
-        && let Some(b) = s.backend.clone()
-    {
-        s.mtg_deep.initialized = true;
-        b.sync_meeting_tab_state();
-    }
-
     match event_name {
         "meeting:audio-check" => {
             let id = payload.get("id").and_then(Value::as_str);
@@ -216,6 +208,12 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
             match status {
                 "live" => {
                     if !meeting_id.is_empty() {
+                        if s.active_meeting_id.as_deref() != Some(meeting_id) {
+                            s.meeting_elapsed_secs = 0;
+                            s.meeting_tick = 0.0;
+                            s.mtg_deep.live_captions.clear();
+                            s.mtg_deep.live_note_taker_message = None;
+                        }
                         s.meeting_recording = true;
                         s.meeting_paused = false;
                         s.active_meeting_id = Some(meeting_id.to_string());
@@ -260,6 +258,13 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     }
                 }
                 "completed" | "needs_recovery" => {
+                    if s.active_meeting_id.as_deref() == Some(meeting_id) {
+                        s.meeting_recording = false;
+                        s.meeting_paused = false;
+                        s.active_meeting_id = None;
+                        s.mtg_deep.recording_meeting_id = None;
+                        s.mtg_deep.live_captions.clear();
+                    }
                     s.mtg_deep.background_dismissed.remove(meeting_id);
                     if s.mtg_deep
                         .finishing
@@ -400,7 +405,12 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
         }
         "meeting:setup-request" => {
             if !s.meeting_recording && s.mtg_deep.finishing.is_none() && !s.mtg_deep.setup.open {
-                s.page = crate::state::Page::Meeting;
+                if let Some(h) = &s.main_handle {
+                    h.show();
+                    h.focus();
+                }
+                s.switch_window_mode(crate::app_models::WindowMode::Normal);
+                s.navigate_to_page(crate::state::Page::Meeting);
                 s.mtg_deep.setup.reset_for_open(MeetingSetupMode::Shortcut);
                 if let Some(b) = s.backend.clone() {
                     b.open_meeting_setup(MeetingSetupMode::Shortcut);
@@ -1011,6 +1021,12 @@ impl BackendBridge {
             },
             move |s, tx, res| {
                 s.mtg_deep.report_busy = false;
+                if s.selected_meeting
+                    .as_ref()
+                    .is_none_or(|m| m.id != target_id)
+                {
+                    return;
+                }
                 match res {
                     Ok(report) => {
                         let title = if report.title.trim().is_empty() {
@@ -1583,6 +1599,11 @@ impl BackendBridge {
                     .map_err(|e| e.to_string())
             },
             move |s, _tx, res| match res {
+                _ if s
+                    .active_meeting_id
+                    .as_ref()
+                    .or_else(|| s.selected_meeting.as_ref().map(|m| &m.id))
+                    != Some(&mid) => {}
                 Ok(shots) => {
                     let to_load: Vec<String> = shots
                         .iter()

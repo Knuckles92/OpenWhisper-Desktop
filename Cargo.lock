@@ -2811,6 +2811,7 @@ dependencies = [
  "ow-app",
  "ow-audio",
  "ow-automation",
+ "ow-cli",
  "ow-core",
  "ow-db",
  "ow-engine",

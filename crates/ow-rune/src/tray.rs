@@ -294,24 +294,9 @@ pub fn install_tray(handle: AppHandle<AppState>) -> Option<Arc<Mutex<Tray>>> {
                 ID_QUIT => {
                     let h = handle.clone();
                     handle.update(move |s, _| {
-                        let mut reasons: Vec<String> = s
-                            .backend
-                            .as_ref()
-                            .map(|b| {
-                                b.controller()
-                                    .busy_reasons()
-                                    .into_iter()
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if s.has_unsaved_walkthrough_edits() {
-                            reasons.push("Unsaved Walkthrough review edits".into());
-                        }
+                        let reasons = crate::collect_quit_reasons(s);
                         if reasons.is_empty() {
-                            if let Some(bridge) = s.backend.clone() {
-                                bridge.shutdown();
-                            }
+                            s.shutdown();
                             h.quit();
                         } else {
                             h.show();

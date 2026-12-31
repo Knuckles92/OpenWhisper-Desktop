@@ -42,7 +42,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     let online_clients: Vec<&RemoteConnectedClient> = clients.iter().filter(|c| c.online).collect();
     let active_view = s.rem_deep.host_view;
 
-    let mut view_switcher = row().gap(4.0).center_y();
+    let mut view_switcher = row().gap(4.0).center_y().flex_wrap();
     for (mode, label) in HostViewMode::ALL {
         let on = active_view == mode;
         view_switcher = view_switcher.child(
@@ -57,6 +57,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     let header = row()
         .key("host-header")
         .w_full()
+        .flex_wrap()
         .px(24.0)
         .py(14.0)
         .center_y()
@@ -65,12 +66,12 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         .child(
             row()
                 .gap(10.0)
+                .flex_wrap()
                 .center_y()
-                .child(icon(&icons::SERVER, 20.0).color(t.purple))
-                .child(heading(t, "OpenWhisper Host Dashboard"))
+                .child(heading(t, "Host"))
                 .child(badge(
                     if hosting {
-                        format!("Listening :{port}")
+                        format!("Listening on {port}")
                     } else {
                         "Host Stopped".into()
                     },
@@ -92,108 +93,100 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                     el()
                 }),
         )
+        .child(view_switcher)
         .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(view_switcher)
-                .child(
-                    pill_button(
-                        t,
-                        "host-refresh-all",
-                        "Refresh",
-                        Some(&icons::REFRESH),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| {
-                        s.rem_deep.host_stats_loading = true;
-                        s.rem_deep.host_storage_loading = true;
-                        s.rem_deep.host_folders_loading = true;
-                        if let Some(b) = s.backend.clone() {
-                            b.refresh_host_dashboard_bundle();
-                        }
-                    }),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "host-clean-temp",
-                        if s.rem_deep.host_clean_temp_busy {
-                            "Cleaning…"
-                        } else {
-                            "Clean Temp Files"
-                        },
-                        Some(&icons::TRASH),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            s.rem_deep.host_clean_temp_busy = true;
-                            b.clean_host_temporary_files();
-                        }
-                    }),
-                )
-                .child(
-                    pill_button(t, "host-open-pair", "Pairing…", Some(&icons::WIFI), false)
-                        .on_press(|s: &mut AppState| {
-                            s.remote_extra.pair_modal_open = true;
-                            s.rem_deep.pair_modal_tab = PairModalTab::Host;
-                            if let Some(b) = s.backend.clone() {
-                                b.get_remote_invite();
-                                b.take_startup_invite();
-                                b.get_remote_tailnet_status();
-                                b.scan_remote_hosts();
-                            }
-                        }),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "host-toggle",
-                        if hosting {
-                            "Stop Sharing"
-                        } else {
-                            "Start Sharing"
-                        },
-                        Some(&icons::ZAP),
-                        !hosting,
-                    )
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        if let Some(b) = s.backend.clone() {
-                            b.set_remote_host_mode(!hosting);
-                            s.rem_deep.push_host_event(
-                                if !hosting {
-                                    HostActivityTone::Success
-                                } else {
-                                    HostActivityTone::Muted
-                                },
-                                if !hosting {
-                                    format!("Started sharing speech engine on port {port}")
-                                } else {
-                                    "Stopped sharing speech engine".into()
-                                },
-                            );
-                        } else {
-                            if let Some(r) = &mut s.remote_status {
-                                r.host_mode_enabled = !hosting;
-                            }
-                            s.toast("Toggled Host Mode", ToastTone::Info, tx);
-                        }
-                    }),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "host-back-studio",
-                        "Back to Studio",
-                        Some(&icons::ARROW_LEFT),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| s.window_mode = WindowMode::Normal),
-                ),
+            pill_button(
+                t,
+                "host-refresh-all",
+                "Refresh",
+                Some(&icons::REFRESH),
+                false,
+            )
+            .on_press(|s: &mut AppState| {
+                s.rem_deep.host_stats_loading = true;
+                s.rem_deep.host_storage_loading = true;
+                s.rem_deep.host_folders_loading = true;
+                if let Some(b) = s.backend.clone() {
+                    b.refresh_host_dashboard_bundle();
+                }
+            }),
+        )
+        .child(
+            pill_button(
+                t,
+                "host-clean-temp",
+                if s.rem_deep.host_clean_temp_busy {
+                    "Cleaning…"
+                } else {
+                    "Clean Temp Files"
+                },
+                Some(&icons::TRASH),
+                false,
+            )
+            .on_press(|s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    s.rem_deep.host_clean_temp_busy = true;
+                    b.clean_host_temporary_files();
+                }
+            }),
+        )
+        .child(
+            pill_button(t, "host-open-pair", "Pairing…", Some(&icons::WIFI), false).on_press(
+                |s: &mut AppState| {
+                    s.remote_extra.pair_modal_open = true;
+                    s.rem_deep.pair_modal_tab = PairModalTab::Host;
+                    if let Some(b) = s.backend.clone() {
+                        b.get_remote_invite();
+                        b.take_startup_invite();
+                        b.get_remote_tailnet_status();
+                        b.scan_remote_hosts();
+                    }
+                },
+            ),
+        )
+        .child(
+            pill_button(
+                t,
+                "host-toggle",
+                if hosting {
+                    "Stop Sharing"
+                } else {
+                    "Start Sharing"
+                },
+                Some(&icons::ZAP),
+                !hosting,
+            )
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                if let Some(b) = s.backend.clone() {
+                    b.set_remote_host_mode(!hosting);
+                } else {
+                    if let Some(r) = &mut s.remote_status {
+                        r.host_mode_enabled = !hosting;
+                    }
+                    s.toast("Toggled Host Mode", ToastTone::Info, tx);
+                }
+            }),
+        )
+        .child(
+            pill_button(
+                t,
+                "host-back-studio",
+                "Back to Studio",
+                Some(&icons::ARROW_LEFT),
+                false,
+            )
+            .on_press(|s: &mut AppState| s.switch_window_mode(WindowMode::Normal)),
         );
 
-    let hero = hero_banner(s, t, hosting, port, clients.len(), online_clients.len());
+    let hero = hero_banner(
+        s,
+        t,
+        hosting,
+        port,
+        clients.len(),
+        online_clients.len(),
+        size[0] < 720.0,
+    );
     let stats = host_stats_card(s, t, clients.len(), online_clients.len());
     let engine = shared_engine_card(s, t);
     let pair = pair_and_invite_card(s, t, hosting);
@@ -204,6 +197,18 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     let nearby = nearby_hosts_card(s, t);
 
     let stage = match active_view {
+        HostViewMode::Flow if size[0] < 1140.0 => col()
+            .key("host-flow-narrow")
+            .w_full()
+            .gap(14.0)
+            .child(pair)
+            .child(paired_clients)
+            .child(engine)
+            .child(mcp)
+            .child(activity)
+            .child(stats)
+            .child(storage_folders)
+            .child(nearby),
         HostViewMode::Flow => col()
             .key("host-stage-flow")
             .w_full()
@@ -282,7 +287,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
             .gap(16.0)
             .child(stats)
             .child(
-                row()
+                (if size[0] < 810.0 { col() } else { row() })
                     .w_full()
                     .gap(16.0)
                     .child(
@@ -310,7 +315,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
             .w_full()
             .gap(16.0)
             .child(
-                row()
+                (if size[0] < 810.0 { col() } else { row() })
                     .w_full()
                     .gap(16.0)
                     .child(
@@ -342,8 +347,6 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(header)
-        .child(divider(t))
         .child(
             col()
                 .key("host-dashboard-scroll")
@@ -352,55 +355,21 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(
-                    col()
-                        .w_full()
-                        .px(24.0)
-                        .py(18.0)
-                        .gap(16.0)
-                        .child(hero)
-                        .child(stage),
+                    col().w_full().child(header).child(divider(t)).child(
+                        col()
+                            .w_full()
+                            .px(24.0)
+                            .py(18.0)
+                            .gap(16.0)
+                            .child(hero)
+                            .child(stage),
+                    ),
                 ),
         );
 
-    // Because `shell.rs` returns `pages::host::view` directly in `WindowMode::Host`,
-    // render any active remote overlay modal (Rename, Folder Editor, Recover, Pair Modal)
-    // and toasts right above the Host Dashboard!
+    // The shell adds shared confirmations and toasts above the remote dialogs.
     if let Some(modal) = overlay_modal(s, t, size) {
         root = root.child(modal);
-    }
-
-    if let Some(toast) = &s.toast {
-        let (dot_color, border_color) = match toast.tone {
-            ToastTone::Success => (t.green, t.green.alpha(0.5)),
-            ToastTone::Warning => (t.amber, t.amber.alpha(0.5)),
-            ToastTone::Danger => (t.red, t.red.alpha(0.6)),
-            ToastTone::Info => (t.accent, t.border_strong),
-        };
-        root = root.child(
-            row()
-                .key("host-toast-wrap")
-                .pin(Some(0.0), Some(62.0), Some(0.0), None)
-                .justify_center()
-                .child(
-                    row()
-                        .key("host-toast")
-                        .role("status")
-                        .px(16.0)
-                        .h(38.0)
-                        .gap(9.0)
-                        .center()
-                        .radius(19.0)
-                        .fill(t.surface)
-                        .border(1.0, border_color)
-                        .shadow(8.0, 24.0, t.shadow)
-                        .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
-                        .child(
-                            text(toast.message.clone())
-                                .font(font(13.0, 500.0))
-                                .color(t.text),
-                        ),
-                ),
-        );
     }
 
     root
@@ -481,6 +450,7 @@ fn hero_banner(
     port: u16,
     total_clients: usize,
     online_clients: usize,
+    narrow: bool,
 ) -> El {
     let rs = s.remote_status.as_ref();
     let model_name = s
@@ -498,10 +468,11 @@ fn hero_banner(
     let tailnet = s.rem_deep.tailnet.as_ref();
     let on_ts = tailnet.is_some_and(|tn| tn.state == "running" && tn.address.is_some());
 
-    let mut chips = row()
-        .gap(8.0)
-        .center_y()
-        .child(badge(host_url, t.accent_soft, t.tint));
+    let mut chips = row().w_full().flex_wrap().gap(8.0).center_y().child(badge(
+        host_url,
+        t.accent_soft,
+        t.tint,
+    ));
     if let Some(f) = fp.clone() {
         chips = chips.child(badge(format!("TLS {f}"), t.muted, t.field));
     }
@@ -533,16 +504,15 @@ fn hero_banner(
         )
         .gap(12.0)
         .child(
-            row()
+            (if narrow { col() } else { row() })
                 .w_full()
                 .center_y()
                 .justify_between()
                 .gap(14.0)
                 .child(
-                    row()
+                    (if narrow { row().w_full() } else { row().grow(1.0) })
                         .gap(14.0)
                         .center_y()
-                        .grow(1.0)
                         .min_w(0.0)
                         .child(host_beacon_canvas(t, hosting))
                         .child(
@@ -557,7 +527,7 @@ fn hero_banner(
                                         "Not sharing this computer yet".into()
                                     })
                                     .font(font(17.5, 680.0))
-                                    .color(t.text),
+                                    .wrap().w_full().color(t.text),
                                 )
                                 .child(
                                     text(if hosting {
@@ -579,8 +549,7 @@ fn hero_banner(
                         ),
                 )
                 .child(
-                    col()
-                        .w(180.0)
+                    (if narrow { col().w_full() } else { col().w(180.0) })
                         .gap(4.0)
                         .items_center()
                         .child(
@@ -619,15 +588,11 @@ fn shared_engine_card(s: &AppState, t: &Theme) -> El {
         .and_then(|r| r.host_fingerprint.clone())
         .unwrap_or_else(|| "Not initialized".into());
 
-    let mut model_pills = row()
-        .key("host-serve-models")
-        .w_full()
-        .gap(6.0)
-        .scroll(ScrollSpec::default());
+    let mut model_pills = row().key("host-serve-models").w_full().gap(6.0).flex_wrap();
     for m in s.models.iter().filter(|m| m.installed) {
         let active = s.settings.selected_model_id == m.id;
         let mid = m.id.clone();
-        let mname = m.name.clone();
+        let backend = m.backend.clone();
         model_pills = model_pills.child(
             pill_button(
                 t,
@@ -642,12 +607,9 @@ fn shared_engine_card(s: &AppState, t: &Theme) -> El {
                 }
                 s.dispatch_patch_settings(UiAppSettingsPatch {
                     selected_model_id: Some(mid.clone()),
+                    selected_backend: Some(backend.clone()),
                     ..Default::default()
                 });
-                s.rem_deep.push_host_event(
-                    HostActivityTone::Warning,
-                    format!("Switched served engine to {mname}"),
-                );
             }),
         );
     }
@@ -735,6 +697,8 @@ fn shared_engine_card(s: &AppState, t: &Theme) -> El {
             text(format!("TLS Fingerprint: {fp}"))
                 .font(font(11.0, 480.0))
                 .color(t.faint)
+                .wrap()
+                .w_full()
                 .selectable(true),
         )
 }
@@ -781,7 +745,7 @@ fn pair_and_invite_card(s: &AppState, t: &Theme, hosting: bool) -> El {
         .unwrap_or_else(|| "— — —".into());
     let copy_val = active_code.clone().unwrap_or_default();
 
-    let mut code_btns = row().gap(6.0);
+    let mut code_btns = row().w_full().gap(6.0).flex_wrap();
     if active_code.is_some() {
         code_btns = code_btns
             .child(
@@ -812,10 +776,6 @@ fn pair_and_invite_card(s: &AppState, t: &Theme, hosting: bool) -> El {
                 }
                 if let Some(b) = s.backend.clone() {
                     b.generate_remote_pair_code();
-                    s.rem_deep.push_host_event(
-                        HostActivityTone::Purple,
-                        "Generated 6-digit pairing code",
-                    );
                 } else {
                     if let Some(r) = &mut s.remote_status {
                         r.active_pairing_code = Some("719304".into());
@@ -827,10 +787,9 @@ fn pair_and_invite_card(s: &AppState, t: &Theme, hosting: bool) -> El {
     );
 
     c.child(
-        row()
+        col()
             .w_full()
-            .center_y()
-            .justify_between()
+            .gap(8.0)
             .child(
                 text(code_display)
                     .font(font(26.0, 750.0))
@@ -992,9 +951,8 @@ fn paired_clients_card(t: &Theme, clients: &[RemoteConnectedClient]) -> El {
                 false,
             )
             .on_press(|s: &mut AppState| {
-                s.window_mode = WindowMode::Normal;
-                s.settings_open = true;
-                s.settings_group = SettingsGroup::Remote;
+                s.switch_window_mode(WindowMode::Normal);
+                crate::pages::settings::open_group(s, SettingsGroup::Remote);
             }),
         ),
     )

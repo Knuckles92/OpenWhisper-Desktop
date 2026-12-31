@@ -508,9 +508,7 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
                     background_available: bg_avail,
                     finalization: None,
                 });
-                if let Some(b) = s.backend.clone() {
-                    b.load_meeting_detail(bg_id.clone());
-                }
+                s.select_meeting(bg_id.clone());
             }),
         );
     }
@@ -757,8 +755,10 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
                             28.0,
                         )
                         .on_press(|s: &mut AppState| {
-                            s.settings_open = true;
-                            s.settings_group = SettingsGroup::MeetingsWalkthrough;
+                            crate::pages::settings::open_group(
+                                s,
+                                SettingsGroup::MeetingsWalkthrough,
+                            );
                         }),
                     ),
             ),
@@ -897,9 +897,7 @@ fn meeting_list_row(s: &AppState, t: &Theme, m: &UiMeetingSummary) -> El {
                     background_available: bg_avail,
                     finalization: None,
                 });
-                if let Some(b) = s.backend.clone() {
-                    b.load_meeting_detail(id.clone());
-                }
+                s.select_meeting(id.clone());
                 return;
             }
             if status_clone == "needs_recovery"
@@ -908,16 +906,7 @@ fn meeting_list_row(s: &AppState, t: &Theme, m: &UiMeetingSummary) -> El {
                 s.mtg_deep.recovery.modal_open = true;
                 return;
             }
-            s.mtg_deep.inline_edit_line_id = None;
-            s.mtg_deep.inline_title_editing = false;
-            s.meeting_extra.notes_editing = false;
-            s.meeting_extra.speaker_rename_key = None;
-            s.meeting_last_answer = None;
-            s.mtg_deep.qa_citations.clear();
-            if let Some(b) = s.backend.clone() {
-                b.load_meeting_detail(id.clone());
-                b.list_meeting_screenshots(id.clone());
-            }
+            s.select_meeting(id.clone());
         })
         .child(
             row()
@@ -1675,7 +1664,7 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
     let html_title = detail.title.clone();
     let html_content = build_reader_html(detail);
 
-    let mut header_actions = row().gap(6.0).flex_wrap().center_y();
+    let mut header_actions = row().w_full().gap(6.0).flex_wrap().center_y();
     if !read_only {
         header_actions = header_actions
             .child(
@@ -1794,6 +1783,8 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
                 detail.word_count,
                 detail.engine_label
             ))
+            .wrap()
+            .w_full()
             .font(font(12.0, 420.0))
             .color(t.muted),
         )

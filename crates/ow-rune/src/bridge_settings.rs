@@ -24,28 +24,22 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub(crate) fn initialize(s: &mut AppState, bridge: &Arc<BackendBridge>) {
+    s.set_deep
+        .sync_runner_from_settings(&s.settings.cleanup_provider, &s.settings.cleanup_model);
+    s.set_deep.mcp_port_input = TextEdit::new(s.settings.mcp_port.to_string());
+    if let Some(b) = &s.backup_status {
+        s.set_deep.backup_retention_input = TextEdit::new(b.retention_count.to_string());
+    }
+    bridge.refresh_settings_deep_all(s.set_deep.mcp_format.setup_kind());
+}
+
 pub fn on_event(s: &mut AppState, event_name: &str, _payload: &Value, _tx: &mut rune::Tx) {
     let Some(bridge) = s.backend.clone() else {
         return;
     };
-
-    if !s.set_deep.initial_synced {
-        s.set_deep.initial_synced = true;
-        s.set_deep
-            .sync_runner_from_settings(&s.settings.cleanup_provider, &s.settings.cleanup_model);
-        s.set_deep.mcp_port_input = TextEdit::new(s.settings.mcp_port.to_string());
-        if let Some(b) = &s.backup_status {
-            s.set_deep.backup_retention_input = TextEdit::new(b.retention_count.to_string());
-        }
-        bridge.refresh_settings_deep_all(s.set_deep.mcp_format.setup_kind());
-    }
-
     match event_name {
-        "history:changed"
-        | "openwhisper://history-added"
-        | "dictation:state"
-        | "meeting:updated"
-        | "walkthrough:updated" => {
+        "history:changed" | "meeting:updated" | "walkthrough:updated" => {
             bridge.get_usage();
         }
         "openwhisper://settings-updated" => {

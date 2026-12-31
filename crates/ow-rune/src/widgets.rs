@@ -196,17 +196,22 @@ pub fn audio_player_bar(
         .opacity(if recording_blocked { 0.5 } else { 1.0 })
         .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
             if s.is_busy_dictating() || s.meeting_recording || s.walkthrough_recording {
+                s.scrubbing = false;
                 return;
             }
             let frac = (d.x / d.w.max(1.0)).clamp(0.0, 1.0);
             let target_ms = (dur_ms as f64 * f64::from(frac)).round() as u64;
             s.playback.position_ms = target_ms;
             s.playback.duration_ms = dur_ms;
-            s.playback.path = Some(scrub_path.clone());
-            if matches!(d.phase, Phase::Down | Phase::Up)
+            if s.playback.path.as_ref() != Some(&scrub_path) {
+                s.playback.playing = false;
+                s.playback.path = Some(scrub_path.clone());
+            }
+            s.scrubbing = !matches!(d.phase, Phase::Up);
+            if !s.scrubbing
                 && let Some(b) = s.backend.clone()
             {
-                if s.playback.playing {
+                if playing_this {
                     b.seek_audio(target_ms);
                 } else {
                     b.play_audio_at(scrub_path.clone(), target_ms);
@@ -844,7 +849,8 @@ pub fn empty_state(t: &Theme, mark: &'static Icon, title: &str, detail: &str) ->
                 .font(font(12.5, 420.0).lh(19.0))
                 .color(t.muted)
                 .wrap()
-                .w(340.0),
+                .w_full()
+                .max_w(340.0),
         )
 }
 
@@ -1455,14 +1461,28 @@ pub fn fmt_thousands(n: i64) -> String {
 }
 
 #[must_use]
-pub fn short_timestamp(iso: &str) -> String {
-    if iso.len() >= 16 && iso.as_bytes()[10] == b'T' {
-        format!("{} {}", &iso[5..10], &iso[11..16])
-    } else if iso.len() >= 10 {
-        iso[..10].to_string()
-    } else {
-        iso.to_string()
+pub fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
+    if let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(iso) {
+        return Some(stamp.with_timezone(&chrono::Local).date_naive());
     }
+    chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok()
+}
+
+#[must_use]
+pub fn short_timestamp(iso: &str) -> String {
+    if let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(iso) {
+        return stamp
+            .with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string();
+    }
+    if let Some(day) = local_day(iso) {
+        if let Some(time) = iso.get(11..16) {
+            return format!("{} {time}", day.format("%m-%d"));
+        }
+        return day.to_string();
+    }
+    iso.chars().take(16).collect()
 }
 
 #[cfg(test)]

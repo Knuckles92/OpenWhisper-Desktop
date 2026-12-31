@@ -8,7 +8,28 @@ use ow_app::logging;
 use std::path::PathBuf;
 
 fn main() {
+    // The speech engine re-executes the desktop binary for each local model.
+    // Its inherited pipes must be handled before profile locking or UI startup.
+    ow_engine::native_worker::run_if_requested();
     let args: Vec<String> = std::env::args().collect();
+    // The channel configuration copied from Settings points at current_exe().
+    // Match the other desktop entry point before initializing any UI or hooks.
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some(
+            "-h" | "--help"
+                | "--version"
+                | "--diagnostics"
+                | "--export-log"
+                | "--self-test"
+                | "--workflow-smoke"
+                | "--api"
+                | "--mcp"
+                | "--channel"
+        )
+    ) {
+        std::process::exit(ow_cli::run_cli(&args[1..]));
+    }
 
     // Headless tooling mode (`--snap`, `--scene`, `--video`, `--script`, `--strip`, `--tree`)
     // skips DB & locks and refuses to open a GUI window if `snap-tooling` is not compiled in.

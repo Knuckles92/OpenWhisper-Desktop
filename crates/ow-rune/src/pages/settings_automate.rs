@@ -56,29 +56,30 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
 
     // Privacy "Where" strip items
     let mut local_items = Vec::new();
-    let mut cloud_items = Vec::new();
+    let mut service_items = Vec::new();
     if st.selected_backend == "remote" {
-        local_items.push(format!(
+        service_items.push(format!(
             "Voice ({})",
             st.remote_paired_host.as_deref().unwrap_or("Remote host")
         ));
     } else if st.selected_backend == "openai_api" {
-        cloud_items.push("Voice (OpenAI API)".to_string());
+        let voice = format!("Voice ({})", st.speech_service_name);
+        if st.speech_service_local {
+            local_items.push(voice);
+        } else {
+            service_items.push(voice);
+        }
     } else {
         local_items.push(format!("Voice ({})", st.selected_backend));
     }
     local_items.push("History & recordings".to_string());
     local_items.push(format!("Rules ({})", s.cleanup_rules.len()));
 
-    if st.cleanup_enabled {
-        if st.cleanup_provider == "local-llm" || st.cleanup_provider == "ollama" {
-            local_items.push(format!("AI cleanup ({})", st.cleanup_provider));
-        } else {
-            cloud_items.push(format!("AI cleanup ({})", st.cleanup_provider));
-        }
+    if st.cleanup_enabled || !s.selected_profile_id.is_empty() {
+        service_items.push(format!("AI cleanup ({})", st.cleanup_provider));
     }
     if st.meeting_insights_enabled {
-        cloud_items.push(format!("Meeting AI ({})", st.meeting_llm_provider));
+        service_items.push(format!("Meeting AI ({})", st.meeting_llm_provider));
     }
 
     let mut page = col()
@@ -91,7 +92,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
                 .gap(4.0)
                 .child(text("Settings Home").font(font(18.0, 660.0)).color(t.text))
                 .child(
-                    text("Quick overview of dictation, privacy boundaries, storage, personalization, and automation.")
+                    text("Manage dictation, storage, personalization and automation.")
                         .font(font(12.5, 420.0))
                         .color(t.muted),
                 ),
@@ -122,12 +123,12 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(
-                                    text("OpenWhisper Native Rune GPU Edition")
+                                    text("Get started with OpenWhisper")
                                         .font(font(13.5, 640.0))
                                         .color(t.text),
                                 )
                                 .child(
-                                    text("In-process speech runtimes, Actions & Hooks, local loopback MCP, encrypted-safe backups, and GPU analytics.")
+                                    text("Use Guided Setup to choose a microphone and speech model, then try your recording shortcut.")
                                         .font(font(12.0, 420.0))
                                         .color(t.body)
                                         .wrap()
@@ -157,7 +158,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
                 .center_y()
                 .child(el().size(8.0, 8.0).radius(4.0).fill(t.green))
                 .child(
-                    text("Stays on this computer")
+                    text("On this computer")
                         .font(font(12.5, 620.0))
                         .color(t.text),
                 ),
@@ -183,16 +184,16 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
                 .center_y()
                 .child(el().size(8.0, 8.0).radius(4.0).fill(t.amber))
                 .child(
-                    text("Leaves this computer, only when used")
+                    text("Other configured services")
                         .font(font(12.5, 620.0))
                         .color(t.text),
                 ),
         )
         .child(
-            text(if cloud_items.is_empty() {
-                "Nothing configured to leave this PC".to_string()
+            text(if service_items.is_empty() {
+                "No additional speech or AI services selected".to_string()
             } else {
-                cloud_items.join(" · ")
+                service_items.join(" · ")
             })
             .font(font(11.5, 430.0))
             .color(t.muted)

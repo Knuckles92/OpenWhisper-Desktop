@@ -4,7 +4,7 @@
 
 use crate::bridge::ProbedUploadInfo;
 use crate::icons;
-use crate::looks::{BAND_H, listen, look_label, meter};
+use crate::looks::{look_label, meter};
 use crate::pages::extra_modals::edit_profile_state;
 use crate::state::{AppState, DropdownMenu, OverlayPhase, Page, SettingsGroup, ToastTone};
 use crate::theme::{MORPH, Theme, font, mono, profile_tone, profile_wash};
@@ -17,8 +17,7 @@ use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry, UiUploadFileInput};
 use ow_engine::batch::{BatchRelation, UploadOptions};
 use rune::tok::motion;
 use rune::{
-    Color, El, ScrollSpec, Shape, Transition, Tx, canvas_with, canvas_with_live, col, el, icon,
-    row, text,
+    Color, El, ScrollSpec, Shape, Transition, Tx, canvas_with_live, col, el, icon, row, text,
 };
 use std::sync::Arc;
 
@@ -74,6 +73,7 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
                             .w_full()
                             .child(stage_panel(s, t, content_w - 28.0).padding(18.0)),
                     )
+                    .child(engine_summary_card(s, t))
                     .child(input_settings_card(s, t))
                     .child(upload_card(s, t)),
             )
@@ -156,7 +156,7 @@ fn engine_summary_card(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "SPEECH ENGINE"))
+                .child(section_label(t, "TRANSCRIPTION MODEL"))
                 .child(
                     row()
                         .gap(4.0)
@@ -170,9 +170,7 @@ fn engine_summary_card(s: &AppState, t: &Theme) -> El {
                                 24.0,
                             )
                             .on_press(|s: &mut AppState| {
-                                s.settings_open = true;
-                                s.set_deep.show_home = false;
-                                s.settings_group = SettingsGroup::AudioSpeech;
+                                crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
                             }),
                         )
                         .child(
@@ -189,23 +187,23 @@ fn engine_summary_card(s: &AppState, t: &Theme) -> El {
                                 24.0,
                             )
                             .on_press(|s: &mut AppState| {
-                                s.settings_open = true;
-                                s.set_deep.show_home = false;
-                                s.settings_group = SettingsGroup::Remote;
-                                if let Some(b) = s.backend.clone() {
-                                    b.refresh_remote_settings_bundle(
-                                        s.settings.remote_paired_host.is_some(),
-                                    );
-                                }
+                                crate::pages::settings::open_group(s, SettingsGroup::Remote);
                             }),
                         ),
                 ),
         )
         .child(
-            text(model.to_string())
-                .font(font(13.5, 620.0))
-                .color(t.text)
-                .truncate(),
+            text(
+                if model.trim().is_empty() {
+                    "Choose a model"
+                } else {
+                    model
+                }
+                .to_owned(),
+            )
+            .font(font(16.0, 620.0))
+            .color(t.text)
+            .truncate(),
         )
         .child(row_badges)
 }
@@ -220,7 +218,12 @@ fn record_action_card(s: &AppState, t: &Theme) -> El {
         _ => "Start Recording".into(),
     };
 
-    let primary_btn = row()
+    let foreground = if busy {
+        Color::WHITE
+    } else {
+        Color::BLACK.alpha(0.85)
+    };
+    let mut primary_btn = row()
         .key("qr-record-btn")
         .role("button")
         .label(label.clone())
@@ -236,7 +239,7 @@ fn record_action_card(s: &AppState, t: &Theme) -> El {
         } else if busy {
             t.accent.alpha(0.75)
         } else {
-            t.accent
+            t.green
         })
         .hover_brightness(1.08)
         .press_scale(0.98)
@@ -250,9 +253,21 @@ fn record_action_card(s: &AppState, t: &Theme) -> El {
                 },
                 18.0,
             )
-            .color(Color::WHITE),
+            .color(foreground),
         )
-        .child(text(label).font(font(14.5, 650.0)).color(Color::WHITE));
+        .child(text(label).font(font(15.0, 650.0)).color(foreground));
+    let shortcut = s.settings.record_toggle_hotkey.trim();
+    if s.settings.global_hotkeys_enabled
+        && !busy
+        && !shortcut.is_empty()
+        && shortcut.chars().count() <= 16
+    {
+        primary_btn = primary_btn.child(badge(
+            shortcut.to_owned(),
+            foreground,
+            Color::WHITE.alpha(0.32),
+        ));
+    }
 
     let voice_arc = Arc::clone(&s.meter_voice);
     let colors = [t.accent, t.green, t.amber, t.border];
@@ -278,26 +293,34 @@ fn record_action_card(s: &AppState, t: &Theme) -> El {
             .a11y_hidden(),
         );
 
-    let mut c = card(t)
-        .gap(12.0)
-        .child(
+    let selected = match s.start_profile_id() {
+        "" => "Plain dictation · AI cleanup off",
+        "standard-cleanup" => "Standard cleanup",
+        id => s
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("Custom profile", |p| p.name.as_str()),
+    };
+    let mut c = col().w_full().gap(9.0).child(primary_btn);
+    if busy || s.mic_test_active {
+        c = c.child(meter_view);
+    } else {
+        c = c.child(
             row()
                 .w_full()
-                .center_y()
-                .justify_between()
-                .child(text("Quick Record").font(font(16.0, 650.0)).color(t.text))
-                .child(badge(
-                    if s.settings.record_toggle_hotkey.is_empty() {
-                        "Hotkey off".to_string()
-                    } else {
-                        s.settings.record_toggle_hotkey.clone()
-                    },
-                    t.muted,
-                    t.field,
-                )),
-        )
-        .child(primary_btn)
-        .child(meter_view);
+                .center()
+                .gap(7.0)
+                .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
+                .child(
+                    text(selected.to_owned())
+                        .truncate()
+                        .min_w(0.0)
+                        .font(font(13.0, 540.0))
+                        .color(t.body),
+                ),
+        );
+    }
 
     if busy {
         c = c.child(
@@ -385,22 +408,23 @@ fn input_settings_card(s: &AppState, t: &Theme) -> El {
             .label(format!("{label}: {value}"))
             .focusable(true)
             .w_full()
-            .h(40.0)
-            .px(12.0)
-            .gap(10.0)
+            .h(32.0)
+            .px(4.0)
+            .gap(8.0)
             .center_y()
-            .radius(10.0)
-            .fill(t.field)
-            .border(1.0, t.border)
+            .radius(7.0)
             .hover_fill(t.hover)
             .on_press(move |s: &mut AppState| s.menu = Some(menu))
             .child(icon(mark, 15.0).color(t.muted))
+            .child(text(label).font(font(13.0, 520.0)).color(t.text))
+            .child(el().grow(1.0))
             .child(
                 text(value)
-                    .font(font(13.0, 500.0))
-                    .color(t.text)
+                    .font(font(12.5, 450.0))
+                    .color(t.body)
                     .truncate()
-                    .grow(1.0),
+                    .min_w(0.0)
+                    .max_w(138.0),
             )
             .child(icon(&icons::CHEVRON_DOWN, 14.0).color(t.muted))
     };
@@ -412,8 +436,7 @@ fn input_settings_card(s: &AppState, t: &Theme) -> El {
     let auto_paste = s.settings.auto_paste;
 
     card(t)
-        .gap(10.0)
-        .child(section_label(t, "INPUT & DELIVERY"))
+        .gap(6.0)
         .child(picker_row(
             "qr-mic-picker",
             "Microphone",
@@ -428,6 +451,7 @@ fn input_settings_card(s: &AppState, t: &Theme) -> El {
             &icons::GLOBE,
             DropdownMenu::Lang,
         ))
+        .child(crate::widgets::divider(t))
         .child(
             toggle_row(
                 t,
@@ -491,18 +515,11 @@ fn toggle_row(
 ) -> El {
     row()
         .w_full()
-        .py(4.0)
+        .h(30.0)
         .center_y()
         .justify_between()
-        .gap(10.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(title).font(font(13.0, 520.0)).color(t.text))
-                .child(text(detail).font(font(11.5, 400.0)).color(t.muted)),
-        )
+        .help(detail)
+        .child(text(title).font(font(13.0, 520.0)).color(t.text))
         .child(switch(t, key, title, on, on_toggle))
 }
 
@@ -657,7 +674,7 @@ fn probed_preview_card(t: &Theme, info: &ProbedUploadInfo) -> El {
                     pill_button(
                         t,
                         "qr-probed-reprobe",
-                        "Re-probe",
+                        "Refresh",
                         Some(&icons::REFRESH),
                         false,
                     )
@@ -725,7 +742,7 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                 pill_button(
                     t,
                     "qr-upload-pick",
-                    "Stage Files",
+                    "Browse files",
                     Some(&icons::UPLOAD),
                     false,
                 )
@@ -744,7 +761,7 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                 }),
             )
             .child(
-                pill_button(t, "qr-upload-probe", "Probe", Some(&icons::SCAN), false)
+                pill_button(t, "qr-upload-probe", "File info", Some(&icons::SCAN), false)
                     .help("Inspect audio duration, sample rate & channels before queuing")
                     .on_press(|s: &mut AppState, tx: &mut Tx| {
                         if let Some(b) = s.backend.clone() {
@@ -951,7 +968,7 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
 
     if s.upload_jobs.is_empty() && s.quick_extra.staged_uploads.is_empty() {
         c = c.child(
-            text("Drop audio/video anywhere or directly onto any Cleanup Profile card to transcribe with that profile.")
+            text("Drop audio or video here, or onto a profile to use its cleanup settings.")
                 .font(font(12.0, 400.0).lh(17.0))
                 .color(t.muted)
                 .wrap()
@@ -1255,8 +1272,7 @@ fn speech_setup_banner(s: &AppState, t: &Theme) -> Option<El> {
                 false,
             )
             .on_press(|s: &mut AppState| {
-                s.settings_open = true;
-                s.settings_group = crate::state::SettingsGroup::AudioSpeech;
+                crate::pages::settings::open_group(s, crate::state::SettingsGroup::AudioSpeech);
             }),
         );
 
@@ -1319,18 +1335,13 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
     }
 
     // 2. Freshly completed result card
-    if let Some(res_id) = &s.last_result_id
-        && let Some(entry) = s.history.iter().find(|e| &e.id == res_id)
-    {
+    if let Some(entry) = &s.last_result {
         return result_stage(s, t, entry);
     }
 
     // 3. Idle home: "What are you making?" + AI Cleanup Profiles + Recent Dictations
-    let plain_on = !s.settings.cleanup_enabled || s.selected_profile_id == "plain-dictation";
-    let standard_on = s.settings.cleanup_enabled
-        && (s.selected_profile_id == "standard-cleanup"
-            || s.selected_profile_id.is_empty()
-            || !s.profiles.iter().any(|p| p.id == s.selected_profile_id));
+    let plain_on = s.start_profile_id().is_empty();
+    let standard_on = s.start_profile_id() == "standard-cleanup";
 
     let mut stage = col().key("qr-stage-idle").w_full().gap(16.0);
     if s.meeting_recording {
@@ -1386,68 +1397,18 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
                         .min_w(0.0),
                 )
                 .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(if width >= 500.0 {
-                            el().size(76.0, 34.0)
-                                .radius(9.0)
-                                .center()
-                                .fill(t.field)
-                                .border(1.0, t.border)
-                                .child({
-                                    let look = s.look;
-                                    let dark = t.dark;
-                                    canvas_with(move |_, _| {
-                                        listen(
-                                            Shape::new(),
-                                            look,
-                                            &Voice::sample(),
-                                            100.0,
-                                            1.0,
-                                            dark,
-                                        )
-                                        .view_box(100.0, BAND_H)
-                                    })
-                                    .size(64.0, 28.0)
-                                    .a11y_hidden()
-                                })
-                        } else {
-                            el()
-                        })
-                        .child(
-                            pill_button(
-                                t,
-                                "qr-copy-last-raw",
-                                "Copy Last Raw",
-                                Some(&icons::COPY),
-                                false,
-                            )
-                            .on_press(
-                                |s: &mut AppState, tx: &mut Tx| {
-                                    if let Some(b) = s.backend.clone() {
-                                        b.copy_last_raw_dictation();
-                                    } else if let Some(first) = s.history.first() {
-                                        let raw = if first.raw_text.is_empty() {
-                                            first.text.clone()
-                                        } else {
-                                            first.raw_text.clone()
-                                        };
-                                        s.copy_text("qr-raw-last", raw, tx);
-                                    }
-                                },
-                            ),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                "qr-open-settings",
-                                "Configure",
-                                Some(&icons::SLIDERS_HORIZONTAL),
-                                false,
-                            )
-                            .on_press(|s: &mut AppState| s.settings_open = true),
-                        ),
+                    icon_button(
+                        t,
+                        "qr-open-settings",
+                        "Edit cleanup profiles",
+                        &icons::SLIDERS_HORIZONTAL,
+                        t.accent_soft,
+                        30.0,
+                    )
+                    .help("Edit cleanup profiles")
+                    .on_press(|s: &mut AppState| {
+                        crate::pages::settings::open_group(s, SettingsGroup::AiCleanup)
+                    }),
                 ),
         )
         .child(
@@ -1455,24 +1416,17 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
                 t,
                 "profile-plain",
                 "Plain dictation",
-                "Transcription only — fast local speech without AI rewriting. Drop audio files here.",
+                "Transcription only. No AI cleanup.",
                 &icons::AUDIO_LINES,
                 plain_on,
                 0,
-                |s, _| {
-                    s.selected_profile_id = "plain-dictation".into();
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        cleanup_enabled: Some(false),
-                        ..Default::default()
-                    });
-                },
+                |s, _| s.choose_start_profile(""),
             )
             .accepts_extensions(AUDIO_DROP_EXTS)
             .on_drop_files(|s: &mut AppState, files, tx| {
                 s.enqueue_dropped_media_with_profile(files, String::new(), tx);
             }),
         )
-        .child(standard_cleanup_card(s, t, standard_on))
         .child(
             row()
                 .w_full()
@@ -1480,61 +1434,57 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
                 .justify_between()
                 .child(section_label(t, "AI CLEANUP PROFILES"))
                 .child(
-                    pill_button(t, "qr-new-profile", "New Profile", Some(&icons::PLUS), false)
-                        .h(26.0)
-                        .px(9.0)
-                        .on_press(|s: &mut AppState| {
-                            s.profile_editor =
-                                Some(crate::app_models::ProfileEditorState::default());
-                        }),
+                    pill_button(
+                        t,
+                        "qr-new-profile",
+                        "New Profile",
+                        Some(&icons::PLUS),
+                        false,
+                    )
+                    .h(26.0)
+                    .px(9.0)
+                    .on_press(|s: &mut AppState| {
+                        s.profile_editor = Some(crate::app_models::ProfileEditorState::default());
+                    }),
                 ),
         );
 
-    let cols = width >= 540.0;
-    let enabled_profiles: Vec<_> = s
-        .profiles
-        .iter()
-        .filter(|p| p.id != "standard-cleanup")
-        .collect();
-    if enabled_profiles.is_empty() {
-        stage = stage.child(empty_state(
-            t,
-            &icons::WAND_SPARKLES,
-            "No custom cleanup profiles yet",
-            "Create a profile for Email, Bug Reports, or Notes — or drop audio directly onto any profile card.",
-        ));
+    let columns = if width >= 678.0 {
+        3
+    } else if width >= 482.0 {
+        2
     } else {
-        let mut grid = col().w_full().gap(10.0);
-        let chunk_size = if cols { 2 } else { 1 };
-        for (row_idx, chunk) in enabled_profiles.chunks(chunk_size).enumerate() {
-            let mut r = row().w_full().gap(12.0);
-            for (offset, p) in chunk.iter().enumerate() {
-                let idx = row_idx * chunk_size + offset + 2;
-                let id = p.id.clone();
-                let drop_id = p.id.clone();
-                let on = s.settings.cleanup_enabled && s.selected_profile_id == p.id;
-                let ic = profile_icon(&p.id);
-                let tile = profile_tile(t, p, ic, on, idx, move |s, _| {
-                    s.selected_profile_id = id.clone();
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        cleanup_enabled: Some(true),
-                        ..Default::default()
-                    });
-                    if let Some(b) = s.backend.clone() {
-                        b.select_cleanup_profile(id.clone());
-                    }
-                })
-                .accepts_extensions(AUDIO_DROP_EXTS)
-                .on_drop_files(move |s: &mut AppState, files, tx| {
-                    s.enqueue_dropped_media_with_profile(files, drop_id.clone(), tx);
-                })
-                .grow(1.0)
-                .min_w(0.0);
-                r = r.child(tile);
-            }
-            grid = grid.child(r);
+        1
+    };
+    let mut grid = col().key("qr-profile-grid").w_full().gap(10.0);
+    let mut tiles = vec![standard_cleanup_card(t, standard_on)];
+    for (idx, p) in s.profiles.iter().enumerate() {
+        let id = p.id.clone();
+        let drop_id = p.id.clone();
+        let on = s.start_profile_id() == p.id;
+        let tile = profile_tile(t, p, profile_icon(&p.id), on, idx + 2, move |s, _| {
+            s.choose_start_profile(&id)
+        })
+        .accepts_extensions(AUDIO_DROP_EXTS)
+        .on_drop_files(move |s: &mut AppState, files, tx| {
+            s.enqueue_dropped_media_with_profile(files, drop_id.clone(), tx);
+        });
+        tiles.push(tile);
+    }
+    let mut tiles = tiles.into_iter();
+    while !tiles.as_slice().is_empty() {
+        let mut line = row()
+            .key(format!("qr-profile-row-{}", tiles.len()))
+            .w_full()
+            .gap(10.0);
+        for tile in tiles.by_ref().take(columns) {
+            line = line.child(tile.w(0.0).grow(1.0).min_w(0.0));
         }
-        stage = stage.child(grid);
+        grid = grid.child(line);
+    }
+    stage = stage.child(grid);
+    if standard_on {
+        stage = stage.child(standard_levels(s, t).key("qr-cleanup-levels"));
     }
 
     // Recent dictations list
@@ -1545,6 +1495,30 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
             .center_y()
             .justify_between()
             .child(section_label(t, "RECENT DICTATIONS"))
+            .child(el().grow(1.0))
+            .child(
+                icon_button(
+                    t,
+                    "qr-copy-last-raw",
+                    "Copy last raw dictation",
+                    &icons::COPY,
+                    t.muted,
+                    28.0,
+                )
+                .help("Copy last raw dictation")
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    if let Some(b) = &s.backend {
+                        b.copy_last_raw_dictation();
+                    } else if let Some(first) = s.history.first() {
+                        let raw = if first.raw_text.is_empty() {
+                            first.text.clone()
+                        } else {
+                            first.raw_text.clone()
+                        };
+                        s.copy_text("qr-raw-last", raw, tx);
+                    }
+                }),
+            )
             .child(
                 row()
                     .key("qr-open-all-history")
@@ -1579,54 +1553,29 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
         stage = stage.child(recent);
     }
 
-    // Status footer bar (active speech runtime, voice routing status, Setup Wizard shortcut)
-    let routing_badge = match &s.quick_extra.voice_routing {
-        Some(vr) if vr.ready => badge("Voice routing ready", t.green_text, t.green_wash),
-        Some(vr) if vr.enabled => badge(vr.message.clone(), t.amber_text, t.amber_wash),
-        _ => badge("Voice routing off", t.muted, t.field),
-    };
-    stage = stage.child(
-        row()
-            .key("qr-footer-bar")
-            .w_full()
-            .mt(8.0)
-            .pt(12.0)
-            .center_y()
-            .justify_between()
-            .gap(8.0)
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(badge(
-                        format!(
-                            "{} · {}",
-                            s.runtime_status.runtime_name, s.runtime_status.device_active
-                        ),
-                        if s.runtime_status.ready {
-                            t.green_text
-                        } else {
-                            t.amber_text
-                        },
-                        if s.runtime_status.ready {
-                            t.green_wash
-                        } else {
-                            t.amber_wash
-                        },
-                    ))
-                    .child(routing_badge),
+    if let Some(vr) = &s.quick_extra.voice_routing
+        && vr.enabled
+    {
+        stage = stage.child(
+            text(vr.message.clone())
+                .font(font(12.5, 460.0))
+                .color(if vr.ready { t.green_text } else { t.amber_text })
+                .wrap()
+                .w_full(),
+        );
+    }
+    if width < 540.0 {
+        stage = stage.child(
+            pill_button(
+                t,
+                "qr-footer-wizard",
+                "Setup Wizard",
+                Some(&icons::SPARKLES),
+                false,
             )
-            .child(
-                pill_button(
-                    t,
-                    "qr-footer-wizard",
-                    "Setup Wizard",
-                    Some(&icons::SPARKLES),
-                    false,
-                )
-                .on_press(|s: &mut AppState| s.setup_wizard_open = true),
-            ),
-    );
+            .on_press(|s: &mut AppState| s.setup_wizard_open = true),
+        );
+    }
 
     stage
 }
@@ -1956,7 +1905,11 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
                 pill_button(
                     t,
                     "qr-result-inspect",
-                    "Details & Audio",
+                    if entry.audio_path.is_some() {
+                        "Details & Audio"
+                    } else {
+                        "Details"
+                    },
                     Some(&icons::FILE_TEXT),
                     false,
                 )
@@ -1964,19 +1917,27 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
                     s.open_history_entry(entry_clone.clone());
                 }),
             )
-            .child(
-                pill_button(t, "qr-result-retry", "Retry", Some(&icons::REFRESH), false).on_press(
-                    move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.retry_history_entry(id.clone());
-                        }
-                    },
-                ),
-            )
+            .child(if entry.audio_path.is_some() {
+                pill_button(
+                    t,
+                    "qr-result-retry",
+                    "Transcribe again",
+                    Some(&icons::REFRESH),
+                    false,
+                )
+                .on_press(move |s: &mut AppState| {
+                    s.review_saved_recording(
+                        id.clone(),
+                        crate::state::SavedRecordingAction::Transcribe { scope: None },
+                    );
+                })
+            } else {
+                el()
+            })
             .child(
                 pill_button(t, "qr-result-back", "Back", Some(&icons::ARROW_LEFT), false).on_press(
                     |s: &mut AppState| {
-                        s.last_result_id = None;
+                        s.last_result = None;
                         s.quick_extra.restyled_preview = None;
                         s.quick_extra.result_show_raw = false;
                     },
@@ -2117,81 +2078,84 @@ fn profile_card_wide(
         )
 }
 
-fn standard_cleanup_card(s: &AppState, t: &Theme, on: bool) -> El {
-    let tone = profile_tone(t, 1);
-    let mut level_pills = row().gap(5.0).center_y();
-    for (val, lbl) in [("light", "Light"), ("medium", "Medium"), ("high", "High")] {
-        let lvl_on = s.settings.cleanup_level.eq_ignore_ascii_case(val);
-        level_pills = level_pills.child(
-            pill_button(t, format!("qr-std-lvl-{val}"), lbl, None, lvl_on && on)
-                .h(24.0)
-                .px(8.0)
-                .on_press(move |s: &mut AppState| {
-                    s.selected_profile_id = "standard-cleanup".into();
-                    s.dispatch_patch_settings(UiAppSettingsPatch {
-                        cleanup_enabled: Some(true),
-                        cleanup_level: Some(val.to_string()),
-                        ..Default::default()
-                    });
-                    if let Some(b) = s.backend.clone() {
-                        b.select_cleanup_profile("standard-cleanup".into());
-                    }
-                }),
+fn standard_levels(s: &AppState, t: &Theme) -> El {
+    let mut levels = row().w_full().gap(5.0).center_y().flex_wrap().child(
+        text("Cleanup level")
+            .font(font(12.5, 500.0))
+            .color(t.body)
+            .grow(1.0),
+    );
+    for (value, label) in [("light", "Light"), ("medium", "Medium"), ("high", "High")] {
+        levels = levels.child(
+            pill_button(
+                t,
+                format!("qr-std-lvl-{value}"),
+                label,
+                None,
+                s.settings.cleanup_level == value,
+            )
+            .h(26.0)
+            .px(9.0)
+            .on_press(move |s: &mut AppState| {
+                s.dispatch_patch_settings(UiAppSettingsPatch {
+                    cleanup_level: Some(value.to_owned()),
+                    ..Default::default()
+                });
+            }),
         );
     }
+    levels
+}
 
-    el().key("profile-standard")
+fn standard_cleanup_card(t: &Theme, on: bool) -> El {
+    let tone = profile_tone(t, 1);
+    col()
+        .key("profile-standard")
         .role("radio")
         .label("Standard cleanup")
         .checked(on)
         .focusable(true)
-        .w_full()
         .radius(13.0)
         .continuous_corners()
-        .fill(if on { profile_wash(t, 1) } else { t.surface })
-        .border(if on { 2.0 } else { 1.0 }, if on { tone } else { t.border })
+        .fill(profile_wash(t, 1))
+        .border(
+            if on { 2.0 } else { 1.0 },
+            if on { tone } else { tone.alpha(0.18) },
+        )
         .hover_brightness(if t.dark { 1.1 } else { 0.98 })
+        .press_scale(0.985)
         .accepts_extensions(AUDIO_DROP_EXTS)
         .on_drop_files(|s: &mut AppState, files, tx| {
             s.enqueue_dropped_media_with_profile(files, "standard-cleanup".into(), tx);
         })
-        .on_press(|s: &mut AppState| {
-            s.selected_profile_id = "standard-cleanup".into();
-            s.dispatch_patch_settings(UiAppSettingsPatch {
-                cleanup_enabled: Some(true),
-                ..Default::default()
-            });
-            if let Some(b) = s.backend.clone() {
-                b.select_cleanup_profile("standard-cleanup".into());
-            }
-        })
+        .on_press(|s: &mut AppState| s.choose_start_profile("standard-cleanup"))
         .child(
-            row()
+            col()
                 .w_full()
-                .px(16.0)
-                .py(12.0)
-                .gap(12.0)
-                .center_y()
-                .child(icon(&icons::SPARKLES, 20.0).color(tone))
+                .padding(14.0)
+                .gap(7.0)
+                .min_h(116.0)
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            text("Standard cleanup")
-                                .font(font(14.5, 580.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text("Removes filler words, fixes punctuation and phrasing.")
-                                .font(font(12.0, 400.0))
-                                .color(t.muted)
-                                .truncate(),
-                        ),
+                    row()
+                        .h(22.0)
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .child(icon(&icons::WAND_SPARKLES, 20.0).color(tone))
+                        .child(check_dot(t, on, tone)),
                 )
-                .child(level_pills)
-                .child(check_dot(t, on, tone)),
+                .child(
+                    text("Standard cleanup")
+                        .font(font(14.0, 600.0))
+                        .color(t.text),
+                )
+                .child(
+                    text("Fixes punctuation and removes filler words.")
+                        .font(font(12.0, 400.0).lh(16.5))
+                        .color(t.body)
+                        .wrap()
+                        .w_full(),
+                ),
         )
 }
 
@@ -2207,17 +2171,34 @@ fn profile_tile(
     let tone = profile_tone(t, idx);
     let rec_id = profile.id.clone();
     let edit_prof = profile.clone();
-    let detail = if profile.instructions.is_empty() {
-        "Custom AI text cleanup profile."
-    } else {
-        profile.instructions.as_str()
+    let detail = match profile.id.as_str() {
+        "email"
+            if profile
+                .instructions
+                .starts_with("Turn the dictation into a concise") =>
+        {
+            "Writes an email with a subject line.".to_owned()
+        }
+        "support-ticket"
+            if profile
+                .instructions
+                .starts_with("Format the dictation as a clear") =>
+        {
+            "Creates a ticket with steps to reproduce.".to_owned()
+        }
+        _ => {
+            let mut chars = profile.instructions.trim().chars();
+            let mut summary = chars.by_ref().take(76).collect::<String>();
+            if chars.next().is_some() {
+                summary.push('…');
+            }
+            summary
+        }
     };
 
-    let mut top_right = row().gap(4.0).center_y();
-    if !profile.hotkey.is_empty() {
-        top_right = top_right.child(badge(profile.hotkey.clone(), tone, t.surface));
-    }
-    top_right = top_right
+    let top_right = row()
+        .gap(4.0)
+        .center_y()
         .child(
             icon_button(
                 t,
@@ -2227,8 +2208,12 @@ fn profile_tile(
                 tone,
                 22.0,
             )
+            .help(if profile.hotkey.is_empty() {
+                format!("Record once with {}", profile.name)
+            } else {
+                format!("Record once with {} ({})", profile.name, profile.hotkey)
+            })
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                s.selected_profile_id = rec_id.clone();
                 if let Some(b) = s.backend.clone() {
                     b.start_dictation(Some(rec_id.clone()));
                 } else {
@@ -2282,13 +2267,15 @@ fn profile_tile(
                 )
                 .child(
                     text(profile.name.clone())
+                        .w_full()
+                        .truncate()
                         .font(font(14.0, 600.0))
                         .color(t.text),
                 )
                 .child(
-                    text(detail.to_string())
+                    text(detail)
                         .font(font(12.0, 400.0).lh(16.5))
-                        .color(t.muted)
+                        .color(t.body)
                         .wrap()
                         .w_full(),
                 ),

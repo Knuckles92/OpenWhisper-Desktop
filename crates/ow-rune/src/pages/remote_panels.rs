@@ -1459,10 +1459,7 @@ fn quick_actions_and_tailnet_card(s: &AppState, t: &Theme, has_paired: bool) -> 
                             )
                             .on_press(|s: &mut AppState| {
                                 s.settings_open = false;
-                                s.window_mode = WindowMode::Host;
-                                if let Some(b) = s.backend.clone() {
-                                    b.refresh_host_dashboard_bundle();
-                                }
+                                s.switch_window_mode(WindowMode::Host);
                             }),
                         ),
                 )

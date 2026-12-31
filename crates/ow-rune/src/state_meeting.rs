@@ -462,8 +462,6 @@ impl Default for MeetingArchiveExportState {
 
 /// Deep Meeting Mode UI state attached to `AppState.mtg_deep`.
 pub struct MeetingDeepState {
-    pub initialized: bool,
-
     // Setup wizard
     pub setup: MeetingSetupUiState,
 
@@ -525,7 +523,6 @@ pub struct MeetingDeepState {
 impl Default for MeetingDeepState {
     fn default() -> Self {
         Self {
-            initialized: false,
             setup: MeetingSetupUiState::default(),
             capture_system_audio: true,
             note_taker: NoteTakerChoice::None,

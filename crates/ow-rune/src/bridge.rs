@@ -43,6 +43,7 @@ use ow_walkthrough::desktop::{LiveBoardEdit, UiWalkthroughDetail, UiWalkthroughS
 use rune::AppHandle;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tracing::{info, warn};
@@ -133,6 +134,7 @@ pub fn read_recent_log_lines(paths: &AppPaths) -> Vec<LogEntryRow> {
 /// Receives every `AppController` UI event and forwards it straight onto Rune's UI thread.
 pub struct RuneEventEmitter {
     handle: OnceLock<AppHandle<AppState>>,
+    scratchpad_focused: AtomicBool,
 }
 
 impl Default for RuneEventEmitter {
@@ -146,6 +148,7 @@ impl RuneEventEmitter {
     pub fn new() -> Self {
         Self {
             handle: OnceLock::new(),
+            scratchpad_focused: AtomicBool::new(false),
         }
     }
 
@@ -155,6 +158,18 @@ impl RuneEventEmitter {
 }
 
 impl EventEmitter for RuneEventEmitter {
+    fn insert_into_scratchpad(&self, text: &str) -> bool {
+        let Some(handle) = self.handle.get() else {
+            return false;
+        };
+        if text.is_empty() || !self.scratchpad_focused.load(Ordering::Acquire) {
+            return false;
+        }
+        let input = text.to_owned();
+        handle.update(move |s, _| s.insert_scratchpad_dictation(&input));
+        true
+    }
+
     fn emit(&self, event_name: &str, payload: Value) {
         let Some(handle) = self.handle.get().cloned() else {
             return;
@@ -188,6 +203,33 @@ pub struct BackendBridge {
     last_probed_upload: Mutex<Option<ProbedUploadInfo>>,
 }
 
+// --data-dir relocates user data only, just like OPENWHISPER_DATA_DIR.
+// for_data_dir derives archive paths from an empty environment. Keep the
+// process's per-user Rust model, runtime and cache paths for a live session.
+fn profile_paths(dir: &std::path::Path) -> AppPaths {
+    let user = AppPaths::resolve_current();
+    let mut paths = AppPaths::for_data_dir(dir, ow_core::AppIdentity::default());
+    paths.local_app_dir = user.local_app_dir;
+    paths.models_dir = user.models_dir;
+    paths.runtimes_dir = user.runtimes_dir;
+    paths.cache_dir = user.cache_dir;
+    paths
+}
+
+#[cfg(test)]
+#[test]
+fn changing_profiles_preserves_installed_models_and_runtimes() {
+    let profile = tempfile::tempdir().unwrap();
+    let paths = profile_paths(profile.path());
+    let user = AppPaths::resolve_current();
+    assert_eq!(paths.settings_file().parent(), Some(profile.path()));
+    assert_eq!(paths.database_file().parent(), Some(profile.path()));
+    assert_eq!(paths.local_app_dir, user.local_app_dir);
+    assert_eq!(paths.models_dir, user.models_dir);
+    assert_eq!(paths.runtimes_dir, user.runtimes_dir);
+    assert_eq!(paths.cache_dir, user.cache_dir);
+}
+
 impl BackendBridge {
     /// Bootstrap the real OpenWhisper desktop backend (`ow-app`).
     pub fn boot(data_dir: Option<PathBuf>) -> Result<Arc<Self>, String> {
@@ -201,14 +243,17 @@ impl BackendBridge {
 
         let mut opts = BootstrapOptions::default();
         if let Some(dir) = data_dir {
-            opts.paths_override = Some(AppPaths::for_data_dir(
-                &dir,
-                ow_core::AppIdentity::default(),
-            ));
+            opts.paths_override = Some(profile_paths(&dir));
         }
 
-        let bootstrap_ctx = run_bootstrap_with_invite(opts, None)
+        let args = std::env::args().collect::<Vec<_>>();
+        let invite = ow_remote::invite::InviteLink::from_args(&args)
+            .map_err(|e| format!("Could not open invitation: {e}"))?;
+        let bootstrap_ctx = run_bootstrap_with_invite(opts, invite.as_ref())
             .map_err(|e| format!("OpenWhisper bootstrap failed: {e}"))?;
+        if let Some(invite) = invite {
+            let _ = crate::bridge_remote::push_startup_invite(invite);
+        }
 
         let diagnostics = Diagnostics::start(bootstrap_ctx.paths.log_dir.clone());
         let emitter = Arc::new(RuneEventEmitter::new());
@@ -230,10 +275,12 @@ impl BackendBridge {
 
     /// Attach Rune's `AppHandle` and start background OpenWhisper services (hotkeys, runtime
     /// discovery, call watch, hooks, backup scheduler, remote sharing, and single-instance wake).
-    pub fn attach_and_start_services(self: &Arc<Self>, handle: AppHandle<AppState>) {
+    pub fn attach(&self, handle: AppHandle<AppState>) {
         self.emitter.attach(handle.clone());
-        let _ = self.app_handle.set(handle.clone());
+        let _ = self.app_handle.set(handle);
+    }
 
+    pub fn start_services(self: &Arc<Self>, handle: AppHandle<AppState>) {
         let wake_handle = handle.clone();
         let wake_ctrl = Arc::clone(&self.controller);
         let wake_bridge = Arc::clone(self);
@@ -342,19 +389,11 @@ impl BackendBridge {
     pub fn stop_dictation(self: &Arc<Self>) {
         self.run_blocking(
             |ctrl| ctrl.stop_dictation().map_err(|e| e.to_string()),
-            |s, tx, res| match res {
-                Ok(resp) => {
-                    s.dictation_state = resp.state;
-                    if let Some(entry) = resp.entry {
-                        s.last_result_id = Some(entry.id.clone());
-                        s.history.retain(|h| h.id != entry.id);
-                        s.history.insert(0, entry);
-                    }
-                    if let Some(bridge) = s.backend.clone() {
-                        bridge.refresh_stats();
-                    }
+            |s, tx, res| {
+                // Both keyboard and button completion flow through history-added.
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
                 }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
         );
     }
@@ -374,10 +413,12 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| {
                 ctrl.select_cleanup_profile(&profile_id)
+                    .map(|lib| (lib, ctrl.get_settings().cleanup_enabled))
                     .map_err(|e| e.to_string())
             },
             |s, tx, res| match res {
-                Ok(lib) => {
+                Ok((lib, enabled)) => {
+                    s.settings.cleanup_enabled = enabled;
                     s.profiles = lib.profiles;
                     s.selected_profile_id = lib.selected_id;
                 }
@@ -409,6 +450,7 @@ impl BackendBridge {
         starred_only: bool,
         source: Option<String>,
     ) {
+        let requested = (search.clone(), starred_only, source.clone());
         self.run_blocking(
             move |ctrl| {
                 ctrl.query_history(UiHistoryQuery {
@@ -426,9 +468,17 @@ impl BackendBridge {
                 })
                 .map_err(|e| e.to_string())
             },
-            |s, tx, res| match res {
-                Ok(rows) => s.history = rows,
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            move |s, tx, res| {
+                if requested.0 != s.history_query.text
+                    || requested.1 != s.history_starred_only
+                    || requested.2 != s.history_source_filter
+                {
+                    return;
+                }
+                match res {
+                    Ok(rows) => s.history = rows,
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
             },
         );
     }
@@ -455,41 +505,34 @@ impl BackendBridge {
         );
     }
 
-    pub fn delete_history_entry(self: &Arc<Self>, id: String) {
+    pub fn delete_history_entry(
+        self: &Arc<Self>,
+        id: String,
+        delete_audio: bool,
+        failed_only: bool,
+    ) {
         self.run_blocking(
             move |ctrl| {
-                ctrl.delete_history_entry(&id)
-                    .map(|_| id)
-                    .map_err(|e| e.to_string())
+                let deleted = ctrl
+                    .delete_history_entry_guarded(&id, delete_audio, failed_only)
+                    .map_err(|e| e.to_string())?;
+                if deleted {
+                    Ok(id)
+                } else {
+                    Err("This recording changed. Refresh History and try again.".to_owned())
+                }
             },
             |s, tx, res| match res {
                 Ok(id) => {
                     s.history.retain(|h| h.id != id);
+                    s.retry_queue.retain(|h| h.id != id);
                     if s.viewing_entry.as_ref().is_some_and(|v| v.id == id) {
                         s.viewing_entry = None;
                     }
-                    if s.last_result_id.as_deref() == Some(id.as_str()) {
-                        s.last_result_id = None;
+                    if s.last_result.as_ref().is_some_and(|last| last.id == id) {
+                        s.last_result = None;
                     }
                     s.toast("Recording deleted", ToastTone::Info, tx);
-                }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
-            },
-        );
-    }
-
-    pub fn retry_history_entry(self: &Arc<Self>, id: String) {
-        self.run_blocking(
-            move |ctrl| ctrl.retry_recording(&id).map_err(|e| e.to_string()),
-            |s, tx, res| match res {
-                Ok(entry) => {
-                    if let Some(row) = s.history.iter_mut().find(|r| r.id == entry.id) {
-                        *row = entry.clone();
-                    }
-                    if s.viewing_entry.as_ref().is_some_and(|v| v.id == entry.id) {
-                        s.viewing_entry = Some(entry);
-                    }
-                    s.toast("Re-transcribed recording", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -548,6 +591,17 @@ impl BackendBridge {
                 s.quick_extra.restyle_busy = false;
                 match res {
                     Ok((eid, pname, text)) => {
+                        let viewer = s.viewing_entry.as_ref().is_some_and(|e| e.id == eid);
+                        let result = s.last_result.as_ref().is_some_and(|e| e.id == eid);
+                        if !viewer && !result {
+                            return;
+                        }
+                        if viewer {
+                            s.viewing_raw_tab = false;
+                        }
+                        if result {
+                            s.quick_extra.result_show_raw = false;
+                        }
                         s.quick_extra.restyled_preview = Some((eid, pname.clone(), text));
                         s.toast(format!("Restyled with {pname}"), ToastTone::Success, tx);
                     }
@@ -578,52 +632,44 @@ impl BackendBridge {
         );
     }
 
-    pub fn retitle_history_entry(self: &Arc<Self>, id: String, title: String) {
-        self.run_blocking(
-            move |ctrl| {
-                ctrl.retitle_history_entry(&id, &title)
-                    .map_err(|e| e.to_string())
-            },
-            |s, tx, res| match res {
-                Ok(Some(updated)) => {
-                    if let Some(row) = s.history.iter_mut().find(|r| r.id == updated.id) {
-                        *row = updated.clone();
-                    }
-                    if s.viewing_entry.as_ref().is_some_and(|v| v.id == updated.id) {
-                        s.viewing_entry = Some(updated);
-                    }
-                    s.toast("Updated recording title", ToastTone::Success, tx);
-                }
-                Ok(None) => {}
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
-            },
-        );
-    }
-
-    pub fn annotate_history_entry(
+    pub fn save_history_edits(
         self: &Arc<Self>,
         id: String,
-        summary: Option<String>,
-        notes: Option<String>,
-        tags: Option<Vec<String>>,
+        title: String,
+        summary: String,
+        notes: String,
+        tags: Vec<String>,
     ) {
         self.run_blocking(
             move |ctrl| {
-                ctrl.annotate_history_entry(&id, summary, notes, tags)
-                    .map_err(|e| e.to_string())?;
-                ctrl.get_history_entry(&id).map_err(|e| e.to_string())
+                ctrl.retitle_history_entry(&id, &title)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "This recording is no longer available".to_owned())?;
+                let annotation = ctrl
+                    .annotate_history_entry(&id, Some(summary), Some(notes), Some(tags))
+                    .map_err(|e| format!("Title saved. Couldn’t save notes. {e}"))?;
+                let updated = ctrl
+                    .get_history_entry(&id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "This recording is no longer available".to_owned())?;
+                Ok::<_, String>((updated, annotation))
             },
             |s, tx, res| match res {
-                Ok(Some(updated)) => {
+                Ok((mut updated, annotation)) => {
                     if let Some(row) = s.history.iter_mut().find(|r| r.id == updated.id) {
                         *row = updated.clone();
                     }
+                    if let Some(last) = s.last_result.as_mut().filter(|last| last.id == updated.id)
+                    {
+                        updated.dictation_stats.clone_from(&last.dictation_stats);
+                        *last = updated.clone();
+                    }
                     if s.viewing_entry.as_ref().is_some_and(|v| v.id == updated.id) {
                         s.viewing_entry = Some(updated);
+                        s.viewer_annotation = annotation;
                     }
-                    s.toast("Saved recording annotations", ToastTone::Success, tx);
+                    s.toast("Title and notes saved", ToastTone::Success, tx);
                 }
-                Ok(None) => {}
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
         );
@@ -851,10 +897,10 @@ impl BackendBridge {
     pub fn seek_audio(self: &Arc<Self>, pos_ms: u64) {
         self.run_blocking(
             move |ctrl| ctrl.audio_playback_seek(pos_ms).map_err(|e| e.to_string()),
-            |s, _tx, res| {
-                if let Ok(p) = res {
-                    s.playback.position_ms = p.position_ms;
-                }
+            |s, tx, res| match res {
+                Ok(p) if !s.scrubbing => s.playback.position_ms = p.position_ms,
+                Ok(_) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
         );
     }
@@ -1114,50 +1160,70 @@ impl BackendBridge {
         );
     }
 
-    pub fn retranscribe_recording(self: &Arc<Self>, id: String, scope: Option<String>) {
+    pub fn process_saved_recording(
+        self: &Arc<Self>,
+        id: String,
+        action: crate::state::SavedRecordingAction,
+        destination: ow_app::controller::RecordingDestination,
+        batch: bool,
+    ) {
+        use crate::state::SavedRecordingAction;
+        let original = id.clone();
+        let retry = matches!(action, SavedRecordingAction::Retry { .. });
         let ctrl = Arc::clone(&self.controller);
         self.run_async(
             async move {
-                let paired = match scope {
-                    Some(sc) => Some(
-                        ctrl.paired_audio(&sc, ow_core::host_records::HostedKind::Dictation, &id)
+                let paired = match &action {
+                    SavedRecordingAction::Transcribe { scope: Some(sc) } => Some(
+                        ctrl.paired_audio(sc, ow_core::host_records::HostedKind::Dictation, &id)
                             .await
                             .map_err(|e| e.to_string())?,
                     ),
-                    None => None,
+                    _ => None,
                 };
                 let ctrl_bg = Arc::clone(&ctrl);
                 tokio::task::spawn_blocking(move || {
-                    let ui = ctrl_bg.get_settings();
-                    let destination = ow_app::controller::RecordingDestination {
-                        backend: ui.selected_backend,
-                        speech_destination: Some(ui.speech_destination),
-                        model: ui.selected_model_id,
-                        host: ui.remote_paired_host,
-                        cleanup_provider: ui.cleanup_enabled.then_some(ui.cleanup_provider),
-                        cleanup_model: ui.cleanup_enabled.then_some(ui.cleanup_model),
-                    };
-                    ctrl_bg
-                        .transcribe_saved_recording(&id, paired, destination)
-                        .map_err(|e| e.to_string())
+                    ctrl_bg.audio_playback_stop();
+                    match action {
+                        SavedRecordingAction::RetryAll { .. } => {
+                            ctrl_bg.retry_recording_to(&id, destination, true)
+                        }
+                        SavedRecordingAction::Retry { queued } => {
+                            ctrl_bg.retry_recording_to(&id, destination, queued)
+                        }
+                        SavedRecordingAction::Transcribe { .. } => {
+                            ctrl_bg.transcribe_saved_recording(&id, paired, destination)
+                        }
+                    }
+                    .map_err(|e| e.to_string())
                 })
                 .await
                 .map_err(|e| e.to_string())?
             },
-            |s, tx, res| match res {
-                Ok(entry) => {
-                    s.retry_queue.retain(|r| r.id != entry.id);
-                    if let Some(row) = s.history.iter_mut().find(|r| r.id == entry.id) {
-                        *row = entry.clone();
-                    } else {
-                        s.history.insert(0, entry.clone());
+            move |s, tx, res| {
+                let failed = res.is_err();
+                match res {
+                    Ok(entry) => {
+                        if retry {
+                            s.retry_queue.retain(|e| e.id != original);
+                            if let Some(row) = s.history.iter_mut().find(|e| e.id == original) {
+                                *row = entry.clone();
+                            }
+                        }
+                        if s.viewing_entry.as_ref().is_some_and(|v| v.id == original) {
+                            s.open_history_entry(entry);
+                        } else if s.last_result.as_ref().is_some_and(|v| v.id == original) {
+                            s.show_dictation_result(entry);
+                        }
+                        if !batch {
+                            s.toast("Re-transcribed recording", ToastTone::Success, tx);
+                        }
                     }
-                    if s.viewing_entry.as_ref().is_some_and(|v| v.id == entry.id) {
-                        s.viewing_entry = Some(entry);
-                    }
-                    s.toast("Re-transcribed recording", ToastTone::Success, tx);
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
                 }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
+                if batch {
+                    s.advance_retry_batch(failed, tx);
+                }
             },
         );
     }
@@ -1170,9 +1236,11 @@ impl BackendBridge {
                     .map_err(|e| e.to_string())
             },
             move |s, _, res| {
-                if let Ok(Some(ann)) = res
-                    && s.viewing_entry.as_ref().is_some_and(|e| e.id == id_match)
-                {
+                if s.viewing_entry.as_ref().is_none_or(|e| e.id != id_match) {
+                    return;
+                }
+                s.viewer_notes_status = Some(res.as_ref().map(|_| ()).map_err(Clone::clone));
+                if let Ok(Some(ann)) = res {
                     if let Some(sum) = &ann.summary {
                         s.editing_summary = rune::TextEdit::new(sum);
                     }
@@ -1306,19 +1374,29 @@ impl BackendBridge {
         );
     }
 
-    pub fn save_scratchpad_draft(self: &Arc<Self>, text: String) {
+    pub fn set_scratchpad_focus(&self, focused: bool) {
+        self.emitter
+            .scratchpad_focused
+            .store(focused, Ordering::Release);
+    }
+
+    pub fn flush_scratchpad(self: &Arc<Self>, revision: u64) {
         self.run_blocking(
-            move |ctrl| {
-                let rev = ctrl.scratchpad.edit(text);
-                ctrl.scratchpad.flush(Some(rev)).map_err(|e| e.to_string())
-            },
-            |s, tx, res| {
-                if let Err(err) = res {
-                    s.toast(
-                        format!("Could not save scratchpad draft: {err}"),
-                        ToastTone::Warning,
-                        tx,
-                    );
+            move |ctrl| ctrl.scratchpad.flush(Some(revision)),
+            move |s, tx, result| {
+                if s.scratchpad_revision != Some(revision) {
+                    return;
+                }
+                match result {
+                    Ok(()) => s.scratchpad_revision = None,
+                    Err(err) => {
+                        s.scratchpad_save_failed = true;
+                        s.toast(
+                            format!("Could not save draft: {err}"),
+                            ToastTone::Warning,
+                            tx,
+                        );
+                    }
                 }
             },
         );
@@ -1341,18 +1419,26 @@ impl BackendBridge {
     }
 
     pub fn run_scratchpad_transform(self: &Arc<Self>, transform_id: String, text: String) {
+        let original = text.clone();
         self.run_blocking(
             move |ctrl| {
                 ctrl.transform_text(&transform_id, &text)
                     .map_err(|e| e.to_string())
             },
-            |s, tx, res| {
+            move |s, tx, res| {
                 s.scratchpad_transform_busy = false;
                 match res {
+                    Ok(_) if s.scratchpad_text.text.trim() != original => {
+                        s.toast(
+                            "Draft changed during the transform. Your edits were kept.",
+                            ToastTone::Info,
+                            tx,
+                        );
+                    }
                     Ok(out) => {
                         s.scratchpad_undo_snapshot = Some(s.scratchpad_text.text.clone());
                         s.scratchpad_text = rune::TextEdit::new(&out);
-                        s.scratchpad_save_debounce = 0.25;
+                        s.stage_scratchpad();
                         s.toast("Transform applied (Undo available)", ToastTone::Success, tx);
                     }
                     Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -1399,12 +1485,52 @@ impl BackendBridge {
     }
 
     pub fn load_meeting_detail(self: &Arc<Self>, id: String) {
+        let requested = id.clone();
         self.run_blocking(
             move |ctrl| ctrl.get_meeting_detail(&id).map_err(|e| e.to_string()),
-            |s, tx, res| match res {
-                Ok(Some(detail)) => s.selected_meeting = Some(detail),
-                Ok(None) => {}
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            move |s, tx, res| {
+                // A slow read (including a background refresh) must never
+                // replace a newer selection or carry its edits to another ID.
+                if let Some(pending) = &s.pending_meeting {
+                    if pending != &requested {
+                        return;
+                    }
+                    s.pending_meeting = None;
+                } else if s
+                    .selected_meeting
+                    .as_ref()
+                    .is_none_or(|m| m.id != requested)
+                    && s.active_meeting_id.as_ref() != Some(&requested)
+                {
+                    return;
+                }
+                match res {
+                    Ok(Some(detail)) => {
+                        if s.selected_meeting
+                            .as_ref()
+                            .is_none_or(|m| m.id != detail.id)
+                        {
+                            s.mtg_deep.inline_edit_line_id = None;
+                            s.mtg_deep.inline_title_editing = false;
+                            s.meeting_extra.notes_editing = false;
+                            s.meeting_extra.speaker_rename_key = None;
+                            s.meeting_last_answer = None;
+                            s.mtg_deep.qa_citations.clear();
+                            s.mtg_deep.custom_reports.clear();
+                            s.mtg_deep.screenshots = Default::default();
+                            if let Some(b) = &s.backend {
+                                b.list_meeting_screenshots(detail.id.clone());
+                            }
+                        }
+                        s.selected_meeting = Some(detail);
+                    }
+                    Ok(None) => s.toast(
+                        "This meeting is no longer available",
+                        ToastTone::Warning,
+                        tx,
+                    ),
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
             },
         );
     }
@@ -2028,8 +2154,18 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(status) => {
+                    let sharing = status.host_mode_enabled;
+                    let message = if sharing {
+                        format!("Started sharing on port {}", status.host_bind_port)
+                    } else {
+                        "Stopped sharing".to_owned()
+                    };
                     s.remote_status = Some(status);
-                    s.toast("Remote Engine mode updated", ToastTone::Success, tx);
+                    s.rem_deep.push_host_event(
+                        crate::state_remote::HostActivityTone::Success,
+                        message.clone(),
+                    );
+                    s.toast(message, ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -2048,6 +2184,18 @@ impl BackendBridge {
                     s.toast("Saved scratchpad to history", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn retry_system_audio(self: &Arc<Self>, request_id: String) {
+        let rid = request_id.clone();
+        self.run_blocking(
+            move |ctrl| ctrl.desktop_consent_gate().retry_audio(&request_id),
+            move |s, _, ok| {
+                if ok {
+                    s.remove_consent(&rid);
+                }
             },
         );
     }
@@ -2569,7 +2717,11 @@ impl BackendBridge {
             |s, tx, res| match res {
                 Ok(status) => {
                     s.remote_status = Some(status);
-                    s.toast("Generated fresh pairing code", ToastTone::Success, tx);
+                    s.rem_deep.push_host_event(
+                        crate::state_remote::HostActivityTone::Purple,
+                        "Generated a pairing code",
+                    );
+                    s.toast("New pairing code ready", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -2691,9 +2843,14 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| ctrl.cancel_app_update(&transaction_id),
             |s, tx, canceled| {
-                s.update_modal.downloading = false;
                 if canceled {
-                    s.toast("Canceled app update", ToastTone::Info, tx);
+                    s.update_modal.status_message = Some("Canceling update…".into());
+                } else {
+                    s.toast(
+                        "The updater has already finished or started installation.",
+                        ToastTone::Info,
+                        tx,
+                    );
                 }
             },
         );
@@ -2814,8 +2971,12 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| ctrl.download_and_apply_update(url, sha256, latest_version),
             |s, tx, out| {
-                s.update_modal.downloading = false;
-                s.update_modal.progress_pct = if out.started { 100 } else { 0 };
+                // The worker may report progress before the launch call returns.
+                if s.update_modal.transaction_id.is_some() {
+                    return;
+                }
+                s.update_modal.transaction_id = out.transaction_id;
+                s.update_modal.downloading = out.started;
                 s.update_modal.status_message = Some(out.message.clone());
                 s.toast(
                     out.message,
@@ -3202,7 +3363,10 @@ impl BackendBridge {
         self.run_blocking(
             |ctrl| ctrl.audio_playback_state(),
             |s, _, playback| {
-                s.playback = playback;
+                s.playback_polling = false;
+                if s.playback.playing && !s.scrubbing && s.playback.path == playback.path {
+                    s.playback = playback;
+                }
             },
         );
     }
@@ -3226,14 +3390,20 @@ impl BackendBridge {
     }
 }
 
-/// Translates live `AppController` events into immediate `AppState` updates on Rune's UI thread.
-fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut rune::Tx) {
+/// Translate controller events into state updates on Rune's UI thread.
+pub(crate) fn apply_backend_event(
+    s: &mut AppState,
+    event_name: &str,
+    payload: &Value,
+    tx: &mut rune::Tx,
+) {
     match event_name {
         "audio:level" => {
-            if let Some(level) = payload
-                .get("level")
-                .or_else(|| payload.get("rms"))
-                .and_then(Value::as_f64)
+            if payload["source"] != "loopback"
+                && let Some(level) = payload
+                    .get("level")
+                    .or_else(|| payload.get("rms"))
+                    .and_then(Value::as_f64)
             {
                 s.live_audio_level = (level as f32).clamp(0.0, 1.0);
                 tx.wake_after(Duration::ZERO);
@@ -3254,6 +3424,9 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     s.hands_free_active = false;
                     s.overlay_notice = None;
                     s.overlay_error_text = None;
+                    s.overlay_destination = None;
+                    s.last_result = None;
+                    s.quick_extra.recording_profile = None;
                     s.live_preview_text.clear();
                     s.voice = Voice::new();
                     overlay::open_overlay(s, tx);
@@ -3262,16 +3435,22 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     }
                 }
                 "transcribing" | "processing" => {
+                    s.overlay_notice = None;
                     s.dictation_state = DictationState::Transcribing;
                     s.overlay_phase = OverlayPhase::Transcribing;
                     s.overlay_age = 0.0;
                     s.hands_free_active = false;
                 }
-                "cleaning" | "cleanup" => {
+                "cleaning_up" | "cleaning" | "cleanup" => {
+                    s.overlay_notice = None;
                     s.dictation_state = DictationState::CleaningUp;
                     s.overlay_phase = OverlayPhase::Cleaning;
                     s.overlay_age = 0.0;
                     s.hands_free_active = false;
+                }
+                "pasting" => {
+                    s.dictation_state = DictationState::Pasting;
+                    s.overlay_notice = Some("Delivering…".into());
                 }
                 "done" | "completed" => {
                     s.dictation_state = DictationState::Idle;
@@ -3291,7 +3470,7 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     s.overlay_age = 0.0;
                     s.hands_free_active = false;
                 }
-                _ => {
+                "idle" => {
                     s.dictation_state = DictationState::Idle;
                     s.hands_free_active = false;
                     if matches!(
@@ -3304,6 +3483,7 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                         s.overlay_age = 0.0;
                     }
                 }
+                _ => return,
             }
             tx.wake_after(Duration::ZERO);
         }
@@ -3326,7 +3506,11 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
             if let Some(notice) = payload.get("noticeText").and_then(Value::as_str) {
                 s.overlay_notice = (!notice.trim().is_empty()).then(|| notice.to_string());
             }
-            if let Some(err) = payload.get("errorText").and_then(Value::as_str) {
+            if let Some(err) = payload
+                .get("errorMessage")
+                .or_else(|| payload.get("errorText"))
+                .and_then(Value::as_str)
+            {
                 s.overlay_error_text = (!err.trim().is_empty()).then(|| err.to_string());
             }
             if let Some(dest) = payload.get("destinationLabel").and_then(Value::as_str) {
@@ -3334,19 +3518,39 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
             }
             if let Some(st) = payload.get("state").and_then(Value::as_str) {
                 match st {
-                    "Recording" | "recording" => {
+                    "CommandMode" | "Recording" | "recording" => {
+                        if st == "CommandMode" {
+                            s.overlay_notice = Some("Command Mode".into());
+                        }
                         s.overlay_phase = OverlayPhase::Recording;
                         overlay::open_overlay(s, tx);
                     }
-                    "Transcribing" | "transcribing" => {
+                    "Processing" | "Transcribing" | "transcribing" | "MomentLargeFileSplit" => {
+                        s.overlay_notice = if st == "MomentLargeFileSplit" {
+                            Some("Splitting large recording…".into())
+                        } else if payload["processingStage"] == "processing" {
+                            Some("Processing…".into())
+                        } else {
+                            None
+                        };
                         s.overlay_phase = OverlayPhase::Transcribing;
                         overlay::open_overlay(s, tx);
                     }
-                    "Cleaning" | "cleaning" => {
+                    "CleaningUp" | "Cleaning" | "cleaning" => {
+                        s.overlay_notice = payload["cleaningLabel"].as_str().map(str::to_owned);
                         s.overlay_phase = OverlayPhase::Cleaning;
                         overlay::open_overlay(s, tx);
                     }
-                    "MomentNotice" | "Done" | "done" => {
+                    "MomentNotice" | "MomentEnabled" | "MomentDisabled"
+                        if s.is_busy_dictating() =>
+                    {
+                        // Device switches and shortcut notices don't end the take.
+                        if let Some(message) = s.overlay_notice.take() {
+                            s.toast(message, ToastTone::Info, tx);
+                        }
+                    }
+                    "MomentNotice" | "MomentEnabled" | "MomentDisabled" | "MomentCopied"
+                    | "Done" | "done" => {
                         s.overlay_phase = OverlayPhase::Done;
                         s.overlay_age = 0.0;
                         overlay::open_overlay(s, tx);
@@ -3356,11 +3560,18 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                         s.overlay_age = 0.0;
                         overlay::open_overlay(s, tx);
                     }
-                    "Canceled" | "canceled" => {
+                    "MomentCanceled" | "Canceled" | "canceled" => {
+                        overlay::open_overlay(s, tx);
                         s.overlay_phase = OverlayPhase::Canceled;
                         s.overlay_age = 0.0;
                     }
-                    "Hidden" | "Idle" | "idle" => {
+                    "Hidden" | "Idle" | "idle"
+                        if !matches!(
+                            s.overlay_phase,
+                            OverlayPhase::Error | OverlayPhase::Canceled
+                        ) && (s.overlay_phase != OverlayPhase::Done
+                            || s.overlay_notice.is_none()) =>
+                    {
                         s.overlay_phase = OverlayPhase::Idle;
                         s.overlay_notice = None;
                         s.overlay_error_text = None;
@@ -3389,11 +3600,33 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                         h.hide();
                     }
                 }
-                "scratchpad" | "open_scratchpad" | "toggle_scratchpad" => {
+                "show_in_scratchpad" | "open_scratchpad" => {
+                    if action == "show_in_scratchpad"
+                        && let Some(words) = payload["text"].as_str()
+                    {
+                        s.append_scratchpad_reply(words);
+                    }
+                    crate::windows::scratchpad::open(s, tx);
+                }
+                "scratchpad" | "toggle_scratchpad" => {
                     if s.scratchpad_window.as_ref().is_some_and(|w| !w.is_closed()) {
                         crate::windows::scratchpad::close(s);
                     } else {
                         crate::windows::scratchpad::open(s, tx);
+                    }
+                }
+                "set_compact_mode" | "set_normal_mode" => {
+                    if s.window_mode != crate::app_models::WindowMode::Host {
+                        let mode = if action == "set_compact_mode" {
+                            crate::app_models::WindowMode::Compact
+                        } else {
+                            crate::app_models::WindowMode::Normal
+                        };
+                        if payload["saved"] == true {
+                            s.window_mode = mode;
+                        } else if s.window_mode != mode {
+                            s.switch_window_mode(mode);
+                        }
                     }
                 }
                 "compact" => {
@@ -3442,14 +3675,29 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     }
                     s.history_open = true;
                 }
-                "quick_record" => {
-                    s.apply_page_switch(crate::state::Page::QuickRecord);
-                }
-                "walkthrough" => {
-                    s.apply_page_switch(crate::state::Page::Walkthrough);
-                }
-                "meeting" => {
-                    s.apply_page_switch(crate::state::Page::Meeting);
+                "switch_tab" | "quick_record" | "walkthrough" | "show_walkthrough" | "meeting" => {
+                    let tab = if action == "switch_tab" {
+                        payload["tab"].as_str().unwrap_or_default()
+                    } else {
+                        action
+                    };
+                    let page = match tab {
+                        "quick_record" | "upload" => crate::state::Page::QuickRecord,
+                        "walkthrough" | "show_walkthrough" => crate::state::Page::Walkthrough,
+                        "meeting" => crate::state::Page::Meeting,
+                        _ => return,
+                    };
+                    if s.window_mode != crate::app_models::WindowMode::Normal {
+                        s.switch_window_mode(crate::app_models::WindowMode::Normal);
+                    }
+                    s.navigate_to_page(page);
+                    if tab == "upload" && s.page == page {
+                        tx.focus_when_shown_and_reveal("qr-upload-pick", true);
+                    }
+                    if let Some(h) = &s.main_handle {
+                        h.show();
+                        h.focus();
+                    }
                 }
                 _ => {}
             }
@@ -3532,10 +3780,28 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                 tx.wake_after(Duration::ZERO);
             }
         }
-        "history:changed" | "openwhisper://history-added" => {
+        "openwhisper://history-added" => {
+            if let Ok(entry) = serde_json::from_value::<UiHistoryEntry>(payload.clone())
+                && entry.dictation_stats.is_some()
+            {
+                s.show_dictation_result(entry);
+            }
+        }
+        "history:changed" => {
+            s.load_archive();
+            if payload["action"] == "cleared" {
+                s.clear_local_history_view();
+            } else if payload["action"] == "deleted"
+                && s.last_result
+                    .as_ref()
+                    .is_some_and(|last| payload["entryId"] == last.id)
+            {
+                s.last_result = None;
+            }
             if let Some(bridge) = s.backend.clone() {
                 let q = s.history_query.text.clone();
                 bridge.query_history(q, s.history_starred_only, s.history_source_filter.clone());
+                bridge.refresh_retry_queue();
                 bridge.refresh_stats();
             }
         }
@@ -3549,15 +3815,21 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                 bridge.refresh_models_and_runtime();
             }
         }
-        "meeting:updated" | "meeting:captions" | "meeting:notes-status" | "meeting:progress" => {
+        "meeting:updated" => {
+            if s.history_calendar.is_some() {
+                s.load_archive();
+            }
             if let Some(bridge) = s.backend.clone() {
                 bridge.refresh_meetings();
-                if let Some(id) = s
+                let current_id = s
                     .active_meeting_id
-                    .clone()
-                    .or_else(|| s.selected_meeting.as_ref().map(|m| m.id.clone()))
+                    .as_deref()
+                    .or_else(|| s.selected_meeting.as_ref().map(|m| m.id.as_str()));
+                if let Some(id) = payload["meetingId"].as_str()
+                    && payload["deleted"] != true
+                    && (current_id == Some(id) || payload["status"] == "live")
                 {
-                    bridge.load_meeting_detail(id);
+                    bridge.load_meeting_detail(id.to_owned());
                 }
             }
         }
@@ -3578,19 +3850,6 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     crate::windows::ink::close(s);
                 }
                 bridge.refresh_walkthroughs();
-                if let Some(id) = payload
-                    .get("walkthroughId")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| {
-                        s.active_walkthrough
-                            .as_ref()
-                            .or(s.selected_walkthrough.as_ref())
-                            .map(|w| w.id.clone())
-                    })
-                {
-                    bridge.load_walkthrough_detail(id);
-                }
             }
         }
         "walkthrough:note" => {
@@ -3653,6 +3912,32 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                if id == "app-update" {
+                    let Some(transaction_id) = payload["transactionId"].as_str() else {
+                        return;
+                    };
+                    if let Some(current) = &s.update_modal.transaction_id
+                        && current != transaction_id
+                    {
+                        return;
+                    }
+                    s.update_modal.transaction_id = Some(transaction_id.to_owned());
+                    s.update_needs_restart = matches!(status.as_str(), "applying" | "opened");
+                    let failed = matches!(status.as_str(), "canceled" | "error");
+                    s.update_modal.downloading = !s.update_needs_restart && !failed;
+                    s.update_modal.progress_pct = if failed { 0 } else { percent };
+                    s.update_modal.status_message = Some(message.clone());
+                    if !s.update_modal.downloading {
+                        let tone = if status == "error" {
+                            ToastTone::Danger
+                        } else {
+                            ToastTone::Info
+                        };
+                        s.toast(message, tone, tx);
+                    }
+                    tx.wake_after(Duration::ZERO);
+                    return;
+                }
                 let finished = matches!(
                     status.as_str(),
                     "installed" | "error" | "canceled" | "staged"
@@ -3667,9 +3952,19 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     },
                 );
                 if finished && let Some(bridge) = s.backend.clone() {
-                    bridge.refresh_models_and_runtime();
-                    bridge.refresh_components();
-                    if status == "installed" {
+                    if status != "installed" {
+                        bridge.refresh_components();
+                    } else {
+                        let installed = id.to_owned();
+                        bridge.run_blocking(
+                            move |ctrl| ctrl.activate_installed_speech(&installed),
+                            |s, _, ()| {
+                                if let Some(b) = &s.backend {
+                                    b.refresh_models_and_runtime();
+                                    b.refresh_components();
+                                }
+                            },
+                        );
                         s.quick_extra.downloads.remove(id);
                         s.toast(
                             if message.is_empty() {
@@ -3701,8 +3996,10 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                     job.status = status.clone();
                     job.progress = progress;
                 }
-                if matches!(status.as_str(), "completed" | "failed" | "canceled")
-                    && let Some(bridge) = s.backend.clone()
+                if matches!(
+                    status.as_str(),
+                    "completed" | "failed" | "canceled" | "stopped"
+                ) && let Some(bridge) = s.backend.clone()
                 {
                     bridge.refresh_upload_jobs();
                     if status == "completed" {
@@ -3718,15 +4015,10 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
                 tx.wake_after(Duration::ZERO);
             }
         }
-        "update:progress" => {
-            if let Some(pct) = payload.get("percent").and_then(Value::as_u64) {
-                s.update_modal.progress_pct = pct.min(100) as u8;
-                tx.wake_after(Duration::ZERO);
-            }
-        }
         "audio:playback" => {
-            if let Some(bridge) = s.backend.clone() {
-                bridge.refresh_playback_async();
+            if let Ok(playback) = serde_json::from_value::<AudioPlaybackState>(payload.clone()) {
+                s.playback = playback;
+                tx.wake_after(Duration::ZERO);
             }
         }
         "remote:status_changed" => {
@@ -3740,26 +4032,10 @@ fn apply_backend_event(s: &mut AppState, event_name: &str, payload: &Value, tx: 
             }
         }
         "consent:request" => {
-            if let Some(id) = payload.get("requestId").and_then(Value::as_str) {
-                s.push_consent(ConsentDialogState {
-                    request_id: id.to_string(),
-                    title: payload
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Confirm Action")
-                        .to_string(),
-                    detail: payload
-                        .get("message")
-                        .or_else(|| payload.get("detail"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("An action requested permission to proceed.")
-                        .to_string(),
-                    kind: payload
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("action")
-                        .to_string(),
-                });
+            if let Ok(prompt) = serde_json::from_value::<ConsentDialogState>(payload.clone()) {
+                s.menu = None;
+                s.push_consent(prompt);
+                tx.focus_when_shown("consent-deny", true);
                 if let Some(h) = &s.main_handle {
                     h.show();
                     h.focus();
