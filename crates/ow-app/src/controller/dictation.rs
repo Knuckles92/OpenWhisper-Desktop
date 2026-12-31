@@ -1,6 +1,7 @@
 //! Recording a dictation, finishing it and delivering the text.
 
 use super::*;
+use ow_automation::hooks::filters::FilterStageRun;
 
 /// The recorder and everything one recording needs until its text is delivered.
 pub(crate) struct Dictation {
@@ -1389,12 +1390,14 @@ impl AppController {
             });
         }
         if !active.command_mode {
+            let mut before = FilterStageRun::new(FilterStage::BeforeCleanup);
             let context = self.filter_context(&active, target.as_ref(), &language);
             match self.filter_words(
-                FilterStage::BeforeCleanup,
+                &mut before,
                 &spoken,
                 context,
                 FilterSet::Saved,
+                &finish.cleanup,
             ) {
                 Filtered::Words { text, .. } => spoken = text,
                 Filtered::Handled => handled_by_filter = true,
@@ -1434,10 +1437,11 @@ impl AppController {
             if leased_allowed && !handled_by_filter {
                 let context = self.filter_context(&active, target.as_ref(), &language);
                 match self.filter_words(
-                    FilterStage::BeforeCleanup,
+                    &mut before,
                     &spoken,
                     context,
                     FilterSet::Leased,
+                    &finish.cleanup,
                 ) {
                     Filtered::Words { text, by_program } => {
                         spoken = text;
@@ -1616,7 +1620,8 @@ impl AppController {
                 FilterSet::Saved
             };
             let context = self.filter_context(&active, target.as_ref(), &language);
-            match self.filter_words(FilterStage::AfterCleanup, &final_text, context, set) {
+            let mut after = FilterStageRun::new(FilterStage::AfterCleanup);
+            match self.filter_words(&mut after, &final_text, context, set, &finish.cleanup) {
                 Filtered::Words { text, by_program } => {
                     final_text = text;
                     program_words |= by_program;

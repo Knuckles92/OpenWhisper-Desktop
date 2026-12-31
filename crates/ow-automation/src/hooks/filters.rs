@@ -289,6 +289,43 @@ pub struct FilterOutcome {
     pub program_changed: bool,
 }
 
+impl FilterOutcome {
+    fn unchanged(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            canceled: false,
+            changed: false,
+            program_changed: false,
+        }
+    }
+}
+
+/// A single job's time spent running filters. Voice routing between the
+/// saved and leased passes does not consume any of the stage's budget.
+#[derive(Debug, Clone, Copy)]
+pub struct FilterStageRun {
+    stage: FilterStage,
+    spent: Duration,
+}
+
+impl FilterStageRun {
+    #[must_use]
+    pub fn new(stage: FilterStage) -> Self {
+        Self {
+            stage,
+            spent: Duration::ZERO,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterSet {
+    Saved,
+    /// Plugins and filters leased over the live API.
+    Leased,
+    All,
+}
+
 /// Metadata supplied to every filter in a stage.
 #[derive(Debug, Clone, Default)]
 pub struct FilterContext {
@@ -404,11 +441,23 @@ impl TextFilterPipeline {
         settings: &AppSettings,
         allow_leased: bool,
     ) -> FilterOutcome {
-        self.run_parts(stage, text, ctx, settings, true, allow_leased)
-            .await
+        let set = if allow_leased {
+            FilterSet::All
+        } else {
+            FilterSet::Saved
+        };
+        self.apply_part(
+            &mut FilterStageRun::new(stage),
+            set,
+            text,
+            ctx,
+            settings,
+            std::future::pending(),
+        )
+        .await
     }
 
-    /// Run only saved filters (first part of a routed dictation).
+    /// Run only saved filters. For a split stage, use [Self::apply_part].
     pub async fn apply_saved(
         &self,
         stage: FilterStage,
@@ -416,11 +465,10 @@ impl TextFilterPipeline {
         ctx: &FilterContext,
         settings: &AppSettings,
     ) -> FilterOutcome {
-        self.run_parts(stage, text, ctx, settings, true, false)
-            .await
+        self.apply(stage, text, ctx, settings, false).await
     }
 
-    /// Run only API-leased filters (second part after voice routing).
+    /// Run only plugins and leases. For a split stage, use [Self::apply_part].
     pub async fn apply_leased(
         &self,
         stage: FilterStage,
@@ -428,30 +476,36 @@ impl TextFilterPipeline {
         ctx: &FilterContext,
         settings: &AppSettings,
     ) -> FilterOutcome {
-        self.run_parts(stage, text, ctx, settings, false, true)
-            .await
+        self.apply_part(
+            &mut FilterStageRun::new(stage),
+            FilterSet::Leased,
+            text,
+            ctx,
+            settings,
+            std::future::pending(),
+        )
+        .await
     }
 
-    async fn run_parts(
+    /// Reuse the same run across voice routing. Canceling the dictation drops
+    /// any pending request and is distinct from a filter taking the words.
+    pub async fn apply_part(
         &self,
-        stage: FilterStage,
+        run: &mut FilterStageRun,
+        set: FilterSet,
         text: &str,
         ctx: &FilterContext,
         settings: &AppSettings,
-        run_saved: bool,
-        run_leased: bool,
+        canceled: impl Future<Output = ()>,
     ) -> FilterOutcome {
         if !FILTERABLE_MODES.contains(&ctx.mode.as_str()) || text.trim().is_empty() {
-            return FilterOutcome {
-                text: text.to_owned(),
-                canceled: false,
-                changed: false,
-                program_changed: false,
-            };
+            return FilterOutcome::unchanged(text);
         }
 
+        let stage = run.stage;
+        let run_leased = set != FilterSet::Saved;
         let mut steps = Vec::new();
-        if run_saved {
+        if set != FilterSet::Leased {
             for f in load_text_filters(settings) {
                 if f.enabled && f.stage == stage {
                     steps.push(FilterStep {
@@ -502,21 +556,22 @@ impl TextFilterPipeline {
         }
 
         if steps.is_empty() {
-            return FilterOutcome {
-                text: text.to_owned(),
-                canceled: false,
-                changed: false,
-                program_changed: false,
-            };
+            return FilterOutcome::unchanged(text);
         }
 
-        let deadline = Instant::now() + self.stage_budget;
+        let started = Instant::now();
+        let deadline = started + self.stage_budget.saturating_sub(run.spent);
+        tokio::pin!(canceled);
         let mut current = text.to_owned();
         let mut users_text = text.to_owned();
+        let mut taken = false;
 
         for (idx, step) in steps.iter().enumerate() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.as_secs_f64() < MIN_SLICE_SECS {
+                if futures_util::poll!(&mut canceled).is_ready() {
+                    return FilterOutcome::unchanged(text);
+                }
                 for skipped in &steps[idx..] {
                     self.emit_failure(
                         skipped,
@@ -540,37 +595,27 @@ impl TextFilterPipeline {
                 "language": ctx.language,
                 "app": ctx.app,
             });
-            let body = serde_json::to_vec(&payload).unwrap_or_default();
             let step_timeout = Duration::from_secs_f64(step.timeout_s).min(remaining);
 
-            let verdict = match (&step.plugin, &self.plugins) {
-                (Some(plugin), Some(engine)) => {
+            let execute = async {
+                if let (Some(plugin), Some(engine)) = (&step.plugin, &self.plugins) {
                     engine.filter(plugin, stage, payload, step_timeout).await
+                } else {
+                    let body = serde_json::to_vec(&payload).unwrap_or_default();
+                    self.execute_step(step, body, step_timeout).await
                 }
-                _ => self.execute_step(step, body, step_timeout).await,
+            };
+            let verdict = tokio::select! {
+                biased;
+                () = &mut canceled => return FilterOutcome::unchanged(text),
+                verdict = execute => verdict,
             };
             match verdict {
                 FilterVerdict::Keep => {}
                 FilterVerdict::Failed(reason) => {
                     self.emit_failure(step, stage, reason);
                 }
-                FilterVerdict::Cancel => {
-                    return FilterOutcome {
-                        changed: current != text,
-                        program_changed: current != users_text,
-                        text: current,
-                        canceled: true,
-                    };
-                }
-                FilterVerdict::Replace(next_text) => {
-                    if next_text.trim().is_empty() {
-                        return FilterOutcome {
-                            changed: current != text,
-                            program_changed: current != users_text,
-                            text: current,
-                            canceled: true,
-                        };
-                    }
+                FilterVerdict::Replace(next_text) if !next_text.trim().is_empty() => {
                     if next_text != current {
                         current = next_text;
                         if !step.leased {
@@ -578,14 +623,19 @@ impl TextFilterPipeline {
                         }
                     }
                 }
+                FilterVerdict::Cancel | FilterVerdict::Replace(_) => {
+                    taken = true;
+                    break;
+                }
             }
         }
 
+        run.spent += started.elapsed();
         FilterOutcome {
             changed: current != text,
             program_changed: current != users_text,
             text: current,
-            canceled: false,
+            canceled: taken,
         }
     }
 

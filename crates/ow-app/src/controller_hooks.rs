@@ -4,13 +4,17 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use ow_ai::error::CancelToken;
 use ow_automation::error::AutomationError;
 use ow_automation::hooks::event_bus::{EventBus, PUBLIC_EVENT_CATALOG};
-use ow_automation::hooks::filters::{FilterContext, FilterLeaseRegistry, TextFilterPipeline};
+pub(crate) use ow_automation::hooks::filters::FilterSet;
+use ow_automation::hooks::filters::{
+    FilterContext, FilterLeaseRegistry, FilterStageRun, TextFilterPipeline,
+};
 use ow_automation::hooks::models::{
-    FilterStage, ProgramHookConfig, TextFilterConfig, WebhookConfig, load_program_hooks,
-    load_text_filters, load_webhooks, new_hook_id, validate_program_hook, validate_text_filter,
-    validate_webhook, webhook_secret_name,
+    ProgramHookConfig, TextFilterConfig, WebhookConfig, load_program_hooks, load_text_filters,
+    load_webhooks, new_hook_id, validate_program_hook, validate_text_filter, validate_webhook,
+    webhook_secret_name,
 };
 use ow_automation::hooks::programs::ProgramLauncher;
 use ow_automation::hooks::webhooks::{
@@ -162,15 +166,6 @@ pub(crate) enum Filtered {
     Words { text: String, by_program: bool },
     /// A filter took the words; nothing is pasted.
     Handled,
-}
-
-/// Which filters may run.
-#[derive(Clone, Copy)]
-pub(crate) enum FilterSet {
-    Saved,
-    /// Filters a program leased over the live API.
-    Leased,
-    All,
 }
 
 fn invalid(err: AutomationError) -> ControllerError {
@@ -439,13 +434,14 @@ impl AppController {
         (number, reference)
     }
 
-    /// Run one stage of text filters. A filter that fails leaves the words as they were.
+    /// Run a set of text filters. A filter that fails leaves the words as they were.
     pub(crate) fn filter_words(
         &self,
-        stage: FilterStage,
+        run: &mut FilterStageRun,
         text: &str,
         context: FilterContext,
         set: FilterSet,
+        cancel: &CancelToken,
     ) -> Filtered {
         let keep = Filtered::Words {
             text: text.to_owned(),
@@ -456,33 +452,32 @@ impl AppController {
         }
         let (engines, settings) = (self.hook_engines(), self.core_settings_snapshot());
         let words = text.to_owned();
-        let outcome = run_future_sync(async move {
-            let filters = &engines.filters;
-            match set {
-                FilterSet::Saved => {
-                    filters
-                        .apply_saved(stage, &words, &context, &settings)
-                        .await
-                }
-                FilterSet::Leased => {
-                    filters
-                        .apply_leased(stage, &words, &context, &settings)
-                        .await
-                }
-                FilterSet::All => {
-                    filters
-                        .apply(stage, &words, &context, &settings, true)
-                        .await
-                }
-            }
-        });
-        match outcome {
-            None => keep,
-            Some(done) if done.canceled || done.text.trim().is_empty() => Filtered::Handled,
-            Some(done) => Filtered::Words {
+        let mut stage = *run;
+        let cancel = cancel.clone();
+        let Some((updated, done)) = run_future_sync(async move {
+            let outcome = engines
+                .filters
+                .apply_part(
+                    &mut stage,
+                    set,
+                    &words,
+                    &context,
+                    &settings,
+                    cancel.cancelled(),
+                )
+                .await;
+            (stage, outcome)
+        }) else {
+            return keep;
+        };
+        *run = updated;
+        if done.canceled || done.text.trim().is_empty() {
+            Filtered::Handled
+        } else {
+            Filtered::Words {
                 text: done.text,
                 by_program: done.program_changed,
-            },
+            }
         }
     }
 }
