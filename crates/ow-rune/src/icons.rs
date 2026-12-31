@@ -479,6 +479,11 @@ tabler!(
     r##"<path d="M19 10h-14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 6h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 14h-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 18h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 15v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 18h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
 );
 tabler!(
+    MENU,
+    "menu-2",
+    r##"<path d="M4 6l16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 12l16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 18l16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"##
+);
+tabler!(
     DOTS,
     "dots",
     r##"<path d="M5 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M12 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M19 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/>"##

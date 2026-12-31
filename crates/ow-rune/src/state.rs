@@ -73,6 +73,12 @@ pub enum DropdownMenu {
     Profile,
     MeetingMore,
     MeetingReader,
+    /// `☰` on the History panel.
+    History,
+    /// Right-click on a History entry.
+    HistoryEntry,
+    /// `☰` on the Past Meetings panel.
+    PastMeetings,
     WalkthroughDelay,
     WalkthroughAgent,
     WalkthroughStyle,
@@ -358,7 +364,14 @@ pub struct AppState {
     pub history_search_debounce_secs: f32,
     pub history_starred_only: bool,
     pub history_source_filter: Option<String>,
-    pub sidebar_show_history_override: bool,
+    pub walkthrough_query: TextEdit,
+    pub meeting_query: TextEdit,
+    /// The History entry its right-click menu is about, and where that opened.
+    pub entry_menu: (String, [f32; 2]),
+    /// The main window's content size in points, once the system has reported it.
+    pub window_size: Option<(f32, f32)>,
+    /// Whether the window is already wider by the side panel.
+    pub widened_for_panel: bool,
     pub viewing_entry: Option<UiHistoryEntry>,
     pub viewing_raw_tab: bool,
     pub viewer_find_open: bool,
@@ -594,7 +607,11 @@ impl AppState {
             history_search_debounce_secs: 0.0,
             history_starred_only: false,
             history_source_filter: None,
-            sidebar_show_history_override: false,
+            walkthrough_query: TextEdit::new(""),
+            meeting_query: TextEdit::new(""),
+            entry_menu: (String::new(), [0.0; 2]),
+            window_size: None,
+            widened_for_panel: false,
             viewing_entry: None,
             viewing_raw_tab: false,
             viewer_find_open: false,
@@ -1462,6 +1479,11 @@ impl AppState {
     pub fn open_profile_menu(&mut self, profile_id: String, at: [f32; 2]) {
         self.profile_menu = (profile_id, at);
         self.menu = Some(DropdownMenu::Profile);
+    }
+
+    pub fn open_entry_menu(&mut self, id: String, at: [f32; 2]) {
+        self.entry_menu = (id, at);
+        self.menu = Some(DropdownMenu::HistoryEntry);
     }
 
     pub fn toggle_mic_test(&mut self) {

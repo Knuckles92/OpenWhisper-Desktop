@@ -1712,7 +1712,7 @@ impl BackendBridge {
                 let shown = s
                     .walkthroughs
                     .iter()
-                    .take(crate::pages::walkthrough::RECENT_SHOWN);
+                    .take(crate::pages::history_panel::THUMBS_SHOWN);
                 for id in shown.map(|w| w.id.clone()) {
                     let key = format!("wt-thumb-{id}");
                     if !s.media.contains(&key) {
@@ -2921,6 +2921,18 @@ impl BackendBridge {
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 ow_app::logging::open_folder(&dir)
             },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    /// Show a saved file in the system's file manager.
+    pub fn show_file(self: &Arc<Self>, path: std::path::PathBuf) {
+        self.run_blocking(
+            move |_| ow_app::logging::reveal(&path),
             |s, tx, res| {
                 if let Err(err) = res {
                     s.toast(err, ToastTone::Danger, tx);

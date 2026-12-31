@@ -21,7 +21,7 @@ pub const TITLEBAR_HEIGHT: f32 = 33.0;
 const RAIL_WIDTH: f32 = 101.0;
 const COMPACT_RAIL_WIDTH: f32 = 65.0;
 pub const WIDE_BREAKPOINT: f32 = 900.0;
-pub const HISTORY_WIDTH: f32 = 340.0;
+pub const HISTORY_WIDTH: f32 = 380.0;
 
 const DROP_EXTENSIONS: &[&str] = &[
     "wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "wma", "webm", "mp4", "mkv", "mov", "avi",
@@ -309,7 +309,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
             .h_full()
             .transition(Transition::offset(shift, 0.0))
             .transition_motion(MORPH, MOTION_SNAP)
-            .child(pages::history::sidebar(s, t))
+            .child(pages::history_panel::sidebar(s, t))
     };
 
     if wide {
@@ -319,7 +319,8 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
-                .child(page_row),
+                .child(page_row)
+                .child(pages::history_panel::edge_tab(s, t, 0.0)),
         );
         if s.history_open {
             workspace = workspace.child(history_drawer(60.0));
@@ -334,10 +335,8 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     .shadow(0.0, 30.0, t.shadow),
             );
         }
-    }
-
-    if !s.history_open {
-        root = root.child(pages::history::edge_tab(s, t).key("history-edge-wrap"));
+        let beside = if s.history_open { HISTORY_WIDTH } else { 0.0 };
+        root = root.child(pages::history_panel::edge_tab(s, t, beside));
     }
 
     // In headless snapshots, show active floating secondary surfaces inline so scenes can verify them.

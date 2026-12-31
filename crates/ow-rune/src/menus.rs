@@ -3,16 +3,20 @@
 use crate::app_models::WindowMode;
 use crate::icons;
 use crate::pages::{
-    meeting, meeting_reader, meeting_setup, settings, walkthrough, walkthrough_review,
+    history_panel, meeting, meeting_reader, meeting_setup, settings, walkthrough,
+    walkthrough_review,
 };
-use crate::state::{AppState, DropdownMenu, Page, SettingsPage, ToastTone};
+use crate::state::{
+    AppState, ConfirmAction, ConfirmDialogState, DropdownMenu, Page, SettingsPage, ToastTone,
+};
 use crate::state_meeting::ReaderEditorMode;
 use crate::state_walkthrough::{
     active_writeup_version, detail_versions, parse_copy_format, style_for_instructions,
 };
 use crate::theme::{MOTION_CALM, MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font};
 use crate::widgets::modal_shell;
-use ow_app::controller::UiAppSettingsPatch;
+use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntryPatch};
+use ow_db::history::TranscriptVersion;
 use ow_walkthrough::desktop::WalkthroughDocumentAction;
 use ow_walkthrough::library::PromptEdit;
 use rune::{
@@ -80,6 +84,9 @@ pub fn overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
         DropdownMenu::Mic | DropdownMenu::MeetingMic => ("Microphone", microphone_items(s, t)),
         DropdownMenu::MeetingMore => ("More meeting options", meeting_items(s, t)),
         DropdownMenu::MeetingReader => ("More", meeting_reader_items(s, t)),
+        DropdownMenu::History => ("History", history_items(s, t)),
+        DropdownMenu::HistoryEntry => ("History entry", entry_items(s, t)),
+        DropdownMenu::PastMeetings => ("Past meetings", past_meeting_items(s, t)),
         DropdownMenu::Lang => ("Language", language_items(s, t)),
         DropdownMenu::Look => ("Recording overlay look", look_items(s, t)),
         DropdownMenu::Model => ("Transcription model", model_items(s, t)),
@@ -128,11 +135,19 @@ pub fn overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         );
-    let sheet = if menu == DropdownMenu::Profile {
-        let [x, y] = s.profile_menu.1;
+    // A right-click menu opens at the pointer; any other under its button.
+    let at = match menu {
+        DropdownMenu::Profile => Some(s.profile_menu.1),
+        DropdownMenu::HistoryEntry => Some(s.entry_menu.1),
+        _ => None,
+    };
+    let sheet = if let Some([x, y]) = at {
         sheet.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 2.0)
     } else {
-        let align = if from_title_bar {
+        let align = if from_title_bar
+            || menu == DropdownMenu::History
+            || menu == DropdownMenu::PastMeetings
+        {
             Align::Start
         } else {
             Align::End
@@ -145,7 +160,7 @@ pub fn overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
         .h_full()
         .on_press(|s: &mut AppState| s.menu = None)
         .a11y_hidden();
-    let backdrop = if menu == DropdownMenu::Profile {
+    let backdrop = if at.is_some() {
         backdrop.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
     } else {
         backdrop.anchored_backdrop(anchor)
@@ -165,6 +180,8 @@ const fn default_anchor(menu: DropdownMenu) -> &'static str {
         DropdownMenu::Mic => "qr-mic-picker",
         DropdownMenu::MeetingMic | DropdownMenu::MeetingMore => "mtg-more",
         DropdownMenu::MeetingReader => "mtg-reader-more",
+        DropdownMenu::History => "hist-menu-btn",
+        DropdownMenu::PastMeetings => "sb-mtg-menu-btn",
         DropdownMenu::Lang => "qr-lang-picker",
         DropdownMenu::Look => "qr-look-pick",
         DropdownMenu::Model => "qr-model-change",
@@ -176,7 +193,7 @@ const fn default_anchor(menu: DropdownMenu) -> &'static str {
         DropdownMenu::ReviewCopy => "wt-copy-caret",
         DropdownMenu::ReviewMore => "wt-more-toggle",
         DropdownMenu::ReviewVersion => "wt-version-picker",
-        DropdownMenu::Profile | DropdownMenu::Choice => "",
+        DropdownMenu::Profile | DropdownMenu::HistoryEntry | DropdownMenu::Choice => "",
     }
 }
 
@@ -540,6 +557,240 @@ fn restyle_items(s: &AppState, t: &Theme) -> Vec<El> {
 }
 
 /// What a right-click on a cleanup profile's tile offers.
+fn history_items(s: &AppState, t: &Theme) -> Vec<El> {
+    let mark = |on: bool, words: &str| {
+        if on {
+            format!("✓ {words}")
+        } else {
+            words.to_owned()
+        }
+    };
+    let mut items = vec![
+        command(t, "hist-export-btn", "Export history…", "", |s, _| {
+            s.history_export = Some(crate::pages::extra_modals::default_export_state());
+            s.load_archive();
+        }),
+        command(
+            t,
+            "hist-open-folder",
+            "Open recordings folder",
+            "",
+            |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    b.open_recordings_folder();
+                }
+            },
+        ),
+        separator(t, "hist-menu-sep-1"),
+        command(
+            t,
+            "hist-filter-all",
+            mark(s.history_source_filter.is_none(), "Show everything"),
+            "",
+            |s, _| {
+                s.history_source_filter = None;
+                history_panel::requery(s);
+            },
+        ),
+    ];
+    for source in ["dictation", "meeting", "upload"] {
+        let on = s.history_source_filter.as_deref() == Some(source);
+        let words = format!("{} only", history_panel::source_name(source));
+        items.push(command(
+            t,
+            format!("hist-filter-{source}"),
+            mark(on, &words),
+            "",
+            move |s, _| {
+                s.history_source_filter = Some(source.to_owned());
+                history_panel::requery(s);
+            },
+        ));
+    }
+    items.push(command(
+        t,
+        "hist-star-filter",
+        mark(s.history_starred_only, "Starred only"),
+        "",
+        |s, _| {
+            s.history_starred_only = !s.history_starred_only;
+            history_panel::requery(s);
+        },
+    ));
+    items.push(separator(t, "hist-menu-sep-2"));
+    items.push(command(
+        t,
+        "hist-clear-local-btn",
+        "Clear history…",
+        "",
+        |s, _| {
+            s.confirm_dialog = Some(ConfirmDialogState {
+                title: "Clear all local history?".into(),
+                message: "This removes all local transcripts. History on paired computers is kept."
+                    .into(),
+                confirm_label: "Clear Local History".into(),
+                danger: true,
+                action: ConfirmAction::ClearLocalHistory {
+                    delete_audio: false,
+                },
+            });
+        },
+    ));
+    items
+}
+
+fn entry_items(s: &AppState, t: &Theme) -> Vec<El> {
+    let id = &s.entry_menu.0;
+    let archive = s.archive.as_ref().and_then(|r| r.as_ref().ok());
+    let Some(entry) = s
+        .history
+        .iter()
+        .chain(&s.retry_queue)
+        .chain(archive.iter().flat_map(|a| &a.entries))
+        .find(|e| e.id == *id)
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let local = entry.origin_device_id.is_none();
+    let mut items = Vec::new();
+    if entry.source != "failed_recording" {
+        let words = entry.text.clone();
+        items.push(command(t, "entry-copy", "Copy", "", move |s, tx| {
+            s.copy_text("entry-copy", words.clone(), tx);
+        }));
+        if !entry.raw_text.trim().is_empty() {
+            let words = entry.raw_text.clone();
+            items.push(command(
+                t,
+                "entry-copy-original",
+                "Copy original",
+                "",
+                move |s, tx| s.copy_text("entry-copy", words.clone(), tx),
+            ));
+        }
+    }
+    if let Some(reference) = entry.reference.clone() {
+        items.push(command(
+            t,
+            "entry-copy-ref",
+            format!("Copy reference ({reference})"),
+            "",
+            move |s, tx| s.copy_text("entry-copy", reference.clone(), tx),
+        ));
+    }
+    if local {
+        let original = entry.version == Some(TranscriptVersion::Original);
+        if !entry.raw_text.trim().is_empty() && (entry.cleaned_up || entry.ai_text.is_some()) {
+            let id = entry.id.clone();
+            let version = if original {
+                TranscriptVersion::Ai
+            } else {
+                TranscriptVersion::Original
+            };
+            items.push(command(
+                t,
+                "entry-version",
+                if original {
+                    "Use AI version"
+                } else {
+                    "Undo AI edit"
+                },
+                "",
+                move |s, _| {
+                    let patch = UiHistoryEntryPatch {
+                        version: Some(version),
+                        ..Default::default()
+                    };
+                    change_entry(s, &id, patch);
+                },
+            ));
+        }
+        let (id, starred) = (entry.id.clone(), entry.starred);
+        items.push(command(
+            t,
+            "entry-star",
+            if starred { "Remove star" } else { "Star" },
+            "",
+            move |s, _| {
+                let patch = UiHistoryEntryPatch {
+                    starred: Some(!starred),
+                    ..Default::default()
+                };
+                change_entry(s, &id, patch);
+            },
+        ));
+    }
+    if local {
+        let open = entry.clone();
+        items.push(command(
+            t,
+            "entry-notes",
+            if entry.annotations.is_some() {
+                "Agent Notes…"
+            } else {
+                "Add Agent Note…"
+            },
+            "",
+            move |s, _| s.open_history_entry(open.clone()),
+        ));
+    }
+    if let Some(path) = entry.audio_path.clone() {
+        items.push(command(
+            t,
+            "entry-folder",
+            "Show in folder",
+            "",
+            move |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    b.show_file(path.clone().into());
+                }
+            },
+        ));
+    }
+    items.push(separator(t, "entry-sep"));
+    items.push(command(t, "entry-delete", "Delete…", "", move |s, _| {
+        history_panel::ask_to_delete(s, &entry);
+    }));
+    items
+}
+
+/// Save a change to a History entry, or make it in the sample list.
+fn change_entry(s: &mut AppState, id: &str, patch: UiHistoryEntryPatch) {
+    if let Some(b) = s.backend.clone() {
+        b.update_history_entry(id.to_owned(), patch);
+    } else if let Some(entry) = s.history.iter_mut().find(|e| e.id == id) {
+        entry.starred = patch.starred.unwrap_or(entry.starred);
+        entry.version = patch.version.or(entry.version);
+    }
+}
+
+fn past_meeting_items(s: &AppState, t: &Theme) -> Vec<El> {
+    let mut items = vec![command(t, "sb-mtg-refresh", "Refresh", "", |s, _| {
+        if let Some(b) = s.backend.clone() {
+            b.refresh_meetings();
+        }
+    })];
+    if meeting::finished_here(s).next().is_some() {
+        items.push(command(
+            t,
+            "sb-mtg-export",
+            "Export past meetings…",
+            "",
+            |s, _| meeting::open_archive_export(s),
+        ));
+        items.push(separator(t, "sb-mtg-sep"));
+        items.push(command(
+            t,
+            "sb-mtg-clear",
+            "Clear past meetings…",
+            "",
+            |s, _| meeting::ask_to_clear(s),
+        ));
+    }
+    items
+}
+
 fn profile_items(s: &AppState, t: &Theme) -> Vec<El> {
     let id = s.profile_menu.0.clone();
     let chosen = s.start_profile_id() == id;

@@ -3,6 +3,7 @@
 pub mod compact;
 pub mod extra_modals;
 pub mod history;
+pub mod history_panel;
 pub mod host;
 pub mod meeting;
 pub mod meeting_column;

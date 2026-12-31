@@ -75,9 +75,10 @@ const fn min_window_size(mode: WindowMode) -> (f32, f32) {
     }
 }
 
-fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+/// The main display's usable size in points.
+fn primary_work_area() -> Option<(f32, f32)> {
     let displays = rune::displays();
-    let work_area = displays
+    displays
         .iter()
         .find(|d| d.primary)
         .or(displays.first())
@@ -88,8 +89,11 @@ fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) 
                 (f64::from(width) / scale) as f32,
                 (f64::from(height) / scale) as f32,
             )
-        });
-    fit_window_size(mode, font_scale, work_area)
+        })
+}
+
+fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+    fit_window_size(mode, font_scale, primary_work_area())
 }
 
 fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f32)>) -> (f32, f32) {
@@ -105,6 +109,30 @@ fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f3
         (base_w * scale).round().min(width - 32.0).max(min_w),
         (base_h * scale).round().min(height - 32.0).max(min_h),
     )
+}
+
+/// Opening the side panel makes the window wider by it, so the page keeps its size; closing it
+/// gives the width back. A maximized window, or a screen without the room, is left alone.
+fn widen_for_panel(s: &mut AppState, tx: &mut Tx) {
+    if s.window_mode != WindowMode::Normal {
+        s.widened_for_panel = false;
+        return;
+    }
+    if s.history_open == s.widened_for_panel || tx.window_maximized() {
+        return;
+    }
+    let Some((width, height)) = s.window_size else {
+        return;
+    };
+    s.widened_for_panel = s.history_open;
+    let panel = shell::HISTORY_WIDTH * f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
+    if s.history_open {
+        let room = primary_work_area().map_or(f32::INFINITY, |(w, _)| w - 32.0);
+        tx.resize_window(((width + panel).min(room).max(width), height));
+    } else {
+        let least = min_window_size(WindowMode::Normal).0;
+        tx.resize_window(((width - panel).max(least), height));
+    }
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
@@ -171,6 +199,8 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             tx.resize_window(size);
         }
     }
+
+    widen_for_panel(s, tx);
 
     let changed = s.step(dt);
     if !s.needs_archive() {
@@ -598,6 +628,22 @@ fn make_spec() -> AppSpec<AppState> {
         ("history", |s| {
             s.history_open = true;
         }),
+        ("history-walkthroughs", |s| {
+            s.page = Page::Walkthrough;
+            s.history_open = true;
+        }),
+        ("history-meetings", |s| {
+            s.page = Page::Meeting;
+            s.history_open = true;
+        }),
+        ("history-entry-menu", |s| {
+            s.history_open = true;
+            s.open_entry_menu("sample-1".into(), [900.0, 200.0]);
+        }),
+        ("history-menu", |s| {
+            s.history_open = true;
+            s.open_menu(crate::state::DropdownMenu::History, "hist-menu-btn");
+        }),
         ("result", |s| {
             if let Some(entry) = s.history.first().cloned() {
                 s.show_dictation_result(entry);
@@ -980,6 +1026,14 @@ pub fn run(config: LaunchConfig) {
     .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT))
     .recover_panics(true)
     .on_key_capture(on_key_capture)
+    .on_window_geometry(|s, now, _| {
+        let (w, h) = now.physical_size;
+        if w > 0 && h > 0 {
+            let scale = now.scale_factor.max(0.5);
+            s.window_size = Some(((f64::from(w) / scale) as f32, (f64::from(h) / scale) as f32));
+        }
+        false
+    })
     .on_close_request(on_close_request)
     .on_quit_request(on_quit_request)
     .on_quit(on_quit);
