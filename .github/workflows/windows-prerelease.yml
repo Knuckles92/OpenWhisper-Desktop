@@ -1,0 +1,82 @@
+# Build the Windows files for a prerelease from an exact commit, then install,
+# open, upgrade and uninstall those same files. Read-only: never publishes or tags.
+name: Windows Prerelease
+
+on:
+  push:
+    branches: ["claude/project-thread-xg8l05"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-prerelease
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  SOURCE_COMMIT: 8d83c772754dbc4ad1004d5d6324cf457f17b71e
+  VERSION: 0.1.0-alpha.2
+
+jobs:
+  build:
+    name: Build the Windows files
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked -p openwhisper-rune -p ow-cli --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater
+      - name: Stage, pack and build Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\packaging\windows\stage-windows.ps1 -Version $env:VERSION -StageDir out\stage\win64 -CreateArchive
+          .\out\stage\win64\openwhisper-updater.exe --verify-archive "out\installer\OpenWhisper-$env:VERSION-win64.zip" --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'The updater rejected the archive' }
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceDir=$PWD\out\stage\win64" "/DOutputDir=$PWD\out\installer" packaging\windows\OpenWhisper.iss
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+          .\packaging\windows\qualify-release.ps1 -OutputDir out\installer -StageDir out\stage\win64 -Version $env:VERSION -Commit $env:SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-prerelease
+          path: out/installer/
+          if-no-files-found: error
+          retention-days: 14
+
+  installer:
+    name: ${{ matrix.os }} (${{ matrix.scenario }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        scenario: [clean, upgrade, beside-python]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-prerelease
+          path: candidate
+      - name: Test the candidate installer
+        shell: pwsh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: ./packaging/tests/candidate-installer.ps1 -CandidateDir candidate -Version $env:VERSION -Scenario $env:SCENARIO -OutDir out/installer-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-test-${{ matrix.os }}-${{ matrix.scenario }}
+          path: out/installer-test/
+          retention-days: 14
