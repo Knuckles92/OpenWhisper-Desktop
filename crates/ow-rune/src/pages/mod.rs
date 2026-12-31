@@ -1,5 +1,6 @@
 //! All OpenWhisper Rune screens and modals.
 
+pub mod calendar;
 pub mod compact;
 pub mod extra_modals;
 pub mod history;

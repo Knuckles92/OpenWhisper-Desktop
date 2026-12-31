@@ -698,11 +698,7 @@ fn entry_items(s: &AppState, t: &Theme) -> Vec<El> {
                 },
                 "",
                 move |s, _| {
-                    let patch = UiHistoryEntryPatch {
-                        version: Some(version),
-                        ..Default::default()
-                    };
-                    change_entry(s, &id, patch);
+                    use_version(s, &id, version);
                 },
             ));
         }
@@ -753,6 +749,15 @@ fn entry_items(s: &AppState, t: &Theme) -> Vec<El> {
         history_panel::ask_to_delete(s, &entry);
     }));
     items
+}
+
+/// Choose which of an entry's two texts History, search and exports use.
+pub fn use_version(s: &mut AppState, id: &str, version: TranscriptVersion) {
+    let patch = UiHistoryEntryPatch {
+        version: Some(version),
+        ..Default::default()
+    };
+    change_entry(s, id, patch);
 }
 
 /// Save a change to a History entry, or make it in the sample list.

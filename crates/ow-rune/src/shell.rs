@@ -78,7 +78,7 @@ fn attach_modals(mut root: El, s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         root = root.child(pages::history::viewer_modal(s, t, entry, size));
     }
     if s.history_calendar.is_some() {
-        root = root.child(pages::extra_modals::history_calendar_modal(s, t, size));
+        root = root.child(pages::calendar::modal(s, t, size));
     }
     if s.history_export.is_some() {
         root = root.child(pages::extra_modals::history_export_modal(s, t, size));

@@ -109,7 +109,7 @@ fn export_picker_retains_checked_rows_when_search_changes() {
     press(&mut rt, "exp-row-sample-2");
     let exp = rt.state.history_export.as_ref().unwrap();
     assert_eq!(exp.selected_ids.as_ref().unwrap().len(), 2);
-    press(&mut rt, "exp-choose");
+    press(&mut rt, "exp-all");
     assert!(
         rt.state
             .history_export
@@ -250,9 +250,10 @@ fn reader_never_saves_a_preview_or_offers_missing_audio() {
     entry.audio_path = None;
     rt.update(|s, _| s.open_history_entry(entry.clone()));
     rt.frame(0.25);
+    assert!(rt.find("viewer-retry-btn").is_none());
+    press(&mut rt, "viewer-notes-btn");
     assert!(rt.state.editing_notes.text.is_empty());
     assert!(rt.state.editing_summary.text.is_empty());
-    assert!(rt.find("viewer-retry-btn").is_none());
     assert!(rt.find("viewer-save-btn").is_some());
     rt.update(|s, _| s.viewer_notes_status = Some(Err("Read failed".to_owned())));
     rt.frame(0.25);
@@ -260,8 +261,7 @@ fn reader_never_saves_a_preview_or_offers_missing_audio() {
     entry.origin_device_id = Some("another-device".into());
     rt.update(|s, _| s.open_history_entry(entry));
     rt.frame(0.25);
-    assert!(rt.find("viewer-save-btn").is_none());
-    assert!(rt.find("viewer-title-edit").is_none());
+    assert!(rt.find("viewer-notes-btn").is_none());
 }
 
 #[test]

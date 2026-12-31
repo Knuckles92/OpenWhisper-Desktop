@@ -264,7 +264,7 @@ fn card(t: &Theme, key: String, label: String, selected: bool) -> El {
 }
 
 /// A small tinted label with an outline, as on every card.
-fn chip(words: impl Into<String>, ink: Color, wash: Color) -> El {
+pub(super) fn chip(words: impl Into<String>, ink: Color, wash: Color) -> El {
     row()
         .h(20.0)
         .px(8.0)
@@ -283,7 +283,7 @@ fn chip(words: impl Into<String>, ink: Color, wash: Color) -> El {
 }
 
 /// `R-042`; a press copies it.
-fn reference(s: &AppState, t: &Theme, words: &str) -> El {
+pub(super) fn reference(s: &AppState, t: &Theme, words: &str) -> El {
     let key = format!("panel-ref-{words}");
     let copied = s.copied_key.as_ref().is_some_and(|(k, _)| *k == key);
     let copy = words.to_owned();
@@ -359,7 +359,7 @@ fn small_button(
 }
 
 /// "Dec 31, 2026 09:42 AM", in local time.
-fn when(iso: &str, format: &str) -> String {
+pub(super) fn when(iso: &str, format: &str) -> String {
     match chrono::DateTime::parse_from_rfc3339(iso) {
         Ok(stamp) => stamp
             .with_timezone(&chrono::Local)
@@ -546,7 +546,7 @@ pub fn source_name(source: &str) -> &'static str {
     }
 }
 
-fn kind_words(source: &str) -> &'static str {
+pub(super) fn kind_words(source: &str) -> &'static str {
     match source {
         "failed_recording" => "Transcription failed",
         "command" => "Command",
@@ -557,7 +557,7 @@ fn kind_words(source: &str) -> &'static str {
 }
 
 /// "Parakeet Unified EN 0.6B" for a model this computer lists, else its id.
-fn model_name(s: &AppState, id: &str) -> String {
+pub(super) fn model_name(s: &AppState, id: &str) -> String {
     s.models
         .iter()
         .find(|m| m.id == id)
@@ -700,7 +700,7 @@ fn history_card(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
     item
 }
 
-fn file_size(bytes: u64) -> String {
+pub(super) fn file_size(bytes: u64) -> String {
     let mb = bytes as f64 / (1024.0 * 1024.0);
     if mb >= 1.0 {
         format!("{mb:.1} MB")

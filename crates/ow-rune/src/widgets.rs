@@ -431,6 +431,109 @@ fn button_base(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DialogButton {
+    Primary,
+    Plain,
+    /// Costs time or money, such as transcribing again.
+    Warning,
+    Delete,
+    Close,
+}
+
+/// The large buttons along the bottom of a pop-up.
+pub fn dialog_button(
+    t: &Theme,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    kind: DialogButton,
+) -> El {
+    let label = label.into();
+    let (fill, ink) = match kind {
+        DialogButton::Primary => (t.accent, Color::WHITE),
+        DialogButton::Plain => (Color::TRANSPARENT, t.text),
+        DialogButton::Warning => (t.amber.alpha(0.16), t.amber_text),
+        DialogButton::Delete => (t.red, Color::WHITE),
+        DialogButton::Close => (t.surface, t.accent_soft),
+    };
+    let button = row()
+        .key(key.into())
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(40.0)
+        .min_w(96.0)
+        .px(20.0)
+        .center()
+        .shrink_by(0.0)
+        .radius(8.0)
+        .fill(fill)
+        .press_brightness(0.9)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .motion(MOTION_SNAP)
+        .child(
+            text(label)
+                .font(font(14.0, 650.0).lh(19.0))
+                .color(ink)
+                .a11y_hidden(),
+        );
+    match kind {
+        DialogButton::Plain => button.border(1.0, t.border_strong).hover_fill(t.hover),
+        DialogButton::Close => button.hover_fill(t.hover),
+        _ => button.hover_brightness(1.08),
+    }
+}
+
+fn choice_row(t: &Theme, key: String, label: String, on: bool, role: &'static str) -> El {
+    let round = role == "radio";
+    let mark = el()
+        .size(18.0, 18.0)
+        .center()
+        .shrink_by(0.0)
+        .radius(if round { 9.0 } else { 4.0 })
+        .fill(if on { t.accent } else { t.sunken })
+        .border(1.0, if on { t.accent } else { t.border_strong })
+        .children(on.then(|| {
+            if round {
+                el().size(8.0, 8.0).radius(4.0).fill(Color::WHITE)
+            } else {
+                icon(&icons::CHECK, 12.0).color(Color::WHITE)
+            }
+        }));
+    row()
+        .key(key)
+        .role(role)
+        .label(label.clone())
+        .checked(on)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .min_h(22.0)
+        .gap(8.0)
+        .center_y()
+        .radius(4.0)
+        .focus_ring(2.0, 2.0, t.focus_ring_color())
+        .child(mark)
+        .child(
+            text(label)
+                .font(font(13.0, 440.0).lh(18.0))
+                .color(t.text)
+                .wrap()
+                .min_w(0.0)
+                .a11y_hidden(),
+        )
+}
+
+/// A tick box and its words.
+pub fn check_row(t: &Theme, key: impl Into<String>, label: impl Into<String>, on: bool) -> El {
+    choice_row(t, key.into(), label.into(), on, "checkbox")
+}
+
+/// One of a few choices, as a round button and its words.
+pub fn radio_row(t: &Theme, key: impl Into<String>, label: impl Into<String>, on: bool) -> El {
+    choice_row(t, key.into(), label.into(), on, "radio")
+}
+
 /// Blue words that act, such as "Change" beside a card's title.
 #[must_use]
 pub fn link_button(t: &Theme, key: impl Into<String>, label: impl Into<String>) -> El {

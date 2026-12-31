@@ -377,6 +377,7 @@ pub struct AppState {
     pub widened_for_panel: bool,
     pub viewing_entry: Option<UiHistoryEntry>,
     pub viewing_raw_tab: bool,
+    pub viewer_part: crate::pages::history::ViewerPart,
     pub viewer_find_open: bool,
     pub viewer_find_query: TextEdit,
     pub viewer_zoom_pct: u16,
@@ -617,6 +618,7 @@ impl AppState {
             widened_for_panel: false,
             viewing_entry: None,
             viewing_raw_tab: false,
+            viewer_part: Default::default(),
             viewer_find_open: false,
             viewer_find_query: TextEdit::new(""),
             viewer_zoom_pct: 100,
@@ -1848,6 +1850,7 @@ impl AppState {
             year: day.0,
             month: day.1,
             selected_day: Some(day),
+            ..Default::default()
         });
         self.load_archive();
     }
@@ -1860,7 +1863,8 @@ impl AppState {
         self.editing_notes = TextEdit::new("");
         self.editing_summary = TextEdit::new("");
         self.editing_tags = TextEdit::new(entry.tags.join(", "));
-        self.viewing_raw_tab = false;
+        self.viewing_raw_tab = entry.version == Some(ow_db::history::TranscriptVersion::Original);
+        self.viewer_part = Default::default();
         self.viewer_find_open = false;
         self.viewer_find_query = TextEdit::new("");
         self.viewer_annotation = None;

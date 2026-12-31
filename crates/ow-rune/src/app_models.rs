@@ -757,11 +757,14 @@ impl LogReviewUiState {
 }
 
 /// History Calendar monthly filter modal state.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct HistoryCalendarState {
     pub year: i32,
     pub month: u32,
     pub selected_day: Option<(i32, u32, u32)>,
+    /// Dictations, Files and Meetings, in that order.
+    pub hidden_kinds: [bool; 3],
+    pub picking_month: bool,
 }
 
 /// History Export modal state.
@@ -775,6 +778,8 @@ pub struct HistoryExportState {
     pub selected_ids: Option<std::collections::HashSet<String>>,
     pub selection_search: TextEdit,
     pub selection_page: usize,
+    /// Whether the two dates below count.
+    pub date_range: bool,
     pub from_date: TextEdit,
     pub to_date: TextEdit,
     pub last_preview: Option<String>,
@@ -791,6 +796,7 @@ impl Default for HistoryExportState {
             selected_ids: None,
             selection_search: TextEdit::new(""),
             selection_page: 0,
+            date_range: false,
             from_date: TextEdit::new(""),
             to_date: TextEdit::new(""),
             last_preview: None,

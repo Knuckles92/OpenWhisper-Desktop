@@ -36,6 +36,7 @@ use crate::app_models::{
 };
 use crate::bridge::BackendBridge;
 use crate::media::make_demo_screenshot;
+use crate::pages::history::ViewerPart;
 use crate::state::{AppState, OverlayPhase, Page, SettingsPage};
 use crate::theme::theme_for_state;
 use ow_app::call_watch::CallCard;
@@ -379,6 +380,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         return true;
                     }
                     'f' if s.viewing_entry.is_some() => {
+                        s.viewer_part = ViewerPart::Reading;
                         s.viewer_find_open = true;
                         tx.focus_when_shown_and_reveal("viewer-find-input", true);
                         return true;
@@ -509,6 +511,8 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.viewing_entry.is_some() {
             if s.viewer_find_open {
                 s.viewer_find_open = false;
+            } else if s.viewer_part != ViewerPart::Entry {
+                s.viewer_part = ViewerPart::Entry;
             } else {
                 s.viewing_entry = None;
             }
@@ -652,6 +656,18 @@ fn make_spec() -> AppSpec<AppState> {
         ("reader", |s| {
             if let Some(entry) = s.history.first().cloned() {
                 s.open_history_entry(entry);
+            }
+        }),
+        ("reader-reading", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.open_history_entry(entry);
+                s.viewer_part = ViewerPart::Reading;
+            }
+        }),
+        ("reader-notes", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.open_history_entry(entry);
+                s.viewer_part = ViewerPart::Notes;
             }
         }),
         ("export", |s| {
@@ -993,6 +1009,7 @@ fn make_spec() -> AppSpec<AppState> {
                 year: 2026,
                 month: 12,
                 selected_day: Some((2026, 12, 29)),
+                ..Default::default()
             });
             s.load_archive();
         }),
