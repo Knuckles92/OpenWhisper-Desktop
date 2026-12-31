@@ -5,7 +5,7 @@
 //! Cancel -> Keep/Discard confirmation, cancellable AI Write-up status banner, real interactive
 //! `finish_walkthrough`, and backend-synced Live Ink overlay launch.
 
-use crate::app_models::{InkSessionState, SnapDestination, SnapSessionState};
+use crate::app_models::{SnapDestination, SnapSessionState};
 use crate::icons;
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, ToastTone};
@@ -157,7 +157,6 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                 .gap(4.0)
                 .center_y()
                 .child({
-                    let ink_wt_id = wt_id.clone();
                     icon_button(
                         t,
                         "wt-col-ink",
@@ -170,25 +169,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                         },
                         28.0,
                     )
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        if s.ink_session.is_some() {
-                            s.ink_session = None;
-                            crate::windows::ink::close(s);
-                        } else if let Some(b) = s.backend.clone() {
-                            b.open_live_ink_session(
-                                ink_wt_id.clone(),
-                                s.walkthrough_ui.auto_mode,
-                                s.walkthrough_ui.capture_delay_secs,
-                            );
-                        } else {
-                            s.ink_session = Some(InkSessionState::new(
-                                ink_wt_id.clone(),
-                                s.walkthrough_ui.auto_mode,
-                                s.walkthrough_ui.capture_delay_secs,
-                            ));
-                            crate::windows::ink::open(s, tx);
-                        }
-                    })
+                    .on_press(crate::pages::walkthrough::toggle_ink)
                 })
                 .child(
                     icon_button(

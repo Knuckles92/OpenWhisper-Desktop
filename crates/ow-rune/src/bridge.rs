@@ -8,6 +8,7 @@ use crate::app_models::{
     CallCardUiState, DownloadProgressRow, LogReviewUiState, SnapDestination, SnapSessionState,
     WalkthroughReadyUiState,
 };
+use crate::live_ink::LiveInk;
 use crate::media::{CachedImage, decode_data_url};
 use crate::overlay;
 use crate::state::{AppState, ConsentDialogState, LogEntryRow, OverlayPhase, ToastTone};
@@ -136,6 +137,7 @@ pub fn read_recent_log_lines(paths: &AppPaths) -> Vec<LogEntryRow> {
 pub struct RuneEventEmitter {
     handle: OnceLock<AppHandle<AppState>>,
     scratchpad_focused: AtomicBool,
+    live_ink: Mutex<Option<Arc<LiveInk>>>,
 }
 
 impl Default for RuneEventEmitter {
@@ -150,15 +152,54 @@ impl RuneEventEmitter {
         Self {
             handle: OnceLock::new(),
             scratchpad_focused: AtomicBool::new(false),
+            live_ink: Mutex::new(None),
         }
     }
 
     pub fn attach(&self, handle: AppHandle<AppState>) {
         let _ = self.handle.set(handle);
     }
+
+    /// The drawing bar's session, which clicks and the end of a recording must reach.
+    pub fn set_live_ink(&self, live: Option<Arc<LiveInk>>) {
+        *self
+            .live_ink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = live;
+    }
+
+    fn live_ink(&self, id: &str) -> Option<Arc<LiveInk>> {
+        self.live_ink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .filter(|live| live.id == id)
+    }
 }
 
 impl EventEmitter for RuneEventEmitter {
+    /// While the bar is up, its board decides which click becomes a screenshot.
+    fn walkthrough_click(&self, id: &str, point: ow_walkthrough::snap::Point) -> bool {
+        let Some(live) = self.live_ink(id).filter(|live| live.auto) else {
+            return false;
+        };
+        if live.click(point)
+            && let Some(handle) = self.handle.get()
+        {
+            handle.update(|_, tx| tx.wake_after(Duration::ZERO));
+        }
+        true
+    }
+
+    fn finish_drawing(&self, id: &str) {
+        let Some(live) = self.live_ink(id) else {
+            return;
+        };
+        for error in live.finish().into_iter().filter_map(Result::err) {
+            self.emit("snap:error", serde_json::json!({ "message": error }));
+        }
+    }
+
     fn insert_into_scratchpad(&self, text: &str) -> bool {
         let Some(handle) = self.handle.get() else {
             return false;
@@ -327,6 +368,27 @@ impl BackendBridge {
         if !self.controller.is_shutting_down() {
             let _ = self.controller.shutdown();
         }
+    }
+
+    /// Route clicks and the end of the recording to `live`, and claim or release F8 and F9.
+    pub fn set_live_ink(self: &Arc<Self>, live: Option<Arc<LiveInk>>) {
+        let owner = live.as_ref().map(|live| live.id.clone());
+        self.emitter.set_live_ink(live);
+        self.sync_ink_shortcuts(owner);
+    }
+
+    pub fn sync_ink_shortcuts(self: &Arc<Self>, owner: Option<String>) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.hotkey_runtime()
+                    .drawing_shortcuts(&ctrl, owner.as_deref())
+            },
+            |s, _, shortcuts| {
+                if let Some(ink) = &mut s.ink_session {
+                    ink.shortcuts = shortcuts;
+                }
+            },
+        );
     }
 
     pub fn update_ui(&self, f: impl FnOnce(&mut AppState, &mut rune::Tx) + Send + 'static) {
@@ -2261,7 +2323,7 @@ impl BackendBridge {
                     s.active_walkthrough = None;
                     s.walkthrough_ui.cancel_confirming = false;
                     crate::windows::walkthrough_column::close(s);
-                    crate::windows::ink::close(s);
+                    crate::windows::ink::end(s);
                     if let Some(b) = s.backend.clone() {
                         b.refresh_walkthroughs();
                     }
@@ -3820,14 +3882,10 @@ pub(crate) fn apply_backend_event(
             tx.wake_after(Duration::ZERO);
         }
         "walkthrough:mark" => {
-            if let Some(b) = s.backend.clone()
-                && let Some(id) = payload
-                    .get("walkthroughId")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| s.active_walkthrough.as_ref().map(|w| w.id.clone()))
+            if let (Some(owner), Some(action)) =
+                (payload["owner"].as_str(), payload["action"].as_str())
             {
-                b.load_walkthrough_detail(id);
+                crate::windows::ink::shortcut(s, owner, action, tx);
             }
             tx.wake_after(Duration::ZERO);
         }
@@ -3904,7 +3962,7 @@ pub(crate) fn apply_backend_event(
                     s.walkthrough_recording = false;
                     s.walkthrough_paused = false;
                     crate::windows::walkthrough_column::close(s);
-                    crate::windows::ink::close(s);
+                    crate::windows::ink::end(s);
                 }
                 bridge.refresh_walkthroughs();
             }
@@ -3941,14 +3999,6 @@ pub(crate) fn apply_backend_event(
         "call:card" => {
             if let Some(bridge) = s.backend.clone() {
                 bridge.refresh_call_card_async();
-            }
-        }
-        "snap:countdown" => {
-            if let Some(secs) = payload.get("seconds").and_then(Value::as_u64)
-                && let Some(ink) = &mut s.ink_session
-            {
-                ink.countdown_secs = secs as f32;
-                tx.wake_after(Duration::ZERO);
             }
         }
         "download:progress" => {

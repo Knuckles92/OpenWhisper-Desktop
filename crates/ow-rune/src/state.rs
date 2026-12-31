@@ -3,7 +3,7 @@
 
 use crate::app_models::{
     ActionEditorState, AppUpdateModalState, CallCardUiState, HistoryCalendarState,
-    HistoryExportState, HotkeyCaptureState, InkSessionState, LogReviewUiState, MeetingExtraState,
+    HistoryExportState, HotkeyCaptureState, LogReviewUiState, MeetingExtraState,
     ProfileEditorState, QuickRecordExtra, RemoteExtraState, SetupWizardState, SnapSessionState,
     WalkthroughReadyUiState, WalkthroughUiState, WindowMode,
 };
@@ -288,9 +288,7 @@ pub struct AppState {
     pub walkthrough_column_window: Option<rune::WindowHandle>,
     pub walkthrough_ready_window: Option<rune::WindowHandle>,
     pub snap_window: Option<rune::WindowHandle>,
-    pub ink_window: Option<rune::WindowHandle>,
-    pub ink_bar_window: Option<rune::WindowHandle>,
-    pub ink_click_through_active: bool,
+    pub ink_windows: crate::windows::ink::InkWindows,
     pub call_card_window: Option<rune::WindowHandle>,
     pub scratchpad_window: Option<rune::WindowHandle>,
 
@@ -298,7 +296,7 @@ pub struct AppState {
     pub walkthrough_ui: WalkthroughUiState,
     pub walkthrough_ready: Option<WalkthroughReadyUiState>,
     pub snap_session: Option<SnapSessionState>,
-    pub ink_session: Option<InkSessionState>,
+    pub ink_session: Option<crate::live_ink::InkSession>,
     pub call_card: Option<CallCardUiState>,
     pub call_app_rules: Vec<CallAppRule>,
     pub profile_editor: Option<ProfileEditorState>,
@@ -532,9 +530,7 @@ impl AppState {
             walkthrough_column_window: None,
             walkthrough_ready_window: None,
             snap_window: None,
-            ink_window: None,
-            ink_bar_window: None,
-            ink_click_through_active: false,
+            ink_windows: crate::windows::ink::InkWindows::default(),
             call_card_window: None,
             scratchpad_window: None,
             walkthrough_ui: WalkthroughUiState::default(),
@@ -2017,10 +2013,6 @@ impl AppState {
                         "running" | "installing" | "starting"
                     )
                 }))
-            || self
-                .ink_session
-                .as_ref()
-                .is_some_and(|i| i.countdown_secs > 0.0)
         {
             return Some(Duration::from_millis(120));
         }
@@ -2184,17 +2176,6 @@ impl AppState {
             }
         } else {
             self.rem_deep.host_models_poll_accum = 0.0;
-        }
-
-        // Live Ink Auto Mode capture delay countdown.
-        if let Some(ink) = &mut self.ink_session
-            && ink.countdown_secs > 0.0
-        {
-            let prev = ink.countdown_secs.ceil() as i32;
-            ink.countdown_secs = (ink.countdown_secs - dt).max(0.0);
-            if (ink.countdown_secs.ceil() as i32) != prev {
-                rebuild = true;
-            }
         }
 
         if self.settings_open && self.settings_page == SettingsPage::Appearance {

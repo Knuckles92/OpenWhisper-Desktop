@@ -10,6 +10,7 @@ pub mod bridge_settings;
 pub mod bridge_walkthrough;
 mod history_archive;
 pub mod icons;
+pub mod live_ink;
 pub mod looks;
 pub mod media;
 mod menus;
@@ -32,10 +33,11 @@ pub mod windows;
 mod workflow_tests;
 
 use crate::app_models::{
-    CallCardUiState, HistoryCalendarState, InkSessionState, SnapDestination, SnapMark,
-    SnapSessionState, SnapTool, WalkthroughReadyUiState, WindowMode,
+    CallCardUiState, HistoryCalendarState, SnapDestination, SnapMark, SnapSessionState, SnapTool,
+    WalkthroughReadyUiState, WindowMode,
 };
 use crate::bridge::BackendBridge;
+use crate::live_ink::InkSession;
 use crate::media::make_demo_screenshot;
 use crate::pages::history::ViewerPart;
 use crate::state::{AppState, OverlayPhase, Page, SettingsPage};
@@ -44,6 +46,7 @@ use crate::theme::theme_for_state;
 use ow_app::call_watch::CallCard;
 use ow_app::controller::WalkthroughReady;
 use ow_core::RecordingOverlayLook;
+use ow_walkthrough::live::Tool;
 use rune::{
     App, AppSpec, CloseResponse, Color, ColorScheme, Cx, El, Key, KeyEvent, QuitResponse, Titlebar,
     Tx, WindowOptions,
@@ -206,7 +209,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     widen_for_panel(s, tx);
     pages::settings::reveal_open_page(s, tx);
 
-    let changed = s.step(dt);
+    let changed = s.step(dt) | windows::ink::step(s, tx);
     if !s.needs_archive() {
         s.archive = None;
     }
@@ -219,9 +222,10 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     overlay::close_overlay_when_idle(s);
     windows::sync_secondary_windows(s);
-    windows::ink::sync_click_through(s);
+    windows::ink::sync(s, tx);
     tray::sync_tray(s);
-    if let Some(interval) = s.next_wake_interval() {
+    let wakes = [s.next_wake_interval(), windows::ink::next_wake(s)];
+    if let Some(interval) = wakes.into_iter().flatten().min() {
         tx.wake_after(interval);
     } else {
         s.last_poll_instant = None;
@@ -412,19 +416,8 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             windows::snap::close(s);
             return true;
         }
-        // While OpenWhisper is the subject, Esc in its main window closes what the user is looking
-        // at. Live Ink's own windows still take Esc for themselves.
-        let ink_armed = s.ink_session.as_ref().is_some_and(|ink| ink.tool.is_some());
-        if s.ink_session.is_some() && (ink_armed || !s.captures_own_windows()) {
-            if let Some(ink) = &mut s.ink_session
-                && ink.tool.is_some()
-            {
-                ink.tool = None;
-                windows::ink::sync_click_through(s);
-                return true;
-            }
-            s.ink_session = None;
-            windows::ink::close(s);
+        // Esc puts a drawing tool down. The bar stays up until the recording ends.
+        if windows::ink::escape(s, tx) {
             return true;
         }
         if s.menu.is_some() {
@@ -1007,52 +1000,23 @@ fn make_spec() -> AppSpec<AppState> {
             s.snap_session = Some(sn);
             s.headless_surface_preview = Some("snap");
         }),
-        ("ink", |s| {
-            let mut ink = InkSessionState::new("wt-sample-1".into(), true, 3);
-            ink.region_rect = Some([0.11, 0.12, 0.78, 0.74]);
-            ink.marks = vec![
-                SnapMark {
-                    id: 1,
-                    tool: SnapTool::Arrow,
-                    color_idx: 0,
-                    stroke_width: 4.5,
-                    start: [0.46, 0.64],
-                    end: [0.74, 0.30],
-                    points: Vec::new(),
-                    step_num: 0,
-                    text: String::new(),
-                    infill: false,
-                    redact_style: "blackout".into(),
-                },
-                SnapMark {
-                    id: 2,
-                    tool: SnapTool::Ellipse,
-                    color_idx: 2,
-                    stroke_width: 3.5,
-                    start: [0.72, 0.22],
-                    end: [0.85, 0.35],
-                    points: Vec::new(),
-                    step_num: 0,
-                    text: String::new(),
-                    infill: true,
-                    redact_style: "blackout".into(),
-                },
-                SnapMark {
-                    id: 3,
-                    tool: SnapTool::Step,
-                    color_idx: 3,
-                    stroke_width: 3.5,
-                    start: [0.44, 0.65],
-                    end: [0.44, 0.65],
-                    points: Vec::new(),
-                    step_num: 1,
-                    text: String::new(),
-                    infill: false,
-                    redact_style: "blackout".into(),
-                },
-            ];
-            s.ink_session = Some(ink);
-            s.headless_surface_preview = Some("ink");
+        ("ink", |s| ink_scene(s, "ink", true, None)),
+        ("ink-bar", |s| ink_scene(s, "ink-bar", true, None)),
+        ("ink-bar-arrow", |s| {
+            ink_scene(s, "ink-bar", true, Some(Tool::Arrow))
+        }),
+        ("ink-bar-redact", |s| {
+            ink_scene(s, "ink-bar", true, Some(Tool::Redact))
+        }),
+        ("ink-bar-text", |s| {
+            ink_scene(s, "ink-bar", true, Some(Tool::Text))
+        }),
+        ("ink-bar-manual", |s| ink_scene(s, "ink-bar", false, None)),
+        ("ink-bar-picker", |s| {
+            ink_scene(s, "ink-bar", true, None);
+            if let Some(ink) = &mut s.ink_session {
+                ink.delay_open = true;
+            }
         }),
         ("call-card", |s| {
             s.call_card = Some(CallCardUiState::new(CallCard::Offer {
@@ -1262,4 +1226,61 @@ pub fn run(config: LaunchConfig) {
     }
 
     app.run();
+}
+
+/// Live drawing for the headless pictures: a few marks inside a picked region.
+fn ink_scene(s: &mut AppState, surface: &'static str, auto: bool, tool: Option<Tool>) {
+    use ow_walkthrough::live::Action;
+    use ow_walkthrough::snap::PointF;
+    let ink = InkSession::demo("wt-sample-1", auto, u16::from(surface == "ink") * 3);
+    let act = |action| {
+        let _ = crate::live_ink::act(&ink, Some(0), action);
+    };
+    if surface == "ink" {
+        act(Action::Keep { enabled: true });
+        type Drawn = (Tool, usize, &'static [(f64, f64)], &'static str);
+        let marks: [Drawn; 7] = [
+            (Tool::Region, 0, &[(160.0, 120.0), (1280.0, 780.0)], ""),
+            (Tool::Arrow, 0, &[(660.0, 560.0), (1060.0, 280.0)], ""),
+            (Tool::Box, 3, &[(200.0, 330.0), (560.0, 450.0)], ""),
+            (Tool::Ellipse, 2, &[(1040.0, 200.0), (1230.0, 310.0)], ""),
+            (Tool::Highlight, 1, &[(230.0, 520.0), (520.0, 522.0)], ""),
+            (Tool::Step, 3, &[(640.0, 580.0)], ""),
+            (Tool::Text, 0, &[(700.0, 600.0)], "Click here"),
+        ];
+        for (tool, index, points, text) in marks {
+            act(Action::Tool { tool });
+            act(Action::Color { index });
+            act(Action::Draw {
+                tool,
+                points: points.iter().map(|&(x, y)| PointF::new(x, y)).collect(),
+                text: text.into(),
+                pinned: false,
+            });
+        }
+        act(Action::RedactStyle {
+            style: ow_core::settings::SnapRedactStyle::Pixelate,
+        });
+        act(Action::Tool { tool: Tool::Redact });
+        act(Action::Draw {
+            tool: Tool::Redact,
+            points: vec![PointF::new(460.0, 150.0), PointF::new(900.0, 220.0)],
+            text: String::new(),
+            pinned: false,
+        });
+        act(Action::Drop);
+    }
+    if let Some(tool) = tool {
+        act(Action::Tool { tool });
+    }
+    if surface == "ink" {
+        // What the app photographs to show under a Pixelate mark.
+        let style = ow_core::settings::SnapRedactStyle::Pixelate;
+        let mut cover = crate::media::RgbaSurface::from_cached(&make_demo_screenshot(0, 1280, 800));
+        cover.apply_redaction(0, 0, 1280, 800, "pixelate");
+        let key = crate::live_ink::cover_key(0, style);
+        s.media.insert(key, cover.into_cached());
+    }
+    s.ink_session = Some(ink);
+    s.headless_surface_preview = Some(surface);
 }

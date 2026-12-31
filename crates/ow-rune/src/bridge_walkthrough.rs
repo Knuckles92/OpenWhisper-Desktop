@@ -1,8 +1,9 @@
 //! BackendBridge extensions and event hooks for Walkthroughs, Snap, and Live Ink.
 
-use crate::app_models::{InkSessionState, SnapDestination, SnapMark, SnapSessionState};
+use crate::app_models::{SnapDestination, SnapSessionState};
 use crate::bridge::BackendBridge;
-use crate::media::{CachedImage, RgbaSurface, decode_data_url};
+use crate::live_ink::{LiveInk, Taken, cover_key};
+use crate::media::{CachedImage, decode_data_url};
 use crate::state::{AppState, Page, ToastTone};
 use crate::state_walkthrough::{
     ReviewViewMode, SnapDisplayInfo, WalkthroughDraftAction, active_writeup_version,
@@ -12,13 +13,16 @@ use ow_app::controller::{AppController, ControllerError};
 use ow_app::phase8_dtos::CaptureRegionInput;
 use ow_automation::actions::t3_code;
 use ow_automation::actions::walkthrough::Destination as WalkthroughSendDestination;
+use ow_core::settings::SnapRedactStyle;
 use ow_core::{WalkthroughCopyFormat, WalkthroughSnapMode};
 use ow_meeting::screenshots::ScreenshotTarget;
 use ow_platform::capture::CaptureRect;
 use ow_walkthrough::desktop::WalkthroughDocumentAction;
 use ow_walkthrough::library::{PromptEdit, RetentionPolicy, load_styles};
-use ow_walkthrough::live::Action as LiveDrawingAction;
-use ow_walkthrough::snap::{Point, Rect, WindowInfo, window_targets};
+use ow_walkthrough::live::{Action as LiveDrawingAction, Display};
+use ow_walkthrough::snap::{
+    Annotation, Point, PointF, Rect, WindowInfo, paint_annotations, window_targets,
+};
 use ow_walkthrough::snap_session::{Request as SnapRequest, Source as SnapSource, window_crop};
 use ow_walkthrough::write_up::WalkthroughWriting;
 use rune::TextEdit;
@@ -95,11 +99,12 @@ fn collect_displays(ctrl: &AppController) -> Vec<SnapDisplayInfo> {
 
 /// Title of every OpenWhisper window that exists to take the screenshot. These stay out of
 /// captures even when OpenWhisper is the subject.
-const CAPTURE_TOOL_TITLES: [&str; 4] = [
+const CAPTURE_TOOL_TITLES: [&str; 5] = [
     "RustyWhisper Walkthrough",
     "RustyWhisper Snap",
     "RustyWhisper Live Ink",
     "RustyWhisper Live Ink Controls",
+    "RustyWhisper Live Ink Region",
 ];
 
 /// Small always-on-top cards. They sit in front of the main window, so a Window shot has to look
@@ -179,6 +184,60 @@ fn compute_window_targets(bounds: Rect, windows: &[WindowInfo]) -> Vec<Rect> {
             Rect::new(r.x - bounds.x, r.y - bounds.y, r.width, r.height)
         })
         .collect()
+}
+
+/// The displays to draw on, starting with the one the person is using.
+fn drawing_displays(ctrl: &AppController) -> Vec<Display> {
+    let mut displays = collect_displays(ctrl);
+    if let Some(at) = pointer() {
+        displays.sort_by_key(|d| !d.bounds.contains(at));
+    }
+    displays
+        .into_iter()
+        .map(|d| Display {
+            name: d.name,
+            bounds: d.bounds,
+            scale: d.scale,
+            targets: Vec::new(),
+        })
+        .collect()
+}
+
+pub(crate) fn pointer() -> Option<Point> {
+    #[cfg(windows)]
+    return ow_platform::windows_ext::pointer_position().map(|(x, y)| Point::new(x, y));
+    #[cfg(not(windows))]
+    None
+}
+
+/// Every recording has the drawing bar, with or without Auto Mode.
+fn show_drawing_bar(s: &AppState, id: &str, auto: bool) {
+    let shown = s.ink_session.as_ref().is_some_and(|ink| ink.live.id == id);
+    if let Some(b) = s.backend.clone().filter(|_| !shown) {
+        b.open_live_ink_session(id.to_owned(), auto);
+    }
+}
+
+/// Show what became of a screenshot the live drawing took.
+fn apply_taken(s: &mut AppState, taken: Taken, tx: &mut rune::Tx) {
+    match taken {
+        Ok(Some(detail)) => {
+            let ids = detail.shots.iter().map(|shot| shot.id.clone()).collect();
+            let id = detail.id.clone();
+            s.active_walkthrough = Some(detail.clone());
+            s.selected_walkthrough = Some(detail.clone());
+            s.wt_deep.sync_from_detail(&detail, false);
+            if let Some(b) = s.backend.clone() {
+                b.load_walkthrough_shot_thumbnails(id, ids);
+            }
+            s.walkthrough_toast("Captured walkthrough step", tx);
+        }
+        Ok(None) => s.toast("Screenshot copied", ToastTone::Success, tx),
+        Err(error) => {
+            s.wt_deep.ink_error = Some(error.clone());
+            s.toast(error, ToastTone::Danger, tx);
+        }
+    }
 }
 
 /// Apply live backend events specific to Walkthroughs, Snap, and Live Ink.
@@ -284,23 +343,14 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 crate::windows::walkthrough_column::open(s, tx);
-                if auto_mode
-                    && s.ink_session.is_none()
-                    && let Some(b) = s.backend.clone()
-                {
-                    b.open_live_ink_session(
-                        id.to_owned(),
-                        true,
-                        s.walkthrough_ui.capture_delay_secs,
-                    );
-                }
+                show_drawing_bar(s, id, auto_mode);
             }
         }
         "snap:requested" => {
             if let Ok(req) = serde_json::from_value::<SnapRequest>(payload.clone())
                 && let Some(b) = s.backend.clone()
             {
-                b.handle_snap_request(req);
+                b.answer_snap_request(s, req, tx);
             }
         }
         "snap:countdown" => {
@@ -315,9 +365,6 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
             } else {
                 None
             };
-            if let Some(ink) = &mut s.ink_session {
-                ink.countdown_secs = f32::from(secs);
-            }
             tx.wake_after(Duration::ZERO);
         }
         "snap:error" => {
@@ -329,6 +376,12 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
         "openwhisper://settings-updated" => {
             if let Some(b) = s.backend.clone() {
                 b.walkthrough_styles();
+                let live = s.ink_session.as_ref().map(|ink| Arc::clone(&ink.live));
+                if let Some(live) = live {
+                    let prefs = b.controller().core_settings_snapshot().walkthroughs;
+                    live.board().set_redact_style(prefs.snap_redact_style);
+                    b.sync_ink_shortcuts(Some(live.id.clone()));
+                }
             }
         }
         _ => {}
@@ -362,9 +415,7 @@ impl BackendBridge {
                     s.selected_walkthrough = Some(detail.clone());
                     s.wt_deep.sync_from_detail(&detail, false);
                     crate::windows::walkthrough_column::open(s, tx);
-                    if auto && let Some(b) = s.backend.clone() {
-                        b.open_live_ink_session(wid, true, s.walkthrough_ui.capture_delay_secs);
-                    }
+                    show_drawing_bar(s, &wid, auto);
                     s.walkthrough_toast("Walkthrough capture started", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -391,8 +442,7 @@ impl BackendBridge {
                         s.wt_deep.snap_countdown_secs = 0;
                         s.wt_deep.snap_countdown_id = None;
                         crate::windows::walkthrough_column::close(s);
-                        s.ink_session = None;
-                        crate::windows::ink::close(s);
+                        crate::windows::ink::end(s);
                         if let Some(detail) = detail_opt {
                             let wid = detail.id.clone();
                             let ver = active_writeup_version(&detail);
@@ -1453,6 +1503,20 @@ impl BackendBridge {
         );
     }
 
+    /// Take the live drawing's own screenshot when the bar is up, or open the picker.
+    pub fn answer_snap_request(
+        self: &Arc<Self>,
+        s: &mut AppState,
+        req: SnapRequest,
+        tx: &mut rune::Tx,
+    ) {
+        if crate::windows::ink::route(s, &req, tx) {
+            SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.handle_snap_request(req);
+        }
+    }
+
     /// Execute a `snap:requested` event natively in Rune (Region / Window / Screen / Delayed 3s).
     pub fn handle_snap_request(self: &Arc<Self>, req: SnapRequest) {
         let gen_token = SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1471,9 +1535,6 @@ impl BackendBridge {
                         bridge.update_ui(move |s, tx| {
                             s.wt_deep.snap_countdown_secs = secs;
                             s.wt_deep.snap_countdown_id = wid;
-                            if let Some(ink) = &mut s.ink_session {
-                                ink.countdown_secs = f32::from(secs);
-                            }
                             tx.wake_after(Duration::ZERO);
                         });
                         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1484,9 +1545,6 @@ impl BackendBridge {
                     bridge.update_ui(|s, tx| {
                         s.wt_deep.snap_countdown_secs = 0;
                         s.wt_deep.snap_countdown_id = None;
-                        if let Some(ink) = &mut s.ink_session {
-                            ink.countdown_secs = 0.0;
-                        }
                         tx.wake_after(Duration::ZERO);
                     });
                 }
@@ -1613,9 +1671,7 @@ impl BackendBridge {
         self.update_ui(|s, tx| {
             s.wt_deep.snap_countdown_secs = 0;
             s.wt_deep.snap_countdown_id = None;
-            if let Some(ink) = &mut s.ink_session {
-                ink.countdown_secs = 0.0;
-            }
+            crate::windows::ink::cancel_countdown(s);
             tx.wake_after(Duration::ZERO);
         });
     }
@@ -1845,55 +1901,72 @@ impl BackendBridge {
         }
     }
 
-    /// Initialize Live Ink with real monitor bounds, window targets, and saved Ink preferences.
-    pub fn open_live_ink_session(
-        self: &Arc<Self>,
-        walkthrough_id: String,
-        auto_mode: bool,
-        delay_secs: u8,
-    ) {
+    /// Show the drawing bar for a recording, or on its own with [`crate::live_ink::STANDALONE`].
+    pub fn open_live_ink_session(self: &Arc<Self>, id: String, auto: bool) {
         self.run_blocking(
             move |ctrl| {
                 let prefs = ctrl.core_settings_snapshot().walkthroughs;
-                let displays = collect_displays(&ctrl);
-                let primary = displays.first().cloned();
-                let windows = collect_windows(&ctrl);
-                let targets = primary
-                    .as_ref()
-                    .map(|d| compute_window_targets(d.bounds, &windows))
-                    .unwrap_or_default();
-                (prefs, primary, targets)
+                let displays = drawing_displays(&ctrl);
+                let controller = Arc::downgrade(&ctrl);
+                (!displays.is_empty())
+                    .then(|| Arc::new(LiveInk::new(id, displays, auto, prefs, controller)))
             },
-            move |s, tx, (prefs, primary, targets)| {
-                let mut ink = InkSessionState::new(
-                    walkthrough_id,
-                    auto_mode,
-                    prefs
-                        .walkthrough_capture_delay
-                        .min(30)
-                        .max(u16::from(delay_secs)) as u8,
-                );
-                if s.captures_own_windows() {
-                    // Start click-through so the app underneath can be used right away.
-                    ink.tool = None;
-                }
-                ink.keep_marks = prefs.walkthrough_keep_marks;
-                ink.infill = prefs.snap_box_infill;
-                ink.snap_edges = prefs.snap_to_edges;
-                ink.redact_style = match prefs.snap_redact_style {
-                    ow_core::settings::SnapRedactStyle::Blur => "blur".to_owned(),
-                    ow_core::settings::SnapRedactStyle::Pixelate => "pixelate".to_owned(),
-                    ow_core::settings::SnapRedactStyle::Blackout => "blackout".to_owned(),
+            |s, tx, live| {
+                let Some(live) = live else {
+                    s.toast("No screen is available to draw on.", ToastTone::Warning, tx);
+                    return;
                 };
-                s.ink_session = Some(ink);
-                if let Some(d) = primary {
-                    s.wt_deep.ink_display_name = d.name;
-                    s.wt_deep.ink_display_bounds = Some(d.bounds);
-                    s.wt_deep.ink_display_scale = d.scale;
+                let over = !live.standalone() && !s.walkthrough_recording;
+                let shown = s
+                    .ink_session
+                    .as_ref()
+                    .is_some_and(|ink| ink.live.id == live.id);
+                if !over && !shown {
+                    crate::windows::ink::begin(s, live, tx);
                 }
-                s.wt_deep.ink_window_targets = targets;
-                s.wt_deep.ink_error = None;
-                crate::windows::ink::open(s, tx);
+            },
+        );
+    }
+
+    /// Take the screenshot that is due, or clear marks whose time is up.
+    pub fn run_live_ink(self: &Arc<Self>, live: Arc<LiveInk>) {
+        self.run_blocking(
+            move |_| live.work(),
+            |s, tx, taken| {
+                if let Some(taken) = taken {
+                    apply_taken(s, taken, tx);
+                }
+                tx.wake_after(Duration::ZERO);
+            },
+        );
+    }
+
+    /// Look up the windows a tool can pick or snap to.
+    pub fn refresh_ink_targets(self: &Arc<Self>, live: Arc<LiveInk>) {
+        self.run_blocking(
+            move |ctrl| {
+                let windows = collect_windows(&ctrl);
+                for display in &mut live.board().displays {
+                    display.targets = compute_window_targets(display.bounds, &windows);
+                }
+            },
+            |_, tx, ()| tx.wake_after(Duration::ZERO),
+        );
+    }
+
+    pub fn refresh_ink_displays(self: &Arc<Self>, live: Arc<LiveInk>) {
+        self.run_blocking(
+            move |ctrl| {
+                let next = drawing_displays(&ctrl);
+                let now = live.now();
+                let mut board = live.board();
+                !next.is_empty() && !board.busy && board.update_displays(next, now)
+            },
+            |s, tx, changed| {
+                if changed {
+                    crate::windows::ink::displays_changed(s);
+                    tx.wake_after(Duration::ZERO);
+                }
             },
         );
     }
@@ -1921,122 +1994,37 @@ impl BackendBridge {
         );
     }
 
-    /// Capture the active desktop (or Ink region), burn all live vector marks onto the RGBA image,
-    /// and commit it to the walkthrough via `keep_snap` (or OS clipboard when standalone).
-    pub fn capture_live_ink_snapshot(
+    /// Photograph a display as Blur or Pixelate will leave it, to show inside a mark.
+    pub fn load_ink_cover(
         self: &Arc<Self>,
-        walkthrough_id: String,
-        display_bounds: Option<Rect>,
-        region_norm: Option<[f32; 4]>,
-        marks: Vec<SnapMark>,
-        keep_marks: bool,
+        screen: usize,
+        bounds: Rect,
+        scale: f64,
+        style: SnapRedactStyle,
     ) {
         self.run_blocking(
             move |ctrl| {
-                let displays = collect_displays(&ctrl);
-                let bounds = display_bounds
-                    .or_else(|| displays.first().map(|d| d.bounds))
-                    .unwrap_or(Rect::new(0, 0, 1280, 720));
-                let img = ctrl
+                let mut frame = ctrl
                     .capture_frame(Some(snap_rect_to_region(bounds)))
                     .map_err(|e| e.to_string())?;
-                let mut surf = RgbaSurface {
-                    width: img.width,
-                    height: img.height,
-                    data: img.pixels,
+                let whole = Annotation::Redact {
+                    start: PointF::new(0.0, 0.0),
+                    end: PointF::new(
+                        f64::from(frame.width) / scale,
+                        f64::from(frame.height) / scale,
+                    ),
+                    style,
                 };
-                for m in &marks {
-                    m.rasterize(&mut surf);
-                }
-                if let Some([rx, ry, rw, rh]) = region_norm {
-                    let x = (rx * surf.width as f32).round() as u32;
-                    let y = (ry * surf.height as f32).round() as u32;
-                    let w = (rw * surf.width as f32).round().max(8.0) as u32;
-                    let h = (rh * surf.height as f32).round().max(8.0) as u32;
-                    surf = surf.crop(x, y, w, h);
-                }
-                let cached = surf.into_cached();
-                let data_url = cached.to_png_data_url()?;
-                if walkthrough_id != "standalone" && !walkthrough_id.is_empty() {
-                    let detail = ctrl
-                        .keep_snap(&walkthrough_id, &data_url)
-                        .map_err(|e| e.to_string())?;
-                    Ok::<_, String>(Some(detail))
-                } else {
-                    let png =
-                        decode_data_url(&data_url).ok_or_else(|| "PNG decode failed".to_owned())?;
-                    let path = ow_walkthrough::storage::new_screenshot_path(
-                        &ctrl.save_folders().captures,
-                        chrono::Local::now(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    ow_walkthrough::storage::atomic_write_bytes(&path, &png)
-                        .map_err(|e| e.to_string())?;
-                    ow_platform::clipboard::default_clipboard()
-                        .write_image_file(&path, &png)
-                        .map_err(|e| e.to_string())?;
-                    Ok(None)
-                }
+                paint_annotations(&mut frame, &[whole], scale, PointF::new(0.0, 0.0));
+                Ok::<_, String>(frame)
             },
-            move |s, tx, res| {
-                s.wt_deep.ink_busy = false;
-                match res {
-                    Ok(Some(detail)) => {
-                        let ids: Vec<String> =
-                            detail.shots.iter().map(|sh| sh.id.clone()).collect();
-                        let wid = detail.id.clone();
-                        s.active_walkthrough = Some(detail.clone());
-                        s.selected_walkthrough = Some(detail.clone());
-                        s.wt_deep.sync_from_detail(&detail, false);
-                        if !keep_marks && let Some(ink) = &mut s.ink_session {
-                            ink.marks.clear();
-                            ink.redo.clear();
-                        }
-                        if let Some(b) = s.backend.clone() {
-                            b.load_walkthrough_shot_thumbnails(wid, ids);
-                        }
-                        s.walkthrough_toast("Snapped live ink drawing", tx);
-                    }
-                    Ok(None) => {
-                        if !keep_marks && let Some(ink) = &mut s.ink_session {
-                            ink.marks.clear();
-                            ink.redo.clear();
-                        }
-                        s.toast("Copied live ink snapshot", ToastTone::Success, tx);
-                    }
-                    Err(err) => {
-                        s.wt_deep.ink_error = Some(err.clone());
-                        s.toast(err, ToastTone::Danger, tx);
-                    }
-                }
-            },
-        );
-    }
-
-    /// Capture a downscaled blurred/pixelated desktop backdrop for Live Ink redaction previews.
-    pub fn live_redaction_backdrop(self: &Arc<Self>, display_bounds: Option<Rect>) {
-        let ctrl = Arc::clone(self.controller());
-        self.run_async(
-            async move {
-                let png = tokio::task::spawn_blocking(move || {
-                    let region = display_bounds.map(snap_rect_to_region);
-                    let frame = ctrl.capture_frame(region).map_err(|e| e.to_string())?;
-                    frame.redaction_preview_png().map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                let (w, h, rgba) = rune::decode_rgba_scaled(png, 1280, rune::ImageLimits::new())
-                    .await
-                    .map_err(|e| format!("Redaction preview decode failed: {e}"))?;
-                Ok::<_, String>((w, h, rgba))
-            },
-            |s, _tx, res| {
-                if let Ok((w, h, rgba)) = res {
-                    s.media.insert_rgba("ink-redact-backdrop", w, h, rgba);
-                    s.wt_deep.ink_redaction_backdrop_key = Some("ink-redact-backdrop".to_owned());
+            move |s, _, frame| {
+                if let Ok(frame) = frame
+                    && s.ink_session.is_some()
+                {
+                    let key = cover_key(screen, style);
+                    s.media
+                        .insert_rgba(key, frame.width, frame.height, frame.pixels);
                 }
             },
         );
