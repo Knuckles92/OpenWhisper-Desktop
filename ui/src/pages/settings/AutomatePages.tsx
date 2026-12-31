@@ -473,7 +473,7 @@ export function McpPage({ ctx }: { ctx: SettingsSharedContext }) {
                 </strong>
                 <span className="ow-muted" style={{ fontSize: "12.5px", marginLeft: "8px" }}>
                   {mcpRunning
-                    ? `${mcpUrl} · Keep OpenWhisper open.`
+                    ? `${mcpUrl} · Keep RustyWhisper open.`
                     : "Start a local MCP session to connect your assistant."}
                 </span>
               </div>

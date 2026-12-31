@@ -26,7 +26,7 @@ pub fn show_update_error(message: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             text.as_ptr(),
-            windows_sys::w!("OpenWhisper update"),
+            windows_sys::w!("RustyWhisper update"),
             MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         );
     }

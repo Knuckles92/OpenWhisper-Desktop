@@ -134,7 +134,7 @@ export function MeetingAgentCard({ selected, onSelect, onSettings, onNotify }: P
           <label><input type="checkbox" checked={include} disabled={busy}
             onChange={(event) => setInclude(event.target.checked)}/> Include the MCP address and access token</label>
           <small>{include ? "The clipboard will contain a reusable credential. Only paste it into an assistant you trust."
-            : "Use this option for an assistant already connected to OpenWhisper."}</small>
+            : "Use this option for an assistant already connected to RustyWhisper."}</small>
           {error && <div role="alert">{error}</div>}
         </div>
       </Modal>, document.body)}

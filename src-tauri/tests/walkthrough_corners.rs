@@ -84,7 +84,7 @@ fn exercise(main: &WebviewWindow, emitter: &TauriEventEmitter) {
         "backdrop",
         WebviewUrl::External("about:blank".parse().unwrap()),
     )
-    .title("OpenWhisper corner test")
+    .title("RustyWhisper corner test")
     .decorations(false)
     .shadow(false)
     .always_on_top(true)
@@ -187,7 +187,7 @@ fn walkthrough_panel_has_no_stray_marks() {
     // Use a separate WebView2 profile from an installed copy.
     context.config_mut().identifier = "com.openwhisper.corner-test".into();
     let window = &mut context.config_mut().app.windows[0];
-    window.title = "OpenWhisper corner test".into();
+    window.title = "RustyWhisper corner test".into();
     window.focus = false;
     window.visible = false;
     let test = common::build_harness(vec![]);

@@ -509,7 +509,7 @@ pub fn detect_gpu_crash_offer(paths: &AppPaths, settings: &AppSettings) -> Optio
         crash_module: crash_module.clone(),
         crash_time,
         message: format!(
-            "OpenWhisper detected that the GPU speech runtime ({crash_module}) crashed in the previous session. Switch to the CPU runtime for stability?"
+            "RustyWhisper detected that the GPU speech runtime ({crash_module}) crashed in the previous session. Switch to the CPU runtime for stability?"
         ),
     })
 }
@@ -719,7 +719,7 @@ pub fn start_component_download(
                                 "totalBytes": expected_size,
                                 "percent": 100u8,
                                 "status": "staged",
-                                "message": format!("{display_name} staged — restart OpenWhisper to activate."),
+                                "message": format!("{display_name} staged — restart RustyWhisper to activate."),
                             }),
                         );
                     }

@@ -398,7 +398,7 @@ async fn history_rest_endpoints_pagination_meetings_search_and_stats() {
     let hist = HistoryRepository::new(state.db.clone());
     let e1 = hist
         .insert(NewHistoryEntry {
-            raw_text: "First OpenWhisper dictation about Rust architecture".to_owned(),
+            raw_text: "First RustyWhisper dictation about Rust architecture".to_owned(),
             title: Some("Rust Notes".to_owned()),
             model: Some("parakeet".to_owned()),
             tags: vec!["rust".to_owned()],
@@ -419,7 +419,7 @@ async fn history_rest_endpoints_pagination_meetings_search_and_stats() {
     let m1 = meetings
         .create(NewMeeting {
             title: "Architecture Sync".to_owned(),
-            notes: "Discussed OpenWhisper Rust port".to_owned(),
+            notes: "Discussed RustyWhisper Rust port".to_owned(),
             ..Default::default()
         })
         .expect("create meeting");
@@ -537,7 +537,7 @@ async fn history_rest_endpoints_pagination_meetings_search_and_stats() {
     let (status, _, body) = send_req(
         router.clone(),
         Method::GET,
-        "/v1/search?q=OpenWhisper&kind=all",
+        "/v1/search?q=RustyWhisper&kind=all",
         &[],
         None,
     )
@@ -555,7 +555,7 @@ async fn history_rest_endpoints_pagination_meetings_search_and_stats() {
     let (status, _, body) = send_req(router, Method::GET, "/openapi.json", &[], None).await;
     assert_eq!(status, StatusCode::OK);
     let spec: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(spec["info"]["title"], "OpenWhisper API");
+    assert_eq!(spec["info"]["title"], "RustyWhisper API");
 }
 
 #[tokio::test]

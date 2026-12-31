@@ -846,7 +846,7 @@ impl AppController {
                 run_future_sync(
                     async move { host.write_up_cancellable(job, cancel.cancelled()).await },
                 )
-                .ok_or_else(|| ControllerError::Busy("OpenWhisper is shutting down.".to_owned()))?
+                .ok_or_else(|| ControllerError::Busy("RustyWhisper is shutting down.".to_owned()))?
                 .map_err(writeup_error)?;
             (
                 parse_document_text(done["markdown"].as_str().unwrap_or_default(), &names).0,
@@ -867,7 +867,7 @@ impl AppController {
             let done = run_future_sync(async move {
                 crate::host_ai::write_document(runner, &agent, job, cancel).await
             })
-            .ok_or_else(|| ControllerError::Busy("OpenWhisper is shutting down.".into()))?
+            .ok_or_else(|| ControllerError::Busy("RustyWhisper is shutting down.".into()))?
             .map_err(writeup_error)?;
             (
                 done.markdown,

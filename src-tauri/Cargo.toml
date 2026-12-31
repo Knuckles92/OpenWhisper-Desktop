@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "OpenWhisper desktop application (Tauri v2 host)"
+description = "RustyWhisper desktop application (Tauri v2 host)"
 
 [lib]
 name = "openwhisper_app_lib"

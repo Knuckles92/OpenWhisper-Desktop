@@ -446,7 +446,7 @@ impl ProgramHookEngine {
             time: now_iso_ms(),
             v: EVENT_SCHEMA_VERSION,
             data: json!({
-                "message": "This is a test run from OpenWhisper.",
+                "message": "This is a test run from RustyWhisper.",
                 "program_id": program.id,
             }),
             app_event: None,

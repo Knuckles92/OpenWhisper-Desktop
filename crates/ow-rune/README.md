@@ -1,6 +1,6 @@
-# OpenWhisper Native Rune UI (`crates/ow-rune`)
+# RustyWhisper Native Rune UI (`crates/ow-rune`)
 
-The native OpenWhisper desktop uses [Rune](https://github.com/anomalyco/rune) and calls the shared `ow-app` controller directly. See [the Python comparison](../../docs/audit/rune.md) for verified workflows and remaining checks.
+The native RustyWhisper desktop uses [Rune](https://github.com/anomalyco/rune) and calls the shared `ow-app` controller directly. See [the Python comparison](../../docs/audit/rune.md) for verified workflows and remaining checks.
 
 ## Architecture
 
@@ -23,7 +23,7 @@ The native OpenWhisper desktop uses [Rune](https://github.com/anomalyco/rune) an
 From the repository (or worktree) root:
 
 ```powershell
-# Isolated data directory (safe alongside an existing OpenWhisper install)
+# Isolated data directory (safe alongside an existing RustyWhisper install)
 cargo run -p openwhisper-rune -- --data-dir "$env:TEMP\openwhisper-rune-dev"
 
 # Offline demo mode with populated sample data (no mic/models required)

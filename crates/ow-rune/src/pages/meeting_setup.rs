@@ -778,7 +778,7 @@ fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             text(format!(
                 "Speak into your microphone when prompted. {}Test audio is discarded.",
                 if system {
-                    "OpenWhisper then plays a short tone to check system audio. "
+                    "RustyWhisper then plays a short tone to check system audio. "
                 } else {
                     ""
                 }
@@ -1920,7 +1920,7 @@ fn agent_setup_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     text(if include {
                         "The clipboard will contain a reusable credential. Only paste it into an assistant you trust."
                     } else {
-                        "Use this option for an assistant already connected to OpenWhisper."
+                        "Use this option for an assistant already connected to RustyWhisper."
                     })
                     .font(font(11.5, 440.0).lh(16.5))
                     .color(if include { t.amber_text } else { t.muted })

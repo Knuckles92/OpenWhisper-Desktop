@@ -48,7 +48,7 @@ pub const MAX_VERIFY_REPLY_BYTES: usize = 16 * 1024;
 pub const ORIGIN_LOCAL: &str = "local";
 pub const ORIGIN_TAILSCALE: &str = "tailscale";
 
-pub const OFF_MESSAGE: &str = "MCP Events is turned off in OpenWhisper Settings > API & MCP.";
+pub const OFF_MESSAGE: &str = "MCP Events is turned off in RustyWhisper Settings > API & MCP.";
 
 // JSON-RPC error codes matching SEP-3415 / ChatGPT MCP Events specification.
 pub const ERR_INVALID_PARAMS: i32 = -32602;
@@ -386,13 +386,17 @@ fn remove_expired(subs: &mut Subscriptions, now: i64) -> Vec<String> {
 fn credential_error() -> McpEventsError {
     McpEventsError::new(
         -32603,
-        "OpenWhisper could not save the subscription's secret. Unlock the system credential store, then retry.",
+        "RustyWhisper could not save the subscription's secret. Unlock the system credential store, then retry.",
         None,
     )
 }
 
 fn storage_error() -> McpEventsError {
-    McpEventsError::new(-32603, "OpenWhisper could not save the subscription.", None)
+    McpEventsError::new(
+        -32603,
+        "RustyWhisper could not save the subscription.",
+        None,
+    )
 }
 
 fn iso_timestamp(timestamp: i64) -> String {
@@ -535,7 +539,7 @@ impl McpEventsManager {
         if !settings.automation.api_live_events {
             return Err(McpEventsError::new(
                 ERR_FORBIDDEN,
-                "Allow live events in OpenWhisper Settings > API & MCP.",
+                "Allow live events in RustyWhisper Settings > API & MCP.",
                 None,
             ));
         }

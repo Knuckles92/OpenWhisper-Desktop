@@ -923,7 +923,7 @@ fn scratchpad_walkthrough_update_and_backup_restore_stage_work() {
         .stage_backup_restore(&archive)
         .expect("stage_backup_restore");
     assert!(staged.staged);
-    assert!(staged.message.contains("Restart OpenWhisper"));
+    assert!(staged.message.contains("Restart RustyWhisper"));
 }
 
 // ---------------------------------------------------------------------------

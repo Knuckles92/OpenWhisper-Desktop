@@ -189,7 +189,7 @@ impl DesktopConsentGate {
         audio: Option<ow_audio::system_audio::AudioIssue>,
     ) -> Result<PromptReply, String> {
         if *self.shutdown_rx.borrow() {
-            return Err("OpenWhisper is shutting down.".to_owned());
+            return Err("RustyWhisper is shutting down.".to_owned());
         }
 
         if payload.request_id.trim().is_empty() {
@@ -227,7 +227,7 @@ impl DesktopConsentGate {
         let mut shutdown_rx = self.shutdown_rx.clone();
         tokio::select! {
             res = rx => match res {
-                Ok(_) if *self.shutdown_rx.borrow() => Err("OpenWhisper is shutting down.".to_owned()),
+                Ok(_) if *self.shutdown_rx.borrow() => Err("RustyWhisper is shutting down.".to_owned()),
                 Ok(approved) => Ok(approved),
                 Err(_) => Err("Consent request canceled.".to_owned()),
             },
@@ -244,7 +244,7 @@ impl DesktopConsentGate {
                     }
                 }
             } => {
-                Err("OpenWhisper is shutting down.".to_owned())
+                Err("RustyWhisper is shutting down.".to_owned())
             }
         }
     }

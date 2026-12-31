@@ -406,7 +406,7 @@ impl AppController {
                     return Ok(RerunMeetingStepResult {
                         ok: false,
                         message:
-                            "Transcribing a saved meeting requires the full edition of OpenWhisper."
+                            "Transcribing a saved meeting requires the full edition of RustyWhisper."
                                 .into(),
                         detail: self.get_meeting_detail(id)?,
                     });

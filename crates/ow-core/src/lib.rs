@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn app_info_populates_version_and_platform() {
         let info = AppInfo::current();
-        assert_eq!(info.name, "OpenWhisper");
+        assert_eq!(info.name, "RustyWhisper");
         assert!(!info.version.is_empty());
         assert!(!info.platform.is_empty());
     }
@@ -176,9 +176,9 @@ mod tests {
     fn domain_records_and_stats_helpers_work() {
         let rec = TranscriptionRecord {
             id: "rec-1".to_owned(),
-            text: "Hello world from OpenWhisper".to_owned(),
-            raw_text: Some("uh hello world from OpenWhisper".to_owned()),
-            cleaned_text: Some("Hello world from OpenWhisper".to_owned()),
+            text: "Hello world from RustyWhisper".to_owned(),
+            raw_text: Some("uh hello world from RustyWhisper".to_owned()),
+            cleaned_text: Some("Hello world from RustyWhisper".to_owned()),
             timestamp: "2026-12-14T08:00:00Z".to_owned(),
             model: "parakeet-v3".to_owned(),
             audio_file: Some("recording_001.wav".to_owned()),
@@ -201,7 +201,7 @@ mod tests {
             origin_device_name: None,
         };
         assert_eq!(rec.formatted_ref(), "R-007");
-        assert_eq!(rec.preview_text(), "Hello world from OpenWhisper");
+        assert_eq!(rec.preview_text(), "Hello world from RustyWhisper");
 
         let stats = DictationStatsSummary {
             words_all_time: 12_345,

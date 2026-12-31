@@ -1158,7 +1158,7 @@ export function HistorySidebar({
         <p>This permanently deletes all local History entries, including entries outside the current search.
           Copies on other computers and entries kept for them stay in place.</p>
         <p>{clearChoice === "audio"
-          ? "OpenWhisper recordings in the current recordings folder will also be deleted, including kept and pending retries."
+          ? "RustyWhisper recordings in the current recordings folder will also be deleted, including kept and pending retries."
           : "Saved recordings stay on disk. You’ll lose the retry queue and its protection from storage limits."}</p>
       </Modal>
       <Modal open={clearMeetings !== undefined}

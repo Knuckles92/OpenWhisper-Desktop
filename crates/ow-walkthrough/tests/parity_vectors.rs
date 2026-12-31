@@ -1214,7 +1214,7 @@ fn snap_support_and_uses_grim_golden_table_parity() {
                                     assert!(sup.reason.is_empty());
                                 } else {
                                     assert_eq!(sup.reason, SNAP_MAC_REASON);
-                                    assert!(sup.reason.contains("OpenWhisper"));
+                                    assert!(sup.reason.contains("RustyWhisper"));
                                 }
                             }
                             "linux" => {

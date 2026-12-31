@@ -179,7 +179,7 @@ function LocalDownloads({ ctx, target }: { ctx: SettingsSharedContext; target?: 
         <StatusBanner
           tone="warning"
           title="Staged component change — Restart required"
-          message="One or more speech runtimes are staged or scheduled for removal on disk. Restart OpenWhisper to swap native speech libraries safely without unloading NeMo-Speech.cpp mid-process."
+          message="One or more speech runtimes are staged or scheduled for removal on disk. Restart RustyWhisper to swap native speech libraries safely without unloading NeMo-Speech.cpp mid-process."
         />
       )}
 
@@ -578,7 +578,7 @@ function LocalDownloads({ ctx, target }: { ctx: SettingsSharedContext; target?: 
       <SettingTile
         icon={<Download size={17} className="ow-ic-slate" />}
         title="When a model is missing from this computer"
-        description="Controls whether OpenWhisper prompts before downloading weights from Hugging Face."
+        description="Controls whether RustyWhisper prompts before downloading weights from Hugging Face."
       >
         <div id="ow-hf-policy" tabIndex={-1}>
           <SegmentedControl<HuggingFaceAccessPolicy>
@@ -1239,7 +1239,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
               Next backup · {new Date(backup.nextBackupAt * 1000).toLocaleString()}
             </div>}
             <div className="ow-muted" style={{ fontSize: "11.5px", lineHeight: 1.45 }}>
-              Runs while OpenWhisper is open and idle, with saved recordings included. Only older
+              Runs while RustyWhisper is open and idle, with saved recordings included. Only older
               automatic backups in the selected folder are removed.
             </div>
           </div>
@@ -1343,7 +1343,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
       <SettingTile
         icon={<RotateCcw size={17} className="ow-ic-amber" />}
         title="Reset all settings"
-        description="Restore all OpenWhisper preferences to factory defaults without deleting your history database."
+        description="Restore all RustyWhisper preferences to factory defaults without deleting your history database."
         trailing={
           <button
             type="button"
@@ -1378,7 +1378,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
                 try {
                   const res = await stageBackupRestore(inspected.filePath || inspected.fileName);
                   setRestoreStagedMsg(res.message);
-                  onNotify("success", "Backup ready. It restores the next time OpenWhisper starts.");
+                  onNotify("success", "Backup ready. It restores the next time RustyWhisper starts.");
                 } catch (err) {
                   onNotify("error", `Could not prepare the restore: ${String(err)}`);
                 }
@@ -1391,7 +1391,7 @@ export function BackupPage({ ctx }: { ctx: SettingsSharedContext }) {
       >
         <StatusBanner
           tone="warning"
-          title="The backup replaces your data the next time OpenWhisper starts."
+          title="The backup replaces your data the next time RustyWhisper starts."
           message="Your current data is kept until the restore finishes. Folder locations, access tokens and paired computers are not restored."
         />
       </Modal>

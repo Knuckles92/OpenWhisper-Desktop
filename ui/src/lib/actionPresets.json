@@ -78,7 +78,7 @@
     "name": "Tell my Claude Code session",
     "kind": "channel",
     "params": {},
-    "description": "Send your words into the Claude Code session running the OpenWhisper channel.",
+    "description": "Send your words into the Claude Code session running the RustyWhisper channel.",
     "icon": "notes-blue.svg",
     "shaping": "cleanup",
     "note": ""
@@ -126,7 +126,7 @@
     "name": "Send to my scripts",
     "kind": "scripts",
     "params": {},
-    "description": "Only tell programs listening to OpenWhisper's events.",
+    "description": "Only tell programs listening to RustyWhisper's events.",
     "icon": "bolt-green.svg",
     "shaping": "cleanup",
     "note": ""

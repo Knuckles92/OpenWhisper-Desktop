@@ -36,7 +36,7 @@ const noopAsync = async () => {};
 describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overlays", () => {
   it("renders App shell cleanly", () => {
     const html = renderToStaticMarkup(<App />);
-    expect(html).toContain("OpenWhisper");
+    expect(html).toContain("RustyWhisper");
     expect(html).toContain("Quick Record");
   });
 
@@ -93,7 +93,7 @@ describe("SSR renderToStaticMarkup smoke tests for core pages, modals, and overl
         />
       </ThemeProvider>
     );
-    expect(wizardHtml).toContain("OpenWhisper");
+    expect(wizardHtml).toContain("RustyWhisper");
     const clientHtml = renderToStaticMarkup(
       <ThemeProvider>
         <SetupWizard open clientOnly settings={DEFAULT_SETTINGS} speechReady={false}

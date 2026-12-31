@@ -417,7 +417,7 @@ impl McpToolRegistry {
             "tag_transcription" | "annotate_record" | "organize_transcriptions"
                 if !settings.automation.mcp_manage_annotations =>
             {
-                Err("Allow agent notes and tags in OpenWhisper Settings > API & MCP.".to_owned())
+                Err("Allow agent notes and tags in RustyWhisper Settings > API & MCP.".to_owned())
             }
             "add_dictionary_term"
             | "delete_dictionary_term"
@@ -477,7 +477,7 @@ impl McpToolRegistry {
         if !settings.automation.mcp_settings_access {
             return McpToolResult::err(
                 "get_settings",
-                "Allow settings access in OpenWhisper Settings > API & MCP.",
+                "Allow settings access in RustyWhisper Settings > API & MCP.",
             );
         }
         McpToolResult::ok(mcp_preferences::describe(&settings))
@@ -670,7 +670,7 @@ impl McpToolRegistry {
         if !settings.automation.mcp_retitle_transcriptions {
             return McpToolResult::err(
                 "retitle_transcription",
-                "Allow retitling transcriptions in OpenWhisper Settings > API & MCP.",
+                "Allow retitling transcriptions in RustyWhisper Settings > API & MCP.",
             );
         }
         let id = match require_valid_record_id(args.get("record_id")) {
@@ -1084,7 +1084,7 @@ impl McpToolRegistry {
         if !settings.automation.mcp_retitle_meetings {
             return McpToolResult::err(
                 "retitle_meeting",
-                "Allow retitling meetings in OpenWhisper Settings > API & MCP.",
+                "Allow retitling meetings in RustyWhisper Settings > API & MCP.",
             );
         }
         let id = match require_valid_record_id(args.get("meeting_id")) {
@@ -1579,7 +1579,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "get_status",
-            description: "Check OpenWhisper server health, version, and active permissions.",
+            description: "Check RustyWhisper server health, version, and active permissions.",
             is_live: false,
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
@@ -1587,7 +1587,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_capabilities",
-            description: "Inspect enabled OpenWhisper MCP features, permissions, and session policy.",
+            description: "Inspect enabled RustyWhisper MCP features, permissions, and session policy.",
             is_live: false,
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
@@ -1595,7 +1595,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_settings",
-            description: "Read non-secret OpenWhisper preferences when settings access is enabled.",
+            description: "Read non-secret RustyWhisper preferences when settings access is enabled.",
             is_live: false,
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
@@ -1603,7 +1603,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "update_settings",
-            description: "Update explicitly allowlisted OpenWhisper preferences.",
+            description: "Update explicitly allowlisted RustyWhisper preferences.",
             is_live: false,
             is_write: true,
             input_schema: json!({
@@ -1985,7 +1985,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         // --- Live Tools (policy.allow_live_tools) ---
         ToolDefinition {
             name: "get_live_state",
-            description: "Read OpenWhisper's current recording, busy, and meeting state.",
+            description: "Read RustyWhisper's current recording, busy, and meeting state.",
             is_live: true,
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
@@ -1993,7 +1993,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "list_actions",
-            description: "List OpenWhisper's enabled automation actions (redacted public views).",
+            description: "List RustyWhisper's enabled automation actions (redacted public views).",
             is_live: true,
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
@@ -2001,7 +2001,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "run_action",
-            description: "Run an enabled OpenWhisper action with supplied text.",
+            description: "Run an enabled RustyWhisper action with supplied text.",
             is_live: true,
             is_write: true,
             input_schema: json!({
@@ -2062,7 +2062,7 @@ pub(crate) fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "notify_user",
-            description: "Show a short notice near the user's pointer in OpenWhisper.",
+            description: "Show a short notice near the user's pointer in RustyWhisper.",
             is_live: true,
             is_write: true,
             input_schema: json!({

@@ -59,7 +59,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         .windows(|w| w.tool_window(true));
 
     let handle = tx.open_shared_window(
-        SharedWindowSpec::new("snap", "OpenWhisper Snap", size, window_view)
+        SharedWindowSpec::new("snap", "RustyWhisper Snap", size, window_view)
             .options(options)
             .poll(crate::poll)
             .on_key_capture(on_snap_key)

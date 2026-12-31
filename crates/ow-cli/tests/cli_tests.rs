@@ -52,7 +52,7 @@ fn version_and_help_print_product_and_platform() {
     assert_eq!(ver.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&ver.stdout);
     assert!(
-        stdout.starts_with(&format!("OpenWhisper {}", info.version)),
+        stdout.starts_with(&format!("RustyWhisper {}", info.version)),
         "unexpected --version output: {stdout}"
     );
     assert!(
@@ -159,7 +159,7 @@ fn diagnostics_writes_privacy_safe_report_refuses_overwrite_and_leaks_zero_secre
     let report: Value = serde_json::from_str(&raw).expect("parse diagnostics json");
 
     // Verify expected fields & `a01-packaged-registered-only` (build tree is NOT packaged).
-    assert_eq!(report["app"]["name"], "OpenWhisper");
+    assert_eq!(report["app"]["name"], "RustyWhisper");
     assert_eq!(report["app"]["packaged"], false);
     assert_eq!(report["settings"]["redacted"], true);
     assert_eq!(report["settings"]["ai_cleanup"]["has_custom_prompt"], true);
@@ -200,7 +200,7 @@ fn diagnostics_writes_privacy_safe_report_refuses_overwrite_and_leaks_zero_secre
     assert_eq!(forced.status.code(), Some(0));
     let forced_json: Value =
         serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).expect("valid json");
-    assert_eq!(forced_json["app"]["name"], "OpenWhisper");
+    assert_eq!(forced_json["app"]["name"], "RustyWhisper");
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn self_test_and_installed_layout_check_work() {
     );
     let out = String::from_utf8_lossy(&res.stdout);
     assert!(
-        out.contains("OpenWhisper self-test passed"),
+        out.contains("RustyWhisper self-test passed"),
         "stdout: {out}"
     );
 
@@ -255,7 +255,7 @@ fn self_test_and_installed_layout_check_work() {
     );
     assert!(
         String::from_utf8_lossy(&installed_ok.stdout)
-            .contains("OpenWhisper installed self-test passed")
+            .contains("RustyWhisper installed self-test passed")
     );
 
     // Tamper with a manifest file -> --self-test --installed must fail with exit code 1.
@@ -464,7 +464,7 @@ fn updater_cli_help_manifest_pack_verify_and_unknown_args() {
     fs::write(tree.join(UPDATER_EXE_NAME), b"updater-0.3.0").unwrap();
     fs::write(tree.join("webui/index.html"), b"<h1>0.3.0</h1>").unwrap();
     let tree_str = tree.to_string_lossy().into_owned();
-    let zip_path = tmp.path().join("OpenWhisper-0.3.0-win64.zip");
+    let zip_path = tmp.path().join("RustyWhisper-0.3.0-win64.zip");
     let zip_str = zip_path.to_string_lossy().into_owned();
 
     let wm = run_bin(

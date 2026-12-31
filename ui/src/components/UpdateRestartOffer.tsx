@@ -35,12 +35,12 @@ export function UpdateRestartOffer({ enabled, disable, onError }: {
       if (restart) await restartUpdatedApp();
     } catch (err) { onError(String(err)); }
   };
-  return <Modal open={open} title="Restart OpenWhisper" onClose={() => void respond(false)}
+  return <Modal open={open} title="Restart RustyWhisper" onClose={() => void respond(false)}
     footer={<>
       <button type="button" className="ow-btn ow-btn--neutral" onClick={() => void respond(false)}>Later</button>
       <button type="button" className="ow-btn ow-btn--primary" onClick={() => void respond(true)}>Restart now</button>
     </>}>
-    <p>OpenWhisper was updated while it was running. Restart to finish the update.</p>
+    <p>RustyWhisper was updated while it was running. Restart to finish the update.</p>
     <label className="ow-row">
       <input type="checkbox" checked={mute} onChange={event => setMute(event.target.checked)} />
       Don’t show this again

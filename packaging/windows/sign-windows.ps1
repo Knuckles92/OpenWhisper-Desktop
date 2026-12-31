@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Optional Authenticode signing and verification for OpenWhisper Windows artifacts.
+    Optional Authenticode signing and verification for RustyWhisper Windows artifacts.
 
 .DESCRIPTION
     Supports three mutually exclusive signing configurations via environment variables:
@@ -42,7 +42,7 @@
 .EXAMPLE
     .\packaging\windows\sign-windows.ps1 -Action sign -Files out\stage\win64\openwhisper.exe,out\stage\win64\openwhisper-cli.exe
 .EXAMPLE
-    .\packaging\windows\sign-windows.ps1 -Action verify -Files out\installer\OpenWhisper-Setup-0.1.0.exe -ReportPath out\installer\windows-signing.json
+    .\packaging\windows\sign-windows.ps1 -Action verify -Files out\installer\RustyWhisper-Setup-0.1.0.exe -ReportPath out\installer\windows-signing.json
 #>
 [CmdletBinding()]
 param(

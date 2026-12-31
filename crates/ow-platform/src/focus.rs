@@ -1964,7 +1964,7 @@ pub fn resolve_win32_foreground(desktop: &dyn Win32Desktop, own_pid: u32) -> Opt
         return Some(FocusSnapshot {
             process_name: "openwhisper.exe".to_owned(),
             app_id: "openwhisper".to_owned(),
-            app_name: "OpenWhisper".to_owned(),
+            app_name: "RustyWhisper".to_owned(),
             window_title: desktop.window_title(hwnd),
             window_handle: Some(window_hex),
             pid,
@@ -2253,7 +2253,7 @@ fn build_focus_snapshot(
                 process_name
             },
             app_id: "openwhisper".to_owned(),
-            app_name: "OpenWhisper".to_owned(),
+            app_name: "RustyWhisper".to_owned(),
             window_title: title,
             window_handle,
             pid,

@@ -38,7 +38,7 @@ fn media_command(program: &Path) -> Command {
     command
 }
 
-pub const MISSING_FFMPEG: &str = "This format needs FFmpeg. Add its bin folder to PATH or set OPENWHISPER_FFMPEG to the full executable path, then restart OpenWhisper. You can also choose a PCM WAV file.";
+pub const MISSING_FFMPEG: &str = "This format needs FFmpeg. Add its bin folder to PATH or set OPENWHISPER_FFMPEG to the full executable path, then restart RustyWhisper. You can also choose a PCM WAV file.";
 
 /// Standalone metadata probes do not require a decoder.
 pub fn probe_media(path: &Path, ffprobe: Option<&Path>) -> Result<MediaInfo, String> {

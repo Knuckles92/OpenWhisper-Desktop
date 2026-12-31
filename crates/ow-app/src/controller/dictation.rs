@@ -470,7 +470,7 @@ impl AppController {
     ) -> ControllerResult<DictationState> {
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
-                "OpenWhisper is shutting down.".to_owned(),
+                "RustyWhisper is shutting down.".to_owned(),
             ));
         }
         let _change = self

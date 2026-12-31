@@ -771,7 +771,7 @@ pub fn pick_plugin_file() -> Result<Option<String>, String> {
 
 pub fn pick_backup_archive() -> Result<Option<String>, String> {
     Ok(
-        pick_single_file("OpenWhisper backups (*.owbackup)|*.owbackup|All files (*.*)|*.*")?
+        pick_single_file("RustyWhisper backups (*.owbackup)|*.owbackup|All files (*.*)|*.*")?
             .map(|p| p.to_string_lossy().into_owned()),
     )
 }
@@ -834,7 +834,7 @@ pub struct OsFilePicker;
 fn choose_destination(suggested: &str, extension: Option<&str>) -> Result<Option<PathBuf>, String> {
     let (title, filter) = match extension {
         None => (
-            "Export OpenWhisper Logs",
+            "Export RustyWhisper Logs",
             "Text files (*.txt)|*.txt|Log files (*.log)|*.log|All files (*.*)|*.*",
         ),
         Some("png") => ("Save screenshot", "PNG (*.png)|*.png"),
@@ -848,8 +848,8 @@ fn choose_destination(suggested: &str, extension: Option<&str>) -> Result<Option
         Some("vtt") => ("Save subtitles", "WebVTT (*.vtt)|*.vtt"),
         Some("zip") => ("Save archive", "ZIP (*.zip)|*.zip"),
         Some("owbackup") => (
-            "Create OpenWhisper backup",
-            "OpenWhisper backups (*.owbackup)|*.owbackup|All files (*.*)|*.*",
+            "Create RustyWhisper backup",
+            "RustyWhisper backups (*.owbackup)|*.owbackup|All files (*.*)|*.*",
         ),
         _ => return Err("Unsupported export format.".into()),
     };
@@ -915,7 +915,7 @@ end run"#;
         ]);
         if extension == Some("owbackup") {
             cmd.args([
-                "--file-filter=OpenWhisper backups | *.owbackup",
+                "--file-filter=RustyWhisper backups | *.owbackup",
                 "--file-filter=All files | *",
             ]);
         }
@@ -924,7 +924,7 @@ end run"#;
         let mut cmd = Command::new("kdialog");
         cmd.args(["--title", title, "--getsavefilename", suggested]);
         if extension == Some("owbackup") {
-            cmd.arg("OpenWhisper backups (*.owbackup);;All files (*)");
+            cmd.arg("RustyWhisper backups (*.owbackup);;All files (*)");
         }
         cmd
     };

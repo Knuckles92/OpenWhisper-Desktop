@@ -277,7 +277,7 @@ impl FeedConfig {
         }
         match &self.source {
             UpdateSource::None => Err(PlatformError::Updater(
-                "This build of OpenWhisper has no update source.".to_owned(),
+                "This build of RustyWhisper has no update source.".to_owned(),
             )),
             UpdateSource::GitHub { repo } => match track {
                 ReleaseTrack::Stable => Ok(format!(
@@ -410,13 +410,13 @@ pub fn parse_release_checksums(raw: &str) -> PlatformResult<BTreeMap<String, Str
 /// Expected Windows setup installer filename for `version`.
 #[must_use]
 pub fn setup_asset_name(version: &str) -> String {
-    format!("OpenWhisper-Setup-{}.exe", normalize_version(version))
+    format!("RustyWhisper-Setup-{}.exe", normalize_version(version))
 }
 
 /// Expected Windows native update archive filename for `version`.
 #[must_use]
 pub fn archive_asset_name(version: &str) -> String {
-    format!("OpenWhisper-{}-win64.zip", normalize_version(version))
+    format!("RustyWhisper-{}-win64.zip", normalize_version(version))
 }
 
 /// Check whether an asset download URL is allowed for `config`, `tag_name`, and `expected_name`.
@@ -2061,7 +2061,8 @@ pub fn probe_unix_install(running_dir: PathBuf) -> InstallProbe {
         || dir_str.starts_with("/usr/local/bin");
     let is_user_install = has_manifest
         || dir_str.contains(".local/share/openwhisper")
-        || dir_str.contains("Applications/OpenWhisper.app");
+        || dir_str.contains("Applications/OpenWhisper.app")
+        || dir_str.contains("Applications/RustyWhisper.app");
     let channel = if is_system_install || is_user_install {
         InstallChannel::Installer
     } else {
@@ -2446,7 +2447,7 @@ fn verify_update_edition(install: &Path, candidate: &Path) -> PlatformResult<()>
         ] {
             if dir.join("edition.json").try_exists()? {
                 return Edition::read_manifest(&dir).ok_or_else(|| {
-                    PlatformError::Updater("Invalid OpenWhisper edition manifest.".into())
+                    PlatformError::Updater("Invalid RustyWhisper edition manifest.".into())
                 });
             }
         }
@@ -2454,7 +2455,7 @@ fn verify_update_edition(install: &Path, candidate: &Path) -> PlatformResult<()>
     }
     if read(install)? != read(candidate)? {
         return Err(PlatformError::Updater(
-            "This update is for another OpenWhisper edition. Use an installer to switch editions."
+            "This update is for another RustyWhisper edition. Use an installer to switch editions."
                 .into(),
         ));
     }
@@ -2780,7 +2781,7 @@ pub fn apply_prepared(
     }
 
     if !hooks.wait_for_parent_exit(&journal) {
-        let msg = "OpenWhisper did not close, so the update was not installed. Your current version is unchanged — close OpenWhisper completely and try the update again.".to_owned();
+        let msg = "RustyWhisper did not close, so the update was not installed. Your current version is unchanged — close RustyWhisper completely and try the update again.".to_owned();
         return Ok(ApplyOutcome {
             final_state: journal.state,
             failure_report: FailureReportOutcome::HelperMustReport(msg),
@@ -2825,7 +2826,7 @@ pub fn apply_prepared(
             None
         }
         Ok(()) => Some(format!(
-            "OpenWhisper {} failed its startup health check and was rolled back to {}.",
+            "RustyWhisper {} failed its startup health check and was rolled back to {}.",
             journal.new_version, journal.old_version
         )),
     };
@@ -3744,7 +3745,7 @@ mod tests {
             "https://api.github.com/repos/Knuckles92/openwhisper-rs/releases?per_page=30";
         let sums_url =
             "https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/SHA256SUMS.txt";
-        let zip_url = "https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/OpenWhisper-0.2.0-win64.zip";
+        let zip_url = "https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/RustyWhisper-0.2.0-win64.zip";
 
         http.insert(
             beta_url,
@@ -3761,7 +3762,7 @@ mod tests {
                     "body": "Release notes",
                     "assets": [
                         {
-                            "name": "OpenWhisper-0.2.0-win64.zip",
+                            "name": "RustyWhisper-0.2.0-win64.zip",
                             "browser_download_url": zip_url,
                             "size": 1024,
                             "state": "uploaded"
@@ -3781,7 +3782,7 @@ mod tests {
             sums_url,
             200,
             BTreeMap::new(),
-            &format!("{sha_zip}  OpenWhisper-0.2.0-win64.zip\n"),
+            &format!("{sha_zip}  RustyWhisper-0.2.0-win64.zip\n"),
         );
 
         let cfg = FeedConfig::resolve(
@@ -3879,7 +3880,7 @@ mod tests {
             None,
         );
         let mut assets = Vec::new();
-        for prefix in ["OpenWhisper", "OpenWhisper-Client"] {
+        for prefix in ["RustyWhisper", "RustyWhisper-Client"] {
             for name in [
                 format!("{prefix}-0.2.0-win64.zip"),
                 format!("{prefix}-Setup-0.2.0.exe"),
@@ -3893,8 +3894,8 @@ mod tests {
         }
         let feed = serde_json::json!({"tag_name":"v0.2.0", "assets":assets});
         for (edition, prefix) in [
-            (Edition::Full, "OpenWhisper"),
-            (Edition::Client, "OpenWhisper-Client"),
+            (Edition::Full, "RustyWhisper"),
+            (Edition::Client, "RustyWhisper-Client"),
         ] {
             config.edition = edition;
             let info = parse_release_payload(&config, &feed, false).unwrap();
@@ -3921,7 +3922,7 @@ mod tests {
             app_id: DEFAULT_APP_ID.to_owned(),
         };
         let stage = tmp.path().join("stage");
-        let archive = tmp.path().join("OpenWhisper-0.2.0-win64.zip");
+        let archive = tmp.path().join("RustyWhisper-0.2.0-win64.zip");
         create_release_tree(&ctx.install_dir, "0.1.0");
         create_release_tree(&stage, "0.2.0");
         Edition::Client.write_manifest(&stage).unwrap();
@@ -3973,8 +3974,8 @@ mod tests {
         let install_dir = tmp.path().join("programs/OpenWhisper");
         let stage_v2 = tmp.path().join("stage_v2");
         let stage_v3 = tmp.path().join("stage_v3");
-        let zip_v2 = tmp.path().join("OpenWhisper-0.2.0-win64.zip");
-        let zip_v3 = tmp.path().join("OpenWhisper-0.3.0-win64.zip");
+        let zip_v2 = tmp.path().join("RustyWhisper-0.2.0-win64.zip");
+        let zip_v3 = tmp.path().join("RustyWhisper-0.3.0-win64.zip");
 
         fs::create_dir_all(&data_root).unwrap();
         fs::write(data_root.join("openwhisper_settings.json"), r#"{"v":1}"#).unwrap();
@@ -4193,7 +4194,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let tree = tmp.path().join("dist");
         create_release_tree(&tree, "0.4.0");
-        let zip_out = tmp.path().join("OpenWhisper-0.4.0-win64.zip");
+        let zip_out = tmp.path().join("RustyWhisper-0.4.0-win64.zip");
         let pack_args = vec![
             "--pack-archive".to_owned(),
             tree.to_string_lossy().into_owned(),
@@ -4517,7 +4518,7 @@ mod tests {
         let data_root = tmp.path().join("data");
         let install_dir = tmp.path().join("programs/OpenWhisper");
         let stage_v2 = tmp.path().join("stage_v2");
-        let zip_v2 = tmp.path().join("OpenWhisper-0.2.0-win64.zip");
+        let zip_v2 = tmp.path().join("RustyWhisper-0.2.0-win64.zip");
 
         fs::create_dir_all(&data_root).unwrap();
         create_release_tree(&install_dir, "0.1.0");

@@ -633,24 +633,24 @@ fn state_machines_activity_busy_gates_and_shutdown_plan_parity() {
     assert!(
         activity
             .snapshot()
-            .refuse_backup("OpenWhisper")
+            .refuse_backup("RustyWhisper")
             .unwrap()
             .contains("finish starting")
     );
     assert!(
         activity
             .snapshot()
-            .refuse_walkthrough_library("OpenWhisper")
+            .refuse_walkthrough_library("RustyWhisper")
             .unwrap()
             .contains("finish starting")
     );
 
     assert!(activity.update(|s| s.startup_ready = true).is_some());
-    assert!(activity.snapshot().refuse_backup("OpenWhisper").is_none());
+    assert!(activity.snapshot().refuse_backup("RustyWhisper").is_none());
     assert!(
         activity
             .snapshot()
-            .refuse_walkthrough_library("OpenWhisper")
+            .refuse_walkthrough_library("RustyWhisper")
             .is_none()
     );
 
@@ -689,16 +689,16 @@ fn state_machines_activity_busy_gates_and_shutdown_plan_parity() {
     assert!(
         activity
             .snapshot()
-            .refuse_walkthrough_library("OpenWhisper")
+            .refuse_walkthrough_library("RustyWhisper")
             .is_none()
     );
-    assert!(activity.snapshot().refuse_backup("OpenWhisper").is_some());
+    assert!(activity.snapshot().refuse_backup("RustyWhisper").is_some());
 
     activity.update(|s| s.walkthrough_job = true);
     assert!(
         activity
             .snapshot()
-            .refuse_walkthrough_library("OpenWhisper")
+            .refuse_walkthrough_library("RustyWhisper")
             .unwrap()
             .contains("transcribed")
     );
@@ -1245,7 +1245,7 @@ fn diagnostics_paths_failure_events_and_error_contracts_parity() {
 
     // 1. AppInfo populates product identity, version, and current platform cleanly.
     let info = AppInfo::current();
-    assert_eq!(info.name, "OpenWhisper");
+    assert_eq!(info.name, "RustyWhisper");
     assert!(!info.version.is_empty());
     assert!(!info.platform.is_empty());
 

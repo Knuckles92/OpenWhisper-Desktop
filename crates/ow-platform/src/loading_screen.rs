@@ -147,7 +147,7 @@ impl Window {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 w!("STATIC"),
-                w!("OpenWhisper"),
+                w!("RustyWhisper"),
                 WS_POPUP | SS_NOTIFY,
                 (GetSystemMetrics(SM_CXSCREEN) - size.cx) / 2,
                 (GetSystemMetrics(SM_CYSCREEN) - size.cy) / 2,
@@ -218,7 +218,7 @@ impl Window {
             self.pixels().copy_from_slice(&card.background);
             let (status, progress) = stage.text();
             for (text, y, points, weight, color) in [
-                ("OpenWhisper", 225., 16., FW_BOLD, card.text),
+                ("RustyWhisper", 225., 16., FW_BOLD, card.text),
                 (status, 255., 10., FW_SEMIBOLD, card.accent),
                 (progress, 275., 9., FW_NORMAL, card.secondary),
             ] {

@@ -107,7 +107,9 @@ pub fn parse(raw: &[u8], origin: &str) -> AutomationResult<Plugin> {
     let header: Value = serde_json::from_str(&header)
         .map_err(|_| refuse("The plugin header must contain valid JSON."))?;
     if header["api"].as_i64() != Some(1) {
-        return Err(refuse("This version of OpenWhisper supports plugin API 1."));
+        return Err(refuse(
+            "This version of RustyWhisper supports plugin API 1.",
+        ));
     }
     let known = |all: &serde_json::Map<_, _>| all.keys().all(|k: &String| FIELDS.contains(&&**k));
     if !header.as_object().is_some_and(known) {

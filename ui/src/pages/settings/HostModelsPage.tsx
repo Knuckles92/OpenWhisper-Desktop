@@ -10,7 +10,7 @@ import "./hostModels.css";
 
 function Job({ job }: {job: HostModelJob}) {
   if (job.state === "failed") return <p role="alert">{job.error || "The host couldn’t complete the transfer."}</p>;
-  if (job.state === "restart_required") return <p role="status">Restart OpenWhisper on the host to activate {job.label}.</p>;
+  if (job.state === "restart_required") return <p role="status">Restart RustyWhisper on the host to activate {job.label}.</p>;
   if (!["downloading", "installing"].includes(job.state)) return null;
   return <div className="hm-job" role="status">
     {job.state === "installing" ? "Installing" : "Downloading"} {job.label} on the host…

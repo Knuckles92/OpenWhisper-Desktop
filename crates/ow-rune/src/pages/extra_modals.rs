@@ -1607,11 +1607,11 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                             } else if s.update_checking {
                                 "Checking for updates…".into()
                             } else if available {
-                                format!("OpenWhisper {latest} is available")
+                                format!("RustyWhisper {latest} is available")
                             } else if !checked {
-                                "OpenWhisper".into()
+                                "RustyWhisper".into()
                             } else {
-                                "OpenWhisper is up to date".into()
+                                "RustyWhisper is up to date".into()
                             })
                             .font(font(16.0, 650.0))
                             .color(t.text),
@@ -1707,7 +1707,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .fill(t.green_wash)
                 .border(1.0, t.green.alpha(0.5))
                 .child(
-                    text("The updater is ready. Quit OpenWhisper to continue installation.")
+                    text("The updater is ready. Quit RustyWhisper to continue installation.")
                         .font(font(12.5, 560.0))
                         .color(t.green_text)
                         .wrap()
@@ -2671,7 +2671,7 @@ pub fn sample_log_review() -> LogReviewUiState {
         marked_only: false,
         custom_words: TextEdit::new(""),
         counts,
-        preview_text: "2026-12-29 14:02:11 INFO  ow_app::bootstrap - OpenWhisper Rune ready\n\
+        preview_text: "2026-12-29 14:02:11 INFO  ow_app::bootstrap - RustyWhisper Rune ready\n\
 2026-12-29 14:02:11 INFO  ow_engine::nemo - Loaded Parakeet TDT 0.6B v3 on GPU (RTX 2060)\n\
 2026-12-29 14:05:18 INFO  ow_app::dictation - Recording saved in <DATA_DIR>/audio/rec_042.wav\n\
 2026-12-29 14:05:19 INFO  ow_ai::cleanup - Cleanup completed via <REDACTED_KEY> (212 ms)\n\

@@ -87,10 +87,10 @@ export function CustomSpeechDialog({ modelKey, onChange, onClose, hfAccessPolicy
           onClick={() => void save()}>{confirmForget ? "Forget model" : "Save model"}</button>
       </>}>
       {confirmForget ? (
-        <p>Remove {model.label} from OpenWhisper? Your file will stay where it is.</p>
+        <p>Remove {model.label} from RustyWhisper? Your file will stay where it is.</p>
       ) : (
         <>
-          <p className="ow-muted">Choose a GGUF speech model you trust. OpenWhisper reads it in place and keeps it on this computer.</p>
+          <p className="ow-muted">Choose a GGUF speech model you trust. RustyWhisper reads it in place and keeps it on this computer.</p>
           <div className="ow-row ow-row--wrap">
             <input className="ow-input" aria-label="Model file" placeholder="Path to a .gguf file"
               style={{ flex: "1 1 200px" }} value={model.path} disabled={busy || !!model.key}

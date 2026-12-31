@@ -51,7 +51,7 @@ export function QuitConfirmation({ request, submitting, onDecision }: {
       <div className="ow-quit-review">
         <StatusBanner
           tone="warning"
-          title={`OpenWhisper is busy with ${request.destination}.`}
+          title={`RustyWhisper is busy with ${request.destination}.`}
           message={request.detail}
         />
       </div>
@@ -176,7 +176,7 @@ export function ConsentPromptModal({ onNotify }: ConsentPromptModalProps) {
     <Modal
       open={Boolean(current)}
       title={current?.title || "Allow this?"}
-      subtitle="OpenWhisper asks each time and doesn’t remember your answer."
+      subtitle="RustyWhisper asks each time and doesn’t remember your answer."
       onClose={() => void handleDecision(false)}
       footer={
         current ? (

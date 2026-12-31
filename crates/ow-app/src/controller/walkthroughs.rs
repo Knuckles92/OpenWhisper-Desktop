@@ -360,7 +360,7 @@ impl AppController {
     ) -> ControllerResult<UiWalkthroughDetail> {
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
-                "OpenWhisper is shutting down.".to_owned(),
+                "RustyWhisper is shutting down.".to_owned(),
             ));
         }
         if self.backup_gate.is_backup_active() {

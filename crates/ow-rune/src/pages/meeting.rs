@@ -624,7 +624,7 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
             .child(note_row(
                 "mtg-nt-builtin",
                 NoteTakerChoice::BuiltIn,
-                "OpenWhisper",
+                "RustyWhisper",
                 "Live notes and final report, with your approval.",
             ))
             .child(agent_card(s, t, true));

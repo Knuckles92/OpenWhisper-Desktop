@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../lib/ipc";
 import { permissionOffer } from "../lib/macPermissions";
 
-const denied = { trusted: false, bundle: true, developerId: true, path: "OpenWhisper.app" };
+const denied = { trusted: false, bundle: true, developerId: true, path: "RustyWhisper.app" };
 const returning = { ...DEFAULT_SETTINGS, macosAccessibilityIntroSeen: true, autoPaste: true };
 
 describe("macOS Accessibility setup", () => {

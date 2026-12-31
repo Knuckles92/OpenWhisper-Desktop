@@ -118,11 +118,11 @@ pub fn agent_prompt(url: &str, host_name: Option<&str>, token: Option<&str>) -> 
     let location = if local {
         let computer = host_name.unwrap_or("this computer");
         format!(
-            "Connect my agent to OpenWhisper running on computer {computer}. \
+            "Connect my agent to RustyWhisper running on computer {computer}. \
              This is that computer's localhost URL. Use it only if the agent runs on the same computer. "
         )
     } else {
-        "Connect my agent to OpenWhisper on another computer over Tailscale. \
+        "Connect my agent to RustyWhisper on another computer over Tailscale. \
          Use this host's Tailscale URL as given; do not replace it with localhost. "
             .to_owned()
     };
@@ -133,7 +133,7 @@ pub fn agent_prompt(url: &str, host_name: Option<&str>, token: Option<&str>) -> 
              credential configuration and do not repeat it back to me. "
         ),
         None => "It requires an Authorization: Bearer <token> header. Ask me for the token from \
-                 OpenWhisper Settings > API & MCP and save it using this client's credential configuration. "
+                 RustyWhisper Settings > API & MCP and save it using this client's credential configuration. "
             .to_owned(),
     };
 
@@ -320,7 +320,7 @@ pub fn meeting_notes_prompt(
         .map(|id| format!(" (meeting `{id}`)"))
         .unwrap_or_default();
     prompt.push_str(&format!(
-        "Take notes for my OpenWhisper meeting on {machine}{target}. \
+        "Take notes for my RustyWhisper meeting on {machine}{target}. \
          Call `get_capabilities` and `get_meeting_live_state` to find the meeting. \
          Tell me if `meeting_intelligence` or `live_events` is off. \
          Read `skill://openwhisper/references/meeting-intelligence.md`. \

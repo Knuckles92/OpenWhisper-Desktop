@@ -626,7 +626,7 @@ impl Inner {
             ));
         }
         current.ok_or_else(|| {
-            RemoteError::InvalidInput("Pair with an OpenWhisper host first.".to_owned())
+            RemoteError::InvalidInput("Pair with a RustyWhisper host first.".to_owned())
         })
     }
 
@@ -711,7 +711,7 @@ fn check_shared(
         None => Err(crate::ai_host::refused(
             "unsupported",
             format!(
-                "Update OpenWhisper on {host} to use {} remotely.",
+                "Update RustyWhisper on {host} to use {} remotely.",
                 service.label()
             ),
         )),

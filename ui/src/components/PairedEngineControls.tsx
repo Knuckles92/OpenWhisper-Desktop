@@ -71,7 +71,7 @@ export function PairedEngineControls({disabled,onManage,runtime,connected,comput
         ? runtime.dependencies.filter(d => d.installable && !options.includes(d.device)) : [];
       const noStyle = key === "transcript_style" && !options.length;
       const canChange = !noStyle && state.can_configure && (options.some(v => v !== value) || setup.length > 0);
-      const tip = noStyle ? "Update OpenWhisper on the host to see and change transcript style."
+      const tip = noStyle ? "Update RustyWhisper on the host to see and change transcript style."
         : missing ? "The saved choice is currently unavailable on the host."
         : key === "transcript_style" ? "Verbatim keeps every word. Clean leaves out filler words and repetitions." : "";
       return <label className="ow-field" title={tip}>

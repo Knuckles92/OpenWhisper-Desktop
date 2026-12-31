@@ -59,7 +59,7 @@ export function QuickPairing({ discovery, status, enabled, onStatus, onManual }:
       <div className="ow-row ow-row--between ow-row--wrap">
         <strong>{dismissed ? "Not paired" : scanning ? "Looking for computers…" :
           hosts.length === 1 ? "Found " + hosts[0].name :
-            hosts.length ? hosts.length + " remote engines available" : "No OpenWhisper hosts found"}</strong>
+            hosts.length ? hosts.length + " remote engines available" : "No RustyWhisper hosts found"}</strong>
         <button className={normal} disabled={!enabled || scanning} onClick={() => search(false)}>Search again</button>
       </div>
       {!dismissed && message && <small role="status">{message}</small>}

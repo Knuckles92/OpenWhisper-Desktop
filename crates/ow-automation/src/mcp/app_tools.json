@@ -711,7 +711,7 @@
  },
  {
   "name": "start_meeting",
-  "description": "Start Meeting Mode (mic + system audio) with an optional title, standing intent/brief, and web UI toggle; needs Control Meeting Mode. title names the meeting directly; intent sets the standing brief for the AI note-taker. web_ui optionally overrides whether the browser dashboard server starts for this meeting. Refuses cleanly if cloud intelligence consent has not yet been accepted in OpenWhisper (pass cloud=false for local-only transcription).",
+  "description": "Start Meeting Mode (mic + system audio) with an optional title, standing intent/brief, and web UI toggle; needs Control Meeting Mode. title names the meeting directly; intent sets the standing brief for the AI note-taker. web_ui optionally overrides whether the browser dashboard server starts for this meeting. Refuses cleanly if cloud intelligence consent has not yet been accepted in RustyWhisper (pass cloud=false for local-only transcription).",
   "permission": "control_meetings",
   "inputSchema": {
    "properties": {
@@ -1653,7 +1653,7 @@
  },
  {
   "name": "complete_meeting_finalization",
-  "description": "Mark external MCP post-meeting polish & consolidation complete (or failed); needs Act as Meeting Intelligence. Call after meeting.finalization_ready once your final patch_meeting_state passes have landed. Wakes OpenWhisper's finalization pipeline, persists summary stats, and emits meeting.finalized. Target this computer only. Omit device_id.",
+  "description": "Mark external MCP post-meeting polish & consolidation complete (or failed); needs Act as Meeting Intelligence. Call after meeting.finalization_ready once your final patch_meeting_state passes have landed. Wakes RustyWhisper's finalization pipeline, persists summary stats, and emits meeting.finalized. Target this computer only. Omit device_id.",
   "permission": "meeting_intelligence",
   "inputSchema": {
    "properties": {
@@ -2128,7 +2128,7 @@
  },
  {
   "name": "get_personalization_summary",
-  "description": "Read a full snapshot of the user's dictionary, snippets, app styles, languages, profiles and walkthrough styles. Call this first before personalizing OpenWhisper from past chats, projects, notes, or dictation history so you avoid duplicates and match the user's existing setup.",
+  "description": "Read a full snapshot of the user's dictionary, snippets, app styles, languages, profiles and walkthrough styles. Call this first before personalizing RustyWhisper from past chats, projects, notes, or dictation history so you avoid duplicates and match the user's existing setup.",
   "permission": null,
   "inputSchema": {
    "properties": {},

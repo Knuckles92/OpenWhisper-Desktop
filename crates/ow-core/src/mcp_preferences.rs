@@ -140,7 +140,7 @@ pub fn change(
         let clean = validate_setting_control(key, value)?;
         if !grants.contains(&key.as_str()) {
             return Err(format!(
-                "Setting '{key}' is not marked writable in OpenWhisper Settings > API & MCP."
+                "Setting '{key}' is not marked writable in RustyWhisper Settings > API & MCP."
             ));
         }
         if key == "ui_theme" {

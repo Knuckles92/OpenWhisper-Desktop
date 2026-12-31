@@ -190,7 +190,7 @@ impl AppController {
             return AdoptModelsResult {
                 adopted_runtimes: 0,
                 adopted_models: 0,
-                warnings: vec!["OpenWhisper is quitting or already importing models.".into()],
+                warnings: vec!["RustyWhisper is quitting or already importing models.".into()],
             };
         };
         let result = runtime_discovery::adopt_existing_from_dir(

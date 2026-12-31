@@ -340,7 +340,7 @@ impl AppController {
         let client = RemoteClient::new("OpenWhisper").with_timeout(Duration::from_secs(6));
         let device_name = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "OpenWhisper Client".to_owned());
+            .unwrap_or_else(|_| "RustyWhisper Client".to_owned());
 
         // Code pairing and an opted-in personal Tailscale device return directly.
         let code = pair_code

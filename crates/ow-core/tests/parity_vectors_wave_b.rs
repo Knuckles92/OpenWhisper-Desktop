@@ -313,7 +313,7 @@ fn batch_relation_and_models_preview_text_golden_vectors_parity() {
     assert!(catalog::find_whisper_model("no-such-whisper").is_none());
 
     // `TranscriptionRecord` formatted_ref suppresses local numbers on remote copies (`a17`).
-    let mut rec = record_with_text("Hello from OpenWhisper");
+    let mut rec = record_with_text("Hello from RustyWhisper");
     rec.ref_prefix = Some("R".to_owned());
     rec.record_number = Some(7);
     assert_eq!(rec.formatted_ref(), "R-007");

@@ -20,7 +20,7 @@ export function speechDownloadPlan(model: ComponentInfo, catalog: ComponentInfo[
   const id = model.runtimeId ?? fallback;
   const runtime = catalog.find(c => c.id === id || c.id === id.replace("asr-nvidia-", "nemo-speech-"));
   if (!runtime || runtime.status === "unavailable") return {model, problem:"Unavailable on this platform — " + id};
-  if (runtime.restartRequired) return {model, problem:"Restart OpenWhisper to finish changing " + runtime.name};
+  if (runtime.restartRequired) return {model, problem:"Restart RustyWhisper to finish changing " + runtime.name};
   if (isUsableComponent(runtime)) return {model};
   const gpu = device === "auto" && id === "asr-nvidia-cpu" && model.gpuName
     ? catalog.find(c => c.id === model.gpuRuntime && c.status === "available" && !c.restartRequired)

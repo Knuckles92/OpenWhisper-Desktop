@@ -701,7 +701,7 @@ pub fn get_live_drawing(window: WebviewWindow) -> Result<Snapshot, String> {
 fn create(app: &AppHandle, label: &str, rect: Rect, canvas: bool) -> Result<WebviewWindow, String> {
     let window =
         WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html?window=ink".into()))
-            .title("OpenWhisper Drawing")
+            .title("RustyWhisper Drawing")
             .visible(false)
             .transparent(true)
             .shadow(false)

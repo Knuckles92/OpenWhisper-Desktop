@@ -138,7 +138,7 @@ impl AppController {
 
     /// Exclude local recording setup while atomically reserving host and desktop work.
     pub fn prepare_desktop_update(&self) -> Value {
-        let busy = || json!({"reason": "OpenWhisper is in use on this computer"});
+        let busy = || json!({"reason": "RustyWhisper is in use on this computer"});
         let Ok(_runtime) = self.runtime_change.try_lock() else {
             return busy();
         };
@@ -151,7 +151,7 @@ impl AppController {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot();
         if self.is_shutting_down()
-            || activity.refuse_backup("OpenWhisper").is_some()
+            || activity.refuse_backup("RustyWhisper").is_some()
             || activity.component_installing
             || activity.walkthrough_job
             || activity.unsaved_walkthrough
@@ -183,12 +183,12 @@ impl AppController {
     pub(crate) fn check_desktop_maintenance(&self) -> ControllerResult<()> {
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
-                "OpenWhisper is shutting down.".into(),
+                "RustyWhisper is shutting down.".into(),
             ));
         }
         if self.backup_gate.maintenance_active() {
             return Err(ControllerError::Busy(
-                "OpenWhisper is preparing an update. Try again shortly.".into(),
+                "RustyWhisper is preparing an update. Try again shortly.".into(),
             ));
         }
         Ok(())
@@ -429,7 +429,7 @@ impl AppController {
         };
         let device = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "OpenWhisper Client".to_owned());
+            .unwrap_or_else(|_| "RustyWhisper Client".to_owned());
         let (host, paired) = RemoteClient::default()
             .pair_with_invite(&invite, &device)
             .await

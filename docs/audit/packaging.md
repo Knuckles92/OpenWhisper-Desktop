@@ -24,7 +24,7 @@ The integrated Windows run built both 0.1.0 editions from the same release binar
 - Rust uses its own installation ID and update ZIP format. Both Rust editions share the ID, which prevents a normal upgrade from taking over the separate Python installation. Scheme registration preserves an existing handler owned by another installation. This also protects an existing Python handler.
 - The native binaries share the Rust catalog compiled into `ow-core`. Client staging excludes inference libraries and model weights. It needs neither a frozen Python interpreter nor separate Python package trees or JSON catalogs. Client and full binaries can therefore be similar in size.
 - Linux retains its portable tarball and source PKGBUILD alongside the native pacman package. Request all three and the Debian package with `--arch-package`, which needs `bsdtar` and `zstd` on the build machine. Candidate assembly names the client recipe `PKGBUILD-Client` so both recipes can coexist.
-- Release builds read updates from the OpenWhisper-Desktop repository. The Python public release feed cannot safely update these artifacts. See [publishing a release](updates.md#publishing-a-release-the-updater-can-use).
+- Release builds read updates from the RustyWhisper repository. The Python public release feed cannot safely update these artifacts. See [publishing a release](updates.md#publishing-a-release-the-updater-can-use).
 
 ## Verification on this checkout
 

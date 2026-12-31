@@ -193,7 +193,7 @@ pub fn uses_grim(env: &SnapDesktopEnv) -> bool {
     env.platform == "linux" && env.hyprland && env.has_grim
 }
 
-pub(crate) const MACOS_SCREEN_ACCESS: &str = "Screen capture requires Screen Recording permission for OpenWhisper. Enable it in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen OpenWhisper.";
+pub(crate) const MACOS_SCREEN_ACCESS: &str = "Screen capture requires Screen Recording permission for RustyWhisper. Enable it in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen RustyWhisper.";
 
 /// Evaluates whether screen capture is supported on `env` and returns `(supported, reason)`
 /// (`ui_qt/snap/support.py::snap_support`, `A22-58`).
@@ -315,7 +315,7 @@ impl FakeScreenCapture {
             },
             WindowInfo {
                 handle: 0x1002,
-                title: "OpenWhisper Walkthrough Column".to_owned(),
+                title: "RustyWhisper Walkthrough Column".to_owned(),
                 bounds: CaptureRect::new(1624, 0, 296, 1040),
                 is_visible: true,
                 is_minimized: false,
@@ -2190,7 +2190,7 @@ mod tests {
         let pickable: Vec<&WindowInfo> = windows.iter().filter(|w| w.is_pickable()).collect();
         assert_eq!(pickable.len(), 2);
         assert_eq!(pickable[0].title, "Visual Studio Code");
-        assert_eq!(pickable[1].title, "OpenWhisper Walkthrough Column");
+        assert_eq!(pickable[1].title, "RustyWhisper Walkthrough Column");
     }
 
     #[test]

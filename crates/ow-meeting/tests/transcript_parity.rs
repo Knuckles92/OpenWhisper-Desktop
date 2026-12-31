@@ -82,7 +82,7 @@ async fn transcript_meeting_api_and_ws_tokens_close_codes_consent_and_respeakers
     std::fs::create_dir_all(dist.join("assets")).expect("mkdir dist");
     std::fs::write(
         dist.join("index.html"),
-        "<html><body>OpenWhisper Dashboard</body></html>",
+        "<html><body>RustyWhisper Dashboard</body></html>",
     )
     .expect("index.html");
     std::fs::write(dist.join("assets/app.js"), "console.log('ok');").expect("app.js");

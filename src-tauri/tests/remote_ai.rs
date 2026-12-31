@@ -58,7 +58,7 @@ async fn desktop_update_reserves_local_and_shared_speech_until_cancel_or_stop() 
             "recordings": 0, "requests": 0, "untracked_clients": 0, "reconnecting_recording": false,
         })
     );
-    let busy = json!({"reason": "OpenWhisper is in use on this computer"});
+    let busy = json!({"reason": "RustyWhisper is in use on this computer"});
     let backup = host
         .backup_gate()
         .try_acquire_backup(ow_db::BackupOperation::Backup)

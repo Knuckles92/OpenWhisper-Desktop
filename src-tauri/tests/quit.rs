@@ -27,7 +27,7 @@ async fn pending_quit_for<'a>(h: &'a TestHarness, reason: &str) -> (PendingQuit<
         .find(|(name, _)| name == "consent:request")
         .unwrap();
     assert_eq!(prompt["kind"], "quit_busy");
-    assert_eq!(prompt["title"], "Quit OpenWhisper?");
+    assert_eq!(prompt["title"], "Quit RustyWhisper?");
     assert_eq!(prompt["destination"], reason);
     if reason.contains("edits") {
         assert!(prompt["detail"].as_str().unwrap().contains("discard"));
@@ -48,7 +48,7 @@ async fn unsaved_review_survives_declined_quit_and_cannot_be_replaced_by_a_short
     assert!(ctrl.start_walkthrough("New guide".into()).is_err());
     assert_eq!(
         ctrl.prepare_desktop_update()["reason"],
-        "OpenWhisper is in use on this computer"
+        "RustyWhisper is in use on this computer"
     );
     let (quit, request) = pending_quit_for(&h, "unsaved Walkthrough edits").await;
     ctrl.set_walkthrough_review_dirty(false);

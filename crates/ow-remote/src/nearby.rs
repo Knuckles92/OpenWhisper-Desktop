@@ -52,7 +52,7 @@ impl NearbyHost {
         let engine_label = if engine.get("available").and_then(|v| v.as_bool()) == Some(false) {
             "Sharing, no engine ready".to_owned()
         } else if label.is_empty() {
-            "OpenWhisper".to_owned()
+            "RustyWhisper".to_owned()
         } else if device.is_empty() {
             label.to_owned()
         } else {
@@ -189,7 +189,7 @@ async fn local(cards: &[LanCard], sweep: bool) -> Vec<NearbyHost> {
     let mut hosts: Vec<_> = discover_timed(&discovery_targets(cards), SEARCH, None)
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("OpenWhisper LAN discovery failed: {e}");
+            tracing::warn!("RustyWhisper LAN discovery failed: {e}");
             vec![]
         })
         .into_iter()

@@ -66,7 +66,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     let handle = tx.open_shared_window(
         SharedWindowSpec::new(
             "walkthrough-ready",
-            "OpenWhisper Walkthrough Ready",
+            "RustyWhisper Walkthrough Ready",
             READY_SIZE,
             window_view,
         )

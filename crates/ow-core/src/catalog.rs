@@ -1297,7 +1297,7 @@ pub fn check_component_compatibility(
     if entry.component_api != COMPONENT_API_VERSION {
         return Err(format!(
             "Built for a different version of {} (component API {}, this app uses {})",
-            AppIdentity::openwhisper().product,
+            AppIdentity::DISPLAY_NAME,
             entry.component_api,
             COMPONENT_API_VERSION
         ));

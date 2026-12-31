@@ -52,7 +52,7 @@ pub fn parse_event_types(raw: Option<&str>) -> Result<Option<HashSet<String>>, A
     for name in &names {
         if *name == EVENTS_GAP_TYPE || !is_public_event_type(name) {
             return Err(ApiError::invalid_parameters(
-                "types names an event type OpenWhisper doesn't publish.",
+                "types names an event type RustyWhisper doesn't publish.",
             ));
         }
     }

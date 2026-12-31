@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>OpenWhisper</string>
+    <string>RustyWhisper</string>
     <key>CFBundleExecutable</key>
-    <string>OpenWhisper</string>
+    <string>RustyWhisper</string>
     <key>CFBundleIconFile</key>
-    <string>OpenWhisper.icns</string>
+    <string>RustyWhisper.icns</string>
     <key>CFBundleIdentifier</key>
     <string>app.openwhisper.desktop</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>OpenWhisper</string>
+    <string>RustyWhisper</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -31,18 +31,18 @@
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © Fiori Labs. All rights reserved.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>OpenWhisper uses your microphone to record dictation, walkthrough narration, and meetings for speech-to-text transcription.</string>
+    <string>RustyWhisper uses your microphone to record dictation, walkthrough narration, and meetings for speech-to-text transcription.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>OpenWhisper captures system audio during Meeting Mode so remote participants can be transcribed alongside your microphone.</string>
+    <string>RustyWhisper captures system audio during Meeting Mode so remote participants can be transcribed alongside your microphone.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>OpenWhisper uses Apple Events to detect the active application for writing styles and to paste transcribed text into your focused app.</string>
+    <string>RustyWhisper uses Apple Events to detect the active application for writing styles and to paste transcribed text into your focused app.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>OpenWhisper uses Screen Recording to capture screenshots for Walkthrough Snap and to record system audio during Meeting Mode.</string>
+    <string>RustyWhisper uses Screen Recording to capture screenshots for Walkthrough Snap and to record system audio during Meeting Mode.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>OpenWhisper invitation</string>
+            <string>RustyWhisper invitation</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
@@ -57,7 +57,7 @@
             <key>UTTypeIdentifier</key>
             <string>app.openwhisper.invite</string>
             <key>UTTypeDescription</key>
-            <string>OpenWhisper invitation</string>
+            <string>RustyWhisper invitation</string>
             <key>UTTypeConformsTo</key>
             <array><string>public.json</string></array>
             <key>UTTypeTagSpecification</key>

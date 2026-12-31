@@ -97,7 +97,7 @@ fn acquire(id: &str, updater: bool, timeout: Duration) -> PlatformResult<Vec<Own
             }
             if Instant::now() >= deadline {
                 return Err(PlatformError::Updater(
-                    "Close OpenWhisper before installing this update.".into(),
+                    "Close RustyWhisper before installing this update.".into(),
                 ));
             }
             std::thread::sleep(Duration::from_millis(50));

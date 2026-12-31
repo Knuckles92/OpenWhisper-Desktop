@@ -87,17 +87,17 @@ impl TraySnapshot {
 
     fn tooltip(&self) -> String {
         if self.recording {
-            "OpenWhisper — Recording dictation…".into()
+            "RustyWhisper — Recording dictation…".into()
         } else if self.meeting_recording {
-            "OpenWhisper — Meeting Mode active".into()
+            "RustyWhisper — Meeting Mode active".into()
         } else if self.walkthrough_recording {
-            "OpenWhisper — Walkthrough capture active".into()
+            "RustyWhisper — Walkthrough capture active".into()
         } else if self.hosting {
-            "OpenWhisper — Sharing this computer (Host)".into()
+            "RustyWhisper — Sharing this computer (Host)".into()
         } else if let Some(ver) = &self.update_version {
-            format!("OpenWhisper — Update {ver} available")
+            format!("RustyWhisper — Update {ver} available")
         } else {
-            "OpenWhisper — Local Speech & Meetings".into()
+            "RustyWhisper — Local Speech & Meetings".into()
         }
     }
 }
@@ -109,13 +109,13 @@ pub fn install_tray(handle: AppHandle<AppState>) -> Option<Arc<Mutex<Tray>>> {
     let icon = match TrayIcon::from_png(TRAY_ICON_PNG) {
         Ok(icon) => icon,
         Err(err) => {
-            warn!("Could not decode OpenWhisper tray icon PNG: {err:?}");
+            warn!("Could not decode RustyWhisper tray icon PNG: {err:?}");
             return None;
         }
     };
 
     let initial = TraySnapshot::default();
-    let spec = TraySpec::new("openwhisper", "OpenWhisper", icon)
+    let spec = TraySpec::new("openwhisper", "RustyWhisper", icon)
         .tooltip(initial.tooltip())
         .menu(build_menu(&initial));
 
@@ -343,7 +343,7 @@ pub fn sync_tray(s: &mut AppState) {
 
 fn build_menu(snap: &TraySnapshot) -> Vec<TrayItem> {
     let mut items = vec![
-        TrayItem::action(ID_SHOW, "Open OpenWhisper"),
+        TrayItem::action(ID_SHOW, "Open RustyWhisper"),
         TrayItem::Separator,
         TrayItem::action(
             ID_TOGGLE_RECORD,
@@ -436,6 +436,6 @@ fn build_menu(snap: &TraySnapshot) -> Vec<TrayItem> {
         ));
     }
     items.push(TrayItem::Separator);
-    items.push(TrayItem::action(ID_QUIT, "Quit OpenWhisper"));
+    items.push(TrayItem::action(ID_QUIT, "Quit RustyWhisper"));
     items
 }

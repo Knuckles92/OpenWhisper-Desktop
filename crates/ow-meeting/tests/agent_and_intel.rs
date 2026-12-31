@@ -406,7 +406,7 @@ async fn local_only_fast_judgments_for_voice_highlights_citations_review_and_sem
     let names: Vec<String> = DEFAULT_WAKE_NAMES.iter().map(|s| (*s).to_owned()).collect();
     let pat = compile_wake_pattern(&names);
     assert!(mentions_assistant(
-        "OpenWhisper, mark that as a decision",
+        "RustyWhisper, mark that as a decision",
         pat.as_ref()
     ));
     assert!(mentions_assistant(
@@ -452,7 +452,7 @@ async fn local_only_fast_judgments_for_voice_highlights_citations_review_and_sem
         seq: 2,
         start_s: 4.0,
         end_s: 6.0,
-        text: "OpenWhisper, mark that as a decision.".to_owned(),
+        text: "RustyWhisper, mark that as a decision.".to_owned(),
         channel: "mic".to_owned(),
         speaker_participant_id: None,
         speaker_label: Some("Me".to_owned()),

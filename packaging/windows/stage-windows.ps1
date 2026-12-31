@@ -28,7 +28,7 @@
     Skip generating THIRD-PARTY-NOTICES.txt (not recommended for release builds).
 
 .PARAMETER CreateArchive
-    Also pack the staged tree into out\installer\OpenWhisper-<Version>-win64.zip.
+    Also pack the staged tree into out\installer\RustyWhisper-<Version>-win64.zip.
 
 .PARAMETER Edition
     Build "full" (default) or "client". Both use the same per-user installation ID.
@@ -124,7 +124,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
 
 if (-not $TargetDir) { $TargetDir = Join-Path $RepoRoot 'target\release' }
 $Edition = $Edition.ToLowerInvariant()
-$OutputPrefix = if ($Edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
+$OutputPrefix = if ($Edition -eq 'client') { 'RustyWhisper-Client' } else { 'RustyWhisper' }
 if (-not $StageDir) {
     $StageName = if ($Edition -eq 'client') { 'stage\win64-client' } else { 'stage\win64' }
     $StageDir = Join-Path $OutRoot $StageName
@@ -150,7 +150,7 @@ if ($RefreshManifest) {
             throw "Cannot refresh manifest: required binary '$bin' missing from $StageDir"
         }
     }
-    Write-Step "Refreshing manifest for staged OpenWhisper $Version in $StageDir"
+    Write-Step "Refreshing manifest for staged RustyWhisper $Version in $StageDir"
 } else {
     $normTarget = $TargetDir.TrimEnd('\') + '\'
     $normStage = $StageDir.TrimEnd('\') + '\'
@@ -165,7 +165,7 @@ if ($RefreshManifest) {
         }
     }
 
-    Write-Step "Staging OpenWhisper $Version (win64) into $StageDir"
+    Write-Step "Staging RustyWhisper $Version (win64) into $StageDir"
     if (Test-Path -LiteralPath $StageDir) {
         Remove-Item -LiteralPath $StageDir -Recurse -Force
     }

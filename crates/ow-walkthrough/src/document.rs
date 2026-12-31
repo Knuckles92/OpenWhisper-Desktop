@@ -930,7 +930,7 @@ impl PdfBuilder {
         // 3: Info
         let info_title = encode_pdf_metadata_string(&self.title);
         let info_dict = format!(
-            "<< /Title {info_title} /Creator (OpenWhisper) /Producer (OpenWhisper PDF Writer) >>"
+            "<< /Title {info_title} /Creator (RustyWhisper) /Producer (RustyWhisper PDF Writer) >>"
         );
         write_obj(&mut pdf, &mut offsets, 3, info_dict.as_bytes());
 

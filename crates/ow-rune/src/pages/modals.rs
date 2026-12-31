@@ -300,7 +300,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 t,
                 &icons::TERMINAL,
                 "No log entries",
-                "Diagnostic log entries will appear here once OpenWhisper runs.",
+                "Diagnostic log entries will appear here once RustyWhisper runs.",
             ));
         } else {
             for (i, entry) in filtered.iter().enumerate() {
@@ -670,7 +670,7 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState, w: f32) -> El {
         .padding(22.0)
         .gap(14.0)
         .child(
-            text("OpenWhisper has active work in progress. Quitting now may interrupt:")
+            text("RustyWhisper has active work in progress. Quitting now may interrupt:")
                 .font(font(13.5, 450.0))
                 .color(t.body)
                 .wrap()
@@ -853,7 +853,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     modal_shell(
         t,
         "setup-wizard",
-        "Set up OpenWhisper",
+        "Set up RustyWhisper",
         ((w - 48.0).min(760.0), (h - 48.0).min(640.0)),
         |s, _| {
             if s.setup_wizard.record_check_active
@@ -1176,7 +1176,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
         .padding(20.0)
         .gap(14.0)
         .child(
-            text("Choose how this computer uses OpenWhisper")
+            text("Choose how this computer uses RustyWhisper")
                 .font(font(15.5, 650.0))
                 .color(t.text),
         )
@@ -1195,7 +1195,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
                     SetupWizardRole::Client,
                     "wiz-role-client",
                     "Connect to Host",
-                    "Stream audio securely to another OpenWhisper desktop GPU.",
+                    "Stream audio securely to another RustyWhisper desktop GPU.",
                     &icons::WIFI,
                 ))
                 .child(role_card(
@@ -1634,7 +1634,7 @@ fn wizard_output_step(s: &AppState, t: &Theme) -> El {
             .child(divider(t))
             .child(row_sw(
                 "wiz-login",
-                "Launch OpenWhisper at login",
+                "Launch RustyWhisper at login",
                 "Start automatically when you sign in to Windows.",
                 login,
                 Box::new(move |s, _| {

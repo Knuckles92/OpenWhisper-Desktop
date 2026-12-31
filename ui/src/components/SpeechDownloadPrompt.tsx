@@ -100,7 +100,7 @@ function DownloadReview({request, policy, close, decide, settings, install}: {
     </>}
   </>}>
     <div className="ow-download-review ow-selectable">
-      {blocked ? <p>HF_HUB_OFFLINE disables model downloads. Unset the environment variable and restart OpenWhisper to allow downloads.</p>
+      {blocked ? <p>HF_HUB_OFFLINE disables model downloads. Unset the environment variable and restart RustyWhisper to allow downloads.</p>
         : modelStep && policy === "offline" && <p>“Never connect” is on. Download once allows only this model and keeps that setting.</p>}
       {!ready && <p role="status">{error || (profiles ? "Details unavailable. Check Models & engines." : "Reading download details…")}</p>}
       {ready && modelStep && profile && <>
@@ -110,7 +110,7 @@ function DownloadReview({request, policy, close, decide, settings, install}: {
           <dt>{key}</dt><dd>{fact(profile, key)}</dd>
         </div>)}</dl>
         <p>License terms · {profile.links.find(link => link.kind === "license")?.url}</p>
-        <p>Third-party models and runtimes can contain vulnerabilities. Integrity checks do not guarantee security or accuracy. Keep OpenWhisper and its runtimes updated and review important transcripts for errors.</p>
+        <p>Third-party models and runtimes can contain vulnerabilities. Integrity checks do not guarantee security or accuracy. Keep RustyWhisper and its runtimes updated and review important transcripts for errors.</p>
         {runtime && !blocked && <p>Transcription also needs {runtime.name}{gpu && " or " + gpu.name}. After approving the model, you can decide whether to install the runtime separately.</p>}
         {problem && <p>{problem}</p>}
         <p className="ow-muted">With a compatible runtime installed, these files work offline. {model.modelsDir}</p>

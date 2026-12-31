@@ -828,7 +828,7 @@ fn paired_clients_card(t: &Theme, clients: &[RemoteConnectedClient]) -> El {
             t,
             &icons::WIFI,
             "No paired clients connected",
-            "Generate a pairing code or invite link above to pair another OpenWhisper computer.",
+            "Generate a pairing code or invite link above to pair another RustyWhisper computer.",
         ));
     } else {
         for cl in clients {
@@ -1614,7 +1614,7 @@ fn nearby_hosts_card(s: &AppState, t: &Theme) -> El {
     );
     if s.remote_extra.nearby_hosts.is_empty() {
         c = c.child(
-            text("Click Scan Network to discover OpenWhisper Remote Engine hosts on your LAN or Tailscale tailnet.")
+            text("Click Scan Network to discover RustyWhisper Remote Engine hosts on your LAN or Tailscale tailnet.")
                 .font(font(12.0, 420.0))
                 .color(t.muted)
                 .wrap()

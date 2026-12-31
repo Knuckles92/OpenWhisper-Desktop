@@ -37,7 +37,7 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     let subtitle = match scope {
         StatsScope::Local => {
-            "What you do with OpenWhisper, counted and kept on this computer.".to_string()
+            "What you do with RustyWhisper, counted and kept on this computer.".to_string()
         }
         StatsScope::Host => "What this computer did for the computers paired with it.".to_string(),
         StatsScope::Paired => format!(
@@ -589,7 +589,7 @@ fn local_stats_view(s: &AppState, t: &Theme, usage: &UsageSummary, span: StatsPe
             t,
             &icons::CHART_COLUMN,
             "No app breakdown yet",
-            "Dictate into your favorite apps and OpenWhisper will track words per app locally.",
+            "Dictate into your favorite apps and RustyWhisper will track words per app locally.",
         ));
     } else {
         apps_card = apps_card.child(gpu_share_rows(t, "local-app", &app_rows));

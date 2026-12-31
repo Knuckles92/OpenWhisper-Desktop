@@ -1464,7 +1464,7 @@ async fn automation_channel_bridge_sse_meta_reply_and_initialize_golden_vectors(
     assert_eq!(MAX_CHANNEL_REPLY_CHARS, 500);
     assert_eq!(MAX_CHANNEL_TITLE_CHARS, 80);
     assert_eq!(MAX_CHANNEL_META_CHARS, 200);
-    assert!(GAP_NOTICE.contains("OpenWhisper"));
+    assert!(GAP_NOTICE.contains("RustyWhisper"));
 
     // SseParser edge vectors
     let mut parser = SseParser::new("3");

@@ -207,7 +207,7 @@ pub fn run() {
     }
 
     let initial = InviteLink::from_args(&args).unwrap_or_else(|err| {
-        eprintln!("OpenWhisper could not open this invite. {err}");
+        eprintln!("RustyWhisper could not open this invite. {err}");
         std::process::exit(2);
     });
     // The updater's headless health probe above is allowed during an install.
@@ -218,7 +218,7 @@ pub fn run() {
             Ok(true) => return,
             Ok(false) => {}
             Err(err) => {
-                let message = format!("OpenWhisper could not start update recovery. {err}");
+                let message = format!("RustyWhisper could not start update recovery. {err}");
                 warn!("{message}");
                 ow_platform::updater::windows_reporter::show_update_error(&message);
                 return;
@@ -227,7 +227,7 @@ pub fn run() {
         match ow_platform::updater::windows_gate::desktop() {
             Ok(handles) => Some(handles),
             Err(err) => {
-                let message = format!("OpenWhisper cannot start during installation. {err}");
+                let message = format!("RustyWhisper cannot start during installation. {err}");
                 warn!("{message}");
                 ow_platform::updater::windows_reporter::show_update_error(&message);
                 return;
@@ -248,13 +248,13 @@ pub fn run() {
         Err(BootstrapError::AlreadyRunning(instance)) => {
             info!(
                 instance = %instance,
-                "OpenWhisper is already running for this data directory; exiting secondary launch"
+                "RustyWhisper is already running for this data directory; exiting secondary launch"
             );
             return;
         }
         Err(err) => {
-            error!("OpenWhisper startup bootstrap failed: {err}");
-            panic!("OpenWhisper startup bootstrap failed: {err}");
+            error!("RustyWhisper startup bootstrap failed: {err}");
+            panic!("RustyWhisper startup bootstrap failed: {err}");
         }
     };
 
@@ -418,7 +418,7 @@ pub fn run() {
         })
         .invoke_handler(with_commands!(tauri::generate_handler))
         .build(context)
-        .expect("error while building OpenWhisper Tauri application");
+        .expect("error while building RustyWhisper Tauri application");
 
     app.run(|app_handle, event| match event {
         #[cfg(target_os = "macos")]

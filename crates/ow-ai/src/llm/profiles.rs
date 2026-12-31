@@ -889,19 +889,19 @@ pub fn remove_custom_profile(settings: &mut AppSettings, profile_id: &str) -> Ai
     Ok(removed)
 }
 
-/// Attribution headers sent to providers. Always identifies `OpenWhisper`, never FioriVoce.
+/// Attribution headers sent to providers. Always identifies `RustyWhisper`, never FioriVoce.
 #[must_use]
 pub fn provider_headers(
     profile: &TextLlmProfile,
     session_id: Option<&str>,
 ) -> Vec<(String, String)> {
-    let product = AppIdentity::openwhisper().product;
+    let product = AppIdentity::DISPLAY_NAME;
     match profile.kind.as_str() {
         "openrouter" => vec![
             ("X-Title".to_owned(), product.to_owned()),
             (
                 "HTTP-Referer".to_owned(),
-                "https://github.com/Knuckles92/OpenWhisper".to_owned(),
+                "https://github.com/Knuckles92/RustyWhisper".to_owned(),
             ),
         ],
         "opencode_go" => {

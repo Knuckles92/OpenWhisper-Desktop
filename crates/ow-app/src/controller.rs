@@ -1236,7 +1236,7 @@ impl AppController {
     pub fn require_local_models(&self) -> ControllerResult<()> {
         if self.client_only() {
             return Err(ControllerError::InvalidInput(
-                "Local models require the full edition of OpenWhisper.".into(),
+                "Local models require the full edition of RustyWhisper.".into(),
             ));
         }
         Ok(())

@@ -1,4 +1,4 @@
-; Inno Setup script for OpenWhisper (Rust + Rune)
+; Inno Setup script for RustyWhisper (Rust + Rune)
 ;
 ; Per-user installation into %LOCALAPPDATA%\Programs\OpenWhisper-Rust with no UAC
 ; prompt or administrator privileges required. Users can still elevate via the
@@ -22,12 +22,14 @@
   #define NumericVersion AppVersion
 #endif
 
-#define AppName "OpenWhisper Rust"
+#define AppName "RustyWhisper"
+; Shortcuts from 0.1.0-alpha.1 carry this name.
+#define OldAppName "OpenWhisper Rust"
 #ifndef OutputPrefix
-  #define OutputPrefix "OpenWhisper"
+  #define OutputPrefix "RustyWhisper"
 #endif
 #define AppPublisher "Fiori Labs"
-#define AppURL "https://openwhisper.app"
+#define AppURL "https://github.com/Knuckles92/RustyWhisper"
 #define AppExeName "openwhisper.exe"
 #define CliExeName "openwhisper-cli.exe"
 #define UpdaterExeName "openwhisper-updater.exe"
@@ -58,8 +60,8 @@ AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
-AppSupportURL={#AppURL}/docs/
-AppUpdatesURL={#AppURL}/#download
+AppSupportURL={#AppURL}
+AppUpdatesURL={#AppURL}/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoTextVersion={#AppVersion}
 ;
@@ -76,6 +78,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={autopf}\{#DataDirName}
 DefaultGroupName={#AppName}
+; An upgrade from OpenWhisper Rust would otherwise keep that Start menu folder.
+UsePreviousGroup=no
 DisableProgramGroupPage=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExeName}
@@ -140,13 +144,13 @@ Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: startu
 
 [Registry]
 ; Preserve other installed handlers, including the Python edition.
-Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: ""; ValueData: "URL:OpenWhisper Protocol"; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: ""; ValueData: "URL:RustyWhisper Protocol"; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
 Root: HKCU; Subkey: "Software\Classes\openwhisper"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
 Root: HKCU; Subkey: "Software\Classes\openwhisper\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
 Root: HKCU; Subkey: "Software\Classes\openwhisper\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Check: CanRegisterScheme; BeforeInstall: RequireVerifiedRuntime
 Root: HKCU; Subkey: "Software\Classes\.openwhisper-invite"; ValueType: string; ValueName: ""; ValueData: "OpenWhisperRust.Invite"; Flags: createvalueifdoesntexist; BeforeInstall: RequireVerifiedRuntime
 Root: HKCU; Subkey: "Software\Classes\.openwhisper-invite\OpenWithProgids"; ValueType: string; ValueName: "OpenWhisperRust.Invite"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; BeforeInstall: RequireVerifiedRuntime
-Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite"; ValueType: string; ValueName: ""; ValueData: "OpenWhisper invitation"; Flags: uninsdeletekey; BeforeInstall: RequireVerifiedRuntime
+Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite"; ValueType: string; ValueName: ""; ValueData: "RustyWhisper invitation"; Flags: uninsdeletekey; BeforeInstall: RequireVerifiedRuntime
 Root: HKCU; Subkey: "Software\Classes\OpenWhisperRust.Invite\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; BeforeInstall: RequireVerifiedRuntime
 
 ; Clean up files that may have been added or swapped in by native in-app updates
@@ -350,11 +354,23 @@ begin
   end;
 end;
 
+{ Runs only after the new files are verified, so a rolled-back Setup keeps the
+  shortcuts of the version it restores. [Icons] has already made the new ones. }
+procedure RemoveOldShortcuts();
+begin
+  DeleteFile(ExpandConstant('{autoprograms}\{#OldAppName}\{#OldAppName}.lnk'));
+  DeleteFile(ExpandConstant('{autoprograms}\{#OldAppName}\Uninstall {#OldAppName}.lnk'));
+  RemoveDir(ExpandConstant('{autoprograms}\{#OldAppName}'));
+  DeleteFile(ExpandConstant('{autodesktop}\{#OldAppName}.lnk'));
+  DeleteFile(ExpandConstant('{userstartup}\{#OldAppName}.lnk'));
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     CommitRuntime();
+    RemoveOldShortcuts();
     if WizardIsTaskSelected('addtopath') then
       AddDirToUserPath(ExpandConstant('{app}'));
   end;

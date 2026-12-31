@@ -10,11 +10,11 @@ fn main() {
             println!("cargo:rerun-if-changed={ICON}");
             tauri_winres::WindowsResource::new()
                 .set_icon(ICON)
-                .set("ProductName", "OpenWhisper")
-                .set("FileDescription", "OpenWhisper")
+                .set("ProductName", "RustyWhisper")
+                .set("FileDescription", "RustyWhisper")
                 .set("OriginalFilename", "openwhisper.exe")
                 .compile()
-                .expect("embed OpenWhisper Windows resources");
+                .expect("embed RustyWhisper Windows resources");
         }
         let arg = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             "/STACK:16777216"

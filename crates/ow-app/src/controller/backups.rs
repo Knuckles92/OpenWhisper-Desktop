@@ -110,7 +110,7 @@ impl AppController {
         if self.is_shutting_down()
             || !self.backup_gate.is_idle()
             || activity.component_installing
-            || activity.refuse_backup("OpenWhisper").is_some()
+            || activity.refuse_backup("RustyWhisper").is_some()
         {
             return Ok(None);
         }
@@ -134,9 +134,9 @@ impl AppController {
     ) -> ControllerResult<Option<BackupArchiveInfo>> {
         let folder = self.backup_status()?.destination;
         let suggested = if folder.is_absolute() && folder.is_dir() {
-            folder.join("OpenWhisper-backup.owbackup")
+            folder.join("RustyWhisper-backup.owbackup")
         } else {
-            PathBuf::from("OpenWhisper-backup.owbackup")
+            PathBuf::from("RustyWhisper-backup.owbackup")
         };
         let Some(destination) = self
             .file_picker
@@ -164,7 +164,7 @@ impl AppController {
             let stamp = Utc::now().format("%Y%m%d-%H%M%S");
             self.paths
                 .backups_dir
-                .join(format!("OpenWhisper-{stamp}.owbackup"))
+                .join(format!("RustyWhisper-{stamp}.owbackup"))
         });
         self.write_backup(manager, include_recordings, |manager, options| {
             manager.create_manual_backup(destination, options)

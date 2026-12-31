@@ -1278,19 +1278,19 @@ impl BackendBridge {
                 s.remote_extra.nearby_hosts = hosts;
                 s.rem_deep.scan_message = Some(if count == 0 {
                     if sweep {
-                        "No OpenWhisper hosts found across subnet sweep or Tailscale.".into()
+                        "No RustyWhisper hosts found across subnet sweep or Tailscale.".into()
                     } else {
-                        "No nearby OpenWhisper hosts answered. Try Check Every Address or enter an IP."
+                        "No nearby RustyWhisper hosts answered. Try Check Every Address or enter an IP."
                             .into()
                     }
                 } else {
                     format!(
-                        "Found {count} OpenWhisper computer{}.",
+                        "Found {count} RustyWhisper computer{}.",
                         if count == 1 { "" } else { "s" }
                     )
                 });
                 s.toast(
-                    format!("Found {count} nearby OpenWhisper host(s)"),
+                    format!("Found {count} nearby RustyWhisper host(s)"),
                     ToastTone::Info,
                     tx,
                 );

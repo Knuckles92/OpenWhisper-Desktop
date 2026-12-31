@@ -251,7 +251,7 @@ impl BackendBridge {
         let invite = ow_remote::invite::InviteLink::from_args(&args)
             .map_err(|e| format!("Could not open invitation: {e}"))?;
         let bootstrap_ctx = run_bootstrap_with_invite(opts, invite.as_ref())
-            .map_err(|e| format!("OpenWhisper bootstrap failed: {e}"))?;
+            .map_err(|e| format!("RustyWhisper bootstrap failed: {e}"))?;
         if let Some(invite) = invite {
             let _ = crate::bridge_remote::push_startup_invite(invite);
         }
@@ -310,7 +310,7 @@ impl BackendBridge {
         self.controller.start_hooks();
         self.controller.start_backup_scheduler();
         self.controller.resume_sharing();
-        info!("OpenWhisper Rune backend services started");
+        info!("RustyWhisper Rune backend services started");
     }
 
     #[must_use]
@@ -2604,7 +2604,7 @@ impl BackendBridge {
         let ctrl = Arc::clone(&self.controller);
         self.run_async(
             async move {
-                ctrl.test_automation_action(&id, "Test dictation from OpenWhisper Rune")
+                ctrl.test_automation_action(&id, "Test dictation from RustyWhisper Rune")
                     .await
                     .map_err(|e| e.to_string())
             },
@@ -2702,7 +2702,7 @@ impl BackendBridge {
                 let count = hosts.len();
                 s.remote_extra.nearby_hosts = hosts;
                 s.toast(
-                    format!("Found {count} nearby OpenWhisper host(s)"),
+                    format!("Found {count} nearby RustyWhisper host(s)"),
                     ToastTone::Info,
                     tx,
                 );
@@ -2755,7 +2755,7 @@ impl BackendBridge {
                         s.confirm_dialog = Some(crate::state::ConfirmDialogState {
                             title: "Download from Hugging Face?".into(),
                             message: format!(
-                                "OpenWhisper will contact huggingface.co to download model '{id}'. Proceed?"
+                                "RustyWhisper will contact huggingface.co to download model '{id}'. Proceed?"
                             ),
                             confirm_label: "Allow & Download".into(),
                             danger: false,
@@ -2862,9 +2862,9 @@ impl BackendBridge {
     pub fn open_update_release_page(self: &Arc<Self>) {
         self.run_blocking(
             |ctrl| -> Result<(), String> {
-                let url = ctrl
-                    .update_release_page()
-                    .unwrap_or_else(|| "https://github.com/Knuckles92/OpenWhisper/releases".into());
+                let url = ctrl.update_release_page().unwrap_or_else(|| {
+                    "https://github.com/Knuckles92/RustyWhisper/releases".into()
+                });
                 ow_platform::launch::open_action_link(&url)
             },
             |s, tx, res| {
@@ -2879,7 +2879,7 @@ impl BackendBridge {
         self.run_blocking(
             |_ctrl| {
                 ow_platform::launch::open_action_link(
-                    "https://github.com/Knuckles92/OpenWhisper/releases",
+                    "https://github.com/Knuckles92/RustyWhisper/releases",
                 )
             },
             |s, tx, res| {
@@ -3745,7 +3745,7 @@ pub(crate) fn apply_backend_event(
             {
                 if outcome.update_available && s.settings.notify_updates {
                     s.toast(
-                        format!("OpenWhisper {} is available", outcome.latest_version),
+                        format!("RustyWhisper {} is available", outcome.latest_version),
                         ToastTone::Info,
                         tx,
                     );

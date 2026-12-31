@@ -67,7 +67,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         });
 
     let canvas_handle = tx.open_shared_window(
-        SharedWindowSpec::new("ink", "OpenWhisper Live Ink", size, canvas_window_view)
+        SharedWindowSpec::new("ink", "RustyWhisper Live Ink", size, canvas_window_view)
             .options(canvas_options)
             .poll(crate::poll)
             .on_key_capture(on_ink_key)
@@ -102,7 +102,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     let bar_handle = tx.open_shared_window(
         SharedWindowSpec::new(
             "ink-bar",
-            "OpenWhisper Live Ink Controls",
+            "RustyWhisper Live Ink Controls",
             (bar_w, bar_h),
             toolbar_window_view,
         )

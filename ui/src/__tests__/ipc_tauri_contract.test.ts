@@ -837,9 +837,9 @@ describe("Full Phases 1–8 Tauri runtime IPC invoke & event contracts", () => {
     await listDictionary();
     expect(invokeMock).toHaveBeenLastCalledWith("list_dictionary");
 
-    await upsertDictionaryEntry({ phrase: "ow", replacement: "OpenWhisper", caseSensitive: false });
+    await upsertDictionaryEntry({ phrase: "ow", replacement: "RustyWhisper", caseSensitive: false });
     expect(invokeMock).toHaveBeenLastCalledWith("upsert_dictionary_entry", {
-      entry: { phrase: "ow", replacement: "OpenWhisper", caseSensitive: false },
+      entry: { phrase: "ow", replacement: "RustyWhisper", caseSensitive: false },
     });
 
     await setDictionaryStarred("d-1", true);

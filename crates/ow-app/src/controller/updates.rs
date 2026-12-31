@@ -16,7 +16,7 @@ use uuid::Uuid;
 const UPDATE_REPO: Option<&str> = match option_env!("OPENWHISPER_RUST_UPDATE_REPO") {
     Some(repo) => Some(repo),
     None if cfg!(debug_assertions) => None,
-    None => Some("Knuckles92/OpenWhisper-Desktop"),
+    None => Some("Knuckles92/RustyWhisper"),
 };
 
 /// The update schedule and the helper that installs a download.
@@ -193,9 +193,9 @@ impl AppController {
         let release_notes = if !release.notes.trim().is_empty() {
             release.notes.clone()
         } else if update_available {
-            format!("OpenWhisper {} is available.", release.version)
+            format!("RustyWhisper {} is available.", release.version)
         } else {
-            format!("OpenWhisper {current_version} is up to date.")
+            format!("RustyWhisper {current_version} is up to date.")
         };
         use ow_platform::updater::delivery::{InstallTarget, installed_target, packages};
         let target = std::env::current_exe()
@@ -267,7 +267,7 @@ impl AppController {
         };
         let current = ow_core::AppInfo::current().version;
         if self.is_shutting_down() || !self.busy_reasons().is_empty() {
-            return refused("Finish active work and save your edits before updating OpenWhisper.");
+            return refused("Finish active work and save your edits before updating RustyWhisper.");
         }
         let sha = expected_sha256.trim().to_ascii_lowercase();
         if sha.len() != 64
@@ -353,7 +353,7 @@ impl AppController {
             Ok(()) => DownloadAndApplyUpdateResult {
                 started: true,
                 transaction_id: Some(id),
-                message: format!("Downloading OpenWhisper {target_version}…"),
+                message: format!("Downloading RustyWhisper {target_version}…"),
             },
             Err(error) => refused(&error),
         }

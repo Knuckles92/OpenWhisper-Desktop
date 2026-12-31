@@ -99,7 +99,7 @@ export function PluginsPage({ ctx }: { ctx: SettingsSharedContext }) {
         <StatusBanner
           tone="warning"
           title="Plugins are paused"
-          message="OpenWhisper was started with OPENWHISPER_DISABLE_PLUGINS. Start it without that to use them."
+          message="RustyWhisper was started with OPENWHISPER_DISABLE_PLUGINS. Start it without that to use them."
         />
       )}
 
@@ -389,7 +389,7 @@ function PluginDetails({
           <pre className="ow-plugin__code">{plugin.source}</pre>
         </details>
 
-        <h4>Runs since OpenWhisper started</h4>
+        <h4>Runs since RustyWhisper started</h4>
         {plugin.runs.length === 0 ? (
           <p className="ow-muted">None yet.</p>
         ) : (

@@ -1,6 +1,10 @@
-# OpenWhisper (Rust + Rune)
+# RustyWhisper (Rust + Rune)
 
-Agent instructions for developing `openwhisper-rs`, a cross-platform Rust desktop app with a native Rune UI. Tauri and React remain available for legacy comparisons.
+Agent instructions for developing RustyWhisper, a cross-platform Rust desktop app with a native Rune UI. Tauri and React remain available for legacy comparisons.
+
+## Name
+
+The app was called OpenWhisper before 0.1.0-alpha.2. Text people read says RustyWhisper (`AppIdentity::DISPLAY_NAME`). Identifiers keep `openwhisper`: program and package names, the data folder, settings and database files, stored credentials, `OPENWHISPER_*` variables, `openwhisper://` invites, the installer AppId, mutexes and the update manifest. Existing profiles, installations and paired computers depend on them. "OpenWhisper" in text means the separate Python app.
 
 ## Reference Sources
 

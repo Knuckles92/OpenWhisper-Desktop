@@ -59,7 +59,7 @@ fn provider_catalog_custom_limits_and_openwhisper_attribution() {
     assert!(
         headers
             .iter()
-            .any(|(k, v)| k == "X-Title" && v == "OpenWhisper")
+            .any(|(k, v)| k == "X-Title" && v == "RustyWhisper")
     );
     for (_, v) in &headers {
         assert!(!v.to_lowercase().contains("fiorivoce"));
@@ -348,7 +348,7 @@ async fn chat_completions_streaming_and_non_streaming_agree_with_reasoning_and_t
         recorded[1]
             .headers
             .iter()
-            .any(|(k, v)| k == "X-Title" && v == "OpenWhisper")
+            .any(|(k, v)| k == "X-Title" && v == "RustyWhisper")
     );
 }
 
