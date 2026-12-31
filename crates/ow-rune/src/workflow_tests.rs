@@ -608,3 +608,46 @@ fn developer_options_reveal_self_capture_and_esc_then_leaves_live_ink_open() {
     shortcut(&mut rt, Key::Escape, false);
     assert!(rt.state.ink_session.is_none());
 }
+
+/// Left and right edges of the element with this key.
+fn span(rt: &Runtime<AppState>, key: &str) -> (f32, f32) {
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("Missing {key}"));
+    (found.rect[0], found.rect[0] + found.rect[2])
+}
+
+#[test]
+fn log_lines_start_right_beside_the_day_list() {
+    let mut rt = desktop((1170.0, 710.0));
+    rt.update(|s, _| {
+        pages::extra_modals::sample_logs(s);
+        s.logs_open = true;
+    });
+    rt.frame(0.25);
+    let (left, right) = span(&rt, "logs-days-scroll");
+    assert!((right - left - 158.0).abs() < 0.5);
+    let (lines, _) = span(&rt, "logs-scroll");
+    assert!(lines - right < 1.5, "{} px of empty space", lines - right);
+}
+
+#[test]
+fn screenshot_list_leaves_the_rest_of_the_gallery_to_the_picture() {
+    let mut rt = desktop((1170.0, 710.0));
+    rt.update(|s, _| {
+        let gallery = &mut s.mtg_deep.screenshots;
+        gallery.for_meeting_id = Some("m1".into());
+        gallery.shots = vec![ow_core::meeting_screenshots::MeetingScreenshot {
+            id: "a".repeat(32),
+            seconds: 5,
+        }];
+        gallery.gallery_open = true;
+    });
+    rt.frame(0.25);
+    let (left, right) = span(&rt, "gal-rail-scroll");
+    assert!((right - left - 176.0).abs() < 0.5);
+    let (picture, _) = span(&rt, "gal-loading");
+    assert!((picture - right - 14.0).abs() < 0.5);
+}
