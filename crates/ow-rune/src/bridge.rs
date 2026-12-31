@@ -1730,7 +1730,7 @@ impl BackendBridge {
                     s.selected_walkthrough = Some(detail);
                     s.walkthrough_recording = true;
                     s.walkthrough_paused = false;
-                    s.toast("Walkthrough capture started", ToastTone::Success, tx);
+                    s.walkthrough_toast("Walkthrough capture started", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -1747,7 +1747,7 @@ impl BackendBridge {
                 Ok(detail) => {
                     s.active_walkthrough = Some(detail.clone());
                     s.selected_walkthrough = Some(detail);
-                    s.toast("Captured walkthrough step", ToastTone::Success, tx);
+                    s.walkthrough_toast("Captured walkthrough step", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -2233,7 +2233,7 @@ impl BackendBridge {
                     s.active_walkthrough = Some(detail.clone());
                     s.selected_walkthrough = Some(detail);
                     crate::windows::walkthrough_column::open(s, tx);
-                    s.toast("Walkthrough capture started", ToastTone::Success, tx);
+                    s.walkthrough_toast("Walkthrough capture started", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -2391,7 +2391,7 @@ impl BackendBridge {
                     if let Some(b) = s.backend.clone() {
                         b.load_walkthrough_shot_thumbnails(wid, ids);
                     }
-                    s.toast("Captured walkthrough step", ToastTone::Success, tx);
+                    s.walkthrough_toast("Captured walkthrough step", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },

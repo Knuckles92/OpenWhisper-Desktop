@@ -548,3 +548,30 @@ fn window_commands_expose_the_requested_workspace() {
     );
     assert_eq!(rt.state.page, Page::QuickRecord);
 }
+
+#[test]
+fn developer_options_reveal_self_capture_and_esc_then_leaves_live_ink_open() {
+    let mut rt = desktop((1220.0, 760.0));
+    rt.update(|s, _| pages::settings::open_group(s, SettingsGroup::Developer));
+    rt.frame(0.25);
+    assert!(rt.find("set-dev-redecode-guard").is_some());
+    assert!(rt.find("set-dev-capture-own").is_none());
+    press(&mut rt, "set-dev-mode");
+    assert!(!rt.state.captures_own_windows());
+    press(&mut rt, "set-dev-capture-own");
+    assert!(rt.state.captures_own_windows());
+
+    // Esc closes the page being captured, not the drawing session over it.
+    // An armed drawing tool still takes the first Esc.
+    rt.update(|s, _| s.ink_session = Some(InkSessionState::new("wt".into(), true, 0)));
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(rt.state.settings_open);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(!rt.state.settings_open);
+    assert!(rt.state.ink_session.is_some());
+
+    // Turning Developer mode off restores the normal behavior.
+    rt.update(|s, _| s.settings.developer_mode = false);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(rt.state.ink_session.is_none());
+}

@@ -1802,6 +1802,7 @@ export interface CoreSettings {
   snap_redact_style: SnapRedactStyle;
   walkthrough_capture_delay: number;
   walkthrough_minimize_to_tray: boolean;
+  developer_capture_own_windows: boolean;
   walkthrough_write_up_notes: boolean;
 }
 
@@ -1903,6 +1904,7 @@ export const DEFAULT_CORE_SETTINGS: CoreSettings = {
   snap_redact_style: "blackout",
   walkthrough_capture_delay: 0,
   walkthrough_minimize_to_tray: false,
+  developer_capture_own_windows: false,
   walkthrough_write_up_notes: false,
 };
 

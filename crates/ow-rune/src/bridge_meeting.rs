@@ -674,6 +674,7 @@ impl BackendBridge {
                             external_notes,
                             capture_only,
                             brief,
+                            false,
                         );
                     }
                 }
@@ -788,12 +789,23 @@ impl BackendBridge {
         external_notes: Option<bool>,
         capture_only: bool,
         meeting_brief: Option<String>,
+        demo: bool,
     ) {
         let ctrl = Arc::clone(self.controller());
         self.run_async(
             async move {
-                let mut created = ctrl
-                    .start_meeting_capture(
+                let mut created = if demo {
+                    ctrl.start_desktop_meeting_capture(
+                        title,
+                        with_insights,
+                        false,
+                        external_notes,
+                        false,
+                        true,
+                    )
+                    .await
+                } else {
+                    ctrl.start_meeting_capture(
                         title,
                         with_insights,
                         capture_system_audio,
@@ -801,7 +813,8 @@ impl BackendBridge {
                         capture_only,
                     )
                     .await
-                    .map_err(|e| e.to_string())?;
+                }
+                .map_err(|e| e.to_string())?;
                 if let Some(brief) = meeting_brief
                     && !brief.trim().is_empty()
                 {

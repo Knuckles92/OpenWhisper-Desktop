@@ -180,6 +180,7 @@ fn start_meeting_now(s: &mut AppState, tx: &mut Tx) {
             external_notes,
             false,
             brief,
+            false,
         );
     } else {
         s.meeting_recording = true;
@@ -189,6 +190,25 @@ fn start_meeting_now(s: &mut AppState, tx: &mut Tx) {
         s.mtg_deep.live_title_input = TextEdit::new(&title);
         s.toast("Started sample meeting", ToastTone::Info, tx);
     }
+}
+
+/// Developer mode only: a sample transcript that exercises End, cleanup and reports without audio.
+fn load_demo_meeting(s: &mut AppState, tx: &mut Tx) {
+    let Some(b) = s.backend.clone() else {
+        s.meeting_recording = true;
+        s.toast("Started sample meeting", ToastTone::Info, tx);
+        return;
+    };
+    s.meeting_busy = true;
+    b.start_meeting_capture(
+        String::new(),
+        s.mtg_deep.note_taker == NoteTakerChoice::BuiltIn,
+        false,
+        Some(s.mtg_deep.note_taker == NoteTakerChoice::OwnAgent),
+        false,
+        None,
+        true,
+    );
 }
 
 fn controls_card(s: &AppState, t: &Theme) -> El {
@@ -261,6 +281,18 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
                         .color(Color::WHITE),
                 ),
         );
+        if s.settings.developer_mode && !busy && !finishing_blocks_start {
+            c = c.child(
+                pill_button(
+                    t,
+                    "meeting-load-demo",
+                    "Load demo meeting",
+                    Some(&icons::BUG),
+                    false,
+                )
+                .on_press(load_demo_meeting),
+            );
+        }
     } else {
         let active_id = s
             .active_meeting_id

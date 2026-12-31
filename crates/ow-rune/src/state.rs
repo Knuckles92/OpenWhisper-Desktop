@@ -81,10 +81,11 @@ pub enum SettingsGroup {
     Automation,
     Remote,
     StorageUpdates,
+    Developer,
 }
 
 impl SettingsGroup {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::AudioSpeech,
         Self::AiCleanup,
@@ -94,6 +95,7 @@ impl SettingsGroup {
         Self::Automation,
         Self::Remote,
         Self::StorageUpdates,
+        Self::Developer,
     ];
 
     #[must_use]
@@ -108,6 +110,7 @@ impl SettingsGroup {
             Self::Automation => "Automation & MCP",
             Self::Remote => "Remote Engine",
             Self::StorageUpdates => "Storage & Updates",
+            Self::Developer => "Developer options",
         }
     }
 }
@@ -1327,6 +1330,23 @@ impl AppState {
             remaining: 3.0,
         });
         tx.wake_after(Duration::ZERO);
+    }
+
+    /// Whether captures may target OpenWhisper's own windows (Settings → Developer options).
+    #[must_use]
+    pub fn captures_own_windows(&self) -> bool {
+        self.settings.developer_mode
+            && self
+                .set_deep
+                .core_bool("developer_capture_own_windows", false)
+    }
+
+    /// Confirm a walkthrough step. The capture column already shows the new shot, so stay quiet
+    /// when the main window is the subject and the message would land in the next screenshot.
+    pub fn walkthrough_toast(&mut self, message: &str, tx: &mut Tx) {
+        if !self.captures_own_windows() {
+            self.toast(message, ToastTone::Success, tx);
+        }
     }
 
     #[must_use]

@@ -215,7 +215,11 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         (
             "App & Storage",
             format!("{} · {}%", s.settings.theme_mode, s.settings.font_scale),
-            &[SettingsGroup::Appearance, SettingsGroup::StorageUpdates],
+            &[
+                SettingsGroup::Appearance,
+                SettingsGroup::StorageUpdates,
+                SettingsGroup::Developer,
+            ],
         ),
     ];
 
@@ -418,6 +422,7 @@ fn refresh_on_group_enter(s: &mut AppState, group: SettingsGroup) {
             b.refresh_backup_deep();
             b.refresh_components();
         }
+        SettingsGroup::Developer => b.refresh_core_settings(),
         _ => {}
     }
 }
@@ -433,6 +438,7 @@ fn group_icon(g: SettingsGroup) -> &'static Icon {
         SettingsGroup::Automation => &icons::ZAP,
         SettingsGroup::Remote => &icons::WIFI,
         SettingsGroup::StorageUpdates => &icons::HARD_DRIVE,
+        SettingsGroup::Developer => &icons::BUG,
     }
 }
 
@@ -454,6 +460,7 @@ fn settings_page_content(s: &AppState, t: &Theme, wide: bool) -> El {
         SettingsGroup::Automation => settings_automate::automation_deep_page(s, t, wide),
         SettingsGroup::Remote => remote_page(s, t),
         SettingsGroup::StorageUpdates => storage_updates_page(s, t, wide),
+        SettingsGroup::Developer => developer_page(s, t),
     }
 }
 
@@ -681,6 +688,18 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
                 s.set_deep.show_home = false;
                 s.settings_group = SettingsGroup::StorageUpdates;
                 s.set_deep.storage_tab = StorageTab::UpdatesRuntime;
+            },
+        },
+        SearchJump {
+            id: "developer",
+            title: "Developer options",
+            subtitle: "Developer mode, capture OpenWhisper's own windows, demo meeting, re-transcription guard",
+            keywords: "developer options mode advanced debug diagnostics capture own windows walkthrough itself demo meeting re-transcription schema",
+            group: SettingsGroup::Developer,
+            icon: &icons::BUG,
+            on_jump: |s| {
+                s.set_deep.show_home = false;
+                s.settings_group = SettingsGroup::Developer;
             },
         },
     ];
@@ -4076,7 +4095,6 @@ fn remote_page(s: &AppState, t: &Theme) -> El {
 fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
     let st = &s.settings;
     let check_upd = st.check_for_updates;
-    let dev_mode = st.developer_mode;
 
     let mut page = page_wrap(
         "Storage, Backups & Updates",
@@ -4210,20 +4228,6 @@ fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
                             },
                         ))
                         .child(divider(t))
-                        .child(setting_switch(
-                            t,
-                            "set-dev-mode",
-                            "Developer diagnostics mode",
-                            "Show detailed timings, raw model diagnostics, and verbose logs.",
-                            dev_mode,
-                            move |s, _| {
-                                s.dispatch_patch_settings(UiAppSettingsPatch {
-                                    developer_mode: Some(!dev_mode),
-                                    ..Default::default()
-                                });
-                            },
-                        ))
-                        .child(divider(t))
                         .child(
                             row()
                                 .w_full()
@@ -4268,6 +4272,115 @@ fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
         }
     }
 
+    page
+}
+
+fn toggle_core_bool(s: &mut AppState, key: &'static str, value: bool) {
+    if let Some(b) = s.backend.clone() {
+        b.patch_core_bool(key, value);
+    } else {
+        s.set_deep.core.insert(key.into(), value.into());
+    }
+}
+
+fn developer_page(s: &AppState, t: &Theme) -> El {
+    let dev_mode = s.settings.developer_mode;
+    let mut dev = card(t)
+        .gap(6.0)
+        .child(section_label(t, "DEVELOPER"))
+        .child(setting_switch(
+            t,
+            "set-dev-mode",
+            "Developer mode",
+            "Show the options below, runtime diagnostics, and a demo meeting on the Meeting page.",
+            dev_mode,
+            move |s, _| {
+                s.dispatch_patch_settings(UiAppSettingsPatch {
+                    developer_mode: Some(!dev_mode),
+                    ..Default::default()
+                });
+            },
+        ));
+    if dev_mode {
+        let own = s.captures_own_windows();
+        dev = dev.child(divider(t)).child(setting_switch(
+            t,
+            "set-dev-capture-own",
+            "Capture OpenWhisper's own windows",
+            "Walkthroughs and Snap treat this app like any other window. The capture controls stay out of the picture.",
+            own,
+            move |s, _| toggle_core_bool(s, "developer_capture_own_windows", !own),
+        ));
+    }
+
+    let guard = s
+        .set_deep
+        .core_bool("meeting_redecode_coverage_guard", false);
+    let mut page = page_wrap(
+        "Developer options",
+        "Tools for working on OpenWhisper itself, and meeting re-transcription safeguards.",
+        t,
+    )
+    .child(dev)
+    .child(
+        card(t)
+            .gap(6.0)
+            .child(section_label(t, "MEETING RE-TRANSCRIPTION"))
+            .child(setting_switch(
+                t,
+                "set-dev-redecode-guard",
+                "Keep the live transcript if re-transcription is much shorter",
+                "Keep the original if a final pass or retry has fewer than 80% of its words.",
+                guard,
+                move |s, _| toggle_core_bool(s, "meeting_redecode_coverage_guard", !guard),
+            )),
+    );
+    if dev_mode && let Some(d) = &s.diagnostics {
+        let mut lines = vec![
+            format!(
+                "Version: {} ({}) · Packaged: {}",
+                d.version,
+                d.platform,
+                if d.packaged { "yes" } else { "no" }
+            ),
+            format!("Data root: {}", d.data_root),
+            format!(
+                "Database: {} MB ({}, schema v{})",
+                d.db_size_mb,
+                if d.database_open { "open" } else { "closed" },
+                d.schema_version
+            ),
+            format!(
+                "Keyring: {} ({}) · Staged restarts: {}",
+                d.credential_backend,
+                if d.credential_available {
+                    "ready"
+                } else {
+                    "unavailable"
+                },
+                d.staged_restarts_pending
+            ),
+        ];
+        if !d.installed_components.is_empty() {
+            lines.push(format!("Components: {}", d.installed_components.join(", ")));
+        }
+        if !d.bootstrap_warnings.is_empty() {
+            lines.push(format!("Warnings: {}", d.bootstrap_warnings.join(" · ")));
+        }
+        let mut diag = card(t)
+            .gap(6.0)
+            .child(section_label(t, "RUNTIME DIAGNOSTICS"));
+        for line in lines {
+            diag = diag.child(
+                text(line)
+                    .font(font(12.0, 450.0))
+                    .color(t.muted)
+                    .wrap()
+                    .w_full(),
+            );
+        }
+        page = page.child(diag);
+    }
     page
 }
 

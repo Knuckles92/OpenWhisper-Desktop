@@ -6,7 +6,7 @@ The native OpenWhisper desktop uses [Rune](https://github.com/anomalyco/rune) an
 
 - **`crates/ow-app`**: UI-agnostic desktop backend (`AppController`, speech router, meetings, walkthrough capture/export, remote engine, MCP/HTTP servers, hotkeys, backups, call watch, logging). Shared by both `openwhisper-rune` and `src-tauri`.
 - **`crates/ow-rune` (`openwhisper-rune`)** implements the desktop shell in safe Rust.
-  - **Main Studio Window**: Quick Record (36-bar GPU mic meter, live preview, upload queue, AI Cleanup Profiles), Walkthrough (thumbnails, Auto Mode, Capture Delay, Snap Mode, Writer Agent, Send to Agent, MD/PDF/DOCX), Meeting Mode (interactive waveform scrubber, speaker transcript, screenshots strip, inline Notes editor, Insights & Q&A, Setup), Slide-over History (FTS5 search, Calendar filter, Export modal, Transcript Viewer with playback & notes), Stats, and categorized/searchable Settings (9 groups, Profiles Editor, Automation Actions CRUD + Test, interactive Hotkey Capture with conflict checking, Call Detection app rules, Runtime Components manager).
+  - **Main Studio Window**: Quick Record (36-bar GPU mic meter, live preview, upload queue, AI Cleanup Profiles), Walkthrough (thumbnails, Auto Mode, Capture Delay, Snap Mode, Writer Agent, Send to Agent, MD/PDF/DOCX), Meeting Mode (interactive waveform scrubber, speaker transcript, screenshots strip, inline Notes editor, Insights & Q&A, Setup), Slide-over History (FTS5 search, Calendar filter, Export modal, Transcript Viewer with playback & notes), Stats, and categorized/searchable Settings (10 groups, Profiles Editor, Automation Actions CRUD + Test, interactive Hotkey Capture with conflict checking, Call Detection app rules, Runtime Components manager).
   - **Layout Modes**: Full Studio, **Compact Mode**, and **Remote Engine Host Dashboard**.
   - **Native Secondary Windows (`src/windows/`)**:
     - `overlay.rs`: Transparent always-on-top Recording Overlay with all **11 GPU-rendered looks** (`Bars`, `Ribbon`, `Mirror Wave`, `Aurora`, `Pulse`, `Dots`, `Bait Ball`, `School`, `Deep Glow`, `Fizz`, `Classic`), live preview bubble, and Walkthrough controls.
@@ -43,7 +43,7 @@ cargo run -p openwhisper-rune --features snap-tooling -- --scene quick --snap ou
 # Available scenes:
 # quick, recording, aurora, fish, cleaning, result, history, reader, export, meeting, walkthrough,
 # walkthrough-column, walkthrough-ready, snap, snap-markup, ink, call-card,
-# compact, host, calendar, log-review, actions, settings, settings-home, stats, light
+# compact, host, calendar, log-review, actions, settings, settings-home, settings-developer, stats, light
 
 # 60 fps headless GPU video from a Rune input script
 cargo run -p openwhisper-rune --features snap-tooling -- --scene quick --script script.json --video demo.mp4 --duration 15 --fps 60 --size 1440x900

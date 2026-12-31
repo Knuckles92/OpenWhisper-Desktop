@@ -123,7 +123,7 @@ fn offline_state_boots_with_all_surfaces_populated() {
     assert!(s.selected_meeting.is_some());
     assert!(!s.walkthroughs.is_empty());
     assert!(s.selected_walkthrough.is_some());
-    assert_eq!(SettingsGroup::ALL.len(), 9);
+    assert_eq!(SettingsGroup::ALL.len(), 10);
 
     s.overlay_phase = OverlayPhase::Recording;
     for _ in 0..65 {

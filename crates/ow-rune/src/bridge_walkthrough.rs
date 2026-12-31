@@ -93,14 +93,71 @@ fn collect_displays(ctrl: &AppController) -> Vec<SnapDisplayInfo> {
         .collect()
 }
 
+/// Title of every OpenWhisper window that exists to take the screenshot. These stay out of
+/// captures even when OpenWhisper is the subject.
+const CAPTURE_TOOL_TITLES: [&str; 4] = [
+    "OpenWhisper Walkthrough",
+    "OpenWhisper Snap",
+    "OpenWhisper Live Ink",
+    "OpenWhisper Live Ink Controls",
+];
+
+/// Small always-on-top cards. They sit in front of the main window, so a Window shot has to look
+/// past them, but the region picker may still snap to them.
+const FLOATING_CARD_TITLES: [&str; 3] = [
+    "OpenWhisper overlay",
+    "OpenWhisper Walkthrough Ready",
+    "OpenWhisper Call",
+];
+
+fn is_openwhisper_title(title: &str) -> bool {
+    title == "OpenWhisper" || title.starts_with("OpenWhisper ")
+}
+
+/// Whether captures must skip the window with this title.
+fn skips_capture(title: &str, capture_own: bool) -> bool {
+    if capture_own {
+        CAPTURE_TOOL_TITLES.contains(&title)
+    } else {
+        is_openwhisper_title(title)
+    }
+}
+
+fn captures_own_windows(ctrl: &AppController) -> bool {
+    let general = ctrl.core_settings_snapshot().general;
+    general.developer_mode && general.developer_capture_own_windows
+}
+
+/// Front window for a Window shot while OpenWhisper is the subject, clipped to the display that
+/// shows most of it. The app may sit on any monitor, not only the primary one.
+fn front_window_on_any_display(displays: &[Rect], windows: &[WindowInfo]) -> Option<Rect> {
+    windows
+        .iter()
+        .filter(|w| !FLOATING_CARD_TITLES.contains(&w.title.as_str()))
+        .find_map(|w| {
+            displays
+                .iter()
+                .filter_map(|&bounds| {
+                    window_crop(
+                        bounds,
+                        Point::new(bounds.x, bounds.y),
+                        SnapSource::Panel,
+                        std::slice::from_ref(w),
+                    )
+                })
+                .max_by_key(|r| i64::from(r.width) * i64::from(r.height))
+        })
+}
+
 fn collect_windows(ctrl: &AppController) -> Vec<WindowInfo> {
+    let capture_own = captures_own_windows(ctrl);
     ctrl.screen_capture
         .list_windows()
         .unwrap_or_default()
         .into_iter()
         .filter(ow_platform::capture::WindowInfo::is_pickable)
         .map(|win| {
-            let ours = win.title == "OpenWhisper" || win.title.starts_with("OpenWhisper ");
+            let skip = skips_capture(&win.title, capture_own);
             WindowInfo {
                 id: win.handle as u64,
                 title: win.title,
@@ -108,7 +165,7 @@ fn collect_windows(ctrl: &AppController) -> Vec<WindowInfo> {
                 visible: true,
                 minimized: false,
                 cloaked: false,
-                is_own_window: ours,
+                is_own_window: skip,
             }
         })
         .collect()
@@ -308,7 +365,7 @@ impl BackendBridge {
                     if auto && let Some(b) = s.backend.clone() {
                         b.open_live_ink_session(wid, true, s.walkthrough_ui.capture_delay_secs);
                     }
-                    s.toast("Walkthrough capture started", ToastTone::Success, tx);
+                    s.walkthrough_toast("Walkthrough capture started", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -1456,7 +1513,13 @@ impl BackendBridge {
                                 primary.bounds.x + primary.bounds.width / 2,
                                 primary.bounds.y + primary.bounds.height / 2,
                             );
-                            window_crop(primary.bounds, pointer, src, &windows).ok_or_else(|| {
+                            let found = if captures_own_windows(&c) {
+                                let bounds: Vec<Rect> = displays.iter().map(|d| d.bounds).collect();
+                                front_window_on_any_display(&bounds, &windows)
+                            } else {
+                                window_crop(primary.bounds, pointer, src, &windows)
+                            };
+                            found.ok_or_else(|| {
                                 "No window found on this screen. Choose Region to select an area."
                                     .to_owned()
                             })?
@@ -1481,7 +1544,7 @@ impl BackendBridge {
                             if let Some(b) = s.backend.clone() {
                                 b.load_walkthrough_shot_thumbnails(wid_load, ids);
                             }
-                            s.toast("Captured walkthrough step", ToastTone::Success, tx);
+                            s.walkthrough_toast("Captured walkthrough step", tx);
                         }
                         Err(err) => s.toast(err, ToastTone::Warning, tx),
                     });
@@ -1709,7 +1772,7 @@ impl BackendBridge {
                                 if let Some(b) = s.backend.clone() {
                                     b.load_walkthrough_shot_thumbnails(wid, ids);
                                 }
-                                s.toast("Kept walkthrough screenshot", ToastTone::Success, tx);
+                                s.walkthrough_toast("Kept walkthrough screenshot", tx);
                             }
                             Err(err) => s.toast(err, ToastTone::Danger, tx),
                         }
@@ -1810,6 +1873,10 @@ impl BackendBridge {
                         .min(30)
                         .max(u16::from(delay_secs)) as u8,
                 );
+                if s.captures_own_windows() {
+                    // Start click-through so the app underneath can be used right away.
+                    ink.tool = None;
+                }
                 ink.keep_marks = prefs.walkthrough_keep_marks;
                 ink.infill = prefs.snap_box_infill;
                 ink.snap_edges = prefs.snap_to_edges;
@@ -1931,7 +1998,7 @@ impl BackendBridge {
                         if let Some(b) = s.backend.clone() {
                             b.load_walkthrough_shot_thumbnails(wid, ids);
                         }
-                        s.toast("Snapped live ink drawing", ToastTone::Success, tx);
+                        s.walkthrough_toast("Snapped live ink drawing", tx);
                     }
                     Ok(None) => {
                         if !keep_marks && let Some(ink) = &mut s.ink_session {
@@ -1980,4 +2047,68 @@ impl BackendBridge {
 #[must_use]
 pub fn active_version_patch(version: u32) -> Value {
     json!({ "activeWriteupVersion": version })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn win(title: &str, frame: Rect, capture_own: bool) -> WindowInfo {
+        WindowInfo {
+            id: 1,
+            title: title.into(),
+            frame,
+            visible: true,
+            minimized: false,
+            cloaked: false,
+            is_own_window: skips_capture(title, capture_own),
+        }
+    }
+
+    #[test]
+    fn own_windows_are_capture_targets_only_when_developer_option_is_on() {
+        let left = Rect::new(-2560, 0, 2560, 1440);
+        let primary = Rect::new(0, 0, 1920, 1080);
+        let app = Rect::new(-2200, 100, 1220, 760);
+        let desktop = |own| {
+            vec![
+                win(
+                    "OpenWhisper Walkthrough",
+                    Rect::new(1574, 216, 328, 648),
+                    own,
+                ),
+                win("OpenWhisper Live Ink", primary, own),
+                win(
+                    "OpenWhisper Walkthrough Ready",
+                    Rect::new(1482, 832, 420, 230),
+                    own,
+                ),
+                win("OpenWhisper", app, own),
+                win("Editor", Rect::new(0, 0, 1000, 800), own),
+            ]
+        };
+
+        let on = desktop(true);
+        assert_eq!(
+            front_window_on_any_display(&[primary, left], &on),
+            Some(app)
+        );
+        assert!(window_targets(left, &on).contains(&app));
+
+        let off = desktop(false);
+        assert!(window_targets(left, &off).is_empty());
+        assert_eq!(
+            window_crop(primary, Point::new(960, 540), SnapSource::Panel, &off),
+            Some(Rect::new(0, 0, 1000, 800))
+        );
+    }
+
+    #[test]
+    fn capture_tools_are_never_capture_targets() {
+        for title in CAPTURE_TOOL_TITLES {
+            assert!(skips_capture(title, true) && skips_capture(title, false));
+        }
+        assert!(!skips_capture("OpenWhisper Scratchpad", true));
+        assert!(!skips_capture("OpenWhisper-RS - Editor", false));
+    }
 }
