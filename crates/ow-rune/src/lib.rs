@@ -42,7 +42,7 @@ use ow_app::controller::WalkthroughReady;
 use ow_core::RecordingOverlayLook;
 use rune::{
     App, AppSpec, CloseResponse, Color, ColorScheme, Cx, El, Key, KeyEvent, QuitResponse, Titlebar,
-    Tx,
+    Tx, WindowOptions,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -155,8 +155,9 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
 
     // Display work areas are available once Rune has created the first window.
-    // Fit even a normal-mode launch, without overriding later manual resizes.
-    if !rune::is_headless() && Some(s.window_mode) != s.last_applied_window_mode {
+    // Fit even a normal-mode launch, without overriding later manual resizes. Wait for the
+    // saved mode and text size, so the first visible window already has its final size.
+    if !rune::is_headless() && !s.booting && Some(s.window_mode) != s.last_applied_window_mode {
         let first = s.last_applied_window_mode.is_none();
         s.last_applied_window_mode = Some(s.window_mode);
         let size = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
@@ -826,6 +827,10 @@ fn make_spec() -> AppSpec<AppState> {
     spec
 }
 
+/// Show the main window anyway if startup takes this long, so a slow or stuck launch is never
+/// an app with no window.
+const SLOW_STARTUP: Duration = Duration::from_secs(10);
+
 /// Launch the OpenWhisper Rune desktop application.
 pub fn run(config: LaunchConfig) {
     let offline = config.demo_mode || config.headless_snap;
@@ -864,52 +869,64 @@ pub fn run(config: LaunchConfig) {
     };
 
     if !offline {
+        // Keep the window off screen until the saved settings and first page are loaded. Load
+        // them while Rune creates the hidden window; updates wait until its event loop runs.
+        app = app.window_options(WindowOptions::default().defer_first_present(true));
         let data_dir = config.data_dir;
         let boot_handle = handle.clone();
-        let mut started = false;
-        app = app.on_ready(move |_| {
-            if started {
-                return;
-            }
-            started = true;
-            let data_dir = data_dir.clone();
-            let boot_handle = boot_handle.clone();
-            let error_handle = boot_handle.clone();
-            if let Err(err) = std::thread::Builder::new()
-                .name("ow-rune-boot".into())
-                .spawn(move || match BackendBridge::boot(data_dir) {
-                    Ok(bridge) => {
-                        let snap = bridge.collect_initial_snapshot();
-                        bridge.attach(boot_handle.clone());
-                        let ready = bridge.clone();
+        let error_handle = handle.clone();
+        let slow_handle = handle.clone();
+        // Does nothing once the window has been shown.
+        if let Err(err) = std::thread::Builder::new()
+            .name("ow-rune-slow-boot".into())
+            .spawn(move || {
+                std::thread::sleep(SLOW_STARTUP);
+                slow_handle.release_first_present();
+            })
+        {
+            error!("failed to watch for a slow startup: {err}");
+            handle.release_first_present();
+        }
+        if let Err(err) = std::thread::Builder::new()
+            .name("ow-rune-boot".into())
+            .spawn(move || match BackendBridge::boot(data_dir) {
+                Ok(bridge) => {
+                    let snap = bridge.collect_initial_snapshot();
+                    bridge.attach(boot_handle.clone());
+                    let ready = bridge.clone();
+                    let reveal = boot_handle.clone();
+                    boot_handle.update(move |s, tx| {
+                        s.apply_initial_snapshot(ready, snap, tx);
+                        reveal.release_first_present();
+                    });
+                    bridge.start_services(boot_handle);
+                    info!("OpenWhisper Rune desktop UI ready");
+                }
+                Err(err) => {
+                    error!("{err}");
+                    if err.to_ascii_lowercase().contains("already running") {
+                        boot_handle.quit();
+                    } else {
+                        let msg = err.clone();
+                        let reveal = boot_handle.clone();
                         boot_handle.update(move |s, tx| {
-                            s.apply_initial_snapshot(ready, snap, tx);
+                            s.booting = false;
+                            s.boot_error = Some(msg.clone());
+                            s.toast(msg, state::ToastTone::Danger, tx);
+                            reveal.release_first_present();
                         });
-                        bridge.start_services(boot_handle);
-                        info!("OpenWhisper Rune desktop UI ready");
                     }
-                    Err(err) => {
-                        error!("{err}");
-                        if err.to_ascii_lowercase().contains("already running") {
-                            boot_handle.quit();
-                        } else {
-                            let msg = err.clone();
-                            boot_handle.update(move |s, tx| {
-                                s.booting = false;
-                                s.boot_error = Some(msg.clone());
-                                s.toast(msg, state::ToastTone::Danger, tx);
-                            });
-                        }
-                    }
-                })
-            {
-                error!("failed to spawn OpenWhisper boot thread: {err}");
-                error_handle.update(move |s, _| {
-                    s.booting = false;
-                    s.boot_error = Some(format!("Could not start OpenWhisper: {err}"));
-                });
-            }
-        });
+                }
+            })
+        {
+            error!("failed to spawn OpenWhisper boot thread: {err}");
+            let reveal = error_handle.clone();
+            error_handle.update(move |s, _| {
+                s.booting = false;
+                s.boot_error = Some(format!("Could not start OpenWhisper: {err}"));
+                reveal.release_first_present();
+            });
+        }
     }
 
     app.run();
