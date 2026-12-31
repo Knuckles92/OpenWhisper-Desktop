@@ -1583,7 +1583,7 @@ fn year_map(t: &Theme, days: &[(NaiveDate, u64)]) -> El {
     for (i, (day, _)) in days.iter().enumerate() {
         let slot = lead + i;
         let week = slot / 7;
-        if slot % 7 == 0 && day.day() <= 7 && named.is_none_or(|last| week >= last + 3) {
+        if slot.is_multiple_of(7) && day.day() <= 7 && named.is_none_or(|last| week >= last + 3) {
             let since = week - named.unwrap_or(0);
             if named.is_some() || week > 0 {
                 months = months.child(el().flex_basis(0.0).grow(since as f32));

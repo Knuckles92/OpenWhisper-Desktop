@@ -665,13 +665,13 @@ fn day_cell(
                     .map(|k| el().flex_basis(0.0).grow(counts[k] as f32).fill(colors[k])),
             )
     });
-    let heat = (!found.is_empty())
-        .then(|| {
-            let level = (found.len() as f32 / busiest as f32).powf(0.8);
-            t.accent
-                .alpha(0.06 + if t.dark { 0.44 } else { 0.30 } * level)
-        })
-        .unwrap_or(Color::TRANSPARENT);
+    let heat = if found.is_empty() {
+        Color::TRANSPARENT
+    } else {
+        let level = (found.len() as f32 / busiest as f32).powf(0.8);
+        t.accent
+            .alpha(0.06 + if t.dark { 0.44 } else { 0.30 } * level)
+    };
     let open = found.first().map(|r| r.open());
     col()
         .key(format!("cal-d-{}", day.format("%m-%d")))

@@ -504,6 +504,7 @@ fn export_uses_inclusive_local_days_and_ignores_the_sidebar_query() {
     let selected = export_rows(&state, &exp).unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].id, "invalid");
+    exp.date_range = true;
     exp.from_date = TextEdit::new("2025-01-02");
     assert!(export_rows(&state, &exp).is_err());
     exp.to_date = TextEdit::new("2025-01-02");

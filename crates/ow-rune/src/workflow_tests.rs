@@ -132,11 +132,14 @@ fn compact_picker_closes_and_host_actions_fit_the_window() {
     for width in [440.0, 980.0, 1220.0] {
         let mut rt = desktop((width, 760.0));
         shortcut(&mut rt, Key::Command('h'), true);
-        for key in ["host-toggle", "host-back-studio", "host-new-code"] {
+        // The button gives way to the code while one is open.
+        rt.update(|s, _| s.remote_status.as_mut().unwrap().active_pairing_code = None);
+        rt.frame(0.25);
+        for key in ["host-toggle", "hdr-host", "host-new-code"] {
             let (x, _) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
             assert!((0.0..width).contains(&x), "{key} at {x} in {width}");
         }
-        press(&mut rt, "host-back-studio");
+        press(&mut rt, "hdr-host");
         assert_eq!(rt.state.window_mode, WindowMode::Normal);
     }
 }
