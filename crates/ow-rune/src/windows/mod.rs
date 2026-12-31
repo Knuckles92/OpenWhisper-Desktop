@@ -3,12 +3,14 @@
 //! - `walkthrough_ready`: non-activating bottom-right delivery card (420x230)
 //! - `snap`: fullscreen frozen-frame region picker & GPU screenshot markup canvas
 //! - `ink`: fullscreen transparent live screen drawing overlay for walkthroughs
+//! - `main_window`: hides the main window while a walkthrough records
 //! - `call_card`: non-activating floating call-detection toast/dialog (400x160)
 //! - `scratchpad`: detached floating scratchpad window (420x520)
 
 pub mod call_card;
 pub mod ink;
 pub mod ink_bar;
+pub mod main_window;
 pub mod scratchpad;
 pub mod snap;
 pub mod walkthrough_column;
@@ -19,6 +21,7 @@ use crate::state::AppState;
 /// Close any secondary windows whose underlying session has transitioned to idle/closed,
 /// and reap handles that the user already closed via the OS window frame so reopening works.
 pub fn sync_secondary_windows(s: &mut AppState) {
+    main_window::sync(s);
     if s.walkthrough_column_window
         .as_ref()
         .is_some_and(rune::WindowHandle::is_closed)

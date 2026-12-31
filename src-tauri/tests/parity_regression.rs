@@ -4039,10 +4039,15 @@ fn walkthrough_agent_mode_auto_pastes_only_when_requested_and_respects_new_copie
         .iter()
         .position(|(name, _)| name == "walkthrough:ready")
         .unwrap();
+    let saved = events[..ready]
+        .iter()
+        .position(|(name, ev)| name == "walkthrough:updated" && ev["status"] == "ready")
+        .unwrap();
+    // The desktop brings its window back once the microphone stops, not when the text is ready.
     assert!(
-        events[..ready]
+        events[..saved]
             .iter()
-            .any(|(name, ev)| name == "walkthrough:updated" && ev["status"] == "ready")
+            .any(|(name, ev)| name == "walkthrough:stopped" && ev["walkthroughId"] == card.id)
     );
     let payload = &events[ready].1;
     assert_eq!(payload["id"], card.id);
