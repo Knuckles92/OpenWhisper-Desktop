@@ -137,7 +137,7 @@ pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
         })
         .open_inactive(),
     );
-    handle.set_exclude_from_capture(true);
+    handle.set_exclude_from_capture(!s.captures_own_windows());
     s.overlay_window = Some(handle);
 }
 

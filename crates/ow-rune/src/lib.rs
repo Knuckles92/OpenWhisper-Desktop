@@ -378,7 +378,10 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             windows::snap::close(s);
             return true;
         }
-        if s.ink_session.is_some() {
+        // While OpenWhisper is the subject, Esc in its main window closes what the user is looking
+        // at. Live Ink's own windows still take Esc for themselves.
+        let ink_armed = s.ink_session.as_ref().is_some_and(|ink| ink.tool.is_some());
+        if s.ink_session.is_some() && (ink_armed || !s.captures_own_windows()) {
             if let Some(ink) = &mut s.ink_session
                 && ink.tool.is_some()
             {
@@ -621,6 +624,13 @@ fn make_spec() -> AppSpec<AppState> {
         ("settings-home", |s| {
             s.settings_open = true;
             s.set_deep.show_home = true;
+            s.step(0.05);
+        }),
+        ("settings-developer", |s| {
+            s.settings_open = true;
+            s.set_deep.show_home = false;
+            s.settings_group = SettingsGroup::Developer;
+            s.settings.developer_mode = true;
             s.step(0.05);
         }),
         ("stats", |s| {
