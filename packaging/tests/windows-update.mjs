@@ -76,12 +76,24 @@ const invoke = (page, command, args = {}) =>
   page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 const runningVersion = async page => (await invoke(page, "check_for_updates")).currentVersion;
 
-async function applyOffer(page, label) {
-  const before = pids();
+// The automatic check after launch puts a notice in the title bar.
+async function openNotice(page) {
   const notice = page.locator("#updateNoticeButton");
   await notice.waitFor({ timeout: 60_000 });
-  check(`${label}: the title bar offers ${offered.version}`, (await notice.innerText()).includes(offered.version));
+  check(`the title bar offers ${offered.version}`, (await notice.innerText()).includes(offered.version));
   await notice.click();
+}
+// The next automatic check is hours away, so ask for one.
+async function openMenu(page) {
+  await page.getByRole("button", { name: "Help", exact: true }).or(page.getByRole("menuitem", { name: "Help", exact: true })).click();
+  await page.getByRole("menuitem", { name: "Check for Updates..." }).click();
+}
+
+async function applyOffer(page, label, open) {
+  const before = pids();
+  await open(page);
+  await page.getByText(`OpenWhisper ${offered.version} is available`).waitFor({ timeout: 60_000 });
+  check(`${label}: the update window offers ${offered.version}`, true);
   await page.screenshot({ path: join(out, `${label}-offer.png`) });
   await page.getByRole("button", { name: "Download and install" }).click();
   await until("the app to quit and start again", 240, () => {
@@ -123,17 +135,16 @@ try {
   await page.reload();
   page = await connect();
 
-  page = await applyOffer(page, "broken");
+  page = await applyOffer(page, "broken", openNotice);
   check("broken: the previous version is running again", await runningVersion(page) === oldVersion);
   check("broken: Windows still lists the previous version", displayVersion() === oldVersion, displayVersion());
   await page.getByText("Previous update failed and was rolled back").waitFor({ timeout: 30_000 });
   await page.screenshot({ path: join(out, "broken-rolled-back.png") });
 
   offered = { zip: resolve(goodZip), version: goodVersion };
-  await invoke(page, "check_for_updates");
   await page.reload();
   page = await connect();
-  page = await applyOffer(page, "good");
+  page = await applyOffer(page, "good", openMenu);
   check("good: the new version is running", await runningVersion(page) === goodVersion);
   check("good: Windows lists the new version", displayVersion() === goodVersion, displayVersion());
   const settled = await invoke(page, "check_for_updates");
