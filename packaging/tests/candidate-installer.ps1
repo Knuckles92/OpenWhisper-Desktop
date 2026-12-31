@@ -54,6 +54,26 @@ function Save-Screen([string]$Name) {
         $bmp.Save((Join-Path $OutDir "$Name.png"))
     } catch { Write-Host "No screenshot: $_" }
 }
+# One small sheet of the startup frames, printed so it can be read from the job log.
+function Write-StartupSheet([string]$Label) {
+    try {
+        $w = 320; $h = 240; $cols = 6
+        $frames = @(Get-ChildItem $OutDir -Filter "$Label-startup-*.png" | Sort-Object Name) + (Get-Item (Join-Path $OutDir "$Label.png"))
+        $sheet = [Drawing.Bitmap]::new($w * $cols, $h * [int][Math]::Ceiling($frames.Count / $cols))
+        $g = [Drawing.Graphics]::FromImage($sheet)
+        $g.InterpolationMode = 'HighQualityBicubic'
+        for ($n = 0; $n -lt $frames.Count; $n++) {
+            $image = [Drawing.Image]::FromFile($frames[$n].FullName)
+            $g.DrawImage($image, ($n % $cols) * $w, [int][Math]::Floor($n / $cols) * $h, $w, $h)
+            $image.Dispose()
+        }
+        $stream = [IO.MemoryStream]::new()
+        $sheet.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+        Write-Host "SHEET-BEGIN $Label"
+        [Convert]::ToBase64String($stream.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Host "SHEET $_" }
+        Write-Host "SHEET-END $Label"
+    } catch { Write-Host "No startup sheet: $_" }
+}
 function Invoke-Wait([string]$File, [string[]]$Arguments, [int]$Seconds = 120) {
     $p = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
     $null = $p.Handle
@@ -77,6 +97,7 @@ function Test-Launch([string]$Label, [string]$Link = $StartLink, [string]$Title 
     Start-Sleep 10
     if ($proc) { Get-Process -Id $proc.Id | Format-List Path, MainWindowTitle, Responding | Out-String | Write-Host }
     Save-Screen $Label
+    Write-StartupSheet $Label
     Check "$Label`: app from Start menu is running from the install folder" { $proc -and -not $proc.HasExited -and $proc.Path -eq (Join-Path $App 'openwhisper.exe') }
     Check "$Label`: window is open and responding" { $proc.Refresh(); $proc.MainWindowTitle -eq $Title -and $proc.Responding }
     Check "$Label`: data folder and database exist" { Test-Path (Join-Path $Data 'openwhisper.db') }
@@ -86,10 +107,10 @@ function Test-Launch([string]$Label, [string]$Link = $StartLink, [string]$Title 
 
 $CandidateDir = (Resolve-Path $CandidateDir).Path
 $setup = Join-Path $CandidateDir "RustyWhisper-Setup-$Version.exe"
-foreach ($name in "RustyWhisper-Setup-$Version.exe", "RustyWhisper-$Version-win64.zip") {
-    Check "$name matches its checksum" {
-        $hash = (Get-FileHash (Join-Path $CandidateDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
-        @(Get-Content (Join-Path $CandidateDir 'SHA256SUMS')) -ccontains "$hash  $name"
+foreach ($asset in "RustyWhisper-Setup-$Version.exe", "RustyWhisper-$Version-win64.zip") {
+    Check "$asset matches its checksum" {
+        $hash = (Get-FileHash (Join-Path $CandidateDir $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
+        @(Get-Content (Join-Path $CandidateDir 'SHA256SUMS')) -ccontains "$hash  $asset"
     }
 }
 

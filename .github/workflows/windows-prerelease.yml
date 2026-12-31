@@ -1,5 +1,6 @@
 # Build the Windows files for a prerelease from an exact commit, then install,
-# open, upgrade and uninstall those same files. Read-only: never publishes or tags.
+# open, upgrade and uninstall those same files. If all of that passes, attach them
+# to a draft release. A person publishes the draft; this never does.
 name: Windows Prerelease
 
 on:
@@ -80,3 +81,27 @@ jobs:
           name: installer-test-${{ matrix.os }}-${{ matrix.scenario }}
           path: out/installer-test/
           retention-days: 14
+
+  draft:
+    name: Attach the tested files to a draft release
+    needs: installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-prerelease
+          path: candidate
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          gh release create "v$VERSION" --draft --prerelease --target "$SOURCE_COMMIT" \
+            --title "RustyWhisper $VERSION" --notes "Draft. Not published." \
+            "RustyWhisper-Setup-$VERSION.exe" "RustyWhisper-$VERSION-win64.zip" BUILD-METADATA.json SHA256SUMS
