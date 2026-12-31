@@ -463,7 +463,9 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
                     .fill(t.field)
                     .border(1.0, t.border)
                     .hover_fill(t.hover)
-                    .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::MeetingMic))
+                    .on_press(|s: &mut AppState| {
+                        s.open_menu(DropdownMenu::MeetingMic, "mtg-mic-picker")
+                    })
                     .child(
                         row()
                             .gap(7.0)
@@ -857,7 +859,7 @@ fn archive_card(s: &AppState, t: &Theme) -> El {
                 row()
                     .gap(6.0)
                     .center_y()
-                    .child(section_label(t, "PAST MEETINGS"))
+                    .child(section_label(t, "Past meetings"))
                     .child(badge(format!("{}", s.meetings.len()), t.muted, t.field)),
             )
             .child(archive_actions),
@@ -1084,7 +1086,7 @@ fn idle_empty_stage(s: &AppState, t: &Theme) -> El {
     if !s.meetings.is_empty() {
         content = content
             .child(divider(t))
-            .child(section_label(t, "RECENT MEETINGS"));
+            .child(section_label(t, "Recent meetings"));
         for m in s.meetings.iter().take(3) {
             content = content.child(meeting_list_row(s, t, m));
         }
@@ -1148,7 +1150,7 @@ fn live_stage_pane(s: &AppState, t: &Theme) -> El {
                         .gap(10.0)
                         .center_y()
                         .child(badge(
-                            if paused { "PAUSED" } else { "ACTIVE" },
+                            if paused { "Paused" } else { "Recording" },
                             if paused { t.amber_text } else { t.red_text },
                             if paused { t.amber_wash } else { t.red_wash },
                         ))
@@ -1834,7 +1836,7 @@ fn reader_pane(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
                 .radius(10.0)
                 .fill(t.field)
                 .border(1.0, t.border)
-                .child(section_label(t, "SAVE AS"))
+                .child(section_label(t, "Save as"))
                 .child(
                     pill_button(t, "mtg-save-md", "Markdown", Some(&icons::DOWNLOAD), false)
                         .h(26.0)
@@ -2554,7 +2556,7 @@ fn notes_editor_body(s: &AppState, t: &Theme, detail: &UiMeetingDetail, read_onl
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "AGENT NOTES & ANNOTATIONS"))
+            .child(section_label(t, "Agent notes & annotations"))
             .child(if !read_only {
                 pill_button(
                     t,
@@ -2620,9 +2622,9 @@ fn insights_and_qa_body(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El
         .w_full()
         .padding(20.0)
         .gap(14.0)
-        .child(section_label(t, "ASK THIS MEETING"))
+        .child(section_label(t, "Ask this meeting"))
         .child(live_qa_block(s, t, &detail.id))
-        .child(section_label(t, "ACTION ITEMS & INSIGHTS"));
+        .child(section_label(t, "Action items & insights"));
 
     if detail.insights.is_empty() {
         box_col = box_col.child(empty_state(
@@ -2686,7 +2688,7 @@ fn reports_and_summary_body(
     let mut page_col = col().w_full().padding(20.0).gap(14.0).child(
         card(t)
             .gap(10.0)
-            .child(section_label(t, "EXECUTIVE SUMMARY & REPORT"))
+            .child(section_label(t, "Executive summary & report"))
             .child(if let Some(md) = report_body {
                 markdown_view(t, format!("mtg-summary-md-{}", detail.id), md)
             } else {

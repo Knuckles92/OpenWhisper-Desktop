@@ -560,7 +560,7 @@ pub fn ready_card(s: &AppState, t: &Theme) -> El {
                             }),
                         ),
                 )
-                .child(text("COPY FORMAT").font(font(10.0, 700.0)).color(t.faint))
+                .child(text("Copy format").font(font(10.0, 700.0)).color(t.faint))
                 .child(copy_row),
         );
     }
@@ -701,7 +701,7 @@ fn ready_send_drawer(s: &AppState, t: &Theme, id: &str, version: u32) -> El {
             row()
                 .gap(6.0)
                 .center_y()
-                .child(text("T3 CODE").font(font(10.0, 700.0)).color(t.faint))
+                .child(text("T3 Code").font(font(10.0, 700.0)).color(t.faint))
                 .child(badge("Recent Threads", t.accent_soft, t.tint)),
         );
         if opts.is_some_and(|o| !o.projects.is_empty()) {
@@ -813,7 +813,7 @@ fn ready_send_drawer(s: &AppState, t: &Theme, id: &str, version: u32) -> El {
             row()
                 .gap(6.0)
                 .center_y()
-                .child(text("NEW SESSION").font(font(10.0, 700.0)).color(t.faint))
+                .child(text("New session").font(font(10.0, 700.0)).color(t.faint))
                 .child(badge("PDF + Instructions", Color::WHITE, t.accent)),
         )
         .child(agent_row)

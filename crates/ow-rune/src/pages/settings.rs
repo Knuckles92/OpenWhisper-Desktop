@@ -1023,7 +1023,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(4.0)
-            .child(section_label(t, "DELIVERY & CLIPBOARD"))
+            .child(section_label(t, "Delivery & clipboard"))
             .child(setting_switch(
                 t,
                 "set-autopaste",
@@ -1069,7 +1069,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(4.0)
-            .child(section_label(t, "TRIGGER & DESKTOP"))
+            .child(section_label(t, "Trigger & desktop"))
             .child(segmented_row(
                 t,
                 "set-record-mode",
@@ -1169,7 +1169,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
                     .center_y()
                     .justify_between()
                     .gap(6.0)
-                    .child(section_label(t, "GLOBAL SHORTCUTS (CLICK TO REBIND)"))
+                    .child(section_label(t, "Global shortcuts (click to rebind)"))
                     .child(
                         row()
                             .gap(6.0)
@@ -1296,7 +1296,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
 fn binding_shortcuts_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .gap(8.0)
-        .child(section_label(t, "PROFILE, TRANSFORM & ACTION SHORTCUTS"));
+        .child(section_label(t, "Profile, transform & action shortcuts"));
 
     for p in &s.profiles {
         c = c.child(binding_shortcut_row(
@@ -1436,7 +1436,7 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "SPEECH MODELS"))
+            .child(section_label(t, "Speech models"))
             .child(
                 pill_button(
                     t,
@@ -1526,7 +1526,7 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(8.0)
-            .child(section_label(t, "RUNTIME STATUS"))
+            .child(section_label(t, "Runtime status"))
             .child(
                 row()
                     .w_full()
@@ -1629,10 +1629,12 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(section_label(t, "MICROPHONE & CAPTURE"))
+                    .child(section_label(t, "Microphone & capture"))
                     .child(
                         pill_button(t, "set-pick-mic", "Choose Mic", Some(&icons::MIC), false)
-                            .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::Mic)),
+                            .on_press(|s: &mut AppState| {
+                                s.open_menu(DropdownMenu::Mic, "set-pick-mic")
+                            }),
                     ),
             )
             .child(setting_switch(
@@ -1697,7 +1699,7 @@ fn custom_speech_models_card(s: &AppState, t: &Theme) -> El {
     if s.client_only {
         return card(t)
             .gap(8.0)
-            .child(section_label(t, "CLIENT EDITION"))
+            .child(section_label(t, "Client edition"))
             .child(
                 text("You are running RustyWhisper Client Edition. Local model downloads are disabled — install Full Edition to run speech models directly on this computer.")
                     .font(font(12.2, 430.0).lh(17.5))
@@ -1728,7 +1730,7 @@ fn custom_speech_models_card(s: &AppState, t: &Theme) -> El {
             .justify_between()
             .flex_wrap()
             .gap(6.0)
-            .child(section_label(t, "CUSTOM LOCAL SPEECH MODELS & FOLDERS"))
+            .child(section_label(t, "Custom local speech models & folders"))
             .child(
                 row()
                     .gap(6.0)
@@ -2089,7 +2091,7 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(section_label(t, "API CREDENTIALS (OS KEYRING)"))
+                    .child(section_label(t, "API credentials (OS keyring)"))
                     .child(badge(
                         format!("Selected: {}", s.api_key_provider),
                         t.accent_soft,
@@ -2161,7 +2163,7 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(10.0)
-            .child(section_label(t, "CUSTOM CLEANUP PROMPT"))
+            .child(section_label(t, "Custom cleanup prompt"))
             .child(
                 el().w_full()
                     .min_h(80.0)
@@ -2203,7 +2205,7 @@ fn text_endpoints_and_judge_card(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "CUSTOM LLM ENDPOINTS & LOCAL SERVERS"))
+            .child(section_label(t, "Custom LLM endpoints & local servers"))
             .child(
                 pill_button(
                     t,
@@ -2362,7 +2364,7 @@ fn text_endpoints_and_judge_card(s: &AppState, t: &Theme) -> El {
             .justify_between()
             .child(section_label(
                 t,
-                "FAST JUDGMENTS (ROUTING & MEETING TRIGGERS)",
+                "Fast judgments (routing & meeting triggers)",
             ))
             .child(if let Some(opts) = &s.set_deep.fast_judge_opts {
                 let dest = opts.selected.clone();
@@ -2461,7 +2463,7 @@ fn cleanup_runner_card(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "CLEANUP RUNNER & INSTALLED CLI AGENTS"))
+                .child(section_label(t, "Cleanup runner & installed CLI agents"))
                 .child(badge(
                     format!(
                         "Active: {}{}",
@@ -2564,7 +2566,7 @@ fn profiles_manager_card(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "AI CLEANUP PROFILES"))
+            .child(section_label(t, "AI cleanup profiles"))
             .child(
                 pill_button(t, "set-prof-new", "New Profile", Some(&icons::PLUS), true).on_press(
                     |s: &mut AppState| {
@@ -2788,7 +2790,7 @@ fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
     .child(
         card(t)
             .gap(12.0)
-            .child(section_label(t, "ACCENT COLOR & INTERFACE SCALE"))
+            .child(section_label(t, "Accent color & interface scale"))
             .child(accent_row)
             .child(divider(t))
             .child(segmented_row(
@@ -2817,14 +2819,14 @@ fn appearance_page(s: &AppState, t: &Theme, wide: bool) -> El {
     .child(
         card(t)
             .gap(14.0)
-            .child(section_label(t, "LIVE PREVIEW"))
+            .child(section_label(t, "Live preview"))
             .child(preview_pill)
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(section_label(t, "ALL 11 OVERLAY LOOKS"))
+                    .child(section_label(t, "All 11 overlay looks"))
                     .child(
                         pill_button(
                             t,
@@ -3227,7 +3229,7 @@ fn dictionary_tab_view(s: &AppState, t: &Theme) -> El {
         .child(
             card(t)
                 .gap(4.0)
-                .child(section_label(t, "HOW YOUR DICTIONARY IS USED"))
+                .child(section_label(t, "How your dictionary is used"))
                 .child(setting_switch(
                     t,
                     "dict-steer-sw",
@@ -3773,7 +3775,7 @@ fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(4.0)
-            .child(section_label(t, "MEETING MODE"))
+            .child(section_label(t, "Meeting Mode"))
             .child(setting_switch(
                 t,
                 "set-mtg-notes",
@@ -3849,7 +3851,7 @@ fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(4.0)
-            .child(section_label(t, "WALKTHROUGH CAPTURE"))
+            .child(section_label(t, "Walkthrough capture"))
             .child(setting_switch(
                 t,
                 "set-wt-ai",
@@ -3886,7 +3888,7 @@ fn call_rules_card(s: &AppState, t: &Theme) -> El {
     let call_detect = s.set_deep.core_bool("call_watch_enabled", true);
     let mut c = card(t)
         .gap(8.0)
-        .child(section_label(t, "CALL DETECTION & APP RULES"))
+        .child(section_label(t, "Call detection & app rules"))
         .child(setting_switch(
             t,
             "set-call-watch-en",
@@ -4191,7 +4193,7 @@ fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
                                 .w_full()
                                 .center_y()
                                 .justify_between()
-                                .child(section_label(t, "UPDATES & DIAGNOSTICS"))
+                                .child(section_label(t, "Updates & diagnostics"))
                                 .child(
                                     row()
                                         .gap(6.0)
@@ -4296,7 +4298,7 @@ fn developer_page(s: &AppState, t: &Theme) -> El {
     let dev_mode = s.settings.developer_mode;
     let mut dev = card(t)
         .gap(6.0)
-        .child(section_label(t, "DEVELOPER"))
+        .child(section_label(t, "Developer"))
         .child(setting_switch(
             t,
             "set-dev-mode",
@@ -4334,7 +4336,7 @@ fn developer_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(6.0)
-            .child(section_label(t, "MEETING RE-TRANSCRIPTION"))
+            .child(section_label(t, "Meeting re-transcription"))
             .child(setting_switch(
                 t,
                 "set-dev-redecode-guard",
@@ -4378,7 +4380,7 @@ fn developer_page(s: &AppState, t: &Theme) -> El {
         }
         let mut diag = card(t)
             .gap(6.0)
-            .child(section_label(t, "RUNTIME DIAGNOSTICS"));
+            .child(section_label(t, "Runtime diagnostics"));
         for line in lines {
             diag = diag.child(
                 text(line)
@@ -4409,7 +4411,7 @@ fn about_diagnostics_card(s: &AppState, t: &Theme) -> El {
                 .center_y()
                 .justify_between()
                 .gap(8.0)
-                .child(section_label(t, "ABOUT & DIAGNOSTICS"))
+                .child(section_label(t, "About & diagnostics"))
                 .child(
                     row()
                         .gap(6.0)
@@ -4576,7 +4578,7 @@ fn about_diagnostics_card(s: &AppState, t: &Theme) -> El {
 fn components_manager_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .gap(8.0)
-        .child(section_label(t, "RUNTIME COMPONENTS & MODELS"));
+        .child(section_label(t, "Runtime components & models"));
     if let Some(msg) = &s.remote_extra.gpu_crash_offer_message {
         c = c.child(
             row()

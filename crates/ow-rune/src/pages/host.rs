@@ -222,7 +222,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(12.0)
-                            .child(section_label(t, "PAIRED COMPUTERS"))
+                            .child(section_label(t, "Paired computers"))
                             .child(pair)
                             .child(paired_clients),
                     )
@@ -248,7 +248,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(12.0)
-                            .child(section_label(t, "THIS COMPUTER"))
+                            .child(section_label(t, "This computer"))
                             .child(engine)
                             .child(mcp)
                             .child(activity),
@@ -275,7 +275,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(12.0)
-                            .child(section_label(t, "STATS & STORAGE"))
+                            .child(section_label(t, "Stats & storage"))
                             .child(stats),
                     ),
             )
@@ -622,7 +622,7 @@ fn shared_engine_card(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "SHARED SPEECH ENGINE"))
+                .child(section_label(t, "Shared speech engine"))
                 .child(badge(
                     if s.runtime_status.ready {
                         "Ready"
@@ -722,7 +722,7 @@ fn pair_and_invite_card(s: &AppState, t: &Theme, hosting: bool) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "PAIR NEW CLIENT"))
+            .child(section_label(t, "Pair new client"))
             .child(if let Some(exp) = &pair_exp {
                 badge(format_remaining_iso(Some(exp)), t.amber_text, t.amber_wash)
             } else {
@@ -811,7 +811,7 @@ fn paired_clients_card(t: &Theme, clients: &[RemoteConnectedClient]) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "PAIRED CLIENTS"))
+            .child(section_label(t, "Paired clients"))
             .child(badge(
                 format!(
                     "{} online / {}",
@@ -1034,7 +1034,7 @@ fn host_stats_card(s: &AppState, t: &Theme, total_clients: usize, online_clients
                             .gap(6.0)
                             .center_y()
                             .child(icon(&icons::CHART_COLUMN, 15.0).color(t.accent_soft))
-                            .child(section_label(t, "HOST STATS")),
+                            .child(section_label(t, "Host stats")),
                     )
                     .child(period_pills),
             )
@@ -1386,7 +1386,7 @@ fn constellation_map_card(t: &Theme, hosting: bool, clients: &[RemoteConnectedCl
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "NETWORK CONSTELLATION"))
+                .child(section_label(t, "Network constellation"))
                 .child(badge(
                     if has_tailnet {
                         "LAN + Tailscale"
@@ -1431,7 +1431,7 @@ fn mcp_quick_card(s: &AppState, t: &Theme) -> El {
                     } else {
                         t.border_strong
                     }))
-                    .child(section_label(t, "LOCAL MCP SERVER"))
+                    .child(section_label(t, "Local MCP server"))
                     .child(badge(
                         if mcp_running { "Running" } else { "Off" },
                         if mcp_running { t.green_text } else { t.muted },
@@ -1480,7 +1480,7 @@ fn activity_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .key("host-activity-card")
         .gap(8.0)
-        .child(section_label(t, "RECENT ACTIVITY"));
+        .child(section_label(t, "Recent activity"));
 
     let mut rows: Vec<(String, String, Color, String)> = Vec::new();
     for ev in s.rem_deep.host_events.iter().take(6) {
@@ -1573,7 +1573,7 @@ fn nearby_hosts_card(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "NEARBY LAN & TAILSCALE HOSTS"))
+            .child(section_label(t, "Nearby LAN & Tailscale hosts"))
             .child(
                 row()
                     .gap(6.0)

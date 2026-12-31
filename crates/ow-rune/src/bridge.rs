@@ -1706,7 +1706,20 @@ impl BackendBridge {
     pub fn refresh_walkthroughs(self: &Arc<Self>) {
         self.run_blocking(
             |ctrl| ctrl.list_walkthroughs(),
-            |s, _tx, list| s.walkthroughs = list,
+            |s, _tx, list| {
+                s.walkthroughs = list;
+                let Some(b) = s.backend.clone() else { return };
+                let shown = s
+                    .walkthroughs
+                    .iter()
+                    .take(crate::pages::walkthrough::RECENT_SHOWN);
+                for id in shown.map(|w| w.id.clone()) {
+                    let key = format!("wt-thumb-{id}");
+                    if !s.media.contains(&key) {
+                        b.get_walkthrough_preview(id, None, true, Some(key));
+                    }
+                }
+            },
         );
     }
 

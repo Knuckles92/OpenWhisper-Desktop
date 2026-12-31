@@ -12,6 +12,7 @@ mod history_archive;
 pub mod icons;
 pub mod looks;
 pub mod media;
+mod menus;
 pub mod overlay;
 pub mod pages;
 pub mod shell;
@@ -61,12 +62,18 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     let zoom = f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
     cx.zoom(zoom);
-    cx.titlebar_height(44.0 * zoom);
+    cx.titlebar_height(shell::TITLEBAR_HEIGHT * zoom);
     let insets = cx.chrome_insets();
     shell::window(s, &t, cx.window_size().into(), insets)
 }
 
-const MIN_WINDOW_SIZE: (f32, f32) = (420.0, 520.0);
+/// The smallest window for `mode`; Compact Mode is made to be small.
+const fn min_window_size(mode: WindowMode) -> (f32, f32) {
+    match mode {
+        WindowMode::Compact => (420.0, 250.0),
+        WindowMode::Normal | WindowMode::Host => (420.0, 520.0),
+    }
+}
 
 fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
     let displays = rune::displays();
@@ -88,20 +95,15 @@ fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) 
 fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f32)>) -> (f32, f32) {
     let scale = f32::from(font_scale.clamp(90, 130)) / 100.0;
     let (base_w, base_h) = match mode {
-        WindowMode::Normal => (1220.0_f32, 760.0_f32),
-        WindowMode::Compact => (440.0_f32, 620.0_f32),
+        WindowMode::Normal => (1167.0_f32, 710.0_f32),
+        WindowMode::Compact => (420.0_f32, 250.0_f32),
         WindowMode::Host => (1120.0_f32, 760.0_f32),
     };
+    let (min_w, min_h) = min_window_size(mode);
     let (width, height) = work_area.unwrap_or((f32::INFINITY, f32::INFINITY));
     (
-        (base_w * scale)
-            .round()
-            .min(width - 32.0)
-            .max(MIN_WINDOW_SIZE.0),
-        (base_h * scale)
-            .round()
-            .min(height - 32.0)
-            .max(MIN_WINDOW_SIZE.1),
+        (base_w * scale).round().min(width - 32.0).max(min_w),
+        (base_h * scale).round().min(height - 32.0).max(min_h),
     )
 }
 
@@ -161,6 +163,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         let first = s.last_applied_window_mode.is_none();
         s.last_applied_window_mode = Some(s.window_mode);
         let size = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
+        tx.set_window_size_limits(Some(min_window_size(s.window_mode)), None);
         if first {
             tx.resize_window_instant(size);
             tx.center_window();
@@ -318,12 +321,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         return true;
                     }
                     'h' if !s.client_only => {
-                        let next = if s.window_mode == WindowMode::Host {
-                            WindowMode::Normal
-                        } else {
-                            WindowMode::Host
-                        };
-                        s.switch_window_mode(next);
+                        s.toggle_host_view();
                         return true;
                     }
                     _ => {}
@@ -396,6 +394,10 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.menu.is_some() {
             s.menu = None;
+            return true;
+        }
+        if s.about_open {
+            s.about_open = false;
             return true;
         }
         if s.quit_confirm.is_some() {
@@ -577,7 +579,7 @@ pub fn verify_bundled_ui() -> bool {
 
 fn make_spec() -> AppSpec<AppState> {
     let mut spec = AppSpec::new("RustyWhisper", (1220.0, 760.0), default_offline_state, view);
-    spec.min_size = Some(MIN_WINDOW_SIZE);
+    spec.min_size = Some(min_window_size(WindowMode::Compact));
     spec.poll = Some(poll);
     spec.scenes = &[
         ("quick", |_| {}),
@@ -615,6 +617,20 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("walkthrough", |s| {
             s.page = Page::Walkthrough;
+        }),
+        ("walkthrough-empty", |s| {
+            s.page = Page::Walkthrough;
+            s.selected_walkthrough = None;
+        }),
+        ("walkthrough-recording", |s| {
+            s.page = Page::Walkthrough;
+            s.walkthrough_recording = true;
+            s.walkthrough_ui.elapsed_secs = 42.0;
+            s.active_walkthrough = s.selected_walkthrough.clone();
+        }),
+        ("meeting-empty", |s| {
+            s.page = Page::Meeting;
+            s.selected_meeting = None;
         }),
         ("settings", |s| {
             s.settings_open = true;
@@ -843,7 +859,7 @@ pub fn run(config: LaunchConfig) {
         }
     })
     .centered()
-    .titlebar(Titlebar::new(44.0))
+    .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT))
     .recover_panics(true)
     .on_key_capture(on_key_capture)
     .on_close_request(on_close_request)

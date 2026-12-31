@@ -838,7 +838,7 @@ fn actions_tab_view(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "YOUR AUTOMATION ACTIONS"))
+            .child(section_label(t, "Your automation actions"))
             .child(
                 row()
                     .gap(6.0)
@@ -1057,7 +1057,7 @@ fn actions_tab_view(s: &AppState, t: &Theme) -> El {
     out = out.child(
         card(t)
             .gap(8.0)
-            .child(section_label(t, "ROUTE BY VOICE"))
+            .child(section_label(t, "Route by voice"))
             .child(
                 row()
                     .w_full()
@@ -1385,7 +1385,7 @@ fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
             .child(
                 col()
                     .gap(2.0)
-                    .child(section_label(t, "WEBHOOKS"))
+                    .child(section_label(t, "Webhooks"))
                     .child(
                         text("Send signed HTTP event deliveries when transcriptions, meetings, or walkthroughs finish.")
                             .font(font(12.0, 420.0))
@@ -1539,7 +1539,7 @@ fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
             .child(
                 col()
                     .gap(2.0)
-                    .child(section_label(t, "PROGRAM HOOKS"))
+                    .child(section_label(t, "Program hooks"))
                     .child(
                         text("Run a local executable directly without a shell; JSON events arrive on stdin.")
                             .font(font(12.0, 420.0))
@@ -1687,7 +1687,7 @@ fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
             .child(
                 col()
                     .gap(2.0)
-                    .child(section_label(t, "TEXT FILTERS"))
+                    .child(section_label(t, "Text filters"))
                     .child(
                         text("Transform dictated words before pasting via HTTP or local executable. Fails safe.")
                             .font(font(12.0, 420.0))
@@ -1839,7 +1839,7 @@ fn plugins_tab_view(s: &AppState, t: &Theme) -> El {
     // Add Plugin Card (GitHub URL + Local .py path / File picker)
     let mut add_card = card(t)
         .gap(10.0)
-        .child(section_label(t, "ADD A PYTHON PLUGIN"))
+        .child(section_label(t, "Add a Python plugin"))
         .child(
             text("One Python (.py) file (≤ 32 KB) with an OpenWhisper API 1 header. New plugins stay off until you inspect and trust their code.")
                 .font(font(12.0, 420.0))
@@ -1947,7 +1947,7 @@ fn plugins_tab_view(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "INSTALLED PLUGINS"))
+            .child(section_label(t, "Installed plugins"))
             .child(
                 row()
                     .gap(6.0)
@@ -2288,7 +2288,7 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
                 .gap(6.0)
                 .center_y()
                 .flex_wrap()
-                .child(section_label(t, "CONNECTED CLIENTS"))
+                .child(section_label(t, "Connected clients"))
                 .child(badge(
                     format!("{} program(s)", conn_info.map_or(0, |c| c.programs)),
                     t.muted,
@@ -2377,7 +2377,7 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(section_label(t, "CLIENT SETUP PREVIEW & COPY"))
+        .child(section_label(t, "Client setup preview & copy"))
         .child(
             row()
                 .w_full()
@@ -2557,7 +2557,7 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(6.0)
-        .child(section_label(t, "MCP & API PERMISSIONS"))
+        .child(section_label(t, "MCP & API permissions"))
         .child(
             row()
                 .w_full()
@@ -2741,7 +2741,7 @@ pub fn transforms_panel(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "SAVED TEXT TRANSFORMS"))
+            .child(section_label(t, "Saved text transforms"))
             .child(badge(
                 format!("{} / 50", s.set_deep.transforms.len()),
                 t.muted,
@@ -3063,7 +3063,7 @@ fn save_folders_card(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "SAVE FOLDERS"))
+                .child(section_label(t, "Save folders"))
                 .child(
                     pill_button(t, "sf-refresh", "Refresh", Some(&icons::REFRESH), false).on_press(
                         |s: &mut AppState| {
@@ -3250,7 +3250,7 @@ fn create_backup_card(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "CREATE BACKUP ARCHIVE"))
+                .child(section_label(t, "Create backup archive"))
                 .child(badge(
                     format!("{} MB used", s.stats.storage_used_mb),
                     t.accent_soft,
@@ -3466,7 +3466,7 @@ fn backup_schedule_card(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(section_label(t, "AUTOMATIC SCHEDULE"))
+        .child(section_label(t, "Automatic schedule"))
         .child(freq_row)
         .child(
             row()
@@ -3748,7 +3748,7 @@ fn backup_calendar_widget(
 fn inspect_restore_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .gap(10.0)
-        .child(section_label(t, "INSPECT & STAGE RESTORE"))
+        .child(section_label(t, "Inspect & stage restore"))
         .child(
             text("Verify an .owbackup or legacy .fvbackup archive before staging a sanitized restore for next launch.")
                 .font(font(12.0, 420.0))
@@ -3898,7 +3898,7 @@ fn inspect_restore_card(s: &AppState, t: &Theme) -> El {
 fn profile_import_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .gap(10.0)
-        .child(section_label(t, "IMPORT OPENWHISPER DATA"))
+        .child(section_label(t, "Import OpenWhisper data"))
         .child(
             text("Bring over transcripts, meetings, dictionary, and settings from an earlier OpenWhisper data folder.")
                 .font(font(12.0, 420.0))
@@ -4074,7 +4074,7 @@ fn profile_import_card(s: &AppState, t: &Theme) -> El {
 fn logs_and_reset_card(t: &Theme) -> El {
     card(t)
         .gap(10.0)
-        .child(section_label(t, "LOGS & FACTORY RESET"))
+        .child(section_label(t, "Logs & factory reset"))
         .child(
             row()
                 .w_full()
@@ -4594,7 +4594,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(18.0)
         .gap(11.0)
-        .child(section_label(t, "ACTION NAME"))
+        .child(section_label(t, "Action name"))
         .child(single_line_input(
             t,
             "ra-name",
@@ -4630,7 +4630,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         }
         ActionKind::Webhook => {
             body = body
-                .child(section_label(t, "WEBHOOK URL"))
+                .child(section_label(t, "Webhook URL"))
                 .child(single_line_input(
                     t,
                     "ra-url",
@@ -4645,7 +4645,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         .w_full()
                         .center_y()
                         .justify_between()
-                        .child(section_label(t, "SIGNING SECRET"))
+                        .child(section_label(t, "Signing secret"))
                         .child(
                             row()
                                 .gap(6.0)
@@ -4690,7 +4690,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         }
         ActionKind::RunProgram => {
             body = body
-                .child(section_label(t, "PROGRAM PATH"))
+                .child(section_label(t, "Program path"))
                 .child(
                     row()
                         .w_full()
@@ -4714,7 +4714,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                 }),
                         ),
                 )
-                .child(section_label(t, "ARGUMENTS (ONE PER LINE)"))
+                .child(section_label(t, "Arguments (one per line)"))
                 .child(
                     el().w_full()
                         .h(68.0)
@@ -4744,7 +4744,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                             col()
                                 .w(110.0)
                                 .gap(4.0)
-                                .child(section_label(t, "TIMEOUT (S)"))
+                                .child(section_label(t, "Timeout (s)"))
                                 .child(single_line_input(
                                     t,
                                     "ra-timeout",
@@ -4788,7 +4788,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 );
             }
             body = body
-                .child(section_label(t, "CODING AGENT"))
+                .child(section_label(t, "Coding agent"))
                 .child(ag_row)
                 .child(
                     row()
@@ -4830,7 +4830,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             if ed.agent_mode == "ask" {
                 body = body
                     .child(output_target_selector(t, "ra-ag-out", &ed.output, true))
-                    .child(section_label(t, "MODEL (OPTIONAL)"))
+                    .child(section_label(t, "Model (optional)"))
                     .child(single_line_input(
                         t,
                         "ra-ag-model",
@@ -4936,7 +4936,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     }
 
     body = body
-        .child(section_label(t, "HOW YOUR WORDS ARE PREPARED"))
+        .child(section_label(t, "How your words are prepared"))
         .child(shaping_row);
 
     if ed.shaping_mode == "profile" && !s.profiles.is_empty() {
@@ -4982,7 +4982,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(4.0)
-                        .child(section_label(t, "SHORTCUT (OPTIONAL)"))
+                        .child(section_label(t, "Shortcut (optional)"))
                         .child(single_line_input(
                             t,
                             "ra-hk",
@@ -4995,7 +4995,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(4.0)
-                        .child(section_label(t, "SPOKEN NAMES (COMMA-SEPARATED)"))
+                        .child(section_label(t, "Spoken names (comma-separated)"))
                         .child(single_line_input(
                             t,
                             "ra-spoken",
@@ -5012,7 +5012,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         )),
                 ),
         )
-        .child(section_label(t, "DESCRIPTION"))
+        .child(section_label(t, "Description"))
         .child(single_line_input(
             t,
             "ra-desc",
@@ -5021,7 +5021,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             |s| &mut s.set_deep.action_draft.as_mut().expect("draft").description,
         ))
         .child(divider(t))
-        .child(section_label(t, "LIVE TRIAL"))
+        .child(section_label(t, "Live trial"))
         .child(
             row()
                 .w_full()
@@ -5208,7 +5208,7 @@ fn output_target_selector(t: &Theme, key: &'static str, current: &str, skip_none
     col()
         .w_full()
         .gap(5.0)
-        .child(section_label(t, "REPLY / OUTPUT GOES TO"))
+        .child(section_label(t, "Reply / output goes to"))
         .child(r)
 }
 
@@ -5328,7 +5328,7 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     if uses_program {
         body = body
-            .child(section_label(t, "PROGRAM PATH"))
+            .child(section_label(t, "Program path"))
             .child(
                 row()
                     .w_full()
@@ -5352,7 +5352,7 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                             }),
                     ),
             )
-            .child(section_label(t, "ARGUMENTS (ONE PER LINE)"))
+            .child(section_label(t, "Arguments (one per line)"))
             .child(
                 el().w_full()
                     .h(62.0)
@@ -5373,7 +5373,7 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             );
     } else {
         body = body
-            .child(section_label(t, "ENDPOINT URL"))
+            .child(section_label(t, "Endpoint URL"))
             .child(single_line_input(
                 t,
                 "hk-ed-url",
@@ -5407,7 +5407,7 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     }
 
     if kind != HookKind::Filter {
-        let mut ev_list = col().w_full().gap(5.0).child(section_label(t, "EVENTS"));
+        let mut ev_list = col().w_full().gap(5.0).child(section_label(t, "Events"));
         for (ev_key, ev_about) in event_types {
             let checked = ed.events.iter().any(|e| e == &ev_key);
             let ek = ev_key.clone();
@@ -5729,7 +5729,7 @@ fn plugin_details_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
 
     if !p.options.is_empty() {
-        let mut opts_card = card(t).gap(8.0).child(section_label(t, "PLUGIN OPTIONS"));
+        let mut opts_card = card(t).gap(8.0).child(section_label(t, "Plugin options"));
         for key in p.options.keys() {
             let k_label = key.replace('_', " ");
             let k_clone = key.clone();
@@ -5815,7 +5815,7 @@ fn plugin_details_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(
             card(t)
                 .gap(6.0)
-                .child(section_label(t, "SOURCE CODE"))
+                .child(section_label(t, "Source code"))
                 .child(
                     text(p.source.clone())
                         .font(font(11.0, 420.0).lh(16.0))
@@ -6014,7 +6014,7 @@ fn profile_trial_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(18.0)
         .gap(12.0)
-        .child(section_label(t, "SAMPLE SPOKEN WORDS"))
+        .child(section_label(t, "Sample spoken words"))
         .child(
             el().w_full()
                 .h(96.0)
@@ -6076,7 +6076,7 @@ fn profile_trial_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         body = body.child(
             card(t)
                 .gap(6.0)
-                .child(section_label(t, "CLEANED OUTPUT"))
+                .child(section_label(t, "Cleaned output"))
                 .child(
                     text(out.clone())
                         .font(font(13.0, 450.0).lh(19.5))

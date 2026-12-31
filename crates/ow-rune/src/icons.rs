@@ -33,16 +33,33 @@ pub fn tint(t: &Theme, mark: &Icon, neutral: Color) -> Color {
     match mark.name {
         "microphone" | "waveform" | "home" | "world" | "mail" | "book" | "file-text" | "notes"
         | "box" | "folder" | "server" | "cpu" | "key" | "plus" | "refresh" | "download"
-        | "cloud-upload" | "layout-grid" | "adjustments" | "history" | "save" | "plug" => {
+        | "cloud-upload" | "layout-grid" | "list" | "adjustments" | "history" | "save" | "plug" => {
             t.icon_blue
         }
         "bolt" | "check" | "terminal" | "keyboard" | "text-plus" | "phone" => t.icon_green,
         "users" | "bug" | "sun" | "alert-triangle" => t.icon_amber,
-        "wand" | "camera" | "chart" | "palette" | "send" | "sparkles" | "moon" => t.icon_purple,
+        "wand" | "camera" | "chart" | "palette" | "send" | "message" | "sparkles" | "moon" => {
+            t.icon_purple
+        }
         _ => neutral,
     }
 }
 
+tabler!(
+    TO_TRAY,
+    "arrow-bar-to-down",
+    r##"<path d="M4 20l16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14l0 -10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14l4 -4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14l-4 -4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+tabler!(
+    LIST,
+    "list",
+    r##"<path d="M9 6l11 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 12l11 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 18l11 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 6l0 .010" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 12l0 .010" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 18l0 .010" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+tabler!(
+    MESSAGE,
+    "message",
+    r##"<path d="M8 9h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 13h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
 tabler!(
     AUDIO_LINES,
     "waveform",
@@ -442,6 +459,16 @@ tabler!(
     TEXT_PLUS,
     "text-plus",
     r##"<path d="M19 10h-14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 6h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 14h-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 18h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 15v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 18h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+tabler!(
+    DOTS,
+    "dots",
+    r##"<path d="M5 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M12 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M19 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/>"##
+);
+tabler!(
+    GRIP,
+    "grip-vertical",
+    r##"<path d="M8.5 5m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M8.5 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M8.5 19m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M15.5 5m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M15.5 12m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/><path d="M15.5 19m-1.4 0a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0" fill="currentColor"/>"##
 );
 tabler!(
     LAYOUT_GRID,

@@ -68,6 +68,19 @@ pub enum DropdownMenu {
     Lang,
     Look,
     MeetingMic,
+    Model,
+    Restyle,
+    Profile,
+    WalkthroughDelay,
+    WalkthroughAgent,
+    WalkthroughStyle,
+    WalkthroughCopy,
+    ReviewCopy,
+    ReviewMore,
+    ReviewVersion,
+    File,
+    View,
+    Help,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -229,6 +242,11 @@ pub struct AppState {
     pub dark_override: Option<bool>,
     pub painted_dark: Cell<bool>,
     pub menu: Option<DropdownMenu>,
+    /// Key of the control the open menu hangs from.
+    pub menu_anchor: &'static str,
+    pub about_open: bool,
+    /// The cleanup profile whose tile was right-clicked, and where.
+    pub profile_menu: (String, [f32; 2]),
     pub history_open: bool,
     pub settings_open: bool,
     pub settings_group: SettingsGroup,
@@ -466,6 +484,9 @@ impl AppState {
             dark_override: None,
             painted_dark: Cell::new(true),
             menu: None,
+            menu_anchor: "",
+            about_open: false,
+            profile_menu: (String::new(), [0.0; 2]),
             history_open: false,
             settings_open: false,
             settings_group: SettingsGroup::General,
@@ -1434,6 +1455,67 @@ impl AppState {
     }
 
     /// Switch between Normal, Compact, and Host Dashboard window modes with auto-refresh and persistence.
+    /// Opens `menu` under the control keyed `anchor`.
+    pub fn open_menu(&mut self, menu: DropdownMenu, anchor: &'static str) {
+        self.menu = Some(menu);
+        self.menu_anchor = anchor;
+    }
+
+    pub fn open_profile_menu(&mut self, profile_id: String, at: [f32; 2]) {
+        self.profile_menu = (profile_id, at);
+        self.menu = Some(DropdownMenu::Profile);
+    }
+
+    pub fn toggle_mic_test(&mut self) {
+        let start = !self.mic_test_active;
+        if let Some(b) = self.backend.clone() {
+            b.toggle_mic_test(start, self.settings.audio_input_device_id.clone());
+        } else {
+            self.mic_test_active = start;
+        }
+    }
+
+    pub fn open_stats(&mut self) {
+        self.stats_open = true;
+        self.menu = None;
+        if let Some(b) = self.backend.clone() {
+            b.refresh_stats();
+            b.get_usage();
+        }
+    }
+
+    pub fn open_logs(&mut self) {
+        self.logs_open = true;
+        if let Some(b) = self.backend.clone() {
+            b.read_log_page(
+                self.log_selected_day.clone(),
+                String::new(),
+                self.log_filter.text.clone(),
+                self.log_crash_tab,
+            );
+        } else {
+            self.refresh_logs_from_disk();
+        }
+    }
+
+    pub fn toggle_host_view(&mut self) {
+        self.switch_window_mode(if self.window_mode == WindowMode::Host {
+            WindowMode::Normal
+        } else {
+            WindowMode::Host
+        });
+    }
+
+    /// Hides the main window; the tray icon brings it back.
+    pub fn minimize_to_tray(&mut self) {
+        self.menu = None;
+        if self.tray_available
+            && let Some(window) = &self.main_handle
+        {
+            window.hide();
+        }
+    }
+
     pub fn switch_window_mode(&mut self, mode: WindowMode) {
         self.menu = None;
         if (mode == WindowMode::Host && self.client_only) || self.window_mode == mode {

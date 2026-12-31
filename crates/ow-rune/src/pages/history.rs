@@ -34,7 +34,7 @@ pub fn edge_tab(s: &AppState, t: &Theme) -> El {
                 .label(label)
                 .help(label)
                 .focusable(true)
-                .size(22.0, 82.0)
+                .size(24.0, 82.0)
                 .center()
                 .radius(8.0)
                 .fill(t.surface)
@@ -1336,7 +1336,7 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
             .gap(6.0)
             .flex_wrap()
             .center_y()
-            .child(section_label(t, "LINKED REFERENCES"));
+            .child(section_label(t, "Linked references"));
         for (idx, ext) in ann.external_refs.iter().enumerate() {
             let label = ext
                 .label

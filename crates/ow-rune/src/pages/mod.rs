@@ -13,3 +13,4 @@ pub mod settings;
 pub mod settings_automate;
 pub mod stats;
 pub mod walkthrough;
+pub mod walkthrough_review;

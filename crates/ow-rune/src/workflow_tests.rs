@@ -73,7 +73,7 @@ fn startup_failure_never_offers_a_simulated_recording() {
 
 #[test]
 fn compact_recording_keeps_the_footer_in_view() {
-    let mut rt = desktop((440.0, 620.0));
+    let mut rt = desktop((420.0, 250.0));
     rt.update(|s, _| {
         s.window_mode = WindowMode::Compact;
         scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
@@ -86,7 +86,7 @@ fn compact_recording_keeps_the_footer_in_view() {
     ] {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         assert!(
-            (0.0..440.0).contains(&x) && (0.0..604.0).contains(&y),
+            (0.0..420.0).contains(&x) && (0.0..250.0).contains(&y),
             "{key} at {x}, {y}"
         );
     }
@@ -125,7 +125,7 @@ fn compact_picker_closes_and_host_actions_fit_the_window() {
     let mut rt = desktop((440.0, 680.0));
     shortcut(&mut rt, Key::Command('c'), true);
     press(&mut rt, "compact-mic-pick");
-    assert!(rt.find("dropdown-close").is_some());
+    assert!(rt.find("dropdown-sheet").is_some());
     press(&mut rt, "mic-default");
     assert!(rt.state.menu.is_none());
     assert_eq!(rt.state.window_mode, WindowMode::Compact);
@@ -272,7 +272,7 @@ fn start_profile_buttons_leave_unprofiled_uploads_alone() {
     press(&mut rt, "profile-email");
     assert_eq!(rt.state.start_profile_id(), "email");
     assert!(!rt.state.settings.cleanup_enabled);
-    press(&mut rt, "profile-standard");
+    press(&mut rt, "profile-standard-cleanup");
     assert_eq!(rt.state.start_profile_id(), "standard-cleanup");
     assert!(rt.state.settings.cleanup_enabled);
     rt.update(|s, _| s.window_mode = WindowMode::Compact);
@@ -377,7 +377,8 @@ fn settings_search_is_available_at_both_widths_and_navigation_clears_it() {
         shortcut(&mut rt, Key::Escape, false);
         assert!(!rt.state.settings_open);
         if size.0 > 780.0 {
-            press(&mut rt, "hdr-status-pill");
+            press(&mut rt, "qr-model-change");
+            press(&mut rt, "model-more");
             assert!(!rt.state.set_deep.show_home);
             assert_eq!(rt.state.settings_group, SettingsGroup::AudioSpeech);
         }
@@ -498,7 +499,7 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
     assert_eq!(fit_window_size(WindowMode::Normal, 130, area), size);
     assert_eq!(
         fit_window_size(WindowMode::Normal, 100, None),
-        (1220.0, 760.0)
+        (1167.0, 710.0)
     );
     let mut rt = desktop(size);
     assert_eq!(rt.state.last_applied_window_mode, None);

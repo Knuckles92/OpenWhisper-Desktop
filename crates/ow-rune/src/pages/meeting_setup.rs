@@ -351,7 +351,7 @@ fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let mut models_card = card(t)
         .key("mset-models-card")
         .gap(10.0)
-        .child(section_label(t, "SPEECH & SPEAKER IDENTIFICATION"));
+        .child(section_label(t, "Speech & speaker identification"));
 
     if let Some(models) = &st.models {
         let packages = &models.missing;
@@ -670,7 +670,7 @@ fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let mut audio_card = card(t)
         .key("mset-audio-card")
         .gap(10.0)
-        .child(section_label(t, "LIVE AUDIO CHECK"))
+        .child(section_label(t, "Live audio check"))
         .child(
             col()
                 .key("mset-mic-block")
@@ -1373,7 +1373,7 @@ pub fn custom_report_section(s: &AppState, t: &Theme, meeting_id: &str) -> El {
     let mut sec = card(t)
         .key("mtg-custom-report-card")
         .gap(10.0)
-        .child(section_label(t, "CUSTOM MEETING REPORT"))
+        .child(section_label(t, "Custom meeting report"))
         .child(presets)
         .child(
             row()
@@ -2417,7 +2417,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     )
                     .child(ref_chip(s, t, "reader-ed-id", &detail.id)),
             )
-            .child(section_label(t, "SUMMARY"))
+            .child(section_label(t, "Summary"))
             .child(single_line_input(
                 t,
                 "red-agent-summary",
@@ -2432,7 +2432,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         .agent_summary
                 },
             ))
-            .child(section_label(t, "TAGS (COMMA-SEPARATED)"))
+            .child(section_label(t, "Tags (comma-separated)"))
             .child(single_line_input(
                 t,
                 "red-agent-tags",
@@ -2447,7 +2447,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         .agent_tags
                 },
             ))
-            .child(section_label(t, "NOTES (MARKDOWN)"))
+            .child(section_label(t, "Notes (Markdown)"))
             .child(
                 el().w_full()
                     .h(180.0)
@@ -2476,7 +2476,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         if let Some(ann) = existing
             && !ann.external_refs.is_empty()
         {
-            let mut refs_col = card(t).gap(4.0).child(section_label(t, "EXTERNAL LINKS"));
+            let mut refs_col = card(t).gap(4.0).child(section_label(t, "External links"));
             for (i, r) in ann.external_refs.iter().enumerate() {
                 let lbl = r.label.as_deref().unwrap_or(&r.system);
                 let target = r.url.as_deref().unwrap_or(&r.id);
@@ -2507,7 +2507,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         let valid = ed.is_valid(&draft);
 
         body = body
-            .child(section_label(t, "MEETING TITLE"))
+            .child(section_label(t, "Meeting title"))
             .child(single_line_input(
                 t,
                 "red-title",
@@ -2522,7 +2522,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         .title
                 },
             ))
-            .child(section_label(t, "NOTES (MARKDOWN)"))
+            .child(section_label(t, "Notes (Markdown)"))
             .child(
                 el().w_full()
                     .h(120.0)
@@ -2549,7 +2549,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             );
 
         // Speaker roster management
-        let mut sp_card = card(t).gap(8.0).child(section_label(t, "SPEAKERS")).child(
+        let mut sp_card = card(t).gap(8.0).child(section_label(t, "Speakers")).child(
             row()
                 .w_full()
                 .gap(8.0)

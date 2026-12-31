@@ -1156,9 +1156,9 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(18.0)
         .gap(12.0)
-        .child(section_label(t, "EXPORT FORMAT"))
+        .child(section_label(t, "Export format"))
         .child(fmt_row)
-        .child(section_label(t, "TRANSCRIPT VERSION"))
+        .child(section_label(t, "Transcript version"))
         .child(version_row)
         .child(
             row()
@@ -1318,7 +1318,7 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     if let Some(preview) = &exp.last_preview {
         body = body.child(
-            card(t).gap(6.0).child(section_label(t, "PREVIEW")).child(
+            card(t).gap(6.0).child(section_label(t, "Preview")).child(
                 text(preview.clone())
                     .font(font(12.0, 420.0).lh(17.0))
                     .color(t.body)
@@ -1644,9 +1644,9 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(section_label(
                     t,
                     if rollback.is_some() {
-                        "UPDATE ERROR"
+                        "Update error"
                     } else {
-                        "RELEASE NOTES"
+                        "Release notes"
                     },
                 ))
                 .child(
@@ -1734,7 +1734,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     body = body.child(
         card(t)
             .gap(6.0)
-            .child(section_label(t, "UPDATE PREFERENCES"))
+            .child(section_label(t, "Update preferences"))
             .child(
                 row()
                     .w_full()
@@ -1919,7 +1919,7 @@ pub fn meeting_setup_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "CAPTURE CHECKLIST"))
+                .child(section_label(t, "Capture checklist"))
                 .child(
                     row()
                         .w_full()
@@ -2067,7 +2067,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(20.0)
         .gap(12.0)
-        .child(section_label(t, "PROFILE NAME"))
+        .child(section_label(t, "Profile name"))
         .child(single_line_input(
             t,
             "prof-ed-name",
@@ -2075,7 +2075,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             &ed.name,
             |s| &mut s.profile_editor.as_mut().expect("profile editor").name,
         ))
-        .child(section_label(t, "AI INSTRUCTIONS"))
+        .child(section_label(t, "AI instructions"))
         .child(
             el().w_full()
                 .h(120.0)
@@ -2110,7 +2110,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(6.0)
-                        .child(section_label(t, "DEDICATED HOTKEY (OPTIONAL)"))
+                        .child(section_label(t, "Dedicated hotkey (optional)"))
                         .child(single_line_input(
                             t,
                             "prof-ed-hotkey",
@@ -2122,7 +2122,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(
                     col()
                         .gap(6.0)
-                        .child(section_label(t, "ACCENT COLOR"))
+                        .child(section_label(t, "Accent color"))
                         .child(color_row),
                 ),
         )
@@ -2260,7 +2260,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(20.0)
         .gap(12.0)
-        .child(section_label(t, "ACTION NAME"))
+        .child(section_label(t, "Action name"))
         .child(single_line_input(
             t,
             "act-ed-name",
@@ -2268,9 +2268,9 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             &ed.name,
             |s| &mut s.action_editor.as_mut().expect("action editor").name,
         ))
-        .child(section_label(t, "ACTION TYPE"))
+        .child(section_label(t, "Action type"))
         .child(kind_row)
-        .child(section_label(t, "TARGET URL / COMMAND / AGENT"))
+        .child(section_label(t, "Target URL / command / agent"))
         .child(single_line_input(
             t,
             "act-ed-target",
@@ -2286,7 +2286,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(6.0)
-                        .child(section_label(t, "VOICE TRIGGER PHRASE"))
+                        .child(section_label(t, "Voice trigger phrase"))
                         .child(single_line_input(
                             t,
                             "act-ed-voice",
@@ -2299,7 +2299,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(6.0)
-                        .child(section_label(t, "HOTKEY (OPTIONAL)"))
+                        .child(section_label(t, "Hotkey (optional)"))
                         .child(single_line_input(
                             t,
                             "act-ed-hotkey",

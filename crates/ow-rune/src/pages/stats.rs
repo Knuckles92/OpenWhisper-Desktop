@@ -486,7 +486,7 @@ fn local_stats_view(s: &AppState, t: &Theme, usage: &UsageSummary, span: StatsPe
     if !active_features.is_empty() {
         let mut fcard = card(t)
             .gap(10.0)
-            .child(section_label(t, "ACROSS OPENWHISPER"));
+            .child(section_label(t, "Across RustyWhisper"));
         for feat in active_features {
             let (one, many) = match feat.key.as_str() {
                 "meetings" => ("meeting", "meetings"),
@@ -583,7 +583,7 @@ fn local_stats_view(s: &AppState, t: &Theme, usage: &UsageSummary, span: StatsPe
 
     let mut apps_card = card(t)
         .gap(10.0)
-        .child(section_label(t, "WHERE YOU DICTATE (TOP APPS)"));
+        .child(section_label(t, "Where you dictate (top apps)"));
     if app_rows.is_empty() {
         apps_card = apps_card.child(empty_state(
             t,
@@ -606,7 +606,7 @@ fn local_stats_view(s: &AppState, t: &Theme, usage: &UsageSummary, span: StatsPe
                         .w_full()
                         .center_y()
                         .justify_between()
-                        .child(section_label(t, "THE LAST YEAR (53-WEEK ACTIVITY)"))
+                        .child(section_label(t, "The last year (53-week activity)"))
                         .child(
                             text(format!(
                                 "{} total",
@@ -660,7 +660,7 @@ fn host_stats_view(t: &Theme, summary: &HostStatsSummary, span: StatsPeriod) -> 
                 .child(
                     text(format!(
                         "{} · {}",
-                        if speech { "TRANSCRIBED" } else { "ANSWERED" },
+                        if speech { "Transcribed" } else { "Answered" },
                         span.span_caption().to_uppercase()
                     ))
                     .font(font(11.0, 650.0))
@@ -752,7 +752,7 @@ fn host_stats_view(t: &Theme, summary: &HostStatsSummary, span: StatsPeriod) -> 
         .filter(|sv| sv.count + sv.failed > 0)
         .collect();
     if !active_services.is_empty() {
-        let mut scard = card(t).gap(8.0).child(section_label(t, "BY SERVICE"));
+        let mut scard = card(t).gap(8.0).child(section_label(t, "By service"));
         for sv in active_services {
             let label = host_service_label(&sv.key);
             let mut sub = vec![count_noun(sv.count, "request", "requests")];
@@ -805,7 +805,7 @@ fn host_stats_view(t: &Theme, summary: &HostStatsSummary, span: StatsPeriod) -> 
         out = out.child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "BY COMPUTER"))
+                .child(section_label(t, "By computer"))
                 .child(gpu_share_rows(t, "host-client", &client_rows)),
         );
     }
@@ -814,7 +814,7 @@ fn host_stats_view(t: &Theme, summary: &HostStatsSummary, span: StatsPeriod) -> 
         out = out.child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "WHEN IT WAS BUSY"))
+                .child(section_label(t, "When it was busy"))
                 .child(gpu_week_grid(t, &period.grid, t.purple)),
         );
     }

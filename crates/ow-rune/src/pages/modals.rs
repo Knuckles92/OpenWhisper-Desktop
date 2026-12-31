@@ -183,7 +183,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .padding(10.0)
         .gap(5.0)
         .fill(t.rail)
-        .child(section_label(t, "LOG DAYS"));
+        .child(section_label(t, "Log days"));
     if let Some(p) = page
         && !p.days.is_empty()
     {
@@ -949,7 +949,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "SPEECH ENGINE & MODELS"))
+            .child(section_label(t, "Speech engine & models"))
             .child(badge(
                 if s.runtime_status.ready {
                     format!(
@@ -1078,7 +1078,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "IMPORT FROM EXISTING OPENWHISPER"))
+            .child(section_label(t, "Import from existing OpenWhisper"))
             .child(
                 pill_button(
                     t,
@@ -1246,7 +1246,7 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
         .child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "MICROPHONE & LIVE LEVEL"))
+                .child(section_label(t, "Microphone & live level"))
                 .child(
                     row()
                         .w_full()
@@ -1269,7 +1269,11 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
                                         Some(&icons::MIC),
                                         false,
                                     )
-                                    .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::Mic)),
+                                    .on_press(
+                                        |s: &mut AppState| {
+                                            s.open_menu(DropdownMenu::Mic, "wiz-pick-mic")
+                                        },
+                                    ),
                                 )
                                 .child(
                                     pill_button(
@@ -1317,7 +1321,7 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
         .child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "RECORD SHORTCUT & TRIGGER MODE"))
+                .child(section_label(t, "Record shortcut & trigger mode"))
                 .child(
                     row()
                         .w_full()
@@ -1579,7 +1583,7 @@ fn wizard_output_step(s: &AppState, t: &Theme) -> El {
     col().w_full().padding(20.0).gap(12.0).child(
         card(t)
             .gap(4.0)
-            .child(section_label(t, "HOW DICTATED TEXT IS DELIVERED"))
+            .child(section_label(t, "How dictated text is delivered"))
             .child(row_sw(
                 "wiz-auto-paste",
                 "Auto-paste at cursor",

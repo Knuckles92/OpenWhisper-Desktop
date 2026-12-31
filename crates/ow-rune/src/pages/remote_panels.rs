@@ -745,7 +745,7 @@ fn use_invite_card(s: &AppState, t: &Theme, key_prefix: &str) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(icon(&icons::SEND, 14.0).color(t.accent_soft))
-                .child(section_label(t, "USE AN INVITE LINK")),
+                .child(section_label(t, "Use an invite link")),
         )
         .child(
             text("Paste an invite link copied from another RustyWhisper computer (openwhisper://pair…).")
@@ -831,7 +831,7 @@ pub fn host_storage_and_folders_section(s: &AppState, t: &Theme, key_prefix: &st
                         .gap(8.0)
                         .center_y()
                         .child(icon(&icons::HARD_DRIVE, 15.0).color(t.amber_text))
-                        .child(section_label(t, "HOST STORAGE & SAVE FOLDERS"))
+                        .child(section_label(t, "Host storage & save folders"))
                         .child(badge(format_bytes(total_bytes), t.muted, t.field)),
                 )
                 .child(
@@ -1593,7 +1593,7 @@ fn remote_routes_card(s: &AppState, t: &Theme, host_name: &str) -> El {
                 .center_y()
                 .justify_between()
                 .gap(8.0)
-                .child(section_label(t, "PAIRED COMPUTER & JOB ROUTING"))
+                .child(section_label(t, "Paired computer & job routing"))
                 .child(
                     row()
                         .gap(6.0)
@@ -2247,7 +2247,7 @@ fn paired_engine_controls_card(s: &AppState, t: &Theme, host_name: &str) -> El {
                     .gap(8.0)
                     .center_y()
                     .child(icon(&icons::CPU, 15.0).color(t.purple_text))
-                    .child(section_label(t, "PAIRED ENGINE CONTROLS & HOST MODELS")),
+                    .child(section_label(t, "Paired engine controls & host models")),
             )
             .child(
                 row()
@@ -2645,7 +2645,7 @@ fn paired_records_and_transfer_card(s: &AppState, t: &Theme, host_name: &str) ->
                         .gap(8.0)
                         .center_y()
                         .child(icon(&icons::HISTORY, 15.0).color(t.accent_soft))
-                        .child(section_label(t, "PAIRED RECORDS & RECORD TRANSFER")),
+                        .child(section_label(t, "Paired records & record transfer")),
                 )
                 .child(
                     row()
@@ -3347,7 +3347,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                     .gap(8.0)
                     .center_y()
                     .child(icon(&icons::SERVER, 15.0).color(t.purple_text))
-                    .child(section_label(t, "REMOTE SHARING, INVITES & PAIRED CLIENTS")),
+                    .child(section_label(t, "Remote sharing, invites & paired clients")),
             )
             .child(if code.is_some() {
                 danger_button(t, "set-cancel-code", "Close Pairing Code", Some(&icons::X)).on_press(
@@ -3621,7 +3621,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "TEMPORARY SESSION GRANTS (READ-ONLY)"))
+                .child(section_label(t, "Temporary session grants (read-only)"))
                 .child(dur_row),
         )
         .child(
@@ -3747,7 +3747,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
     // Host Sharing Permissions (`RemoteHostPanel.tsx`)
     c = c
         .child(divider(t))
-        .child(section_label(t, "WHAT PAIRED COMPUTERS CAN USE ON THIS HOST"))
+        .child(section_label(t, "What paired computers can use on this host"))
         .child(host_perm_switch(
             t,
             "hp-model-mgmt",
@@ -4610,7 +4610,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "NEARBY COMPUTERS (LAN & TAILSCALE)"))
+            .child(section_label(t, "Nearby computers (LAN & Tailscale)"))
             .child(
                 row()
                     .gap(6.0)
@@ -4775,7 +4775,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
             card(t)
                 .key("pm-manual-pair-card")
                 .gap(8.0)
-                .child(section_label(t, "MANUAL ADDRESS & 6-DIGIT CODE"))
+                .child(section_label(t, "Manual address & 6-digit code"))
                 .child(
                     row()
                         .w_full()
@@ -4992,7 +4992,7 @@ fn pair_modal_host_tab(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "PAIRED CLIENTS"))
+            .child(section_label(t, "Paired clients"))
             .child(badge(format!("{}", clients.len()), t.muted, t.field)),
     );
     if clients.is_empty() {
@@ -5868,7 +5868,7 @@ fn paired_meeting_modal(
 
     if !detail.summary_markdown.trim().is_empty() {
         content = content.child(
-            card(t).gap(6.0).child(section_label(t, "SUMMARY")).child(
+            card(t).gap(6.0).child(section_label(t, "Summary")).child(
                 text(detail.summary_markdown.clone())
                     .font(font(12.5, 440.0).lh(18.0))
                     .color(t.body)
@@ -5881,7 +5881,7 @@ fn paired_meeting_modal(
 
     if !detail.notes_markdown.trim().is_empty() {
         content = content.child(
-            card(t).gap(6.0).child(section_label(t, "NOTES")).child(
+            card(t).gap(6.0).child(section_label(t, "Notes")).child(
                 text(detail.notes_markdown.clone())
                     .font(font(12.5, 440.0).lh(18.0))
                     .color(t.body)
@@ -5892,7 +5892,7 @@ fn paired_meeting_modal(
         );
     }
 
-    content = content.child(section_label(t, "TRANSCRIPT"));
+    content = content.child(section_label(t, "Transcript"));
     for seg in detail.segments.iter().take(120) {
         content = content.child(
             row()
