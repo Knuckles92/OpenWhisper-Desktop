@@ -1111,7 +1111,10 @@ fn make_spec() -> AppSpec<AppState> {
         ("update", |s| s.update_modal.open = true),
         ("setup", |s| s.setup_wizard_open = true),
         ("scratchpad", |s| s.scratchpad_open = true),
-        ("logs", |s| s.logs_open = true),
+        ("logs", |s| {
+            pages::extra_modals::sample_logs(s);
+            s.logs_open = true;
+        }),
         ("about", |s| s.about_open = true),
         ("profile-editor", |s| {
             if let Some(profile) = s.profiles.first() {

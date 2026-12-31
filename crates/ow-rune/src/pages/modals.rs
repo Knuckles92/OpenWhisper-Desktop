@@ -12,8 +12,8 @@ use crate::theme::{Theme, font};
 use crate::voice::Voice;
 use crate::widgets::{
     DialogButton, badge, card, check_row, dialog_button, divider, empty_state, modal_shell,
-    modal_shell_trapped, pill_button, scroll_area, search_field, section_label, single_line_input,
-    switch,
+    modal_shell_trapped, pill_button, scroll_area, search_field, section_label, side_scroll,
+    single_line_input, switch,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{El, Shape, TextEdit, Tx, canvas_with_live, col, el, icon, row, text, text_input};
@@ -349,7 +349,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(scroll_area("logs-days-scroll", day_rail).w(158.0))
+                    .child(side_scroll("logs-days-scroll", 158.0, day_rail))
                     .child(el().w(1.0).h_full().fill(t.border))
                     .child(scroll_area("logs-scroll", rows).grow(1.0).min_w(0.0)),
             ),
