@@ -23,8 +23,14 @@ $Data = Join-Path $env:LOCALAPPDATA 'OpenWhisper-Rust'
 $Key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F4E2D1A-5B3C-4E7A-9C1D-2E3F4A5B6C7D}_is1'
 $Scheme = 'HKCU:\Software\Classes\openwhisper\shell\open\command'
 $Invite = 'HKCU:\Software\Classes\OpenWhisperRust.Invite'
-$StartLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenWhisper Rust\OpenWhisper Rust.lnk'
-$DesktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenWhisper Rust.lnk'
+$StartLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustyWhisper\RustyWhisper.lnk'
+$DesktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RustyWhisper.lnk'
+$StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'RustyWhisper.lnk'
+# Names used by 0.1.0-alpha.1.
+$OldStartDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenWhisper Rust'
+$OldStartLink = Join-Path $OldStartDir 'OpenWhisper Rust.lnk'
+$OldDesktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenWhisper Rust.lnk'
+$OldStartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'OpenWhisper Rust.lnk'
 $PyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CA36AD0A-13B9-4737-87AD-ADB54A28EFC9}_is1'
 $PyData = Join-Path $env:LOCALAPPDATA 'OpenWhisper'
 $PyApp = Join-Path $env:LOCALAPPDATA 'Programs\openwhisper'
@@ -54,9 +60,9 @@ function Invoke-Wait([string]$File, [string[]]$Arguments, [int]$Seconds = 120) {
     if (-not $p.WaitForExit($Seconds * 1000)) { $p.Kill($true); throw "$File timed out" }
     return $p.ExitCode
 }
-function Test-Launch([string]$Label) {
+function Test-Launch([string]$Label, [string]$Link = $StartLink, [string]$Title = 'RustyWhisper') {
     Save-Screen "$Label-startup-00"
-    Start-Process -FilePath $StartLink
+    Start-Process -FilePath $Link
     # Startup frames: a white flash or a window that never appears would show here.
     foreach ($frame in 1..16) {
         Save-Screen ('{0}-startup-{1:d2}' -f $Label, $frame)
@@ -72,15 +78,15 @@ function Test-Launch([string]$Label) {
     if ($proc) { Get-Process -Id $proc.Id | Format-List Path, MainWindowTitle, Responding | Out-String | Write-Host }
     Save-Screen $Label
     Check "$Label`: app from Start menu is running from the install folder" { $proc -and -not $proc.HasExited -and $proc.Path -eq (Join-Path $App 'openwhisper.exe') }
-    Check "$Label`: window is open and responding" { $proc.Refresh(); $proc.MainWindowTitle -eq 'OpenWhisper' -and $proc.Responding }
+    Check "$Label`: window is open and responding" { $proc.Refresh(); $proc.MainWindowTitle -eq $Title -and $proc.Responding }
     Check "$Label`: data folder and database exist" { Test-Path (Join-Path $Data 'openwhisper.db') }
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
     Start-Sleep 2
 }
 
 $CandidateDir = (Resolve-Path $CandidateDir).Path
-$setup = Join-Path $CandidateDir "OpenWhisper-Setup-$Version.exe"
-foreach ($name in "OpenWhisper-Setup-$Version.exe", "OpenWhisper-$Version-win64.zip") {
+$setup = Join-Path $CandidateDir "RustyWhisper-Setup-$Version.exe"
+foreach ($name in "RustyWhisper-Setup-$Version.exe", "RustyWhisper-$Version-win64.zip") {
     Check "$name matches its checksum" {
         $hash = (Get-FileHash (Join-Path $CandidateDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
         @(Get-Content (Join-Path $CandidateDir 'SHA256SUMS')) -ccontains "$hash  $name"
@@ -107,24 +113,37 @@ if ($Scenario -eq 'upgrade') {
     $old = Join-Path $env:RUNNER_TEMP "previous-$oldName"
     Invoke-WebRequest "$base/$oldName" -OutFile $old
     Check 'previous alpha download matches its checksum' { (Get-FileHash $old -Algorithm SHA256).Hash -eq $oldHash }
-    Check 'previous alpha installs' { (Invoke-Wait $old $silent) -eq 0 }
-    Test-Launch 'previous-alpha'
+    Check 'previous alpha installs' { (Invoke-Wait $old ($silent + '/TASKS=desktopicon,startupicon')) -eq 0 }
+    Check 'previous alpha made its three shortcuts' { (Test-Path $OldStartLink) -and (Test-Path $OldDesktopLink) -and (Test-Path $OldStartupLink) }
+    Test-Launch 'previous-alpha' $OldStartLink 'OpenWhisper'
+    'keep me' | Set-Content (Join-Path $Data 'previous-alpha-marker.txt')
 }
 Check 'installer exits successfully' { (Invoke-Wait $setup ($silent + "/LOG=`"$OutDir\install.log`"")) -eq 0 }
 foreach ($f in 'openwhisper.exe', 'openwhisper-cli.exe', 'openwhisper-updater.exe', 'THIRD-PARTY-NOTICES.txt', 'unins000.exe') {
     Check "installed $f" { Test-Path (Join-Path $App $f) }
 }
-Check 'Windows lists the app as OpenWhisper Rust' { (Get-ItemProperty $Key).DisplayName -eq 'OpenWhisper Rust' }
+Check 'Windows lists the app as RustyWhisper' { (Get-ItemProperty $Key).DisplayName -eq 'RustyWhisper' }
+Check 'Windows lists this app once' {
+    @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object {
+        $_.GetValue('DisplayName') -in 'RustyWhisper', 'OpenWhisper Rust' }).Count -eq 1
+}
 Check 'Windows lists the new version' { (Get-ItemProperty $Key).DisplayVersion -eq $Version }
 Check 'installed files are the ones in the update zip' {
     $zipDir = Join-Path $env:RUNNER_TEMP 'candidate-zip'
-    Expand-Archive (Join-Path $CandidateDir "OpenWhisper-$Version-win64.zip") $zipDir -Force
+    Expand-Archive (Join-Path $CandidateDir "RustyWhisper-$Version-win64.zip") $zipDir -Force
     $bad = @(Get-ChildItem $zipDir -Recurse -File -Force | Where-Object {
         (Get-FileHash $_.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $App $_.Name)).Hash })
     $bad.Count -eq 0
 }
 Check 'Start menu shortcut exists' { Test-Path $StartLink }
 Check 'desktop shortcut exists' { Test-Path $DesktopLink }
+if ($Scenario -eq 'upgrade') {
+    Check 'old Start menu folder is gone' { -not (Test-Path $OldStartDir) }
+    Check 'old desktop shortcut is gone' { -not (Test-Path $OldDesktopLink) }
+    Check 'old startup shortcut is gone' { -not (Test-Path $OldStartupLink) }
+    Check 'start at sign-in carries over' { Test-Path $StartupLink }
+    Check 'previous alpha data is kept' { Test-Path (Join-Path $Data 'previous-alpha-marker.txt') }
+}
 Check 'installed self-test passes' { (Invoke-Wait (Join-Path $App 'openwhisper-cli.exe') @('--self-test', '--installed')) -eq 0 }
 if ($Scenario -ne 'beside-python') {
     Check 'openwhisper links open this app' { (Get-DefaultValue $Scheme) -eq ('"' + (Join-Path $App 'openwhisper.exe') + '" "%1"') }
@@ -142,7 +161,7 @@ $deadline = (Get-Date).AddSeconds(30)
 while ((Test-Path $App) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
 Check 'program folder is gone' { -not (Test-Path $App) }
 Check 'Windows no longer lists the app' { -not (Test-Path $Key) }
-Check 'shortcuts are gone' { -not (Test-Path $StartLink) -and -not (Test-Path $DesktopLink) }
+Check 'shortcuts are gone' { -not (Test-Path $StartLink) -and -not (Test-Path $DesktopLink) -and -not (Test-Path $StartupLink) }
 Check 'invitation file type is gone' { -not (Test-Path $Invite) }
 Check 'settings and history are kept' { (Test-Path $marker) -and (Test-Path (Join-Path $Data 'openwhisper.db')) }
 if ($Scenario -ne 'beside-python') {

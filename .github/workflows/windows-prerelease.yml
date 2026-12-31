@@ -10,12 +10,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-prerelease
+  group: windows-prerelease-rustywhisper
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
-  SOURCE_COMMIT: ec025564060aba5b1298804b2ada7dde0bb3b735
+  SOURCE_COMMIT: 64cb689236fdf8958ffe444006f3363c866f3040
   VERSION: 0.1.0-alpha.2
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           .\packaging\windows\stage-windows.ps1 -Version $env:VERSION -StageDir out\stage\win64 -CreateArchive
-          .\out\stage\win64\openwhisper-updater.exe --verify-archive "out\installer\OpenWhisper-$env:VERSION-win64.zip" --version $env:VERSION
+          .\out\stage\win64\openwhisper-updater.exe --verify-archive "out\installer\RustyWhisper-$env:VERSION-win64.zip" --version $env:VERSION
           if ($LASTEXITCODE -ne 0) { throw 'The updater rejected the archive' }
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) {
