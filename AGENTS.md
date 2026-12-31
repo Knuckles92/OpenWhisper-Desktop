@@ -34,6 +34,7 @@ Read the relevant area spec in `docs/port/` before porting a feature, and preser
 - Run legacy Tauri with `npm run tauri:dev`
 - Update the UI's command types after changing a command: `npm run bindings`
 - Run headless CLI: `cargo run -p ow-cli`
+- Run the CI checks on your own Windows, macOS and Linux machines before pushing: `python tools/remote_check/remote_check.py` ([setup](tools/remote_check/README.md))
 
 ## Crate Architecture & Boundaries
 
