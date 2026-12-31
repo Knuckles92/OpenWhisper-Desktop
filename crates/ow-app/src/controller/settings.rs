@@ -286,6 +286,15 @@ fn visible_overlay_look(s: &AppSettings) -> &str {
         .unwrap_or_else(|| recording_overlay_look_to_ui(s.appearance.recording_overlay_look))
 }
 
+/// Progress callbacks outlive the settings snapshot taken at the start of a job.
+pub(super) fn show_transcription_progress(settings: &RwLock<AppSettings>) -> bool {
+    settings
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .appearance
+        .show_transcription_progress
+}
+
 pub(super) fn overlay_look(s: &AppSettings) -> &str {
     if s.extra
         .get("ui_overlay_hidden")

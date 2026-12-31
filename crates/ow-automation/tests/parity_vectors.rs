@@ -1709,7 +1709,12 @@ fn agent_mcp_events_ext_controls_and_setup_golden_vectors() {
         .structured
         .unwrap();
     let controls = listing["settings"].as_array().unwrap();
-    assert_eq!(controls.len(), 62);
+    assert_eq!(controls.len(), 63);
+    assert!(controls.iter().any(|item| {
+        item["key"] == "show_transcription_progress"
+            && item["value"] == true
+            && item["writable"] == false
+    }));
     assert_eq!(
         controls
             .iter()

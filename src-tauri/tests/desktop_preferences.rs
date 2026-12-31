@@ -18,6 +18,7 @@ fn mcp_immediate_preferences_reach_the_desktop_and_leave_host_mode_alone() {
         "streaming_overlay_font_size": 23, "streaming_overlay_layout": "footer",
         "recording_overlay_look": "wave", "recording_overlay_dot": false,
         "recording_overlay_text": true, "recording_overlay_clock": false,
+        "show_transcription_progress": false,
         "transcript_cleanup_enabled": true, "transcript_cleanup_level": "high"
     }))
     .unwrap();
@@ -40,6 +41,13 @@ fn mcp_immediate_preferences_reach_the_desktop_and_leave_host_mode_alone() {
     )
     .unwrap();
     ctrl.apply_raw_settings_changes(&changes).unwrap();
+    assert_eq!(
+        ctrl.get_core_settings()["show_transcription_progress"],
+        false
+    );
+    let raw = std::fs::read_to_string(ctrl.paths().settings_file()).unwrap();
+    let reopened = AppSettings::from_json_str(&raw).unwrap();
+    assert!(!reopened.appearance.show_transcription_progress);
     let (_, prefs) = h
         .emitter
         .events()
@@ -89,6 +97,77 @@ fn mcp_immediate_preferences_reach_the_desktop_and_leave_host_mode_alone() {
         actions,
         [json!("set_compact_mode"), json!("set_normal_mode")]
     );
+}
+
+#[test]
+fn imported_progress_choice_controls_dictation_and_upload_without_hiding_stages() {
+    use openwhisper_app_lib::controller::UiUploadFileInput;
+    use ow_engine::Transcript;
+
+    let settings = AppSettings::from_json_str(r#"{"show_transcription_progress":false}"#).unwrap();
+    let (audio, input) = ow_audio::FakeAudioBackend::manual(16_000, 1);
+    let h = common::with_initial_settings(
+        tempfile::tempdir().unwrap(),
+        vec![],
+        false,
+        audio,
+        None,
+        settings,
+    );
+    let ctrl = &h.controller;
+    h.speech.set_progress_steps(2);
+    for show in [false, true] {
+        if show {
+            ctrl.patch_core_settings(
+                json!({"show_transcription_progress":true})
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            h.speech.push_response(Ok(Transcript {
+                text: "A test".into(),
+                ..Default::default()
+            }));
+        }
+        let start = h.emitter.events().len();
+        ctrl.start_dictation().unwrap();
+        assert!(input.push_frames(vec![0.2; 4000]));
+        let entry = ctrl.stop_dictation().unwrap().entry.unwrap();
+        let events = h.emitter.events();
+        let take = &events[start..];
+        assert!(take.iter().any(|(name, e)| {
+            name == "overlay:state" && e["processingStage"] == "transcribing"
+        }));
+        assert_eq!(
+            take.iter()
+                .any(|(name, e)| name == "dictation:progress" && e["percent"] == 48),
+            show
+        );
+        let job = UiUploadFileInput {
+            request_id: None,
+            file_name: "take.wav".into(),
+            file_path: entry.audio_path,
+            file_size_bytes: 0,
+        };
+        let jobs = ctrl
+            .enqueue_upload_files(vec![job], ctrl.get_settings().selected_model_id)
+            .unwrap();
+        assert_eq!(jobs[0].status, "completed");
+        let events = h.emitter.events();
+        let reports = events
+            .iter()
+            .filter(|(name, e)| {
+                name == "upload:progress"
+                    && e["jobId"] == jobs[0].id
+                    && e["status"] == "transcribing"
+            })
+            .map(|(_, e)| e["progress"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert!(reports.contains(&5) && reports.contains(&95));
+        assert_eq!(reports.iter().any(|n| (10..95).contains(n)), show);
+    }
 }
 
 #[test]

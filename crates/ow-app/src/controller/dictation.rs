@@ -2184,7 +2184,7 @@ impl AppController {
         self.event_emitter.emit("dictation:state", payload);
     }
 
-    /// Show a take being split for a cloud upload limit. Other progress keeps the current stage.
+    /// Split notifications change the stage. Position reports only update an active decode.
     fn split_overlay(
         &self,
         cancel: &ow_engine::CancellationToken,
@@ -2197,14 +2197,23 @@ impl AppController {
         )
         .to_owned();
         let emitter = Arc::clone(&self.event_emitter);
+        let settings = Arc::clone(&self.settings);
         let cancel = cancel.clone();
         Arc::new(move |update| {
             // A late report must not replace the canceled notice.
-            if !cancel.is_canceled()
-                && let Some(mut payload) = split_overlay_state(&update)
-            {
+            if cancel.is_canceled() {
+                return;
+            }
+            if let Some(mut payload) = split_overlay_state(&update) {
                 payload["look"] = json!(look);
                 emitter.emit("overlay:state", payload);
+            } else if update.transcribing
+                && let Some(fraction) = update.fraction.filter(|n| n.is_finite() && *n > 0.0)
+                && settings::show_transcription_progress(&settings)
+            {
+                // Like Python, reserve the last 4% for finalizing the transcript.
+                let percent = (fraction.min(1.0) * 96.0) as u8;
+                emitter.emit("dictation:progress", json!({"percent":percent}));
             }
         })
     }

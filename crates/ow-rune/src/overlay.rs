@@ -502,6 +502,11 @@ fn recording_pill_card(s: &AppState, t: &Theme) -> El {
         OverlayPhase::Transcribing => s
             .overlay_notice
             .clone()
+            .or_else(|| {
+                s.transcription_percent
+                    .filter(|_| s.set_deep.core_bool("show_transcription_progress", true))
+                    .map(|percent| format!("Transcribing ({percent}%)"))
+            })
             .unwrap_or_else(|| "Transcribing…".into()),
         OverlayPhase::Cleaning => s
             .overlay_notice

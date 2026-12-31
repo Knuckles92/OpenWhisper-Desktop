@@ -975,6 +975,7 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                 .w_full(),
         );
     } else if !s.upload_jobs.is_empty() {
+        let show_progress = s.set_deep.core_bool("show_transcription_progress", true);
         for job in &s.upload_jobs {
             let jid = job.id.clone();
             let pct = (job.progress.min(100) as f32) / 100.0;
@@ -1019,7 +1020,11 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                                 .grow(1.0),
                         )
                         .child(badge(
-                            format!("{} {}%", job.status, job.progress),
+                            if show_progress {
+                                format!("{} {}%", job.status, job.progress)
+                            } else {
+                                job.status.clone()
+                            },
                             if job.status == "completed" {
                                 t.green_text
                             } else if job.status == "failed" {
@@ -1093,8 +1098,8 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                         ),
                 );
             }
-            c = c.child(
-                row_card.child(
+            if show_progress {
+                row_card = row_card.child(
                     row()
                         .w_full()
                         .h(4.0)
@@ -1107,8 +1112,9 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                                 .fill(bar_color),
                         )
                         .child(el().grow((1.0 - pct.max(0.03)).max(0.001))),
-                ),
-            );
+                );
+            }
+            c = c.child(row_card);
         }
     }
     c

@@ -3489,7 +3489,19 @@ pub(crate) fn apply_backend_event(
                 }
                 _ => return,
             }
+            s.transcription_percent = None;
             tx.wake_after(Duration::ZERO);
+        }
+        "dictation:progress" => {
+            // A queued position must never reopen a canceled or completed overlay.
+            if s.dictation_state == DictationState::Transcribing
+                && s.overlay_phase == OverlayPhase::Transcribing
+                && s.set_deep.core_bool("show_transcription_progress", true)
+                && let Some(percent) = payload["percent"].as_u64()
+            {
+                s.transcription_percent = Some(percent.min(100) as u8);
+                tx.wake_after(Duration::ZERO);
+            }
         }
         "dictation:hands-free" => {
             if let Some(latched) = payload
@@ -3530,6 +3542,7 @@ pub(crate) fn apply_backend_event(
                         overlay::open_overlay(s, tx);
                     }
                     "Processing" | "Transcribing" | "transcribing" | "MomentLargeFileSplit" => {
+                        s.transcription_percent = None;
                         s.overlay_notice = if st == "MomentLargeFileSplit" {
                             Some("Splitting large recording…".into())
                         } else if payload["processingStage"] == "processing" {
@@ -3565,6 +3578,7 @@ pub(crate) fn apply_backend_event(
                         overlay::open_overlay(s, tx);
                     }
                     "MomentCanceled" | "Canceled" | "canceled" => {
+                        s.transcription_percent = None;
                         overlay::open_overlay(s, tx);
                         s.overlay_phase = OverlayPhase::Canceled;
                         s.overlay_age = 0.0;

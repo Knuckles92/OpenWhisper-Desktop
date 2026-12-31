@@ -204,7 +204,7 @@ mod tests {
         }
         let listing = describe(&settings);
         let rows = listing["settings"].as_array().unwrap();
-        assert_eq!(rows.len(), 62);
+        assert_eq!(rows.len(), 63);
         for row in rows {
             let key = row["key"].as_str().unwrap();
             assert!(row["writable"].as_bool().unwrap());

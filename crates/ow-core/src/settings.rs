@@ -95,6 +95,7 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "meeting_report_signal",
     "transcript_style",
     "recording_sounds",
+    "show_transcription_progress",
     "remote_host_agent_ask",
     "remote_host_fast_judgments",
     "remote_host_hide_stats_names",
@@ -578,6 +579,7 @@ pub struct AppearanceSettings {
     pub recording_overlay_dot: bool,
     pub recording_overlay_text: bool,
     pub recording_overlay_clock: bool,
+    pub show_transcription_progress: bool,
     pub streaming_overlay_font_size: u16,
     pub streaming_overlay_layout: StreamingOverlayLayout,
 }
@@ -592,6 +594,7 @@ impl Default for AppearanceSettings {
             recording_overlay_dot: true,
             recording_overlay_text: true,
             recording_overlay_clock: true,
+            show_transcription_progress: true,
             streaming_overlay_font_size: 16,
             streaming_overlay_layout: StreamingOverlayLayout::Header,
         }

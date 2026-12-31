@@ -285,6 +285,26 @@ fn start_profile_buttons_leave_unprofiled_uploads_alone() {
 }
 
 #[test]
+fn decode_positions_only_update_a_live_transcription() {
+    let mut rt = desktop((1220.0, 760.0));
+    send(&mut rt, "dictation:state", json!({"state": "transcribing"}));
+    send(&mut rt, "dictation:progress", json!({"percent":48}));
+    assert_eq!(rt.state.transcription_percent, Some(48));
+    send(&mut rt, "overlay:state", json!({"state":"MomentCanceled"}));
+    send(&mut rt, "dictation:progress", json!({"percent":96}));
+    assert_eq!(rt.state.overlay_phase, OverlayPhase::Canceled);
+    assert!(rt.state.transcription_percent.is_none());
+    assert!(rt.state.overlay_notice.is_none());
+    rt.state
+        .set_deep
+        .core
+        .insert("show_transcription_progress".into(), json!(false));
+    send(&mut rt, "dictation:state", json!({"state": "transcribing"}));
+    send(&mut rt, "dictation:progress", json!({"percent":48}));
+    assert!(rt.state.transcription_percent.is_none());
+}
+
+#[test]
 fn hotkey_take_survives_device_notice_cleanup_and_filtered_history() {
     let mut rt = desktop((1220.0, 760.0));
     send(
