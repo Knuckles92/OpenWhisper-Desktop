@@ -8,9 +8,9 @@ use crate::state::{AppState, DropdownMenu, OverlayPhase, Page, SettingsPage, Toa
 use crate::theme::{MORPH, ProfileTint, Theme, blend, font, profile_tint};
 use crate::voice::Voice;
 use crate::widgets::{
-    COLUMN_WIDTH, badge, big_button, card, fmt_clock, fmt_duration_ms, heading, icon_button,
-    link_button, panel, pill_button, ref_chip, section_label, short_timestamp, single_line_input,
-    small_switch,
+    COLUMN_WIDTH, badge, big_button, card, fmt_clock, fmt_duration_ms, fmt_thousands, heading,
+    icon_button, link_button, panel, pill_button, ref_chip, section_label, short_timestamp,
+    single_line_input, small_switch,
 };
 use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry, UiUploadFileInput};
 use ow_engine::batch::{BatchRelation, UploadOptions};
@@ -93,6 +93,27 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
                     .child(options_card(s, t))
                     .child(files_card(s, t)),
             )
+    }
+}
+
+/// Where a file is in the queue.
+fn job_status(status: &str, progress: u8) -> String {
+    match status {
+        "queued" => "Waiting".to_owned(),
+        "completed" => "Done".to_owned(),
+        _ => {
+            let mut letters = status.chars();
+            let name: String = letters
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(letters)
+                .collect();
+            match status {
+                "failed" | "cancelled" => name,
+                _ => format!("{name} {progress}%"),
+            }
+        }
     }
 }
 
@@ -614,7 +635,7 @@ fn files_card(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "Finished files"))
+                .child(section_label(t, "Files"))
                 .child(
                     link_button(
                         t,
@@ -880,7 +901,7 @@ fn files_card(s: &AppState, t: &Theme) -> El {
                                 .grow(1.0),
                         )
                         .child(badge(
-                            format!("{} {}%", job.status, job.progress),
+                            job_status(&job.status, job.progress),
                             if job.status == "completed" {
                                 t.green_text
                             } else if job.status == "failed" {
@@ -1555,7 +1576,7 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
             .strip_prefix("Quick Record · ")
     });
     let mut meta = vec![
-        format!("{} words", entry.word_count),
+        format!("{} words", fmt_thousands(entry.word_count)),
         fmt_duration_ms(entry.duration_ms),
     ];
     if entry.cleaned_up || restyled.is_some() {
@@ -1720,7 +1741,7 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
 /// How long each step of a recording took, for the tooltip over its word count.
 fn result_timing(entry: &UiHistoryEntry) -> String {
     let Some(stats) = &entry.dictation_stats else {
-        return format!("{} words", entry.word_count);
+        return format!("{} words", fmt_thousands(entry.word_count));
     };
     let mut parts = vec![format!("Transcription: {} ms", stats.transcription_ms)];
     if let Some(ms) = stats.cleanup_ms {

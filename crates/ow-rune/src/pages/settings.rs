@@ -3,7 +3,7 @@
 
 use crate::icons;
 use crate::pages::settings_kit::Kit;
-pub use crate::pages::settings_window::open_page;
+pub use crate::pages::settings_window::{open_page, reveal_open_page};
 use crate::state::AppState;
 use crate::state_settings::BindingHotkeyModalState;
 use crate::theme::{Theme, font};
@@ -113,6 +113,7 @@ pub fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
         )
         .child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -298,6 +299,7 @@ pub fn text_endpoints_card(kit: &Kit) -> El {
     }
     tile.below(
         row()
+            .center_y()
             .w_full()
             .gap(8.0)
             .child(

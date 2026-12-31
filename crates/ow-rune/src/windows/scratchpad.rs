@@ -6,7 +6,8 @@ use crate::state::{AppState, ToastTone};
 use crate::theme::{Theme, font};
 use crate::widgets::{badge, divider, icon_button, pill_button};
 use rune::{
-    Cx, El, SharedWindowSpec, TextEdit, Tx, WindowOptions, col, el, icon, row, text, text_input,
+    Cx, El, ScrollSpec, SharedWindowSpec, TextEdit, Tx, WindowOptions, col, el, icon, row, text,
+    text_input,
 };
 
 const SCRATCH_SIZE: (f32, f32) = (420.0, 520.0);
@@ -411,13 +412,17 @@ pub fn scratchpad_body(s: &AppState, t: &Theme, in_modal: bool) -> El {
     );
 
     body.child(
-        el().w_full()
+        col()
+            .key("scratchpad-box")
+            .w_full()
             .grow(1.0)
             .min_h(160.0)
             .padding(12.0)
             .radius(10.0)
             .fill(t.field)
             .border(1.0, t.border)
+            .clip_rounded(10.0)
+            .scroll(ScrollSpec::default())
             .child(
                 text_input(&s.scratchpad_text, font(14.0, 420.0).lh(21.0))
                     .key(if in_modal {

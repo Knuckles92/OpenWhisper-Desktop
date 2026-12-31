@@ -85,10 +85,13 @@ impl Tile<'_> {
         let mut heading = row().w_full().gap(8.0).center_y().child(
             text(self.title.clone())
                 .font(font(13.0, 600.0).lh(17.0))
-                .color(name),
+                .color(name)
+                .wrap()
+                .shrink_by(1.0)
+                .min_w(0.0),
         );
         if let Some(label) = self.badge {
-            heading = heading.child(el().px(8.0).fill(t.amber_wash).child(
+            heading = heading.child(el().px(8.0).shrink_by(0.0).fill(t.amber_wash).child(
                 text(label).font(font(10.5, 650.0).lh(14.0)).color(if on {
                     t.amber_text
                 } else {
@@ -438,10 +441,16 @@ impl<'a> Kit<'a> {
                 .role("radio")
                 .label(title)
                 .checked(on)
-                .flex_basis(0.0)
                 .grow(1.0)
+                // Bare names share the room by their length, so that a long one stays whole.
+                .flex_basis(if detail.is_empty() {
+                    title.chars().count() as f32 * 7.0
+                } else {
+                    0.0
+                })
                 .min_w(0.0)
                 .min_h(if detail.is_empty() { 28.0 } else { 46.0 })
+                .px(4.0)
                 .py(4.0)
                 .center()
                 .radius(7.0)
@@ -633,9 +642,23 @@ impl<'a> Kit<'a> {
                     }),
             )
             .child(
-                self.button(format!("set-hk-{field}-clear"), "Clear", move |s, _| {
-                    apply_captured_hotkey(s, field, String::new());
-                }),
+                // Nothing to clear when the shortcut is already off.
+                if keys.is_empty() {
+                    pill_button(
+                        self.t,
+                        format!("set-hk-{field}-clear"),
+                        "Clear",
+                        None,
+                        false,
+                    )
+                    .shrink_by(0.0)
+                    .disabled(true)
+                    .opacity(0.5)
+                } else {
+                    self.button(format!("set-hk-{field}-clear"), "Clear", move |s, _| {
+                        apply_captured_hotkey(s, field, String::new());
+                    })
+                },
             )
     }
 

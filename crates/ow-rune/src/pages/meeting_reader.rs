@@ -6,7 +6,8 @@ use crate::state::{AppState, DropdownMenu, ToastTone};
 use crate::state_meeting::{MeetingReaderEditorState, ReaderEditorMode};
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    fmt_clock, icon_button, pill_button, ref_chip, short_timestamp, single_line_input_submit,
+    fmt_clock, fmt_thousands, icon_button, pill_button, ref_chip, short_timestamp,
+    single_line_input_submit,
 };
 use ow_app::controller::UiMeetingDetail;
 use ow_app::phase8_dtos::MeetingUpdatePatch;
@@ -139,7 +140,7 @@ pub fn header(s: &AppState, t: &Theme, detail: &UiMeetingDetail) -> El {
             fmt_clock(detail.duration_sec.max(0) as u64),
             detail.speaker_count,
             if detail.speaker_count == 1 { "" } else { "s" },
-            detail.word_count,
+            fmt_thousands(detail.word_count),
             detail.engine_label
         ))
         .font(font(13.0, 420.0).lh(17.0))

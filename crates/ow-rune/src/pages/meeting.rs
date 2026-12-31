@@ -20,9 +20,9 @@ use crate::state_meeting::{
 };
 use crate::theme::{Theme, font, parse_hex_color, speaker_tone};
 use crate::widgets::{
-    COLUMN_WIDTH, audio_player_bar, badge, card, divider, empty_state, fmt_clock, heading,
-    link_button, markdown_view, numbered_steps, overline, panel, pill_button, rule, scroll_area,
-    section_label, short_timestamp, single_line_input, single_line_input_submit,
+    COLUMN_WIDTH, audio_player_bar, badge, card, divider, empty_state, fmt_clock, fmt_thousands,
+    heading, link_button, markdown_view, numbered_steps, overline, panel, pill_button, rule,
+    scroll_area, section_label, short_timestamp, single_line_input, single_line_input_submit,
 };
 use ow_app::controller::{UiMeetingDetail, UiMeetingSummary};
 use ow_app::phase8_dtos::MeetingLineEdit;
@@ -190,7 +190,7 @@ fn recent_meeting(t: &Theme, m: &UiMeetingSummary) -> El {
         m.reference.clone().unwrap_or_default(),
         short_timestamp(&m.started_at),
         fmt_clock(m.duration_sec.max(0) as u64),
-        format!("{} words", m.word_count),
+        format!("{} words", fmt_thousands(m.word_count)),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -377,6 +377,7 @@ pub fn live_qa_block(s: &AppState, t: &Theme, meeting_id: &str) -> El {
     let busy = s.mtg_deep.qa_busy;
     let mut box_col = col().w_full().gap(10.0).child(
         row()
+            .center_y()
             .w_full()
             .gap(8.0)
             .child(
@@ -809,12 +810,16 @@ fn transcript_body(s: &AppState, t: &Theme, detail: &UiMeetingDetail, read_only:
                         |s| &mut s.mtg_deep.inline_edit_speaker,
                     ))
                     .child(
-                        el().w_full()
+                        col()
+                            .key("seg-inline-txt-box")
+                            .w_full()
                             .h(74.0)
                             .padding(10.0)
                             .radius(8.0)
                             .fill(t.field)
                             .border(1.0, t.border)
+                            .clip_rounded(8.0)
+                            .scroll(ScrollSpec::default())
                             .child(
                                 text_input(
                                     &s.mtg_deep.inline_edit_text,
@@ -984,12 +989,16 @@ fn notes_editor_body(s: &AppState, t: &Theme, detail: &UiMeetingDetail, read_onl
                     ),
             )
             .child(
-                el().w_full()
+                col()
+                    .key("mtg-notes-editor-box")
+                    .w_full()
                     .h(240.0)
                     .padding(14.0)
                     .radius(12.0)
                     .fill(t.field)
                     .border(1.0, t.border)
+                    .clip_rounded(12.0)
+                    .scroll(ScrollSpec::default())
                     .child(
                         text_input(&s.meeting_extra.notes_draft, font(14.0, 430.0).lh(21.0))
                             .key("mtg-notes-editor")

@@ -8,8 +8,8 @@ use crate::state_settings::{
 };
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    badge, card, danger_button, divider, modal_shell, pill_button, scroll_area, section_label,
-    single_line_input, switch,
+    badge, card, danger_button, divider, modal_shell_fit, pill_button, scroll_fit, section_label,
+    single_line_input, switch, with_footer,
 };
 use ow_app::controller_hooks::{HookItem, HookKind};
 use ow_app::controller_plugins::PluginChange;
@@ -17,7 +17,7 @@ use ow_automation::actions::{Action, ActionKind, ActionPreset};
 use ow_automation::hooks::models::{
     FilterKind, FilterStage, ProgramHookConfig, TextFilterConfig, WebhookConfig,
 };
-use rune::{El, Tx, col, el, icon, row, text, text_input};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 use std::collections::BTreeMap;
 
 // =============================================================================
@@ -213,11 +213,11 @@ fn rotate_secret_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> Opt
                         }),
                     ),
             );
-        return Some(modal_shell(
+        return Some(modal_shell_fit(
             t,
             "rotate-action-secret",
             "Rotate Action Signing Secret?",
-            ((w - 64.0).min(460.0), (h - 64.0).min(220.0)),
+            ((w - 64.0).min(460.0), h - 64.0),
             |s, _| {
                 if let Some(d) = &mut s.set_deep.action_draft {
                     d.confirm_rotate_secret = false;
@@ -270,11 +270,11 @@ fn rotate_secret_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> Opt
                         }),
                     ),
             );
-        return Some(modal_shell(
+        return Some(modal_shell_fit(
             t,
             "rotate-hook-secret",
             "Rotate Webhook Signing Secret?",
-            ((w - 64.0).min(460.0), (h - 64.0).min(220.0)),
+            ((w - 64.0).min(460.0), h - 64.0),
             |s, _| {
                 if let Some(e) = &mut s.set_deep.hook_editor {
                     e.confirm_rotate_secret = false;
@@ -323,11 +323,11 @@ fn action_delete_confirm_modal(t: &Theme, id: String, name: String, [w, h]: [f32
                     ),
                 ),
         );
-    modal_shell(
+    modal_shell_fit(
         t,
         "action-del-confirm",
         "Delete Action?",
-        ((w - 64.0).min(460.0), (h - 64.0).min(210.0)),
+        ((w - 64.0).min(460.0), h - 64.0),
         |s, _| s.set_deep.action_delete_confirm = None,
         body,
     )
@@ -341,7 +341,7 @@ fn action_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .map(|l| l.presets.clone())
         .unwrap_or_else(ow_automation::actions::action_presets);
 
-    let mut body = col().w_full().padding(18.0).gap(10.0).child(
+    let mut body = col().w_full().padding(20.0).gap(10.0).child(
         text("Choose a starting preset to customize:")
             .font(font(12.5, 450.0))
             .color(t.muted),
@@ -401,7 +401,7 @@ fn action_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                         .font(font(13.0, 620.0))
                                         .color(if disabled { t.faint } else { t.text }),
                                 )
-                                .child(badge(preset.kind.wire_name(), t.accent_soft, t.tint)),
+                                .child(badge(kind_words(preset.kind), t.accent_soft, t.tint)),
                         )
                         .child(
                             text(preset.description.clone())
@@ -415,14 +415,27 @@ fn action_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "action-gallery-modal",
         "Action Presets",
         ((w - 56.0).min(620.0), (h - 56.0).min(560.0)),
         |s, _| s.set_deep.action_gallery_open = false,
-        scroll_area("action-gallery-scroll", body),
+        scroll_fit("action-gallery-scroll", body),
     )
+}
+
+/// What a kind of action is called in the app.
+fn kind_words(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Webhook => "Webhook",
+        ActionKind::RunProgram => "Program",
+        ActionKind::OpenUrl => "Open Link",
+        ActionKind::InstalledAgent => "AI Agent",
+        ActionKind::CopyOnly => "Clipboard",
+        ActionKind::ClaudeChannel => "Claude Code",
+        ActionKind::Scripts => "Scripts",
+    }
 }
 
 fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
@@ -434,13 +447,14 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let action_id = ed.id.clone();
 
     let mut kind_row = row().w_full().gap(6.0);
-    for (k, lbl) in [
-        (ActionKind::Webhook, "Webhook"),
-        (ActionKind::RunProgram, "Program"),
-        (ActionKind::OpenUrl, "Open Link"),
-        (ActionKind::InstalledAgent, "AI Agent"),
-        (ActionKind::CopyOnly, "Clipboard"),
+    for k in [
+        ActionKind::Webhook,
+        ActionKind::RunProgram,
+        ActionKind::OpenUrl,
+        ActionKind::InstalledAgent,
+        ActionKind::CopyOnly,
     ] {
+        let lbl = kind_words(k);
         let on = kind == k;
         kind_row = kind_row.child(
             pill_button(t, format!("ra-kind-{lbl}"), lbl, None, on)
@@ -457,7 +471,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     let mut body = col()
         .w_full()
-        .padding(18.0)
+        .padding(20.0)
         .gap(11.0)
         .child(section_label(t, "Action name"))
         .child(single_line_input(
@@ -469,14 +483,14 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         ));
 
     if !is_edit {
-        body = body.child(section_label(t, "KIND")).child(kind_row);
+        body = body.child(section_label(t, "Kind")).child(kind_row);
     } else {
         body = body.child(
             row()
                 .gap(6.0)
                 .center_y()
-                .child(section_label(t, "KIND:"))
-                .child(badge(kind.wire_name(), t.accent_soft, t.tint)),
+                .child(section_label(t, "Kind:"))
+                .child(badge(kind_words(kind), t.accent_soft, t.tint)),
         );
     }
 
@@ -484,7 +498,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     match kind {
         ActionKind::OpenUrl => {
             body = body
-                .child(section_label(t, "LINK TEMPLATE (USE {text})"))
+                .child(section_label(t, "Link template (use {text})"))
                 .child(single_line_input(
                     t,
                     "ra-tpl",
@@ -558,6 +572,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(section_label(t, "Program path"))
                 .child(
                     row()
+                        .center_y()
                         .w_full()
                         .gap(8.0)
                         .child(
@@ -581,12 +596,16 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 )
                 .child(section_label(t, "Arguments (one per line)"))
                 .child(
-                    el().w_full()
+                    col()
+                        .key("ra-args-box")
+                        .w_full()
                         .h(68.0)
                         .padding(8.0)
                         .radius(9.0)
                         .fill(t.field)
                         .border(1.0, t.border)
+                        .clip_rounded(9.0)
+                        .scroll(ScrollSpec::default())
                         .child(
                             text_input(&ed.args, font(12.0, 420.0).lh(17.0))
                                 .key("ra-args")
@@ -603,7 +622,6 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     row()
                         .w_full()
                         .gap(10.0)
-                        .center_y()
                         .child(output_target_selector(t, "ra-pr-out", &ed.output, false).grow(1.0))
                         .child(
                             col()
@@ -707,6 +725,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 body = body
                     .child(
                         row()
+                            .center_y()
                             .w_full()
                             .gap(8.0)
                             .child(
@@ -889,6 +908,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(section_label(t, "Live trial"))
         .child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -975,60 +995,58 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
-    body = body.child(divider(t)).child(
-        row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .child(pill_button(t, "ra-cancel", "Cancel", None, false).on_press(
-                |s: &mut AppState| {
-                    if let (Some(b), Some(h)) =
-                        (s.backend.clone(), s.set_deep.active_action_trial.take())
-                    {
-                        b.cancel_action_trial(h);
-                    }
-                    s.set_deep.action_draft = None;
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            pill_button(t, "ra-cancel", "Cancel", None, false).on_press(|s: &mut AppState| {
+                if let (Some(b), Some(h)) =
+                    (s.backend.clone(), s.set_deep.active_action_trial.take())
+                {
+                    b.cancel_action_trial(h);
+                }
+                s.set_deep.action_draft = None;
+            }),
+        )
+        .child(
+            pill_button(
+                t,
+                "ra-save",
+                if ed.saving {
+                    "Saving…"
+                } else {
+                    "Save Action"
                 },
-            ))
-            .child(
-                pill_button(
-                    t,
-                    "ra-save",
-                    if ed.saving {
-                        "Saving…"
-                    } else {
-                        "Save Action"
-                    },
-                    Some(&icons::SAVE),
-                    true,
-                )
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    if let (Some(b), Some(h)) =
-                        (s.backend.clone(), s.set_deep.active_action_trial.take())
-                    {
-                        b.cancel_action_trial(h);
-                    }
-                    let Some(draft) = &mut s.set_deep.action_draft else {
-                        return;
-                    };
-                    let edit = draft.to_action_edit();
-                    if edit.draft.name.is_empty() {
-                        draft.save_error = Some("Action name is required.".into());
-                        return;
-                    }
-                    draft.saving = true;
-                    draft.save_error = None;
-                    if let Some(b) = s.backend.clone() {
-                        b.save_action_edit(edit);
-                    } else {
-                        s.set_deep.action_draft = None;
-                        s.toast("Saved action (demo mode)", ToastTone::Success, tx);
-                    }
-                }),
-            ),
-    );
+                Some(&icons::SAVE),
+                true,
+            )
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                if let (Some(b), Some(h)) =
+                    (s.backend.clone(), s.set_deep.active_action_trial.take())
+                {
+                    b.cancel_action_trial(h);
+                }
+                let Some(draft) = &mut s.set_deep.action_draft else {
+                    return;
+                };
+                let edit = draft.to_action_edit();
+                if edit.draft.name.is_empty() {
+                    draft.save_error = Some("Action name is required.".into());
+                    return;
+                }
+                draft.saving = true;
+                draft.save_error = None;
+                if let Some(b) = s.backend.clone() {
+                    b.save_action_edit(edit);
+                } else {
+                    s.set_deep.action_draft = None;
+                    s.toast("Saved action (demo mode)", ToastTone::Success, tx);
+                }
+            }),
+        );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "rich-action-editor",
         if is_edit {
@@ -1043,7 +1061,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             }
             s.set_deep.action_draft = None;
         },
-        scroll_area("ra-scroll", body),
+        with_footer(t, scroll_fit("ra-scroll", body), Some(footer)),
     )
 }
 
@@ -1106,9 +1124,9 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     let mut body = col()
         .w_full()
-        .padding(18.0)
+        .padding(20.0)
         .gap(11.0)
-        .child(section_label(t, "NAME"))
+        .child(section_label(t, "Name"))
         .child(single_line_input(
             t,
             "hk-ed-name",
@@ -1196,6 +1214,7 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .child(section_label(t, "Program path"))
             .child(
                 row()
+                    .center_y()
                     .w_full()
                     .gap(8.0)
                     .child(
@@ -1219,12 +1238,16 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             )
             .child(section_label(t, "Arguments (one per line)"))
             .child(
-                el().w_full()
+                col()
+                    .key("hk-ed-args-box")
+                    .w_full()
                     .h(62.0)
                     .padding(8.0)
                     .radius(9.0)
                     .fill(t.field)
                     .border(1.0, t.border)
+                    .clip_rounded(9.0)
+                    .scroll(ScrollSpec::default())
                     .child(
                         text_input(&ed.args, font(12.0, 420.0).lh(17.0))
                             .key("hk-ed-args")
@@ -1253,9 +1276,9 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .child(section_label(
                 t,
                 if kind == HookKind::Filter {
-                    "TIMEOUT (MILLISECONDS)"
+                    "Timeout (milliseconds)"
                 } else {
-                    "TIMEOUT (SECONDS)"
+                    "Timeout (seconds)"
                 },
             ))
             .child(single_line_input(
@@ -1346,93 +1369,91 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     }
 
     let del_id = id_owned.clone();
-    body = body.child(divider(t)).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(if !is_new {
-                danger_button(t, "hk-ed-del", "Delete", Some(&icons::TRASH)).on_press(
-                    move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.delete_hook(kind, del_id.clone());
-                        } else {
-                            s.set_deep.hook_editor = None;
-                        }
-                    },
-                )
-            } else {
-                el()
-            })
-            .child(el().grow(1.0))
-            .child(
-                pill_button(t, "hk-ed-cancel", "Cancel", None, false)
-                    .on_press(|s: &mut AppState| s.set_deep.hook_editor = None),
-            )
-            .child(
-                pill_button(
-                    t,
-                    "hk-ed-save",
-                    if ed.saving { "Saving…" } else { "Save Hook" },
-                    Some(&icons::SAVE),
-                    true,
-                )
-                .on_press(|s: &mut AppState| {
-                    let Some(ed) = &mut s.set_deep.hook_editor else {
-                        return;
-                    };
-                    let args: Vec<String> = ed
-                        .args
-                        .text
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(str::to_string)
-                        .collect();
-                    let item = match ed.kind {
-                        HookKind::Webhook => HookItem::Webhook(WebhookConfig {
-                            id: ed.id.clone(),
-                            name: ed.name.text.trim().to_string(),
-                            url: ed.url.text.trim().to_string(),
-                            events: ed.events.clone(),
-                            enabled: ed.enabled,
-                        }),
-                        HookKind::Program => HookItem::Program(ProgramHookConfig {
-                            id: ed.id.clone(),
-                            name: ed.name.text.trim().to_string(),
-                            program: ed.program.text.trim().to_string(),
-                            args,
-                            events: ed.events.clone(),
-                            enabled: ed.enabled,
-                            timeout_s: ed.timeout.text.trim().parse::<u32>().unwrap_or(30).max(1),
-                        }),
-                        HookKind::Filter => HookItem::Filter(TextFilterConfig {
-                            id: ed.id.clone(),
-                            name: ed.name.text.trim().to_string(),
-                            kind: ed.filter_kind,
-                            stage: ed.filter_stage,
-                            url: ed.url.text.trim().to_string(),
-                            program: ed.program.text.trim().to_string(),
-                            args,
-                            timeout_ms: ed
-                                .timeout
-                                .text
-                                .trim()
-                                .parse::<u32>()
-                                .unwrap_or(1500)
-                                .max(100),
-                            enabled: ed.enabled,
-                        }),
-                    };
-                    ed.saving = true;
-                    ed.error = None;
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(if !is_new {
+            danger_button(t, "hk-ed-del", "Delete", Some(&icons::TRASH)).on_press(
+                move |s: &mut AppState| {
                     if let Some(b) = s.backend.clone() {
-                        b.save_hook(item);
+                        b.delete_hook(kind, del_id.clone());
                     } else {
                         s.set_deep.hook_editor = None;
                     }
-                }),
-            ),
-    );
+                },
+            )
+        } else {
+            el()
+        })
+        .child(el().grow(1.0))
+        .child(
+            pill_button(t, "hk-ed-cancel", "Cancel", None, false)
+                .on_press(|s: &mut AppState| s.set_deep.hook_editor = None),
+        )
+        .child(
+            pill_button(
+                t,
+                "hk-ed-save",
+                if ed.saving { "Saving…" } else { "Save Hook" },
+                Some(&icons::SAVE),
+                true,
+            )
+            .on_press(|s: &mut AppState| {
+                let Some(ed) = &mut s.set_deep.hook_editor else {
+                    return;
+                };
+                let args: Vec<String> = ed
+                    .args
+                    .text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let item = match ed.kind {
+                    HookKind::Webhook => HookItem::Webhook(WebhookConfig {
+                        id: ed.id.clone(),
+                        name: ed.name.text.trim().to_string(),
+                        url: ed.url.text.trim().to_string(),
+                        events: ed.events.clone(),
+                        enabled: ed.enabled,
+                    }),
+                    HookKind::Program => HookItem::Program(ProgramHookConfig {
+                        id: ed.id.clone(),
+                        name: ed.name.text.trim().to_string(),
+                        program: ed.program.text.trim().to_string(),
+                        args,
+                        events: ed.events.clone(),
+                        enabled: ed.enabled,
+                        timeout_s: ed.timeout.text.trim().parse::<u32>().unwrap_or(30).max(1),
+                    }),
+                    HookKind::Filter => HookItem::Filter(TextFilterConfig {
+                        id: ed.id.clone(),
+                        name: ed.name.text.trim().to_string(),
+                        kind: ed.filter_kind,
+                        stage: ed.filter_stage,
+                        url: ed.url.text.trim().to_string(),
+                        program: ed.program.text.trim().to_string(),
+                        args,
+                        timeout_ms: ed
+                            .timeout
+                            .text
+                            .trim()
+                            .parse::<u32>()
+                            .unwrap_or(1500)
+                            .max(100),
+                        enabled: ed.enabled,
+                    }),
+                };
+                ed.saving = true;
+                ed.error = None;
+                if let Some(b) = s.backend.clone() {
+                    b.save_hook(item);
+                } else {
+                    s.set_deep.hook_editor = None;
+                }
+            }),
+        );
 
     let title = match (is_new, kind) {
         (true, HookKind::Webhook) => "Add Webhook",
@@ -1443,13 +1464,13 @@ fn hook_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         (false, HookKind::Filter) => "Edit Text Filter",
     };
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "hook-editor-modal",
         title,
         ((w - 56.0).min(580.0), (h - 56.0).min(580.0)),
         |s, _| s.set_deep.hook_editor = None,
-        scroll_area("hk-ed-scroll", body),
+        with_footer(t, scroll_fit("hk-ed-scroll", body), Some(footer)),
     )
 }
 
@@ -1498,11 +1519,11 @@ fn plugin_trust_modal(t: &Theme, id: String, digest: String, name: String, [w, h
                     }),
                 ),
         );
-    modal_shell(
+    modal_shell_fit(
         t,
         "plugin-trust-modal",
         format!("Turn on \"{name}\"?"),
-        ((w - 64.0).min(500.0), (h - 64.0).min(260.0)),
+        ((w - 64.0).min(500.0), h - 64.0),
         |s, _| s.set_deep.plugin_trust_confirm = None,
         body,
     )
@@ -1523,8 +1544,10 @@ fn plugin_remove_modal(
             text(format!(
                 "Remove plugin \"{name}\" and all its saved options?"
             ))
-            .font(font(13.0, 450.0))
-            .color(t.body),
+            .font(font(13.0, 450.0).lh(19.0))
+            .color(t.body)
+            .wrap()
+            .w_full(),
         )
         .child(
             row()
@@ -1547,11 +1570,11 @@ fn plugin_remove_modal(
                     ),
                 ),
         );
-    modal_shell(
+    modal_shell_fit(
         t,
         "plugin-remove-modal",
         "Remove Plugin?",
-        ((w - 64.0).min(460.0), (h - 64.0).min(210.0)),
+        ((w - 64.0).min(460.0), h - 64.0),
         |s, _| s.set_deep.plugin_remove_confirm = None,
         body,
     )
@@ -1594,7 +1617,7 @@ fn plugin_details_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     let mut body = col()
         .w_full()
-        .padding(18.0)
+        .padding(20.0)
         .gap(12.0)
         .child(
             text(p.description.clone())
@@ -1748,13 +1771,13 @@ fn plugin_details_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 }),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "plugin-details-modal",
         format!("Plugin: {}", p.name),
         ((w - 52.0).min(700.0), (h - 52.0).min(600.0)),
         |s, _| s.set_deep.plugin_details_id = None,
-        scroll_area("plug-det-scroll", body),
+        scroll_fit("plug-det-scroll", body),
     )
 }
 
@@ -1783,7 +1806,7 @@ fn local_mcp_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .fill(t.tint)
                 .border(1.0, t.accent.alpha(0.45))
                 .child(
-                    text("Connected assistants can read saved dictations, meetings, and walkthroughs. Review write and recording permissions in Settings → Automation → API & MCP.")
+                    text("Connected assistants can read saved dictations, meetings, and walkthroughs. Review write and recording permissions in Settings → Automate → API & MCP.")
                         .font(font(12.0, 440.0).lh(17.5))
                         .color(t.body)
                         .wrap()
@@ -1811,11 +1834,11 @@ fn local_mcp_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "local-mcp-confirm",
         "Start Local MCP Server Session?",
-        ((w - 64.0).min(520.0), (h - 64.0).min(290.0)),
+        ((w - 64.0).min(520.0), h - 64.0),
         |s, _| s.set_deep.mcp_confirm_start_open = false,
         body,
     )
@@ -1879,11 +1902,11 @@ fn cleanup_runner_consent_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "cleanup-runner-consent",
         "Confirm Installed Agent Cleanup",
-        ((w - 64.0).min(520.0), (h - 64.0).min(270.0)),
+        ((w - 64.0).min(520.0), h - 64.0),
         |s, _| s.set_deep.cleanup_runner_consent = None,
         body,
     )
@@ -1896,16 +1919,20 @@ fn profile_trial_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let pname = trial.profile.name.clone();
     let mut body = col()
         .w_full()
-        .padding(18.0)
+        .padding(20.0)
         .gap(12.0)
         .child(section_label(t, "Sample spoken words"))
         .child(
-            el().w_full()
+            col()
+                .key("pt-sample-in-box")
+                .w_full()
                 .h(96.0)
                 .padding(10.0)
                 .radius(9.0)
                 .fill(t.field)
                 .border(1.0, t.border)
+                .clip_rounded(9.0)
+                .scroll(ScrollSpec::default())
                 .child(
                     text_input(&trial.sample_words, font(13.0, 420.0).lh(19.0))
                         .key("pt-sample-in")
@@ -1981,13 +2008,13 @@ fn profile_trial_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "profile-trial-modal",
         format!("Try Profile: {pname}"),
         ((w - 56.0).min(600.0), (h - 56.0).min(480.0)),
         |s, _| s.set_deep.profile_trial = None,
-        scroll_area("pt-scroll", body),
+        scroll_fit("pt-scroll", body),
     )
 }
 
@@ -2094,11 +2121,11 @@ fn binding_hotkey_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             ),
     );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "binding-hotkey-modal",
         "Set Binding Shortcut",
-        ((w - 64.0).min(480.0), (h - 64.0).min(260.0)),
+        ((w - 64.0).min(480.0), h - 64.0),
         |s, _| {
             if let Some(b) = s.backend.clone() {
                 b.set_hotkey_capture(false);
@@ -2188,11 +2215,11 @@ fn folder_move_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "folder-move-confirm",
         "Move Existing Files?",
-        ((w - 64.0).min(520.0), (h - 64.0).min(260.0)),
+        ((w - 64.0).min(520.0), h - 64.0),
         |s, _| s.set_deep.pending_folder_change = None,
         body,
     )
@@ -2270,11 +2297,11 @@ fn restore_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "restore-confirm-modal",
         "Confirm Backup Restore",
-        ((w - 64.0).min(540.0), (h - 64.0).min(290.0)),
+        ((w - 64.0).min(540.0), h - 64.0),
         |s, _| s.set_deep.restore_confirm_open = false,
         body,
     )
@@ -2314,11 +2341,11 @@ fn reset_settings_confirm_modal(t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "reset-settings-confirm",
         "Reset All Settings to Defaults?",
-        ((w - 64.0).min(500.0), (h - 64.0).min(240.0)),
+        ((w - 64.0).min(500.0), h - 64.0),
         |s, _| s.set_deep.reset_settings_confirm_open = false,
         body,
     )

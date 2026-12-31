@@ -8,7 +8,7 @@ use crate::state::{
     ToastTone,
 };
 use crate::theme::{Theme, font};
-use crate::widgets::{fmt_clock, icon_button, local_day};
+use crate::widgets::{day_words, fmt_clock, icon_button, local_day};
 use chrono::Datelike;
 use ow_app::controller::{UiHistoryEntry, UiMeetingSummary};
 use ow_db::history::TranscriptVersion;
@@ -278,7 +278,8 @@ pub(super) fn chip(words: impl Into<String>, ink: Color, wash: Color) -> El {
             text(words.into())
                 .font(font(10.0, 600.0).lh(14.0))
                 .color(ink)
-                .truncate(),
+                .truncate()
+                .min_w(0.0),
         )
 }
 
@@ -366,18 +367,6 @@ pub(super) fn when(iso: &str, format: &str) -> String {
             .format(format)
             .to_string(),
         Err(_) => iso.to_owned(),
-    }
-}
-
-/// "Today", "Yesterday", or the date.
-fn day_words(iso: &str) -> String {
-    let today = chrono::Local::now().date_naive();
-    match local_day(iso) {
-        Some(day) if day == today => "Today".to_owned(),
-        Some(day) if Some(day) == today.pred_opt() => "Yesterday".to_owned(),
-        Some(day) if day.year() == today.year() => day.format("%b %-d").to_string(),
-        Some(day) => day.format("%b %-d, %Y").to_string(),
-        None => String::new(),
     }
 }
 
@@ -659,10 +648,9 @@ fn history_card(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
                 text(when(&entry.created_at, "%b %d, %Y %I:%M %p"))
                     .font(font(12.5, 440.0).lh(17.0))
                     .color(t.muted)
-                    .truncate_fade()
-                    .grow(1.0)
-                    .min_w(0.0),
+                    .shrink_by(0.0),
             )
+            .child(el().grow(1.0))
             .children(entry.starred.then(|| {
                 icon(&icons::STAR, 12.0)
                     .color(t.amber_text)
@@ -671,6 +659,8 @@ fn history_card(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
             .children((!entry.model_id.is_empty()).then(|| {
                 chip(model_name(s, &entry.model_id), t.accent_soft, t.accent)
                     .max_w(120.0)
+                    .min_w(0.0)
+                    .shrink_by(1.0)
                     .help(entry.model_id.clone())
             })),
     )

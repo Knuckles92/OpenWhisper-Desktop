@@ -12,8 +12,8 @@ use crate::theme::{Theme, font};
 use crate::voice::Voice;
 use crate::widgets::{
     DialogButton, badge, card, check_row, dialog_button, divider, empty_state, modal_shell,
-    modal_shell_trapped, pill_button, scroll_area, search_field, section_label, single_line_input,
-    switch,
+    modal_shell_trapped, pill_button, scroll_area, scroll_fit, search_field, section_label,
+    single_line_input, switch,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{El, Shape, TextEdit, Tx, canvas_with_live, col, el, icon, row, text, text_input};
@@ -431,14 +431,14 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState, w: f3
         .w_full()
         .padding(20.0)
         .gap(16.0)
-        .child(scroll_area("consent-info", info))
+        .child(scroll_fit("consent-info", info))
         .child(actions);
 
     modal_shell_trapped(
         t,
         "consent-modal",
         title,
-        ((w - 24.0).min(520.0), 320.0),
+        ((w - 24.0).min(520.0), 400.0),
         None,
         body,
     )
@@ -603,7 +603,7 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> 
         .w_full()
         .padding(20.0)
         .gap(12.0)
-        .child(scroll_area("confirm-details", details))
+        .child(scroll_fit("confirm-details", details))
         .child(
             row()
                 .w_full()
@@ -620,16 +620,7 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> 
         t,
         "confirm-dialog-modal",
         confirm.title.clone(),
-        (
-            (w - 24.0).min(460.0),
-            if matches!(confirm.action, ConfirmAction::SavedRecording { .. }) {
-                328.0
-            } else if audio_choice.is_some() {
-                264.0
-            } else {
-                232.0
-            },
-        ),
+        ((w - 24.0).min(460.0), 400.0),
         None,
         body,
     )
@@ -1084,6 +1075,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
     if wiz.import_open {
         import_card = import_card.child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(

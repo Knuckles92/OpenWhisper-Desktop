@@ -608,3 +608,108 @@ fn developer_options_reveal_self_capture_and_esc_then_leaves_live_ink_open() {
     shortcut(&mut rt, Key::Escape, false);
     assert!(rt.state.ink_session.is_none());
 }
+
+/// Where the element with this key is, as `[x, y, width, height]`.
+fn place(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("Missing {key}"))
+        .0
+}
+
+fn scene(name: &str, size: (f32, f32)) -> Runtime<AppState> {
+    let mut rt = desktop(size);
+    rt.update(|s, _| {
+        preview_scenes::seed_busy(s);
+        let (_, set_up) = preview_scenes::SCENES
+            .iter()
+            .find(|(scene, _)| *scene == name)
+            .unwrap_or_else(|| panic!("Missing scene {name}"));
+        set_up(s);
+    });
+    rt.frame(0.5);
+    rt.frame(1.0);
+    rt
+}
+
+#[test]
+fn long_dialogs_keep_their_buttons_and_close_in_view() {
+    for (name, dialog, buttons) in [
+        (
+            "pop-meeting-edit",
+            "meeting-reader-editor",
+            ["red-cancel", "red-save"],
+        ),
+        (
+            "pop-meeting-export",
+            "meeting-archive-export",
+            ["arch-cancel", "arch-run"],
+        ),
+        (
+            "pop-action-editor",
+            "rich-action-editor",
+            ["ra-cancel", "ra-save"],
+        ),
+        (
+            "pop-hook-program",
+            "hook-editor-modal",
+            ["hk-ed-cancel", "hk-ed-save"],
+        ),
+        (
+            "pop-plugin-trust",
+            "plugin-trust-modal",
+            ["plugin-trust-modal-close", "plug-trust-ok"],
+        ),
+    ] {
+        let rt = scene(name, (720.0, 620.0));
+        let [x, y, w, h] = place(&rt, dialog);
+        assert!(
+            y >= 0.0 && y + h <= 620.0,
+            "{name} is taller than the window"
+        );
+        for key in buttons {
+            let [bx, by, bw, bh] = place(&rt, key);
+            assert!(
+                bx >= x && by >= y && bx + bw <= x + w && by + bh <= y + h,
+                "{key} is outside {dialog}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_dialog_is_only_as_tall_as_its_words() {
+    let rt = scene("pop-action-delete", (1170.0, 710.0));
+    let [_, y, _, h] = place(&rt, "action-del-confirm");
+    let [_, by, _, bh] = place(&rt, "del-act-ok");
+    assert!((y + h) - (by + bh) < 24.0, "blank space under the buttons");
+}
+
+#[test]
+fn meeting_screenshots_list_sits_beside_the_picture() {
+    let rt = scene("pop-meeting-gallery", (1170.0, 710.0));
+    let [_, _, w, _] = place(&rt, "gal-rail-scroll");
+    assert!((w - 132.0).abs() < 1.0, "the list is {w} wide");
+}
+
+#[test]
+fn settings_scrolls_its_list_to_the_open_page() {
+    for (size, list, key) in [
+        ((1170.0, 710.0), "settings-nav-scroll", "set-nav-Hotkeys"),
+        ((720.0, 620.0), "settings-tabs", "cnav-Hotkeys"),
+    ] {
+        let mut rt = desktop(size);
+        rt.update(|s, tx| {
+            crate::pages::settings::open_page(s, crate::state::SettingsPage::Hotkeys);
+            poll(s, 1.0, tx);
+        });
+        for step in 1..=30 {
+            rt.frame(1.0 + f64::from(step) * 0.1);
+        }
+        let [x, y, w, h] = place(&rt, list);
+        let [bx, by, bw, bh] = place(&rt, key);
+        assert!(
+            bx >= x - 1.0 && by >= y - 1.0 && bx + bw <= x + w + 1.0 && by + bh <= y + h + 1.0,
+            "{key} is out of sight at {size:?}"
+        );
+    }
+}

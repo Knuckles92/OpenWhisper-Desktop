@@ -267,6 +267,7 @@ pub fn words(kit: &Kit) -> [El; 2] {
         ))
         .below(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(

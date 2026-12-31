@@ -11,12 +11,13 @@ use crate::state::{AppState, ToastTone};
 use crate::theme::{Theme, font};
 use crate::widgets::{
     DialogButton, badge, card, check_row, danger_button, dialog_button, divider, modal_shell,
-    pill_button, radio_row, scroll_area, section_label, single_line_input, switch, window_dialog,
+    modal_shell_fit, pill_button, radio_row, scroll_area, scroll_fit, section_label,
+    single_line_input, switch, window_dialog, window_dialog_fit,
 };
 use chrono::NaiveDate;
 use ow_ai::text::profiles::CleanupProfile;
 use ow_app::controller::{AutomationActionInput, UiAppSettingsPatch, UiHistoryEntry};
-use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 // -----------------------------------------------------------------------------
 // 1. While the history library loads for the calendar or an export
@@ -584,6 +585,7 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         )
         .children(exp.date_range.then(|| {
             row()
+                .center_y()
                 .w_full()
                 .gap(10.0)
                 .child(kit.field(
@@ -1262,7 +1264,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             },
         );
 
-    window_dialog(
+    window_dialog_fit(
         t,
         "app-update-modal",
         "Software Updates",
@@ -1270,9 +1272,8 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         |s, _| s.update_modal.open = false,
         col()
             .w_full()
-            .h_full()
-            .child(scroll_area("upd-scroll", body))
-            .child(actions),
+            .child(scroll_fit("upd-scroll", body))
+            .child(actions.shrink_by(0.0)),
     )
 }
 
@@ -1388,7 +1389,7 @@ pub fn meeting_setup_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-setup-modal",
         "Meeting Audio & Intelligence Setup",
@@ -1454,12 +1455,16 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         ))
         .child(section_label(t, "AI instructions"))
         .child(
-            el().w_full()
+            col()
+                .key("prof-ed-inst-box")
+                .w_full()
                 .h(120.0)
                 .padding(10.0)
                 .radius(9.0)
                 .fill(t.field)
                 .border(1.0, t.border)
+                .clip_rounded(9.0)
+                .scroll(ScrollSpec::default())
                 .child(
                     text_input(&ed.instructions, font(13.0, 420.0).lh(19.0))
                         .key("prof-ed-inst")
@@ -1588,7 +1593,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "profile-editor-modal",
         if editing_existing {
@@ -1598,7 +1603,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         },
         ((w - 64.0).min(600.0), (h - 64.0).min(520.0)),
         |s, _| s.profile_editor = None,
-        scroll_area("prof-ed-scroll", body),
+        scroll_fit("prof-ed-scroll", body),
     )
 }
 
@@ -1789,7 +1794,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             ),
     );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "action-editor-modal",
         if editing_id.is_some() {
@@ -1799,7 +1804,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         },
         ((w - 64.0).min(600.0), (h - 64.0).min(520.0)),
         |s, _| s.action_editor = None,
-        scroll_area("act-ed-scroll", body),
+        scroll_fit("act-ed-scroll", body),
     )
 }
 
@@ -1923,11 +1928,11 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             }),
     );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "hotkey-capture-modal",
         "Record Global Hotkey",
-        ((w - 64.0).min(500.0), (h - 64.0).min(360.0)),
+        ((w - 64.0).min(500.0), h - 64.0),
         |s, _| s.close_hotkey_capture(),
         body,
     )

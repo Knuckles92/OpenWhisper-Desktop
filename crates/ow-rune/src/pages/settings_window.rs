@@ -7,7 +7,9 @@ use crate::pages::{settings_editors, settings_meeting, settings_pages};
 use crate::state::{AppState, SettingsPage};
 use crate::theme::{Theme, blend, font};
 use crate::widgets::{badge, pill_button, rule, scroll_area};
-use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
+use rune::{
+    Color, Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input,
+};
 
 const RAIL_WIDTH: f32 = 258.0;
 /// Narrower than this, the pages move from the rail to a strip across the top.
@@ -505,6 +507,26 @@ fn close(s: &mut AppState) {
     }
 }
 
+/// Brings the open page into view in the list of pages, once for each page opened, so that a page
+/// reached from search or a link shows where it is.
+pub fn reveal_open_page(s: &mut AppState, tx: &mut Tx) {
+    if !s.settings_open {
+        s.set_deep.revealed_page = None;
+        return;
+    }
+    if s.set_deep.revealed_page == Some(s.settings_page) {
+        return;
+    }
+    s.set_deep.revealed_page = Some(s.settings_page);
+    let name = match s.settings_page {
+        SettingsPage::Home => "home",
+        page => words(page)[0],
+    };
+    // Only one of the two lists is on screen, whichever fits the window.
+    tx.scroll_into_view(format!("set-nav-{name}"));
+    tx.scroll_into_view(format!("cnav-{name}"));
+}
+
 /// Settings, filling everything under the title bar.
 #[must_use]
 pub fn view(s: &AppState, t: &Theme, [w, _]: [f32; 2]) -> El {
@@ -846,6 +868,7 @@ fn strip(s: &AppState, t: &Theme) -> El {
     let button = |key: String, page: SettingsPage| {
         pill_button(t, key, words(page)[0], None, s.settings_page == page)
             .shrink_by(0.0)
+            .scroll_margin(12.0)
             .on_press(move |s: &mut AppState| open_page(s, page))
     };
     CHAPTERS.iter().flat_map(|chapter| chapter.pages).fold(

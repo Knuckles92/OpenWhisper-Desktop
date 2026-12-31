@@ -1343,6 +1343,7 @@ fn walkthroughs(kit: &Kit) -> El {
             )
             .below(
                 row()
+                    .center_y()
                     .w_full()
                     .gap(8.0)
                     .child(
@@ -1709,6 +1710,7 @@ fn styles(kit: &Kit) -> El {
             })
             .below(
                 row()
+                    .center_y()
                     .w_full()
                     .gap(8.0)
                     .child(
@@ -2713,11 +2715,12 @@ fn home(kit: &Kit) -> El {
     ));
     leaves.push("Meeting intelligence (transcript text, when enabled)".into());
     let place = |tone, title: &'static str, what: Vec<String>| {
-        row()
-            .flex_basis(0.0)
-            .grow(1.0)
-            .min_w(0.0)
-            .px(16.0)
+        let half = if kit.wide {
+            row().flex_basis(0.0).grow(1.0).min_w(0.0)
+        } else {
+            row().w_full()
+        };
+        half.px(16.0)
             .py(12.0)
             .gap(11.0)
             .child(el().size(8.0, 8.0).mt(5.0).radius(4.0).fill(tone))
@@ -2786,7 +2789,11 @@ fn home(kit: &Kit) -> El {
                 .border(1.0, t.border)
                 .fill(t.sunken)
                 .child(place(t.green, "Stays on this computer", stays))
-                .child(el().w(1.0).h_full().fill(t.border))
+                .child(if kit.wide {
+                    el().w(1.0).h_full().fill(t.border)
+                } else {
+                    el().w_full().h(1.0).fill(t.border)
+                })
                 .child(place(
                     t.amber,
                     "Leaves this computer, only when used",
