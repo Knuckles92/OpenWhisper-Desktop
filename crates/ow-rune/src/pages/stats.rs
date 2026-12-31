@@ -1,323 +1,351 @@
-//! Productivity, usage, and host statistics modal with GPU-rendered Rune charts
-//! (`StatsModal.tsx` + `StatsCharts.tsx` parity):
-//! - Scope switcher (This computer / As a host / Paired host) & Span switcher (Week / Month / All time)
-//! - GPU vertical BarChart (`canvas_with` + `Shape::rounded_rect` + `Shape::line`)
-//! - 6-tile KPI grid (Time saved, Speaking pace, Dictations, Streak, Cleaned up, Next milestone)
-//! - Across OpenWhisper features with GPU mini trend sparklines
-//! - 7×24 GPU WeekGrid heatmap (When you dictate)
-//! - App usage breakdown GPU horizontal share bars (Where you dictate)
-//! - 53-week GPU YearMap contribution grid (The last year)
-//! - Reset stats confirmation wired to `reset_usage` / `reset_host_stats`.
+//! The Stats window: a rail that picks whose numbers to show and jumps to a section, and the
+//! report itself. This computer's counts, a paired host's and this computer's hosting all fill
+//! the same [`Report`], so they draw the same way.
 
 use crate::icons;
 use crate::state::AppState;
 use crate::state_settings::{StatsPeriod, StatsScope};
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    badge, card, danger_button, divider, empty_state, fmt_thousands, modal_shell, pill_button,
-    scroll_area, section_label,
+    danger_button, empty_state, fmt_thousands, pill_button, scroll_area, segment, window_dialog,
 };
 use chrono::{Datelike as _, Days, Local, NaiveDate};
-use ow_db::host_stats::{HostPeriodStats, HostStatsSummary};
+use ow_db::host_stats::{HostPeriodStats, HostServiceStats, HostStatsSummary};
 use ow_db::usage::{FeatureStats, PeriodStats, UsageSummary};
-use rune::{Color, El, LineCap, Shape, canvas_with, col, el, row, text};
+use rune::{Color, El, Icon, Shape, Tx, canvas_with, col, el, icon, row, text};
 
-const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/// Below this width the rail goes and the report's sections stack.
+const WIDE: f32 = 810.0;
+
+/// How strongly a cell of the hour and activity maps is colored, from least to most.
+const LEVELS: [f32; 4] = [0.30, 0.52, 0.76, 1.0];
+
+/// What the window shows for one source and one span.
+struct Report {
+    caption: String,
+    value: String,
+    /// Against the span before; `true` when it went up.
+    trend: Option<(String, Option<bool>)>,
+    milestone: (String, String, f32),
+    cards: [(&'static Icon, &'static str, String, String); 4],
+    chart_title: String,
+    bars: Vec<(String, u64)>,
+    average: String,
+    best: String,
+    features_title: &'static str,
+    features: Vec<Feature>,
+    apps_title: &'static str,
+    apps_empty: &'static str,
+    /// Name, amount and percent of the span.
+    apps: Vec<(String, u64, u64)>,
+    clients: Vec<(String, String)>,
+    rhythm_title: &'static str,
+    rhythm: String,
+    grid: Vec<Vec<u64>>,
+    breakdown_title: &'static str,
+    breakdown_note: String,
+    breakdown: Vec<(&'static str, Vec<(String, u64)>)>,
+    activity_title: &'static str,
+    activity: Vec<(NaiveDate, u64)>,
+}
+
+struct Feature {
+    mark: &'static Icon,
+    name: &'static str,
+    detail: String,
+    trend: Vec<u64>,
+}
+
+fn close(s: &mut AppState, _: &mut Tx) {
+    s.stats_open = false;
+    s.set_deep.stats_confirm_reset = false;
+}
 
 #[must_use]
 pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
+    let size = ((w - 24.0).min(1020.0), (h - 24.0).min(830.0));
+    let wide = size.0 >= WIDE;
     let scope = s.set_deep.stats_scope;
     let span = s.set_deep.stats_period;
-    let paired_name = s
-        .remote_status
-        .as_ref()
-        .and_then(|r| r.paired_host_name.clone())
-        .or_else(|| s.settings.remote_paired_host.clone())
-        .filter(|n| !n.trim().is_empty());
-
-    let subtitle = match scope {
-        StatsScope::Local => {
-            "What you do with RustyWhisper, counted and kept on this computer.".to_string()
-        }
-        StatsScope::Host => "What this computer did for the computers paired with it.".to_string(),
-        StatsScope::Paired => format!(
-            "What {} did for the computers paired with it.",
-            paired_name.as_deref().unwrap_or("the paired host")
-        ),
+    let report = match scope {
+        StatsScope::Local => Some(match &s.set_deep.usage {
+            Some(usage) => local_report(usage, span),
+            None => local_report(&synthesize_fallback_usage(s), span),
+        }),
+        StatsScope::Host => s
+            .rem_deep
+            .host_stats
+            .as_ref()
+            .map(|h| &h.summary)
+            .or(s.set_deep.host_stats.as_ref())
+            .filter(|h| h.requests_all_time > 0)
+            .map(|h| host_report(h, span, "Served as host")),
+        StatsScope::Paired => s
+            .rem_deep
+            .paired_host_stats
+            .as_ref()
+            .or(s.set_deep.paired_host_stats.as_ref())
+            .filter(|h| h.requests_all_time > 0)
+            .map(|h| host_report(h, span, "Served by host")),
     };
 
-    let mut scope_group = row()
-        .padding(3.0)
-        .gap(3.0)
-        .radius(9.0)
-        .fill(t.field)
-        .border(1.0, t.border)
-        .child(scope_tab(
-            t,
-            "stats-sc-local",
-            "This computer",
-            scope == StatsScope::Local,
-            StatsScope::Local,
-        ))
-        .child(scope_tab(
-            t,
-            "stats-sc-host",
-            "As a host",
-            scope == StatsScope::Host,
-            StatsScope::Host,
-        ));
-    if let Some(pname) = &paired_name {
-        scope_group = scope_group.child(scope_tab(
-            t,
-            "stats-sc-paired",
-            pname.clone(),
-            scope == StatsScope::Paired,
-            StatsScope::Paired,
-        ));
-    }
-
-    let mut span_group = row()
-        .padding(3.0)
-        .gap(3.0)
-        .radius(9.0)
-        .fill(t.field)
-        .border(1.0, t.border);
+    let mut periods = segments(t).w(292.0);
     for p in [StatsPeriod::Week, StatsPeriod::Month, StatsPeriod::All] {
-        let on = span == p;
-        span_group = span_group.child(
-            row()
-                .key(format!("stats-span-{}", p.key()))
-                .role("radio")
-                .label(p.label())
-                .checked(on)
-                .focusable(true)
-                .h(28.0)
-                .px(11.0)
-                .center()
-                .radius(7.0)
-                .fill(if on {
-                    if t.dark { t.off } else { t.surface }
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut AppState| s.set_deep.stats_period = p)
-                .child(
-                    text(p.label())
-                        .font(font(12.0, if on { 620.0 } else { 460.0 }))
-                        .color(if on { t.text } else { t.muted }),
-                ),
+        periods = periods.child(
+            segment(t, format!("stats-span-{}", p.key()), p.label(), span == p)
+                .h(26.0)
+                .on_press(move |s: &mut AppState| s.set_deep.stats_period = p),
         );
     }
-
-    let controls = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .gap(10.0)
-        .child(scope_group)
-        .child(
-            row().gap(8.0).center_y().child(span_group).child(
-                pill_button(
-                    t,
-                    "stats-refresh",
-                    if s.set_deep.stats_loading {
-                        "Loading…"
-                    } else {
-                        "Refresh"
-                    },
-                    Some(&icons::REFRESH),
-                    false,
-                )
-                .on_press(|s: &mut AppState| {
-                    s.set_deep.stats_loading = true;
-                    if let Some(b) = s.backend.clone() {
-                        b.refresh_stats();
-                        match s.set_deep.stats_scope {
-                            StatsScope::Local => b.get_usage(),
-                            StatsScope::Host => b.get_host_stats(),
-                            StatsScope::Paired => b.get_paired_host_stats(),
-                        }
-                    } else {
-                        s.set_deep.stats_loading = false;
-                    }
-                }),
-            ),
-        );
-
-    let mut content = col()
-        .w_full()
-        .padding(20.0)
-        .gap(14.0)
-        .child(text(subtitle).font(font(12.5, 430.0)).color(t.muted))
-        .child(controls);
-
+    let mut body = col().w_full().px(18.0).pt(4.0).pb(16.0).gap(14.0);
     if let Some(err) = &s.set_deep.stats_error {
-        content = content.child(
-            row()
+        body = body.child(
+            text(err.clone())
+                .font(font(12.5, 500.0))
+                .color(t.red_text)
+                .wrap()
                 .w_full()
                 .padding(12.0)
                 .radius(10.0)
-                .fill(t.red_wash)
-                .border(1.0, t.red.alpha(0.45))
-                .child(
-                    text(err.clone())
-                        .font(font(12.5, 500.0))
-                        .color(t.red_text)
-                        .wrap()
-                        .w_full(),
-                ),
+                .fill(t.red_wash),
         );
     }
-
-    match scope {
-        StatsScope::Local => {
-            let synth;
-            let usage = if let Some(u) = &s.set_deep.usage {
-                u
-            } else {
-                synth = synthesize_fallback_usage(s);
-                &synth
-            };
-            content = content.child(local_stats_view(s, t, usage, span));
-        }
-        StatsScope::Host => {
-            if let Some(host) = s
-                .rem_deep
-                .host_stats
-                .as_ref()
-                .map(|h| &h.summary)
-                .or(s.set_deep.host_stats.as_ref())
-            {
-                content = content.child(host_stats_view(t, host, span));
-            } else {
-                content = content.child(empty_state(
-                    t,
-                    &icons::SERVER,
-                    "No host statistics yet",
-                    "Counting starts when a paired computer sends its first transcription or AI request.",
-                ));
-            }
-        }
-        StatsScope::Paired => {
-            if let Some(paired) = s
-                .rem_deep
-                .paired_host_stats
-                .as_ref()
-                .or(s.set_deep.paired_host_stats.as_ref())
-            {
-                content = content.child(host_stats_view(t, paired, span));
-            } else {
-                content = content.child(empty_state(
-                    t,
-                    &icons::WIFI,
-                    "Paired host stats unavailable",
-                    "Click Refresh while connected to your paired host to view its work summary.",
-                ));
-            }
-        }
-    }
-
-    let footer = stats_footer(s, t, scope);
-
-    let full_body = col()
-        .w_full()
+    body = match &report {
+        Some(report) => body.children(sections(t, report, wide, scope)),
+        None => body.child(nothing_yet(t, scope)),
+    };
+    let page = col()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
-        .child(scroll_area("stats-scroll", content))
-        .child(divider(t))
-        .child(footer);
+        .child(
+            row()
+                .w_full()
+                .px(18.0)
+                .pt(12.0)
+                .pb(10.0)
+                .center_y()
+                .child(
+                    text("Stats")
+                        .font(font(24.0, 700.0).lh(30.0))
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(periods),
+        )
+        .children((!wide).then(|| row().w_full().px(18.0).pb(8.0).child(sources(s, t, false))))
+        .child(scroll_area("stats-scroll", body));
 
-    modal_shell(
+    window_dialog(
         t,
         "stats-modal",
-        "Dictation & Usage Statistics",
-        ((w - 48.0).min(880.0), (h - 48.0).min(660.0)),
-        |s, _| {
-            s.stats_open = false;
-            s.set_deep.stats_confirm_reset = false;
-        },
-        full_body,
+        "Stats",
+        size,
+        close,
+        col()
+            .w_full()
+            .h_full()
+            .child(
+                row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .children(wide.then(|| rail(s, t, report.as_ref())))
+                    .child(page),
+            )
+            .child(footer(s, t, scope)),
     )
 }
 
-fn scope_tab(
-    t: &Theme,
-    key: &'static str,
-    label: impl Into<String>,
-    on: bool,
-    target: StatsScope,
-) -> El {
-    let label_str = label.into();
+/// The frame around a row or column of [`segment`]s.
+fn segments(t: &Theme) -> El {
     row()
-        .key(key)
-        .role("radio")
-        .label(label_str.clone())
-        .checked(on)
-        .focusable(true)
-        .h(28.0)
-        .px(11.0)
-        .center()
-        .radius(7.0)
-        .fill(if on {
-            if t.dark { t.off } else { t.surface }
-        } else {
-            Color::TRANSPARENT
-        })
-        .on_press(move |s: &mut AppState| {
-            s.set_deep.stats_scope = target;
-            s.set_deep.stats_confirm_reset = false;
-            s.set_deep.stats_error = None;
-            if let Some(b) = s.backend.clone() {
-                s.set_deep.stats_loading = true;
-                match target {
-                    StatsScope::Local => b.get_usage(),
-                    StatsScope::Host => b.get_host_stats(),
-                    StatsScope::Paired => b.get_paired_host_stats(),
-                }
-            }
-        })
-        .child(
-            text(label_str)
-                .font(font(12.0, if on { 620.0 } else { 460.0 }))
-                .color(if on { t.text } else { t.muted }),
-        )
+        .padding(2.0)
+        .gap(2.0)
+        .radius(10.0)
+        .border(1.0, t.border)
+        .fill(t.bg)
 }
 
-fn stats_footer(s: &AppState, t: &Theme, scope: StatsScope) -> El {
+fn sources(s: &AppState, t: &Theme, stacked: bool) -> El {
+    let mut list = if stacked { col() } else { row() };
+    list = list
+        .w_full()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(10.0)
+        .border(1.0, t.border)
+        .fill(t.bg);
+    for (key, words, scope) in [
+        ("stats-sc-local", "This computer", StatsScope::Local),
+        ("stats-sc-paired", "Connected host", StatsScope::Paired),
+        ("stats-sc-host", "Hosting", StatsScope::Host),
+    ] {
+        if scope == StatsScope::Paired && s.settings.remote_paired_host.is_none() && !s.demo_mode {
+            continue;
+        }
+        list = list.child(
+            segment(t, key, words, s.set_deep.stats_scope == scope)
+                .h(if stacked { 28.0 } else { 26.0 })
+                .on_press(move |s: &mut AppState| load(s, scope)),
+        );
+    }
+    list
+}
+
+fn load(s: &mut AppState, scope: StatsScope) {
+    s.set_deep.stats_scope = scope;
+    s.set_deep.stats_confirm_reset = false;
+    s.set_deep.stats_error = None;
+    if let Some(b) = s.backend.clone() {
+        s.set_deep.stats_loading = true;
+        match scope {
+            StatsScope::Local => {
+                b.refresh_stats();
+                b.get_usage();
+            }
+            StatsScope::Host => b.get_host_stats(),
+            StatsScope::Paired => b.get_paired_host_stats(),
+        }
+    }
+}
+
+fn rail(s: &AppState, t: &Theme, report: Option<&Report>) -> El {
+    let mut nav = col().w_full().gap(5.0);
+    let places: [(&str, &str, &'static Icon, bool); 7] = [
+        ("overview", "Overview", &icons::CHART_COLUMN, true),
+        (
+            "apps",
+            if s.set_deep.stats_scope == StatsScope::Local {
+                "Top apps"
+            } else {
+                "Computers"
+            },
+            &icons::LAYOUT_GRID,
+            true,
+        ),
+        (
+            "features",
+            "Features",
+            &icons::STACK,
+            report.is_some_and(|r| !r.features.is_empty()),
+        ),
+        (
+            "clients",
+            "Performance",
+            &icons::CPU,
+            report.is_some_and(|r| !r.clients.is_empty()),
+        ),
+        ("rhythm", "By hour", &icons::CLOCK, true),
+        (
+            "breakdown",
+            "Breakdown",
+            &icons::SLIDERS_HORIZONTAL,
+            report.is_some_and(|r| !r.breakdown.is_empty()),
+        ),
+        ("activity", "Activity", &icons::NOTEBOOK, true),
+    ];
+    for (key, words, mark, shown) in places {
+        if report.is_none() || !shown {
+            continue;
+        }
+        let first = key == "overview";
+        nav = nav.child(
+            row()
+                .key(format!("stats-nav-{key}"))
+                .role("button")
+                .label(words)
+                .focusable(true)
+                .w_full()
+                .h(36.0)
+                .px(12.0)
+                .gap(6.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if first {
+                    t.accent.alpha(0.14)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(t.hover)
+                .focus_ring(1.5, -1.0, t.focus_ring_color())
+                .on_press(move |_: &mut AppState, tx: &mut Tx| {
+                    tx.focus_and_reveal(format!("stats-{key}"), false);
+                })
+                .child(icon(mark, 14.0).color(icons::tint(t, mark, t.muted)))
+                .child(
+                    text(words)
+                        .font(font(13.0, 600.0).lh(17.0))
+                        .color(if first { t.accent_soft } else { t.body })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    col()
+        .w(172.0)
+        .h_full()
+        .px(12.0)
+        .pt(14.0)
+        .pb(8.0)
+        .gap(12.0)
+        .fill(t.surface)
+        .child(sources(s, t, true))
+        .child(nav)
+}
+
+fn nothing_yet(t: &Theme, scope: StatsScope) -> El {
+    match scope {
+        StatsScope::Local => empty_state(
+            t,
+            &icons::MIC,
+            "Nothing to count yet",
+            "Dictate something, record a meeting or transcribe a file, and it shows up here.",
+        ),
+        StatsScope::Host => empty_state(
+            t,
+            &icons::SERVER,
+            "No host activity counted yet",
+            "Hosting counts requests this computer handles for paired devices. Choose Connected host to see work handled by your remote host.",
+        ),
+        StatsScope::Paired => empty_state(
+            t,
+            &icons::SERVER,
+            "No requests yet",
+            "Requests from all paired computers will appear here.",
+        ),
+    }
+}
+
+fn footer(s: &AppState, t: &Theme, scope: StatsScope) -> El {
     let left = if scope == StatsScope::Paired {
-        el()
+        pill_button(
+            t,
+            "stats-refresh",
+            if s.set_deep.stats_loading {
+                "Loading…"
+            } else {
+                "Refresh"
+            },
+            None,
+            false,
+        )
+        .on_press(|s: &mut AppState| load(s, StatsScope::Paired))
     } else if s.set_deep.stats_confirm_reset {
         row()
             .gap(8.0)
             .center_y()
             .child(
-                text("Set these counts back to zero? History and recordings stay.")
-                    .font(font(12.0, 480.0))
-                    .color(t.muted),
+                text(if scope == StatsScope::Host {
+                    "Every host count starts over. Your own stats, history and stored client records stay."
+                } else {
+                    "Every count here starts over. History and your meetings stay."
+                })
+                .font(font(12.0, 480.0))
+                .color(t.muted),
             )
             .child(
-                danger_button(t, "stats-reset-confirm", "Reset", Some(&icons::TRASH)).on_press(
-                    move |s: &mut AppState, tx: &mut rune::Tx| {
-                        if let Some(b) = s.backend.clone() {
-                            match scope {
-                                StatsScope::Local => b.reset_usage(),
-                                StatsScope::Host => b.reset_host_stats(),
-                                StatsScope::Paired => {}
-                            }
-                        } else {
-                            s.set_deep.stats_confirm_reset = false;
-                            s.set_deep.usage = Some(UsageSummary::default());
-                            s.stats.total_words = 0;
-                            s.stats.today_words = 0;
-                            s.stats.total_dictations = 0;
-                            s.app_breakdown.clear();
-                            s.toast(
-                                "Stats reset. History and recordings were kept.",
-                                crate::state::ToastTone::Info,
-                                tx,
-                            );
-                        }
-                    },
-                ),
+                danger_button(t, "stats-reset-confirm", "Reset", None)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| reset(s, scope, tx)),
             )
             .child(
                 pill_button(t, "stats-reset-cancel", "Cancel", None, false)
@@ -327,820 +355,1270 @@ fn stats_footer(s: &AppState, t: &Theme, scope: StatsScope) -> El {
         pill_button(
             t,
             "stats-reset-open",
-            "Reset stats…",
-            Some(&icons::TRASH),
+            if scope == StatsScope::Host {
+                "Reset host stats…"
+            } else {
+                "Reset stats…"
+            },
+            None,
             false,
         )
         .on_press(|s: &mut AppState| s.set_deep.stats_confirm_reset = true)
     };
-
     row()
         .w_full()
-        .px(20.0)
-        .py(12.0)
+        .px(24.0)
+        .pt(10.0)
+        .pb(16.0)
         .center_y()
         .justify_between()
-        .fill(t.rail)
         .child(left)
-        .child(
-            pill_button(t, "stats-close-btn", "Close", Some(&icons::CHECK), true).on_press(
-                |s: &mut AppState| {
-                    s.stats_open = false;
-                    s.set_deep.stats_confirm_reset = false;
-                },
-            ),
-        )
+        .child(pill_button(t, "stats-close-btn", "Close", None, true).on_press(close))
 }
 
-fn local_stats_view(s: &AppState, t: &Theme, usage: &UsageSummary, span: StatsPeriod) -> El {
-    let default_period = PeriodStats::default();
+fn reset(s: &mut AppState, scope: StatsScope, tx: &mut Tx) {
+    if let Some(b) = s.backend.clone() {
+        match scope {
+            StatsScope::Local => b.reset_usage(),
+            StatsScope::Host => b.reset_host_stats(),
+            StatsScope::Paired => {}
+        }
+        return;
+    }
+    s.set_deep.stats_confirm_reset = false;
+    s.set_deep.usage = Some(UsageSummary::default());
+    s.stats.total_words = 0;
+    s.stats.today_words = 0;
+    s.stats.total_dictations = 0;
+    s.app_breakdown.clear();
+    s.toast(
+        "Stats reset. History and recordings were kept.",
+        crate::state::ToastTone::Info,
+        tx,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// What each source reports
+// ---------------------------------------------------------------------------
+
+fn local_report(usage: &UsageSummary, span: StatsPeriod) -> Report {
+    let nothing = PeriodStats::default();
     let period = usage
         .periods
         .iter()
         .find(|p| p.key == span.key())
-        .or_else(|| usage.periods.first())
-        .unwrap_or(&default_period);
-
-    let change = change_text(period.words, period.previous_words);
-    let pace = period.average_wpm.round() as i64;
-    let remaining_milestone = (usage.next_milestone - usage.words_all_time as i64).max(0);
-
-    let mut hero = card(t).gap(12.0).child(
-        col()
-            .gap(4.0)
-            .child(
-                text(format!("DICTATED · {}", span.span_caption().to_uppercase()))
-                    .font(font(11.0, 650.0))
-                    .color(t.muted),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        text(count_noun(period.words, "word", "words"))
-                            .font(font(26.0, 720.0))
-                            .color(t.text),
-                    )
-                    .child(if let Some(ch) = change {
-                        let up = ch.contains("more");
-                        badge(
-                            ch,
-                            if up { t.green_text } else { t.accent_soft },
-                            if up { t.green_wash } else { t.tint },
-                        )
-                    } else {
-                        el()
-                    }),
+        .unwrap_or(&nothing);
+    let ever = usage.periods.iter().find(|p| p.key == "all");
+    let used =
+        |key: &str| ever.is_none_or(|all| all.features.iter().any(|f| f.key == key && f.count > 0));
+    let later = "Shows after a longer dictation".to_owned();
+    let faster = period.average_wpm / 40.0;
+    let share: u64 = period.words.max(1);
+    let (chart_title, average, best) =
+        chart_words("Words", &period.bars, span, "words", "No words yet");
+    Report {
+        caption: format!("Dictated · {}", span.span_caption()),
+        value: count_noun(period.words, "word", "words"),
+        trend: trend(period.words, period.previous_words, span, usage.first_day),
+        milestone: milestone(
+            "Next milestone",
+            usage.words_all_time,
+            usage.next_milestone.max(0) as u64,
+            "words",
+        ),
+        cards: [
+            (
+                &icons::ZAP,
+                "Time saved",
+                if period.minutes_saved > 0.0 {
+                    hours_text(period.minutes_saved * 60.0)
+                } else {
+                    "—".into()
+                },
+                if period.minutes_saved > 0.0 {
+                    "vs typing at 40 wpm".into()
+                } else {
+                    later.clone()
+                },
             ),
-    );
-
-    hero = hero
-        .child(gpu_bar_chart(
-            t,
-            &period.bars,
-            span,
-            t.accent,
-            t.accent_soft,
-        ))
-        .child(divider(t))
-        .child(
-            col()
-                .w_full()
-                .gap(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .child(kpi_tile(
-                            t,
-                            "Time saved",
-                            hours_text(period.minutes_saved * 60.0),
-                            "vs typing at 40 WPM".into(),
-                            t.purple_text,
-                        ))
-                        .child(kpi_tile(
-                            t,
-                            "Speaking pace",
-                            if pace > 0 {
-                                format!("{pace} WPM")
-                            } else {
-                                "—".into()
-                            },
-                            if pace > 40 {
-                                format!("{:.1}× typing speed", pace as f64 / 40.0)
-                            } else {
-                                "Dictate to measure".into()
-                            },
-                            t.green_text,
-                        ))
-                        .child(kpi_tile(
-                            t,
-                            "Dictations",
-                            fmt_thousands(period.dictations as i64),
-                            if period.dictations > 0 {
-                                format!("{} words avg", period.words / period.dictations.max(1))
-                            } else {
-                                "None yet".into()
-                            },
-                            t.accent_soft,
-                        )),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .child(kpi_tile(
-                            t,
-                            "Day streak",
-                            count_noun(usage.day_streak, "day", "days"),
-                            format!(
-                                "Longest {}",
-                                count_noun(usage.longest_streak, "day", "days")
-                            ),
-                            t.amber_text,
-                        ))
-                        .child(kpi_tile(
-                            t,
-                            "Cleaned up",
-                            count_noun(period.words_cleaned_up, "word", "words"),
-                            "edited by AI & rules".into(),
-                            t.accent_soft,
-                        ))
-                        .child(kpi_tile(
-                            t,
-                            "Next milestone",
-                            count_noun(usage.next_milestone.max(0) as u64, "word", "words"),
-                            format!("{} to go", fmt_thousands(remaining_milestone)),
-                            t.green_text,
-                        )),
+            (
+                &icons::MIC,
+                "Speaking pace",
+                if period.average_wpm > 0.0 {
+                    format!("{:.0} wpm", period.average_wpm)
+                } else {
+                    "—".into()
+                },
+                if faster >= 1.1 {
+                    format!("{faster:.1}× faster than typing")
+                } else if period.average_wpm > 0.0 {
+                    "Your speaking pace".into()
+                } else {
+                    later
+                },
+            ),
+            (
+                &icons::STACK,
+                "Dictations",
+                fmt_thousands(period.dictations as i64),
+                match period.dictations {
+                    0 => "None in this span".into(),
+                    n => format!("{} words each", (period.words + n / 2) / n),
+                },
+            ),
+            (
+                &icons::CHART_COLUMN,
+                "Day streak",
+                count_noun(usage.day_streak, "day", "days"),
+                streak_words(
+                    usage.day_streak,
+                    usage.longest_streak,
+                    if usage.dictated_today && usage.day_streak == 1 {
+                        "You dictated today"
+                    } else if usage.dictated_today {
+                        "Keep it going"
+                    } else if usage.day_streak > 0 {
+                        "Dictate today to keep it"
+                    } else {
+                        "Dictate today to start one"
+                    },
                 ),
-        );
+            ),
+        ],
+        chart_title,
+        bars: chart_bars(&period.bars, span),
+        average,
+        best,
+        features_title: "Across RustyWhisper",
+        features: period
+            .features
+            .iter()
+            .filter(|f| used(&f.key))
+            .map(feature)
+            .collect(),
+        apps_title: "Top apps",
+        apps_empty: "Apps show up here as you dictate into them.",
+        apps: period
+            .top_apps
+            .iter()
+            .map(|(name, words)| (name.clone(), *words, (words * 100 + share / 2) / share))
+            .collect(),
+        clients: Vec::new(),
+        rhythm_title: "When you dictate",
+        rhythm: rhythm_words(&period.grid, "Most", "Nothing dictated in this span yet"),
+        grid: period.grid.clone(),
+        breakdown_title: "How your words break down",
+        breakdown_note: match period.words_cleaned_up {
+            0 => String::new(),
+            n => format!("AI cleanup changed {}", count_noun(n, "word", "words")),
+        },
+        breakdown: [
+            ("Kind of app", shares(&period.categories, 1, category_name)),
+            ("AI cleanup", shares(&period.cleanup_levels, 1, level_name)),
+            ("Language", shares(&period.languages, 2, language_name)),
+        ]
+        .into_iter()
+        .filter(|(_, parts)| !parts.is_empty())
+        .collect(),
+        activity_title: "Activity",
+        activity: usage.activity.clone(),
+    }
+}
 
-    let mut out = col().w_full().gap(14.0).child(hero);
+fn host_report(host: &HostStatsSummary, span: StatsPeriod, served: &str) -> Report {
+    let nothing = HostPeriodStats::default();
+    let period = host
+        .periods
+        .iter()
+        .find(|p| p.key == span.key())
+        .unwrap_or(&nothing);
+    let ever = host.periods.iter().find(|p| p.key == "all");
+    let used =
+        |key: &str| ever.is_none_or(|all| all.services.iter().any(|f| f.key == key && f.count > 0));
+    let in_words = period.bars_unit == "words";
+    let amount = |n: u64| {
+        if in_words {
+            count_noun(n, "word", "words")
+        } else {
+            count_noun(n, "request", "requests")
+        }
+    };
+    let (now, before) = if in_words {
+        (period.words, period.previous_words)
+    } else {
+        (period.requests, period.previous_requests)
+    };
+    let (goal_total, goal_unit) = if host.words_all_time > 0 {
+        (host.words_all_time, "words")
+    } else {
+        (host.requests_all_time, "requests")
+    };
+    let mut handled = Vec::new();
+    if period.transcriptions > 0 && period.ai_requests > 0 {
+        handled.push(format!(
+            "{} speech · {} AI",
+            fmt_thousands(period.transcriptions as i64),
+            fmt_thousands(period.ai_requests as i64)
+        ));
+    } else if period.requests == 0 {
+        handled.push("None in this span".to_owned());
+    } else if period.failed_requests == 0 {
+        handled.push("served cleanly".to_owned());
+    }
+    if period.failed_requests > 0 {
+        handled.push(format!("{} failed", period.failed_requests));
+    }
+    let speed = ratio(period.decode_audio_seconds, period.decode_host_seconds);
+    let by_words = period.words > 0;
+    let total = if by_words {
+        period.words
+    } else {
+        period.requests
+    }
+    .max(1);
+    let (chart_title, average, best) = chart_words(
+        if in_words {
+            "Words served"
+        } else {
+            "Requests served"
+        },
+        &period.bars,
+        span,
+        if in_words { "words" } else { "requests" },
+        if in_words {
+            "No words served yet"
+        } else {
+            "No requests yet"
+        },
+    );
+    Report {
+        caption: format!("{served} · {}", span.span_caption()),
+        value: amount(now),
+        trend: trend(now, before, span, host.first_day),
+        milestone: milestone(
+            "Next host milestone",
+            goal_total,
+            next_goal(goal_total),
+            goal_unit,
+        ),
+        cards: [
+            (
+                &icons::ZAP,
+                "Requests served",
+                fmt_thousands(period.requests as i64),
+                handled.join(" · "),
+            ),
+            (
+                &icons::MIC,
+                "Audio processed",
+                if period.audio_seconds > 0.0 {
+                    hours_text(period.audio_seconds)
+                } else {
+                    "—".into()
+                },
+                if period.audio_seconds > 0.0 {
+                    format!("{} of host compute", hours_text(period.host_seconds))
+                } else {
+                    "Shows after audio is served".into()
+                },
+            ),
+            (
+                &icons::STACK,
+                "Decode speed",
+                if speed > 0.0 {
+                    format!("{speed:.1}×")
+                } else {
+                    "—".into()
+                },
+                if speed > 0.0 {
+                    format!(
+                        "{} per transcription",
+                        quick_seconds(period.decode_host_seconds, period.decode_count)
+                    )
+                } else {
+                    "Shows after a transcription".into()
+                },
+            ),
+            (
+                &icons::CHART_COLUMN,
+                "Host streak",
+                count_noun(host.day_streak, "day", "days"),
+                streak_words(
+                    host.day_streak,
+                    host.longest_streak,
+                    if host.served_today && host.day_streak == 1 {
+                        "Served today"
+                    } else if host.served_today {
+                        "Keep it going"
+                    } else if host.day_streak > 0 {
+                        "Active yesterday"
+                    } else {
+                        "No requests today"
+                    },
+                ),
+            ),
+        ],
+        chart_title,
+        bars: chart_bars(&period.bars, span),
+        average,
+        best,
+        features_title: "Services provided",
+        features: period
+            .services
+            .iter()
+            .filter(|f| used(&f.key))
+            .map(service)
+            .collect(),
+        apps_title: "Paired computers",
+        apps_empty: "Paired computers show up here as they use this host.",
+        apps: period
+            .top_clients
+            .iter()
+            .map(|c| {
+                let n = if by_words { c.words } else { c.requests };
+                (c.name.clone(), n, (n * 100 + total / 2) / total)
+            })
+            .collect(),
+        clients: period
+            .top_clients
+            .iter()
+            .map(|c| {
+                let speed = ratio(c.decode_audio_seconds, c.decode_host_seconds);
+                let mut parts = vec![count_noun(c.requests, "request", "requests")];
+                if speed > 0.0 {
+                    parts.push(format!(
+                        "{speed:.1}× decode ({} avg)",
+                        quick_seconds(c.decode_host_seconds, c.decode_count)
+                    ));
+                }
+                if c.audio_seconds >= 0.5 {
+                    parts.push(format!("{} audio", hours_text(c.audio_seconds)));
+                }
+                if c.failed_requests > 0 {
+                    parts.push(format!("{} failed", c.failed_requests));
+                }
+                (c.name.clone(), parts.join(" · "))
+            })
+            .collect(),
+        rhythm_title: "When clients use this host",
+        rhythm: rhythm_words(&period.grid, "Busiest", "Nothing served in this span yet"),
+        grid: period.grid.clone(),
+        breakdown_title: "How host work breaks down",
+        breakdown_note: if period.host_seconds >= 0.5 {
+            format!("{} total host compute", hours_text(period.host_seconds))
+        } else {
+            String::new()
+        },
+        breakdown: [
+            (
+                "Services",
+                shares(&period.service_shares, 2, |key| {
+                    service_name(key).to_owned()
+                }),
+            ),
+            (
+                "Speech engine",
+                shares(&period.engine_shares, 1, |key| {
+                    if key.is_empty() {
+                        "Unknown engine".to_owned()
+                    } else {
+                        key.to_owned()
+                    }
+                }),
+            ),
+            (
+                "Language",
+                shares(&period.language_shares, 2, language_name),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, parts)| !parts.is_empty())
+        .collect(),
+        activity_title: "Host activity",
+        activity: host.activity.clone(),
+    }
+}
 
-    // Features breakdown + mini sparklines
-    let active_features: Vec<&FeatureStats> =
-        period.features.iter().filter(|f| f.count > 0).collect();
-    if !active_features.is_empty() {
-        let mut fcard = card(t)
-            .gap(10.0)
-            .child(section_label(t, "ACROSS OPENWHISPER"));
-        for feat in active_features {
-            let (one, many) = match feat.key.as_str() {
-                "meetings" => ("meeting", "meetings"),
-                "files" => ("audio file", "audio files"),
-                "walkthroughs" => ("walkthrough", "walkthroughs"),
-                "commands" => ("voice command", "voice commands"),
-                _ => ("item", "items"),
+fn ratio(audio: f64, compute: f64) -> f64 {
+    if compute > 0.0 { audio / compute } else { 0.0 }
+}
+
+fn quick_seconds(total: f64, count: u64) -> String {
+    let each = total / count.max(1) as f64;
+    if each < 1.0 {
+        format!("{:.0} ms", each * 1000.0)
+    } else {
+        format!("{each:.1} s")
+    }
+}
+
+/// The next round number past `total`, as the word count's own milestones step.
+fn next_goal(total: u64) -> u64 {
+    let mut goal = 1000;
+    for step in [5, 2].into_iter().cycle() {
+        if goal > total {
+            break;
+        }
+        goal *= step;
+    }
+    goal
+}
+
+fn milestone(name: &str, total: u64, goal: u64, unit: &str) -> (String, String, f32) {
+    (
+        format!("{name}: {} {unit}", fmt_thousands(goal as i64)),
+        format!("{} to go", fmt_thousands(goal.saturating_sub(total) as i64)),
+        (total as f64 / goal.max(1) as f64).clamp(0.0, 1.0) as f32,
+    )
+}
+
+/// This span against the one before it, and whether it went up.
+fn trend(
+    now: u64,
+    before: Option<u64>,
+    span: StatsPeriod,
+    first_day: Option<NaiveDate>,
+) -> Option<(String, Option<bool>)> {
+    let earlier = match span {
+        StatsPeriod::Week => "the 7 days before",
+        StatsPeriod::Month => "the 30 days before",
+        StatsPeriod::All => {
+            return first_day.map(|day| (format!("Since {}", day.format("%b %-d, %Y")), None));
+        }
+    };
+    let before = before.filter(|&n| n > 0)?;
+    let change = ((now as f64 - before as f64) * 100.0 / before as f64).round() as i64;
+    Some(match change {
+        0 => (format!("Same as {earlier}"), None),
+        up if up > 0 => (format!("↑ {up}% vs {earlier}"), Some(true)),
+        down => (format!("↓ {}% vs {earlier}", -down), Some(false)),
+    })
+}
+
+fn streak_words(now: u64, best: u64, words: &str) -> String {
+    if best > now {
+        format!("{words} · best {best}")
+    } else {
+        words.to_owned()
+    }
+}
+
+/// Every bar with the label under it; most of a month's have none.
+fn chart_bars(bars: &[(NaiveDate, u64)], span: StatsPeriod) -> Vec<(String, u64)> {
+    let last = bars.len().saturating_sub(1);
+    bars.iter()
+        .enumerate()
+        .map(|(i, (day, n))| {
+            let label = match span {
+                StatsPeriod::All => day.format("%b").to_string(),
+                _ if i == last => "Today".to_owned(),
+                StatsPeriod::Week => day.format("%a").to_string(),
+                StatsPeriod::Month if (last - i).is_multiple_of(7) => {
+                    day.format("%b %-d").to_string()
+                }
+                StatsPeriod::Month => String::new(),
             };
-            let mut details = Vec::new();
-            if feat.seconds > 0.0 {
-                details.push(format!("{} of audio", hours_text(feat.seconds)));
-            }
-            if feat.words > 0 {
-                details.push(count_noun(feat.words, "word", "words"));
-            }
-            if feat.shots > 0 {
-                details.push(count_noun(feat.shots, "screenshot", "screenshots"));
-            }
-            fcard = fcard.child(
+            (label, *n)
+        })
+        .collect()
+}
+
+/// The chart's title, its average, and its best day or month.
+fn chart_words(
+    what: &str,
+    bars: &[(NaiveDate, u64)],
+    span: StatsPeriod,
+    noun: &str,
+    none: &str,
+) -> (String, String, String) {
+    let unit = if span == StatsPeriod::All {
+        "month"
+    } else {
+        "day"
+    };
+    let sum: u64 = bars.iter().map(|(_, n)| n).sum();
+    let average = sum as f64 / bars.len().max(1) as f64;
+    let best = bars
+        .iter()
+        .max_by_key(|(_, n)| *n)
+        .filter(|(_, n)| *n > 0)
+        .map_or_else(
+            || none.to_owned(),
+            |(day, n)| {
+                let when = if unit == "month" {
+                    day.format("%B %Y")
+                } else {
+                    day.format("%a, %b %-d")
+                };
+                format!("Best {unit}: {when} · {} {noun}", fmt_thousands(*n as i64))
+            },
+        );
+    (
+        format!("{what} per {unit}"),
+        if sum > 0 {
+            format!("· avg {}", fmt_thousands(average.round() as i64))
+        } else {
+            String::new()
+        },
+        best,
+    )
+}
+
+fn rhythm_words(grid: &[Vec<u64>], most: &str, none: &str) -> String {
+    let peak = grid
+        .iter()
+        .enumerate()
+        .flat_map(|(day, hours)| {
+            hours
+                .iter()
+                .enumerate()
+                .map(move |(hour, n)| (*n, day, hour))
+        })
+        .max_by_key(|(n, day, hour)| (*n, std::cmp::Reverse((*day, *hour))))
+        .filter(|(n, _, _)| *n > 0);
+    let Some((_, day, hour)) = peak else {
+        return none.to_owned();
+    };
+    let days = [
+        "Mondays",
+        "Tuesdays",
+        "Wednesdays",
+        "Thursdays",
+        "Fridays",
+        "Saturdays",
+        "Sundays",
+    ];
+    let hour = match hour {
+        0 => "12 AM".to_owned(),
+        12 => "12 PM".to_owned(),
+        h if h < 12 => format!("{h} AM"),
+        h => format!("{} PM", h - 12),
+    };
+    format!("{most} on {} around {hour}", days[day.min(6)])
+}
+
+fn shares(
+    parts: &[(String, u64)],
+    least: usize,
+    name: impl Fn(&str) -> String,
+) -> Vec<(String, u64)> {
+    let total: u64 = parts.iter().map(|(_, n)| n).sum();
+    if total == 0 || parts.len() < least {
+        return Vec::new();
+    }
+    parts.iter().map(|(key, n)| (name(key), *n)).collect()
+}
+
+fn category_name(key: &str) -> String {
+    match key {
+        "email" => "Email",
+        "work" => "Work",
+        "personal" => "Personal",
+        "other" => "Other apps",
+        _ => "Unrecognized apps",
+    }
+    .to_owned()
+}
+
+fn level_name(key: &str) -> String {
+    match key {
+        "" => "Off".to_owned(),
+        key => key[..1].to_uppercase() + &key[1..],
+    }
+}
+
+fn language_name(key: &str) -> String {
+    ow_core::catalog::language_label(key)
+}
+
+fn joined(parts: [String; 3]) -> String {
+    parts
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn feature(f: &FeatureStats) -> Feature {
+    let words = |n: u64| {
+        if n > 0 {
+            count_noun(n, "word", "words")
+        } else {
+            String::new()
+        }
+    };
+    let audio = |tail: &str| {
+        if f.seconds >= 1.0 {
+            format!("{} {tail}", hours_text(f.seconds))
+        } else {
+            String::new()
+        }
+    };
+    let none = String::new();
+    let (mark, name, detail): (&'static Icon, _, _) = match f.key.as_str() {
+        "meetings" => (
+            &icons::USERS,
+            "Meetings",
+            joined([
+                count_noun(f.count, "meeting", "meetings"),
+                audio("captured"),
+                if f.count > 1 && f.seconds >= 1.0 {
+                    format!("avg {}", hours_text(f.seconds / f.count as f64))
+                } else {
+                    none
+                },
+            ]),
+        ),
+        "files" => (
+            &icons::AUDIO_LINES,
+            "Audio files",
+            joined([
+                count_noun(f.count, "file", "files"),
+                audio("of audio"),
+                words(f.words),
+            ]),
+        ),
+        "walkthroughs" => (
+            &icons::CAMERA,
+            "Walkthroughs",
+            joined([
+                count_noun(f.count, "walkthrough", "walkthroughs"),
+                if f.shots > 0 {
+                    count_noun(f.shots, "screenshot", "screenshots")
+                } else {
+                    none
+                },
+                String::new(),
+            ]),
+        ),
+        "actions" => {
+            let mut parts = vec![format!("{} sent", f.count)];
+            parts.extend(f.top.iter().map(|(name, n)| format!("{name} {n}")));
+            (&icons::SEND, "Actions", parts.join(" · "))
+        }
+        "commands" => (
+            &icons::TERMINAL,
+            "Commands",
+            joined([
+                format!("{} run", f.count),
+                if f.words > 0 {
+                    format!("{} rewritten", words(f.words))
+                } else {
+                    none
+                },
+                String::new(),
+            ]),
+        ),
+        "snippets" => (
+            &icons::TEXT_PLUS,
+            "Snippets",
+            joined([
+                format!("{} used", f.count),
+                if f.words > 0 {
+                    format!("wrote {} for you", words(f.words))
+                } else {
+                    none
+                },
+                String::new(),
+            ]),
+        ),
+        _ => (
+            &icons::BOOK,
+            "Dictionary",
+            format!(
+                "{} applied",
+                count_noun(f.count, "correction", "corrections")
+            ),
+        ),
+    };
+    Feature {
+        mark,
+        name,
+        detail: if f.count == 0 {
+            "None in this span".into()
+        } else {
+            detail
+        },
+        trend: f.trend.clone(),
+    }
+}
+
+fn service(f: &HostServiceStats) -> Feature {
+    let (mark, one, many): (&'static Icon, _, _) = match f.key.as_str() {
+        "transcribe" => (&icons::MIC, "transcription", "transcriptions"),
+        "text_cleanup" => (&icons::WAND_SPARKLES, "rewrite", "rewrites"),
+        "fast_judge" => (&icons::ZAP, "judgment", "judgments"),
+        "file_decode" => (&icons::UPLOAD, "file", "files"),
+        "meeting" => (&icons::NOTEBOOK, "meeting", "meetings"),
+        "walkthrough" => (&icons::CAMERA, "write-up", "write-ups"),
+        "agent_ask" => (&icons::SEND, "question", "questions"),
+        "record_stored" => (&icons::STACK, "record", "records"),
+        _ => (&icons::USERS, "request", "requests"),
+    };
+    let third = if f.words > 0 {
+        count_noun(f.words, "word", "words")
+    } else if f.host_seconds > 0.0 && f.count > 0 {
+        format!("avg {}", quick_seconds(f.host_seconds, f.count))
+    } else {
+        String::new()
+    };
+    Feature {
+        mark,
+        name: service_name(&f.key),
+        detail: if f.count == 0 {
+            "None in this span".into()
+        } else {
+            joined([
+                count_noun(f.count, one, many),
+                if f.audio_seconds >= 0.5 {
+                    format!("{} of audio", hours_text(f.audio_seconds))
+                } else {
+                    String::new()
+                },
+                third,
+            ])
+        },
+        trend: f.trend.clone(),
+    }
+}
+
+fn service_name(key: &str) -> &'static str {
+    match key {
+        "transcribe" => "Speech transcriptions",
+        "text_cleanup" => "AI cleanup & rewrites",
+        "fast_judge" => "Fast judgments",
+        "file_decode" => "Uploaded audio files",
+        "meeting_ai" => "Meeting AI & speaker ID",
+        "meeting" => "Stored client meetings",
+        "walkthrough" => "Walkthrough write-ups",
+        "agent_ask" => "Agent questions",
+        "record_stored" => "Records stored",
+        _ => "Other work",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing a report
+// ---------------------------------------------------------------------------
+
+fn words(t: &Theme, words: impl Into<String>, size: f32, weight: f32) -> El {
+    text(words.into())
+        .font(font(size, weight).lh((size * 1.3).round()))
+        .color(t.text)
+}
+
+fn quiet(t: &Theme, line: impl Into<String>) -> El {
+    words(t, line, 12.0, 440.0).color(t.muted)
+}
+
+/// A section the rail can jump to.
+fn section(t: &Theme, key: &str, title: &str, note: String) -> El {
+    col()
+        .key(format!("stats-{key}"))
+        .focusable(true)
+        .no_focus_ring()
+        .label(title)
+        .w_full()
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(words(t, title, 15.0, 700.0).grow(1.0))
+                .children((!note.is_empty()).then(|| quiet(t, note))),
+        )
+}
+
+fn sections(t: &Theme, r: &Report, wide: bool, scope: StatsScope) -> Vec<El> {
+    let apps = apps_section(t, r);
+    let features = features_section(t, r);
+    let rhythm = section(t, "rhythm", r.rhythm_title, String::new())
+        .child(words(t, r.rhythm.clone(), 12.0, 600.0))
+        .child(week_grid(t, &r.grid));
+    let mut out = vec![headline(t, r, wide), cards(t, r, wide)];
+    if wide && scope == StatsScope::Local && features.is_some() {
+        let half = || col().flex_basis(0.0).grow(1.0).min_w(0.0).gap(14.0);
+        out.push(
+            row()
+                .w_full()
+                .gap(14.0)
+                .child(half().children(features.map(|f| f.grow(1.0))))
+                .child(half().child(apps).child(rhythm)),
+        );
+    } else {
+        out.push(apps);
+        out.extend(features);
+        if !r.clients.is_empty() {
+            out.push(
+                section(t, "clients", "Client performance", String::new()).children(
+                    r.clients.iter().map(|(name, detail)| {
+                        col()
+                            .w_full()
+                            .gap(2.0)
+                            .child(words(t, name.clone(), 13.0, 600.0))
+                            .child(quiet(t, detail.clone()).wrap().w_full())
+                    }),
+                ),
+            );
+        }
+        out.push(rhythm);
+    }
+    if !r.breakdown.is_empty() || !r.breakdown_note.is_empty() {
+        out.push(
+            section(t, "breakdown", r.breakdown_title, r.breakdown_note.clone()).children(
+                r.breakdown
+                    .iter()
+                    .map(|(name, parts)| split(t, name, parts)),
+            ),
+        );
+    }
+    let active = r.activity.iter().filter(|(_, n)| *n > 0).count();
+    out.push(
+        section(
+            t,
+            "activity",
+            r.activity_title,
+            format!(
+                "{active} active {} this past year",
+                if active == 1 { "day" } else { "days" }
+            ),
+        )
+        .child(year_map(t, &r.activity)),
+    );
+    out
+}
+
+fn headline(t: &Theme, r: &Report, wide: bool) -> El {
+    let tone = match &r.trend {
+        Some((_, Some(true))) => t.green_text,
+        Some((_, Some(false))) => t.amber_text,
+        _ => t.muted,
+    };
+    let total = col()
+        .gap(4.0)
+        .justify_center()
+        .child(words(t, r.caption.clone(), 13.0, 600.0))
+        .child(words(t, r.value.clone(), 36.0, 700.0).color(t.accent_soft))
+        .children(r.trend.as_ref().map(|(line, _)| {
+            row().child(
+                words(t, line.clone(), 11.0, 600.0)
+                    .color(tone)
+                    .px(8.0)
+                    .py(2.0)
+                    .radius(8.0)
+                    .fill(tone.alpha(0.12)),
+            )
+        }));
+    let chart = col().gap(6.0).child(bar_chart(t, &r.bars)).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(words(t, r.chart_title.clone(), 12.0, 600.0))
+            .child(quiet(t, r.average.clone()))
+            .child(el().grow(1.0))
+            .child(quiet(t, r.best.clone()).truncate()),
+    );
+    let top = if wide {
+        row()
+            .w_full()
+            .gap(16.0)
+            .child(total.flex_basis(0.0).grow(2.0).min_w(0.0))
+            .child(chart.flex_basis(0.0).grow(3.0).min_w(0.0))
+    } else {
+        col()
+            .w_full()
+            .gap(16.0)
+            .child(total.w_full())
+            .child(chart.w_full())
+    };
+    let (goal, left, done) = &r.milestone;
+    col()
+        .key("stats-overview")
+        .focusable(true)
+        .no_focus_ring()
+        .label(format!("{}: {}", r.caption, r.value))
+        .w_full()
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(t.accent.alpha(if t.dark { 0.12 } else { 0.08 }))
+        .border(1.0, t.accent.alpha(0.28))
+        .child(top)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(words(t, goal.clone(), 12.0, 480.0))
+                .child(words(t, left.clone(), 12.0, 480.0)),
+        )
+        .child(share_bar(t, *done))
+}
+
+fn cards(t: &Theme, r: &Report, wide: bool) -> El {
+    let card = |(mark, name, value, detail): &(&'static Icon, &str, String, String)| {
+        col()
+            .flex_basis(0.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(1.0)
+            .child(
                 row()
-                    .key(format!("feat-{}", feat.key))
-                    .w_full()
-                    .padding(10.0)
-                    .radius(10.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
+                    .gap(6.0)
                     .center_y()
-                    .justify_between()
-                    .gap(12.0)
+                    .child(glyph(t, mark, 20.0))
+                    .child(words(t, *name, 13.0, 600.0).truncate()),
+            )
+            .child(words(t, value.clone(), 22.0, 700.0).truncate())
+            .child(quiet(t, detail.clone()).truncate())
+    };
+    let line = |cards: &[_]| {
+        row()
+            .w_full()
+            .gap(16.0)
+            .children(cards.iter().map(card).collect::<Vec<_>>())
+    };
+    if wide {
+        line(&r.cards).px(12.0)
+    } else {
+        col()
+            .w_full()
+            .px(12.0)
+            .gap(14.0)
+            .child(line(&r.cards[..2]))
+            .child(line(&r.cards[2..]))
+    }
+}
+
+/// An icon on a round of its own color.
+fn glyph(t: &Theme, mark: &'static Icon, size: f32) -> El {
+    let ink = icons::tint(t, mark, t.accent_soft);
+    row()
+        .size(size, size)
+        .shrink_by(0.0)
+        .center()
+        .radius(size * 0.3)
+        .fill(t.accent.alpha(0.14))
+        .child(icon(mark, size * 0.62).color(ink))
+}
+
+fn features_section(t: &Theme, r: &Report) -> Option<El> {
+    if r.features.is_empty() {
+        return None;
+    }
+    Some(
+        section(t, "features", r.features_title, String::new()).children(r.features.iter().map(
+            |f| {
+                row()
+                    .w_full()
+                    .py(5.0)
+                    .gap(9.0)
+                    .center_y()
+                    .child(glyph(t, f.mark, 26.0))
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(count_noun(feat.count, one, many))
-                                    .font(font(13.0, 600.0))
-                                    .color(t.text),
-                            )
-                            .child(
-                                text(details.join(" · "))
-                                    .font(font(11.5, 420.0))
-                                    .color(t.muted),
-                            ),
+                            .gap(1.0)
+                            .child(words(t, f.name, 13.0, 600.0))
+                            .child(quiet(t, f.detail.clone()).wrap().w_full()),
                     )
-                    .child(gpu_trend_sparkline(t, &feat.trend, t.accent)),
-            );
-        }
-        out = out.child(fcard);
-    }
-
-    // When you dictate: 7x24 GPU heatmap
-    if period.words > 0 && !period.grid.is_empty() {
-        out = out.child(
-            card(t)
-                .gap(10.0)
-                .child(section_label(t, "WHEN YOU DICTATE (DAY × HOUR)"))
-                .child(gpu_week_grid(t, &period.grid, t.accent)),
-        );
-    }
-
-    // Where you dictate: App usage breakdown bars
-    let app_rows: Vec<(String, u64, String)> = if !period.top_apps.is_empty() {
-        let total: u64 = period.top_apps.iter().map(|(_, w)| *w).sum::<u64>().max(1);
-        period
-            .top_apps
-            .iter()
-            .map(|(name, words)| {
-                let pct = (*words as f64 / total as f64) * 100.0;
-                (
-                    name.clone(),
-                    *words,
-                    format!("{} ({:.0}%)", count_noun(*words, "word", "words"), pct),
-                )
-            })
-            .collect()
-    } else {
-        s.app_breakdown
-            .iter()
-            .map(|a| {
-                (
-                    a.app_name.clone(),
-                    a.words.max(0) as u64,
-                    format!(
-                        "{} words · {} dictations ({:.0}%)",
-                        fmt_thousands(a.words),
-                        a.dictations,
-                        a.percentage
-                    ),
-                )
-            })
-            .collect()
-    };
-
-    let mut apps_card = card(t)
-        .gap(10.0)
-        .child(section_label(t, "WHERE YOU DICTATE (TOP APPS)"));
-    if app_rows.is_empty() {
-        apps_card = apps_card.child(empty_state(
-            t,
-            &icons::CHART_COLUMN,
-            "No app breakdown yet",
-            "Dictate into your favorite apps and RustyWhisper will track words per app locally.",
-        ));
-    } else {
-        apps_card = apps_card.child(gpu_share_rows(t, "local-app", &app_rows));
-    }
-    out = out.child(apps_card);
-
-    // YearMap 53-week GPU activity contribution heatmap
-    if !usage.activity.is_empty() && usage.words_all_time > 0 {
-        out = out.child(
-            card(t)
-                .gap(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .justify_between()
-                        .child(section_label(t, "THE LAST YEAR (53-WEEK ACTIVITY)"))
-                        .child(
-                            text(format!(
-                                "{} total",
-                                count_noun(usage.words_all_time, "word", "words")
-                            ))
-                            .font(font(11.5, 500.0))
-                            .color(t.muted),
-                        ),
-                )
-                .child(gpu_year_map(t, &usage.activity, t.green)),
-        );
-    }
-
-    out
+                    .child(trend_bars(t, &f.trend))
+            },
+        )),
+    )
 }
 
-fn host_stats_view(t: &Theme, summary: &HostStatsSummary, span: StatsPeriod) -> El {
-    if summary.requests_all_time == 0 {
-        return empty_state(
-            t,
-            &icons::SERVER,
-            "Nothing served yet",
-            "Counting starts when a paired computer sends its first transcription or AI request.",
-        );
+fn apps_section(t: &Theme, r: &Report) -> El {
+    let most = r.apps.iter().map(|(_, n, _)| *n).max().unwrap_or(0).max(1);
+    let list = section(t, "apps", r.apps_title, String::new());
+    if r.apps.is_empty() {
+        return list.child(quiet(t, r.apps_empty).wrap().w_full());
     }
-    let default_period = HostPeriodStats::default();
-    let period = summary
-        .periods
-        .iter()
-        .find(|p| p.key == span.key())
-        .or_else(|| summary.periods.first())
-        .unwrap_or(&default_period);
-
-    let speech = period.bars_unit == "words";
-    let change = if speech {
-        change_text(period.words, period.previous_words)
-    } else {
-        change_text(period.requests, period.previous_requests)
-    };
-    let speed = if period.decode_host_seconds > 0.0 {
-        period.decode_audio_seconds / period.decode_host_seconds
-    } else {
-        0.0
-    };
-
-    let hero = card(t)
-        .gap(12.0)
-        .child(
-            col()
-                .gap(4.0)
-                .child(
-                    text(format!(
-                        "{} · {}",
-                        if speech { "TRANSCRIBED" } else { "ANSWERED" },
-                        span.span_caption().to_uppercase()
-                    ))
-                    .font(font(11.0, 650.0))
-                    .color(t.muted),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .gap(10.0)
-                        .child(
-                            text(if speech {
-                                count_noun(period.words, "word", "words")
-                            } else {
-                                count_noun(period.requests, "request", "requests")
-                            })
-                            .font(font(26.0, 720.0))
-                            .color(t.text),
-                        )
-                        .child(if let Some(ch) = change {
-                            badge(ch, t.accent_soft, t.tint)
-                        } else {
-                            el()
-                        }),
-                ),
-        )
-        .child(gpu_bar_chart(
-            t,
-            &period.bars,
-            span,
-            t.purple,
-            t.purple_text,
-        ))
-        .child(divider(t))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .child(kpi_tile(
-                    t,
-                    "Requests",
-                    fmt_thousands(period.requests as i64),
-                    if period.failed_requests > 0 {
-                        format!("{} failed", period.failed_requests)
-                    } else {
-                        "None failed".into()
-                    },
-                    t.accent_soft,
-                ))
-                .child(kpi_tile(
-                    t,
-                    "Audio transcribed",
-                    hours_text(period.decode_audio_seconds),
-                    count_noun(period.transcriptions, "transcription", "transcriptions"),
-                    t.green_text,
-                ))
-                .child(kpi_tile(
-                    t,
-                    "Decode speed",
-                    if speed > 0.0 {
-                        format!("{speed:.1}× RT")
-                    } else {
-                        "—".into()
-                    },
-                    if period.decode_count > 0 {
-                        format!(
-                            "{:.1}s avg",
-                            period.decode_host_seconds / period.decode_count as f64
-                        )
-                    } else {
-                        "No audio in span".into()
-                    },
-                    t.purple_text,
-                ))
-                .child(kpi_tile(
-                    t,
-                    "AI requests",
-                    fmt_thousands(period.ai_requests as i64),
-                    count_noun(summary.client_count, "computer", "computers"),
-                    t.amber_text,
-                )),
-        );
-
-    let mut out = col().w_full().gap(14.0).child(hero);
-
-    let active_services: Vec<_> = period
-        .services
-        .iter()
-        .filter(|sv| sv.count + sv.failed > 0)
-        .collect();
-    if !active_services.is_empty() {
-        let mut scard = card(t).gap(8.0).child(section_label(t, "BY SERVICE"));
-        for sv in active_services {
-            let label = host_service_label(&sv.key);
-            let mut sub = vec![count_noun(sv.count, "request", "requests")];
-            if sv.audio_seconds > 0.0 {
-                sub.push(format!("{} audio", hours_text(sv.audio_seconds)));
-            }
-            if sv.failed > 0 {
-                sub.push(format!("{} failed", sv.failed));
-            }
-            scard = scard.child(
+    list.children(r.apps.iter().map(|(name, n, share)| {
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(words(t, name.clone(), 13.0, 600.0).truncate().w(90.0))
+            .child(share_bar(t, *n as f32 / most as f32).grow(1.0).min_w(0.0))
+            .child(words(t, fmt_thousands(*n as i64), 12.0, 600.0))
+            .child(
                 row()
-                    .key(format!("hsv-{}", sv.key))
-                    .w_full()
-                    .padding(10.0)
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text(label).font(font(13.0, 600.0)).color(t.text))
-                            .child(text(sub.join(" · ")).font(font(11.5, 420.0)).color(t.muted)),
-                    )
-                    .child(gpu_trend_sparkline(t, &sv.trend, t.purple)),
-            );
-        }
-        out = out.child(scard);
-    }
-
-    if !period.top_clients.is_empty() {
-        let client_rows: Vec<(String, u64, String)> = period
-            .top_clients
-            .iter()
-            .map(|c| {
-                let val = if period.words > 0 {
-                    c.words
-                } else {
-                    c.requests
-                };
-                let mut detail = Vec::new();
-                if c.words > 0 {
-                    detail.push(count_noun(c.words, "word", "words"));
-                }
-                detail.push(count_noun(c.requests, "request", "requests"));
-                (c.name.clone(), val, detail.join(" · "))
-            })
-            .collect();
-        out = out.child(
-            card(t)
-                .gap(10.0)
-                .child(section_label(t, "BY COMPUTER"))
-                .child(gpu_share_rows(t, "host-client", &client_rows)),
-        );
-    }
-
-    if !period.grid.is_empty() {
-        out = out.child(
-            card(t)
-                .gap(10.0)
-                .child(section_label(t, "WHEN IT WAS BUSY"))
-                .child(gpu_week_grid(t, &period.grid, t.purple)),
-        );
-    }
-
-    out
+                    .w(34.0)
+                    .justify_end()
+                    .child(quiet(t, format!("{share}%"))),
+            )
+    }))
 }
 
-fn kpi_tile(t: &Theme, label: &str, value: String, note: String, accent: Color) -> El {
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(12.0)
-        .gap(3.0)
-        .radius(11.0)
-        .fill(t.field)
-        .border(1.0, t.border)
-        .child(
-            text(label.to_string())
-                .font(font(11.0, 560.0))
-                .color(t.muted),
-        )
-        .child(text(value).font(font(17.0, 700.0)).color(accent).truncate())
-        .child(text(note).font(font(11.0, 420.0)).color(t.faint).truncate())
-}
-
-/// GPU-rendered vertical bar chart (`rune::canvas_with` + `rune::Shape`).
-fn gpu_bar_chart(
-    t: &Theme,
-    bars: &[(NaiveDate, u64)],
-    span: StatsPeriod,
-    bar_color: Color,
-    latest_color: Color,
-) -> El {
-    if bars.is_empty() {
-        return el().h(120.0).w_full().center().child(
-            text("No activity recorded in this span yet.")
-                .font(font(12.0, 440.0))
-                .color(t.faint),
-        );
-    }
-
-    let values: Vec<u64> = bars.iter().map(|(_, v)| *v).collect();
-    let max_val = values.iter().copied().max().unwrap_or(1).max(1);
-    let guide_color = t.border.alpha(0.55);
-    let zero_color = t.border_strong.alpha(0.7);
-    let n = values.len();
-
-    let chart_canvas = canvas_with(move |[cw, ch], _| {
-        let mut sh = Shape::new();
-        let pad_top = 8.0_f32;
-        let pad_bot = 6.0_f32;
-        let usable_h = (ch - pad_top - pad_bot).max(10.0);
-
-        // Subtle horizontal guide lines
-        for step in 0..=3 {
-            let y = pad_top + usable_h * (step as f32 / 3.0);
-            sh = sh.line([0.0, y], [cw, y], 1.0, LineCap::Round, guide_color);
-        }
-
-        let gap = if n > 14 { 3.0 } else { 10.0 };
-        let bar_w = ((cw - gap * (n.saturating_sub(1) as f32)) / n.max(1) as f32).max(2.0);
-        let rad = (bar_w * 0.35).min(6.0);
-
-        for (idx, &val) in values.iter().enumerate() {
-            let x = idx as f32 * (bar_w + gap);
-            let is_last = idx + 1 == n;
-            if val == 0 {
-                let y = pad_top + usable_h - 2.0;
-                sh = sh.rounded_rect([x, y, bar_w, 2.5], 1.0, zero_color);
-            } else {
-                let frac = (val as f32 / max_val as f32).clamp(0.05, 1.0);
-                let bh = (usable_h * frac).max(4.0);
-                let y = pad_top + usable_h - bh;
-                let fill = if is_last { latest_color } else { bar_color };
-                sh = sh.rounded_rect([x, y, bar_w, bh], rad, fill);
-            }
-        }
-        sh
-    })
-    .w_full()
-    .h(128.0)
-    .a11y_hidden();
-
-    let every = if n > 12 { 6 } else { 1 };
-    let mut labels_row = row().w_full().gap(if n > 14 { 3.0 } else { 10.0 });
-    for (idx, (day, _)) in bars.iter().enumerate() {
-        let show = (n - 1 - idx).is_multiple_of(every);
-        let lbl = if show {
-            bar_label(*day, span)
-        } else {
-            String::new()
-        };
-        labels_row = labels_row.child(
-            el().key(format!("blbl-{idx}"))
-                .grow(1.0)
-                .min_w(0.0)
-                .center()
-                .child(
-                    text(lbl)
-                        .font(font(10.5, if idx + 1 == n { 620.0 } else { 440.0 }))
-                        .color(if idx + 1 == n { t.text } else { t.faint })
-                        .truncate(),
-                ),
-        );
-    }
-
+/// Shares of one whole as a line of percentages over a divided bar.
+fn split(t: &Theme, name: &str, parts: &[(String, u64)]) -> El {
+    let total = parts.iter().map(|(_, n)| n).sum::<u64>().max(1);
+    let legend = parts
+        .iter()
+        .map(|(name, n)| format!("{name} {}%", (n * 100 + total / 2) / total))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let fractions: Vec<f32> = parts
+        .iter()
+        .map(|(_, n)| *n as f32 / total as f32)
+        .collect();
+    let ink = t.accent;
     col()
         .w_full()
-        .gap(5.0)
-        .child(chart_canvas)
-        .child(labels_row)
+        .gap(4.0)
+        .child(words(t, name, 12.0, 600.0))
+        .child(quiet(t, legend).wrap().w_full())
+        .child(
+            canvas_with(move |[w, h], _| {
+                let mut shape = Shape::new();
+                let mut x = 0.0;
+                for (i, part) in fractions.iter().enumerate() {
+                    let wide = (part * w - 2.0).max(2.0);
+                    let strong = [1.0, 0.7, 0.48, 0.3][i.min(3)];
+                    shape = shape.rounded_rect([x, 0.0, wide, h], 3.0, ink.alpha(strong));
+                    x += part * w;
+                }
+                shape
+            })
+            .w_full()
+            .h(10.0)
+            .a11y_hidden(),
+        )
 }
 
-/// GPU-rendered mini trend sparkline for feature & service rows.
-fn gpu_trend_sparkline(t: &Theme, values: &[u64], color: Color) -> El {
-    let bucket = values.len().div_ceil(12).max(1);
-    let mut shown = Vec::new();
-    let mut end = values.len();
-    while end > 0 {
-        let start = end.saturating_sub(bucket);
-        let sum: u64 = values[start..end].iter().sum();
-        shown.push(sum);
-        end = start;
-    }
-    shown.reverse();
-    let max_v = shown.iter().copied().max().unwrap_or(1).max(1);
-    let base = t.border_strong.alpha(0.6);
-
-    canvas_with(move |[cw, ch], _| {
-        let mut sh = Shape::new();
-        let n = shown.len().max(1);
-        let gap = 2.0_f32;
-        let bw = ((cw - gap * (n.saturating_sub(1) as f32)) / n as f32).max(2.0);
-        for (i, &v) in shown.iter().enumerate() {
-            let x = i as f32 * (bw + gap);
-            let h = if v == 0 {
-                2.5
-            } else {
-                ((v as f32 / max_v as f32) * ch).clamp(3.0, ch)
-            };
-            let c = if v == 0 { base } else { color };
-            sh = sh.rounded_rect([x, ch - h, bw, h], 1.5, c);
+fn share_bar(t: &Theme, done: f32) -> El {
+    let (track, ink) = (faint_cell(t), t.accent);
+    let done = done.clamp(0.0, 1.0);
+    canvas_with(move |[w, h], _| {
+        let shape = Shape::new().rounded_rect([0.0, 0.0, w, h], h / 2.0, track);
+        if done > 0.0 {
+            shape.rounded_rect([0.0, 0.0, (w * done).max(h), h], h / 2.0, ink)
+        } else {
+            shape
         }
-        sh
     })
-    .size(84.0, 28.0)
+    .w_full()
+    .h(6.0)
     .a11y_hidden()
 }
 
-/// GPU-rendered 7×24 Mon–Sun hour-of-day activity heatmap.
-fn gpu_week_grid(t: &Theme, grid: &[Vec<u64>], base_color: Color) -> El {
-    let rows_data: Vec<Vec<u64>> = grid.to_vec();
-    let top = rows_data
-        .iter()
-        .flat_map(|r| r.iter())
-        .copied()
-        .max()
-        .unwrap_or(0);
-    let empty_cell = t.field;
-    let border_cell = t.border.alpha(0.45);
-
-    let mut day_labels = col().w(34.0).gap(4.0);
-    for wd in WEEKDAYS {
-        day_labels = day_labels.child(
-            el().key(format!("wg-day-{wd}"))
-                .h(14.0)
-                .center_y()
-                .child(text(wd).font(font(10.5, 520.0)).color(t.muted)),
-        );
+fn faint_cell(t: &Theme) -> Color {
+    if t.dark {
+        Color::WHITE.alpha(0.10)
+    } else {
+        Color::BLACK.alpha(0.08)
     }
-
-    let heat_canvas = canvas_with(move |[cw, ch], _| {
-        let mut sh = Shape::new();
-        let cols = 24usize;
-        let rows = 7usize;
-        let gap_x = 3.0_f32;
-        let gap_y = 4.0_f32;
-        let cell_w = ((cw - gap_x * (cols - 1) as f32) / cols as f32).max(2.0);
-        let cell_h = ((ch - gap_y * (rows - 1) as f32) / rows as f32).max(2.0);
-        let rad = (cell_h * 0.28).min(3.5);
-
-        for (r, hours) in rows_data.iter().take(rows).enumerate() {
-            let y = r as f32 * (cell_h + gap_y);
-            for c in 0..cols {
-                let x = c as f32 * (cell_w + gap_x);
-                let val = hours.get(c).copied().unwrap_or(0);
-                let fill = shade_color(val, top, base_color, empty_cell, border_cell);
-                sh = sh.rounded_rect([x, y, cell_w, cell_h], rad, fill);
-            }
-        }
-        sh
-    })
-    .grow(1.0)
-    .min_w(0.0)
-    .h(122.0)
-    .a11y_hidden();
-
-    let mut hour_ticks = row().w_full().pl(38.0);
-    for label in ["0:00", "6:00", "12:00", "18:00"] {
-        hour_ticks = hour_ticks.child(
-            el().key(format!("wg-hr-{label}"))
-                .grow(1.0)
-                .child(text(label).font(font(10.0, 460.0)).color(t.faint)),
-        );
-    }
-
-    col()
-        .w_full()
-        .gap(5.0)
-        .child(row().w_full().gap(4.0).child(day_labels).child(heat_canvas))
-        .child(hour_ticks)
 }
 
-/// GPU-rendered 53-week × 7-day YearMap contribution heatmap.
-fn gpu_year_map(t: &Theme, days: &[(NaiveDate, u64)], base_color: Color) -> El {
+/// The words of each day or month, the last one bright, with its label under it.
+fn bar_chart(t: &Theme, bars: &[(String, u64)]) -> El {
+    let values: Vec<u64> = bars.iter().map(|(_, n)| *n).collect();
+    let most = values.iter().copied().max().unwrap_or(0).max(1);
+    let (ink, stub) = (t.accent, faint_cell(t));
+    let count = values.len().max(1);
+    let gap = if count > 14 { 3.0 } else { 28.0 };
+    let last = values.len().saturating_sub(1);
+    let chart = canvas_with(move |[w, h], _| {
+        let wide = ((w - gap * (count - 1) as f32) / count as f32).max(2.0);
+        let mut shape = Shape::new();
+        for (i, &n) in values.iter().enumerate() {
+            let x = i as f32 * (wide + gap);
+            if n == 0 {
+                shape = shape.rounded_rect([x, h - 4.0, wide, 4.0], 2.0, stub);
+            } else {
+                let tall = (h * n as f32 / most as f32).max(6.0);
+                let strong = if i == last { 1.0 } else { 0.48 };
+                shape = shape.rounded_rect([x, h - tall, wide, tall], 4.0, ink.alpha(strong));
+            }
+        }
+        shape
+    })
+    .w_full()
+    .h(66.0)
+    .a11y_hidden();
+    let mut labels = row().w_full().gap(if count > 14 { 0.0 } else { 8.0 });
+    // A month's labels are wider than its bars, so only those that have one take room.
+    let shown = bars.iter().filter(|(label, _)| !label.is_empty());
+    for (label, _) in shown {
+        labels = labels.child(
+            row().flex_basis(0.0).grow(1.0).center().child(
+                text(label.clone())
+                    .font(font(10.0, 600.0).lh(13.0))
+                    .color(t.muted)
+                    .nowrap(),
+            ),
+        );
+    }
+    col().w_full().gap(4.0).child(chart).child(labels)
+}
+
+/// A feature's own small chart over the span.
+fn trend_bars(t: &Theme, values: &[u64]) -> El {
+    let bucket = values.len().div_ceil(12).max(1);
+    let shown: Vec<u64> = values
+        .rchunks(bucket)
+        .rev()
+        .map(|c| c.iter().sum())
+        .collect();
+    let most = shown.iter().copied().max().unwrap_or(0).max(1);
+    let (ink, stub) = (t.accent, faint_cell(t));
+    canvas_with(move |[w, h], _| {
+        let count = shown.len().max(1);
+        let wide = ((w - 2.0 * (count - 1) as f32) / count as f32).max(2.0);
+        let mut shape = Shape::new();
+        for (i, &n) in shown.iter().enumerate() {
+            let x = i as f32 * (wide + 2.0);
+            let (tall, color) = if n == 0 {
+                (3.0, stub)
+            } else {
+                ((h * n as f32 / most as f32).max(4.0), ink.alpha(0.8))
+            };
+            shape = shape.rounded_rect([x, h - tall, wide, tall], 1.5, color);
+        }
+        shape
+    })
+    .size(58.0, 22.0)
+    .shrink_by(0.0)
+    .a11y_hidden()
+}
+
+fn cell_color(n: u64, most: u64, ink: Color, empty: Color) -> Color {
+    if n == 0 || most == 0 {
+        return empty;
+    }
+    let level = ((n as f32 / most as f32) * 4.0).ceil() as usize;
+    ink.alpha(LEVELS[level.clamp(1, 4) - 1])
+}
+
+fn axis(t: &Theme, label: impl Into<String>) -> El {
+    text(label.into())
+        .font(font(10.0, 500.0).lh(13.0))
+        .color(t.muted)
+}
+
+/// Every hour of the week, Monday at the top.
+fn week_grid(t: &Theme, grid: &[Vec<u64>]) -> El {
+    let hours = grid.to_vec();
+    let most = hours.iter().flatten().copied().max().unwrap_or(0);
+    let (ink, empty) = (t.accent, faint_cell(t));
+    let map = canvas_with(move |[w, h], _| {
+        let (wide, tall) = ((w - 46.0) / 24.0, (h - 12.0) / 7.0);
+        let mut shape = Shape::new();
+        for day in 0..7 {
+            for hour in 0..24 {
+                let n = hours
+                    .get(day)
+                    .and_then(|d| d.get(hour))
+                    .copied()
+                    .unwrap_or(0);
+                let at = [
+                    hour as f32 * (wide + 2.0),
+                    day as f32 * (tall + 2.0),
+                    wide,
+                    tall,
+                ];
+                shape = shape.rounded_rect(at, 2.0, cell_color(n, most, ink, empty));
+            }
+        }
+        shape
+    })
+    .w_full()
+    .h(93.0)
+    .a11y_hidden();
+    let days = col()
+        .w(36.0)
+        .h(93.0)
+        .justify_between()
+        .children(["Mon", "Wed", "Fri", "Sun"].map(|day| axis(t, day)));
+    let clock = row().w_full().children(
+        ["12 AM", "6 AM", "12 PM", "6 PM"].map(|hour| axis(t, hour).flex_basis(0.0).grow(1.0)),
+    );
+    row()
+        .w_full()
+        .child(days)
+        .child(col().grow(1.0).min_w(0.0).gap(4.0).child(map).child(clock))
+}
+
+/// A cell for every day of the past year, a week to a column, with today ringed.
+fn year_map(t: &Theme, days: &[(NaiveDate, u64)]) -> El {
     let lead = days
         .first()
-        .map(|(d, _)| d.weekday().num_days_from_monday() as usize)
-        .unwrap_or(0);
-    let vals: Vec<u64> = days.iter().map(|(_, v)| *v).collect();
-    let top = vals.iter().copied().max().unwrap_or(0);
-    let empty_cell = t.field;
-    let border_cell = t.border.alpha(0.45);
-    let total_slots = lead + vals.len();
-    let weeks = total_slots.div_ceil(7).max(1);
-
-    canvas_with(move |[cw, ch], _| {
-        let mut sh = Shape::new();
-        let gap = 2.0_f32;
-        let cell_w = ((cw - gap * (weeks.saturating_sub(1) as f32)) / weeks as f32).max(2.0);
-        let cell_h = ((ch - gap * 6.0) / 7.0).max(2.0);
-        let rad = (cell_w.min(cell_h) * 0.25).min(2.5);
-
-        for (i, &v) in vals.iter().enumerate() {
+        .map_or(0, |(day, _)| day.weekday().num_days_from_monday() as usize);
+    let weeks = (lead + days.len()).div_ceil(7).max(1);
+    let most = days.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let values: Vec<u64> = days.iter().map(|(_, n)| *n).collect();
+    let (ink, empty, ring) = (t.accent, faint_cell(t), t.muted);
+    let map = canvas_with(move |[w, h], _| {
+        let gap = 3.0;
+        let wide = (w - gap * (weeks - 1) as f32) / weeks as f32;
+        let tall = (h - gap * 6.0) / 7.0;
+        let mut shape = Shape::new();
+        for (i, &n) in values.iter().enumerate() {
             let slot = lead + i;
-            let wk = slot / 7;
-            let dow = slot % 7;
-            let x = wk as f32 * (cell_w + gap);
-            let y = dow as f32 * (cell_h + gap);
-            let fill = shade_color(v, top, base_color, empty_cell, border_cell);
-            sh = sh.rounded_rect([x, y, cell_w, cell_h], rad, fill);
+            let x = (slot / 7) as f32 * (wide + gap);
+            let y = (slot % 7) as f32 * (tall + gap);
+            if i + 1 == values.len() {
+                shape = shape.rounded_rect([x - 1.5, y - 1.5, wide + 3.0, tall + 3.0], 4.0, ring);
+            }
+            shape = shape.rounded_rect([x, y, wide, tall], 3.0, cell_color(n, most, ink, empty));
         }
-        sh
+        shape
     })
     .w_full()
-    .h(84.0)
-    .a11y_hidden()
-}
-
-/// GPU-rendered proportional horizontal share bars for top apps or paired computers.
-fn gpu_share_rows(t: &Theme, key_prefix: &'static str, rows_in: &[(String, u64, String)]) -> El {
-    let top = rows_in.iter().map(|(_, v, _)| *v).max().unwrap_or(1).max(1);
-    let track = t.field;
-    let mut list = col().w_full().gap(10.0);
-    for (i, (name, val, detail)) in rows_in.iter().enumerate() {
-        let frac = (*val as f32 / top as f32).clamp(0.03, 1.0);
-        let tone = match i % 4 {
-            0 => t.accent,
-            1 => t.green,
-            2 => t.purple,
-            _ => t.amber,
-        };
-        list = list.child(
-            col()
-                .key(format!("{key_prefix}-{i}-{name}"))
-                .w_full()
-                .gap(4.0)
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .child(text(name.clone()).font(font(13.0, 560.0)).color(t.text))
-                        .child(text(detail.clone()).font(font(12.0, 440.0)).color(t.muted)),
-                )
-                .child(
-                    canvas_with(move |[cw, ch], _| {
-                        Shape::new()
-                            .rounded_rect([0.0, 0.0, cw, ch], ch * 0.5, track)
-                            .rounded_rect([0.0, 0.0, cw * frac, ch], ch * 0.5, tone)
-                    })
-                    .w_full()
-                    .h(9.0)
-                    .a11y_hidden(),
-                ),
-        );
+    .h(95.0)
+    .a11y_hidden();
+    // A month is named over the week of its first Monday, when the last name is clear of it.
+    let mut months = row().w_full().h(13.0);
+    let mut named: Option<usize> = None;
+    for (i, (day, _)) in days.iter().enumerate() {
+        let slot = lead + i;
+        let week = slot / 7;
+        if slot.is_multiple_of(7) && day.day() <= 7 && named.is_none_or(|last| week >= last + 3) {
+            let since = week - named.unwrap_or(0);
+            if named.is_some() || week > 0 {
+                months = months.child(el().flex_basis(0.0).grow(since as f32));
+            }
+            months = months.child(
+                el().w(0.0)
+                    .child(axis(t, day.format("%b").to_string()).nowrap()),
+            );
+            named = Some(week);
+        }
     }
-    list
-}
-
-fn shade_color(val: u64, top: u64, base: Color, empty: Color, border: Color) -> Color {
-    if val == 0 || top == 0 {
-        return empty.mix(border, 0.35);
-    }
-    let ratio = val as f32 / top as f32;
-    let alpha = if ratio <= 0.25 {
-        0.30
-    } else if ratio <= 0.50 {
-        0.52
-    } else if ratio <= 0.75 {
-        0.76
-    } else {
-        1.0
-    };
-    base.alpha(alpha)
-}
-
-fn bar_label(day: NaiveDate, span: StatsPeriod) -> String {
-    match span {
-        StatsPeriod::Week => day.format("%a").to_string(),
-        StatsPeriod::Month => day.format("%b %d").to_string(),
-        StatsPeriod::All => day.format("%b").to_string(),
-    }
-}
-
-fn change_text(now: u64, before: Option<u64>) -> Option<String> {
-    let prev = before.filter(|&b| b > 0)?;
-    let pct = (((now as f64 - prev as f64) / prev as f64) * 100.0).round() as i64;
-    if pct == 0 {
-        Some("Same as before".to_string())
-    } else {
-        Some(format!(
-            "{}% {} than before",
-            pct.abs(),
-            if pct > 0 { "more" } else { "less" }
-        ))
-    }
+    let rest = weeks - named.unwrap_or(0);
+    months = months.child(el().flex_basis(0.0).grow(rest as f32));
+    let names = col()
+        .w(40.0)
+        .h(95.0)
+        .children(["Mon", "Wed", "Fri"].map(|day| axis(t, day).h(28.0)));
+    let legend = row()
+        .w_full()
+        .justify_end()
+        .gap(3.0)
+        .center_y()
+        .child(axis(t, "Less").pr(3.0))
+        .children((0..=4u64).map(|level| {
+            el().size(11.0, 11.0)
+                .radius(3.0)
+                .fill(cell_color(level, 4, ink, empty))
+        }))
+        .child(axis(t, "More").pl(3.0));
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(row().w_full().pl(40.0).child(months))
+        .child(row().w_full().child(names).child(map.grow(1.0).min_w(0.0)))
+        .child(legend)
 }
 
 fn hours_text(seconds: f64) -> String {
@@ -1166,21 +1644,6 @@ fn count_noun(value: u64, one: &str, many: &str) -> String {
         fmt_thousands(value as i64),
         if value == 1 { one } else { many }
     )
-}
-
-fn host_service_label(key: &str) -> &str {
-    match key {
-        "transcribe" => "Transcription",
-        "text_cleanup" => "Text cleanup",
-        "fast_judge" => "Fast judgments",
-        "file_decode" => "Audio files",
-        "meeting_ai" => "Meeting notes",
-        "meeting" => "Meetings",
-        "walkthrough" => "Walkthrough write-ups",
-        "agent_ask" => "Coding-agent answers",
-        "record_stored" => "Records stored",
-        other => other,
-    }
 }
 
 /// Build an immediate fallback `UsageSummary` from `AppState::stats`, `app_breakdown`, and
@@ -1363,20 +1826,20 @@ mod tests {
 
     #[test]
     fn change_and_hours_formatters_match_stats_charts() {
+        let week = |now, before| trend(now, before, StatsPeriod::Week, None).map(|(line, _)| line);
         assert_eq!(
-            change_text(120, Some(100)).as_deref(),
-            Some("20% more than before")
+            week(120, Some(100)).as_deref(),
+            Some("↑ 20% vs the 7 days before")
         );
         assert_eq!(
-            change_text(80, Some(100)).as_deref(),
-            Some("20% less than before")
+            week(80, Some(100)).as_deref(),
+            Some("↓ 20% vs the 7 days before")
         );
-        assert_eq!(
-            change_text(100, Some(100)).as_deref(),
-            Some("Same as before")
-        );
-        assert_eq!(change_text(50, Some(0)), None);
-        assert_eq!(change_text(50, None), None);
+        assert_eq!(week(50, Some(0)), None);
+        assert_eq!(week(50, None), None);
+        assert_eq!(next_goal(0), 1000);
+        assert_eq!(next_goal(1000), 5000);
+        assert_eq!(next_goal(7000), 10_000);
 
         assert_eq!(hours_text(25.0), "25 s");
         assert_eq!(hours_text(900.0), "15 min");

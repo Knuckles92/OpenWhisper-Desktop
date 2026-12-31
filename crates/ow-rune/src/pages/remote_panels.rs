@@ -316,9 +316,7 @@ pub fn settings_extra_cards(s: &AppState, t: &Theme) -> Option<El> {
             .child(paired_records_and_transfer_card(s, t, host_name));
     }
 
-    stack = stack
-        .child(remote_sharing_and_clients_card(s, t, hosting))
-        .child(host_storage_and_folders_section(s, t, "set-host"));
+    stack = stack.child(remote_sharing_and_clients_card(s, t, hosting));
 
     Some(stack)
 }
@@ -745,7 +743,7 @@ fn use_invite_card(s: &AppState, t: &Theme, key_prefix: &str) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(icon(&icons::SEND, 14.0).color(t.accent_soft))
-                .child(section_label(t, "USE AN INVITE LINK")),
+                .child(section_label(t, "Use an invite link")),
         )
         .child(
             text("Paste an invite link copied from another RustyWhisper computer (openwhisper://pair…).")
@@ -790,609 +788,6 @@ fn use_invite_card(s: &AppState, t: &Theme, key_prefix: &str) -> El {
                     }),
                 ),
         )
-}
-
-/// Host Storage Limits, Save Folders & Recover Host Records card (used in Settings AND Host Dashboard).
-#[must_use]
-pub fn host_storage_and_folders_section(s: &AppState, t: &Theme, key_prefix: &str) -> El {
-    let folders_state = s.rem_deep.host_folders.as_ref();
-    let prefs = &s.rem_deep.host_prefs;
-    let keep_records = prefs.keep_records;
-    let total_bytes: u64 = folders_state
-        .map(|f| f.computers.iter().map(|c| c.bytes).sum())
-        .or_else(|| {
-            s.rem_deep
-                .host_storage
-                .as_ref()
-                .map(|st| st.iter().map(|x| x.bytes).sum())
-        })
-        .unwrap_or(0);
-    let main_path = folders_state
-        .map(|f| {
-            if f.main.is_empty() {
-                "Default folders".to_string()
-            } else {
-                f.main.clone()
-            }
-        })
-        .unwrap_or_else(|| "Click Refresh to inspect folders".into());
-    let has_main_custom = folders_state.is_some_and(|f| !f.main.is_empty());
-
-    let mut c = card(t)
-        .key(format!("{key_prefix}-storage-card"))
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(icon(&icons::HARD_DRIVE, 15.0).color(t.amber_text))
-                        .child(section_label(t, "HOST STORAGE & SAVE FOLDERS"))
-                        .child(badge(format_bytes(total_bytes), t.muted, t.field)),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(
-                            pill_button(
-                                t,
-                                format!("{key_prefix}-folders-refresh"),
-                                if s.rem_deep.host_folders_loading {
-                                    "Loading…"
-                                } else {
-                                    "Refresh"
-                                },
-                                Some(&icons::REFRESH),
-                                false,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                s.rem_deep.host_folders_loading = true;
-                                s.rem_deep.host_storage_loading = true;
-                                if let Some(b) = s.backend.clone() {
-                                    b.get_host_folders();
-                                    b.get_host_storage();
-                                    b.load_remote_host_prefs();
-                                }
-                            }),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                format!("{key_prefix}-recover-open"),
-                                "Recover Records…",
-                                Some(&icons::HISTORY),
-                                false,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                s.rem_deep.recover_modal.open = true;
-                                s.rem_deep.recover_modal.error = None;
-                                s.rem_deep.recover_modal.owner_id = None;
-                                s.rem_deep.recover_modal.device_id = None;
-                                if let Some(b) = s.backend.clone() {
-                                    s.rem_deep.host_folders_loading = true;
-                                    b.get_host_folders();
-                                }
-                            }),
-                        ),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text("Keep records from paired computers")
-                                .font(font(13.0, 560.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text("Allow paired computers to store dictations, meetings, and walkthroughs here. Set 0 GB for unlimited.")
-                                .font(font(11.5, 420.0))
-                                .color(t.muted)
-                                .wrap()
-                                .w_full(),
-                        ),
-                )
-                .child(switch(
-                    t,
-                    format!("{key_prefix}-keep-rec-sw"),
-                    "Keep records from paired computers",
-                    keep_records,
-                    move |s, _| {
-                        s.rem_deep.host_prefs.keep_records = !keep_records;
-                        if let Some(b) = s.backend.clone() {
-                            b.patch_remote_host_prefs(RemoteHostPrefsPatch {
-                                keep_records: Some(!keep_records),
-                                ..Default::default()
-                            });
-                        }
-                    },
-                )),
-        );
-
-    if keep_records || total_bytes > 0 {
-        c = c.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            text("All computers limit (GB, 0 = unlimited)")
-                                .font(font(11.5, 500.0))
-                                .color(t.muted),
-                        )
-                        .child(single_line_input(
-                            t,
-                            format!("{key_prefix}-max-gb"),
-                            "0",
-                            &s.rem_deep.host_max_gb_input,
-                            |s| &mut s.rem_deep.host_max_gb_input,
-                        )),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            text("Each computer limit (GB)")
-                                .font(font(11.5, 500.0))
-                                .color(t.muted),
-                        )
-                        .child(single_line_input(
-                            t,
-                            format!("{key_prefix}-client-gb"),
-                            "0",
-                            &s.rem_deep.host_client_gb_input,
-                            |s| &mut s.rem_deep.host_client_gb_input,
-                        )),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        format!("{key_prefix}-save-limits"),
-                        "Save Limits",
-                        Some(&icons::SAVE),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        let total_gb = s
-                            .rem_deep
-                            .host_max_gb_input
-                            .text
-                            .trim()
-                            .parse::<u32>()
-                            .unwrap_or(0);
-                        let per_gb = s
-                            .rem_deep
-                            .host_client_gb_input
-                            .text
-                            .trim()
-                            .parse::<u32>()
-                            .unwrap_or(0);
-                        if let Some(b) = s.backend.clone() {
-                            b.patch_remote_host_prefs(RemoteHostPrefsPatch {
-                                max_storage_gb: Some(total_gb),
-                                max_client_storage_gb: Some(per_gb),
-                                ..Default::default()
-                            });
-                            s.toast("Saved host storage limits", ToastTone::Success, tx);
-                        }
-                    }),
-                ),
-        );
-    }
-
-    c = c.child(divider(t));
-
-    // Main Host Folder row
-    let main_affected_count: usize = folders_state
-        .map(|f| {
-            f.computers
-                .iter()
-                .filter(|comp| !comp.custom)
-                .map(|comp| comp.records)
-                .sum()
-        })
-        .unwrap_or(0);
-    let main_affected_bytes: u64 = folders_state
-        .map(|f| {
-            f.computers
-                .iter()
-                .filter(|comp| !comp.custom)
-                .map(|comp| comp.bytes)
-                .sum()
-        })
-        .unwrap_or(0);
-    let cur_main_for_edit = folders_state.map(|f| f.main.clone()).unwrap_or_default();
-
-    let mut main_actions = row().gap(6.0).child(
-        pill_button(
-            t,
-            format!("{key_prefix}-main-folder-chg"),
-            "Change…",
-            Some(&icons::FOLDER),
-            false,
-        )
-        .on_press(move |s: &mut AppState| {
-            s.rem_deep.folder_path_input = TextEdit::new(&cur_main_for_edit);
-            s.rem_deep.folder_editor = Some(HostFolderEditorState {
-                device_id: None,
-                computer_name: "Main host folder".into(),
-                reset: false,
-                affected_records: main_affected_count,
-                affected_bytes: main_affected_bytes,
-                busy: false,
-                error: None,
-            });
-        }),
-    );
-    if has_main_custom {
-        main_actions = main_actions.child(
-            pill_button(
-                t,
-                format!("{key_prefix}-main-folder-rst"),
-                "Use default",
-                None,
-                false,
-            )
-            .on_press(move |s: &mut AppState| {
-                s.rem_deep.folder_path_input = TextEdit::new("");
-                s.rem_deep.folder_editor = Some(HostFolderEditorState {
-                    device_id: None,
-                    computer_name: "Main host folder".into(),
-                    reset: true,
-                    affected_records: main_affected_count,
-                    affected_bytes: main_affected_bytes,
-                    busy: false,
-                    error: None,
-                });
-            }),
-        );
-    }
-
-    c = c.child(
-        row()
-            .key(format!("{key_prefix}-main-folder-row"))
-            .w_full()
-            .padding(10.0)
-            .radius(9.0)
-            .fill(t.field)
-            .border(1.0, t.border)
-            .center_y()
-            .justify_between()
-            .gap(8.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(
-                        text("Main host folder")
-                            .font(font(13.0, 620.0))
-                            .color(t.text),
-                    )
-                    .child(
-                        text(main_path)
-                            .font(font(11.5, 420.0))
-                            .color(t.muted)
-                            .truncate()
-                            .w_full()
-                            .selectable(true),
-                    ),
-            )
-            .child(main_actions),
-    );
-
-    // Per-computer folder & storage rows
-    if let Some(fstate) = folders_state {
-        if fstate.computers.is_empty() {
-            c = c.child(
-                text("Paired computers and stored records will appear here once connected.")
-                    .font(font(12.0, 420.0))
-                    .color(t.muted),
-            );
-        } else {
-            for comp in &fstate.computers {
-                c = c.child(computer_folder_row(
-                    s,
-                    t,
-                    key_prefix,
-                    comp,
-                    !fstate.main.is_empty(),
-                    &fstate.computers,
-                ));
-            }
-        }
-    } else if let Some(storage_rows) = &s.rem_deep.host_storage {
-        for st in storage_rows {
-            let del_id = st.device_id.clone();
-            let del_name = st.name.clone();
-            let del_cnt = st.records;
-            c = c.child(
-                row()
-                    .key(format!("{key_prefix}-st-{}", st.device_id))
-                    .w_full()
-                    .padding(10.0)
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text(st.name.clone()).font(font(13.0, 600.0)).color(t.text))
-                            .child(
-                                text(format!(
-                                    "{} records · {}",
-                                    st.records,
-                                    format_bytes(st.bytes)
-                                ))
-                                .font(font(11.5, 420.0))
-                                .color(t.muted),
-                            ),
-                    )
-                    .child(
-                        danger_button(
-                            t,
-                            format!("{key_prefix}-st-del-{}", st.device_id),
-                            "Delete",
-                            Some(&icons::TRASH),
-                        )
-                        .on_press(move |s: &mut AppState| {
-                            s.rem_deep.delete_storage_confirm =
-                                Some((del_id.clone(), del_name.clone(), del_cnt));
-                        }),
-                    ),
-            );
-        }
-    }
-
-    if let Some((dev_id, dev_name, rec_count)) = &s.rem_deep.delete_storage_confirm {
-        let confirm_id = dev_id.clone();
-        c = c.child(
-            row()
-                .key(format!("{key_prefix}-del-st-confirm"))
-                .w_full()
-                .padding(10.0)
-                .radius(9.0)
-                .fill(t.red_wash)
-                .border(1.0, t.red.alpha(0.5))
-                .center_y()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(format!(
-                        "Delete all {rec_count} stored records from {dev_name}? This cannot be undone."
-                    ))
-                    .font(font(12.0, 540.0))
-                    .color(t.red_text)
-                    .wrap()
-                    .grow(1.0),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(
-                            pill_button(
-                                t,
-                                format!("{key_prefix}-del-st-cancel"),
-                                "Cancel",
-                                None,
-                                false,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                s.rem_deep.delete_storage_confirm = None;
-                            }),
-                        )
-                        .child(
-                            danger_button(
-                                t,
-                                format!("{key_prefix}-del-st-go"),
-                                "Confirm Delete",
-                                Some(&icons::TRASH),
-                            )
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.delete_host_storage(confirm_id.clone());
-                                }
-                            }),
-                        ),
-                ),
-        );
-    }
-
-    if let Some(notice) = &s.rem_deep.recover_modal.notice {
-        c = c.child(
-            text(notice.clone())
-                .font(font(12.0, 500.0))
-                .color(t.green_text)
-                .wrap()
-                .w_full(),
-        );
-    }
-
-    c
-}
-
-fn computer_folder_row(
-    _s: &AppState,
-    t: &Theme,
-    key_prefix: &str,
-    comp: &ComputerFolder,
-    has_main: bool,
-    all: &[ComputerFolder],
-) -> El {
-    let badge_lbl = if comp.custom {
-        "Custom"
-    } else if has_main {
-        "Main"
-    } else {
-        "Default"
-    };
-    let mut meta = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(
-                    text(comp.name.clone())
-                        .font(font(13.0, 620.0))
-                        .color(t.text),
-                )
-                .child(badge(
-                    badge_lbl,
-                    if comp.custom { t.accent_soft } else { t.muted },
-                    if comp.custom { t.tint } else { t.surface },
-                )),
-        )
-        .child(
-            text(format!(
-                "{} record{} · {}",
-                comp.records,
-                if comp.records == 1 { "" } else { "s" },
-                format_bytes(comp.bytes)
-            ))
-            .font(font(11.5, 420.0))
-            .color(t.muted),
-        );
-    if !comp.paired {
-        let short_id: String = comp.device_id.chars().take(8).collect();
-        let status_note = match &comp.assigned_to {
-            Some(target_id) => {
-                let target_name = all
-                    .iter()
-                    .find(|c| &c.device_id == target_id)
-                    .map(|c| c.name.as_str())
-                    .unwrap_or(target_id.as_str());
-                format!("{short_id} · Access granted to {target_name}")
-            }
-            None => format!("{short_id} · Unpaired"),
-        };
-        meta = meta.child(
-            text(status_note)
-                .font(font(11.0, 500.0))
-                .color(t.amber_text),
-        );
-    }
-    if !comp.folder.is_empty() {
-        meta = meta.child(
-            text(comp.folder.clone())
-                .font(font(11.0, 420.0))
-                .color(t.faint)
-                .truncate()
-                .w_full()
-                .selectable(true),
-        );
-    }
-
-    let edit_id = comp.device_id.clone();
-    let edit_name = comp.name.clone();
-    let edit_path = if comp.custom {
-        comp.folder.clone()
-    } else {
-        String::new()
-    };
-    let edit_recs = comp.records;
-    let edit_bytes = comp.bytes;
-
-    let mut actions = row().gap(6.0).child(
-        pill_button(
-            t,
-            format!("{key_prefix}-cf-chg-{}", comp.device_id),
-            "Change…",
-            Some(&icons::FOLDER),
-            false,
-        )
-        .on_press(move |s: &mut AppState| {
-            s.rem_deep.folder_path_input = TextEdit::new(&edit_path);
-            s.rem_deep.folder_editor = Some(HostFolderEditorState {
-                device_id: Some(edit_id.clone()),
-                computer_name: edit_name.clone(),
-                reset: false,
-                affected_records: edit_recs,
-                affected_bytes: edit_bytes,
-                busy: false,
-                error: None,
-            });
-        }),
-    );
-
-    if comp.custom {
-        let rst_id = comp.device_id.clone();
-        let rst_name = comp.name.clone();
-        actions = actions.child(
-            pill_button(
-                t,
-                format!("{key_prefix}-cf-rst-{}", comp.device_id),
-                "Use default",
-                None,
-                false,
-            )
-            .on_press(move |s: &mut AppState| {
-                s.rem_deep.folder_path_input = TextEdit::new("");
-                s.rem_deep.folder_editor = Some(HostFolderEditorState {
-                    device_id: Some(rst_id.clone()),
-                    computer_name: rst_name.clone(),
-                    reset: true,
-                    affected_records: edit_recs,
-                    affected_bytes: edit_bytes,
-                    busy: false,
-                    error: None,
-                });
-            }),
-        );
-    }
-
-    if comp.records > 0 {
-        let del_id = comp.device_id.clone();
-        let del_name = comp.name.clone();
-        actions = actions.child(
-            danger_button(
-                t,
-                format!("{key_prefix}-cf-del-{}", comp.device_id),
-                "Delete",
-                Some(&icons::TRASH),
-            )
-            .on_press(move |s: &mut AppState| {
-                s.rem_deep.delete_storage_confirm =
-                    Some((del_id.clone(), del_name.clone(), edit_recs));
-            }),
-        );
-    }
-
-    row()
-        .key(format!("{key_prefix}-cf-{}", comp.device_id))
-        .w_full()
-        .padding(10.0)
-        .radius(9.0)
-        .fill(t.field)
-        .border(1.0, t.border)
-        .center_y()
-        .justify_between()
-        .gap(8.0)
-        .child(meta)
-        .child(actions)
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,7 +988,7 @@ fn remote_routes_card(s: &AppState, t: &Theme, host_name: &str) -> El {
                 .center_y()
                 .justify_between()
                 .gap(8.0)
-                .child(section_label(t, "PAIRED COMPUTER & JOB ROUTING"))
+                .child(section_label(t, "Paired computer & job routing"))
                 .child(
                     row()
                         .gap(6.0)
@@ -2247,7 +1642,7 @@ fn paired_engine_controls_card(s: &AppState, t: &Theme, host_name: &str) -> El {
                     .gap(8.0)
                     .center_y()
                     .child(icon(&icons::CPU, 15.0).color(t.purple_text))
-                    .child(section_label(t, "PAIRED ENGINE CONTROLS & HOST MODELS")),
+                    .child(section_label(t, "Paired engine controls & host models")),
             )
             .child(
                 row()
@@ -2645,7 +2040,7 @@ fn paired_records_and_transfer_card(s: &AppState, t: &Theme, host_name: &str) ->
                         .gap(8.0)
                         .center_y()
                         .child(icon(&icons::HISTORY, 15.0).color(t.accent_soft))
-                        .child(section_label(t, "PAIRED RECORDS & RECORD TRANSFER")),
+                        .child(section_label(t, "Paired records & record transfer")),
                 )
                 .child(
                     row()
@@ -3347,7 +2742,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                     .gap(8.0)
                     .center_y()
                     .child(icon(&icons::SERVER, 15.0).color(t.purple_text))
-                    .child(section_label(t, "REMOTE SHARING, INVITES & PAIRED CLIENTS")),
+                    .child(section_label(t, "Remote sharing, invites & paired clients")),
             )
             .child(if code.is_some() {
                 danger_button(t, "set-cancel-code", "Close Pairing Code", Some(&icons::X)).on_press(
@@ -3621,7 +3016,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "TEMPORARY SESSION GRANTS (READ-ONLY)"))
+                .child(section_label(t, "Temporary session grants (read-only)"))
                 .child(dur_row),
         )
         .child(
@@ -3747,7 +3142,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
     // Host Sharing Permissions (`RemoteHostPanel.tsx`)
     c = c
         .child(divider(t))
-        .child(section_label(t, "WHAT PAIRED COMPUTERS CAN USE ON THIS HOST"))
+        .child(section_label(t, "What paired computers can use on this host"))
         .child(host_perm_switch(
             t,
             "hp-model-mgmt",
@@ -4610,7 +4005,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "NEARBY COMPUTERS (LAN & TAILSCALE)"))
+            .child(section_label(t, "Nearby computers (LAN & Tailscale)"))
             .child(
                 row()
                     .gap(6.0)
@@ -4775,7 +4170,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
             card(t)
                 .key("pm-manual-pair-card")
                 .gap(8.0)
-                .child(section_label(t, "MANUAL ADDRESS & 6-DIGIT CODE"))
+                .child(section_label(t, "Manual address & 6-digit code"))
                 .child(
                     row()
                         .w_full()
@@ -4992,7 +4387,7 @@ fn pair_modal_host_tab(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "PAIRED CLIENTS"))
+            .child(section_label(t, "Paired clients"))
             .child(badge(format!("{}", clients.len()), t.muted, t.field)),
     );
     if clients.is_empty() {
@@ -5868,7 +5263,7 @@ fn paired_meeting_modal(
 
     if !detail.summary_markdown.trim().is_empty() {
         content = content.child(
-            card(t).gap(6.0).child(section_label(t, "SUMMARY")).child(
+            card(t).gap(6.0).child(section_label(t, "Summary")).child(
                 text(detail.summary_markdown.clone())
                     .font(font(12.5, 440.0).lh(18.0))
                     .color(t.body)
@@ -5881,7 +5276,7 @@ fn paired_meeting_modal(
 
     if !detail.notes_markdown.trim().is_empty() {
         content = content.child(
-            card(t).gap(6.0).child(section_label(t, "NOTES")).child(
+            card(t).gap(6.0).child(section_label(t, "Notes")).child(
                 text(detail.notes_markdown.clone())
                     .font(font(12.5, 440.0).lh(18.0))
                     .color(t.body)
@@ -5892,7 +5287,7 @@ fn paired_meeting_modal(
         );
     }
 
-    content = content.child(section_label(t, "TRANSCRIPT"));
+    content = content.child(section_label(t, "Transcript"));
     for seg in detail.segments.iter().take(120) {
         content = content.child(
             row()

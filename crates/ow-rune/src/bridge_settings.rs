@@ -27,10 +27,6 @@ use std::sync::Arc;
 pub(crate) fn initialize(s: &mut AppState, bridge: &Arc<BackendBridge>) {
     s.set_deep
         .sync_runner_from_settings(&s.settings.cleanup_provider, &s.settings.cleanup_model);
-    s.set_deep.mcp_port_input = TextEdit::new(s.settings.mcp_port.to_string());
-    if let Some(b) = &s.backup_status {
-        s.set_deep.backup_retention_input = TextEdit::new(b.retention_count.to_string());
-    }
     bridge.refresh_settings_deep_all(s.set_deep.mcp_format.setup_kind());
 }
 
@@ -105,20 +101,26 @@ impl BackendBridge {
     }
 
     pub fn patch_core_bool(self: &Arc<Self>, key: &'static str, value: bool) {
+        self.patch_core(Map::from_iter([(key.to_string(), Value::Bool(value))]));
+    }
+
+    pub fn patch_core(self: &Arc<Self>, patch: Map<String, Value>) {
         self.run_blocking(
-            move |ctrl| {
-                let mut patch = Map::new();
-                patch.insert(key.to_string(), Value::Bool(value));
-                ctrl.patch_core_settings(&patch).map_err(|e| e.to_string())
-            },
+            move |ctrl| ctrl.patch_core_settings(&patch).map_err(|e| e.to_string()),
             |s, tx, res| match res {
                 Ok(map) => {
                     s.set_deep.core = map;
                     if let Some(b) = s.backend.clone() {
                         b.refresh_voice_routing_status();
+                        b.refresh_fast_judge();
                     }
                 }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
+                Err(err) => {
+                    s.toast(err, ToastTone::Danger, tx);
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_core_settings();
+                    }
+                }
             },
         );
     }
@@ -726,14 +728,15 @@ impl BackendBridge {
 
     pub fn save_transform(self: &Arc<Self>, transform: TextTransform) {
         self.run_blocking(
-            move |ctrl| ctrl.save_transform(&transform).map_err(|e| e.to_string()),
+            move |ctrl| {
+                ctrl.save_transform(&transform)
+                    .map(|items| (transform.id, items))
+                    .map_err(|e| e.to_string())
+            },
             |s, tx, res| match res {
-                Ok(items) => {
+                Ok((id, items)) => {
                     s.set_deep.transforms = items;
-                    s.set_deep.transform_editing_id = None;
-                    s.set_deep.transform_name_input = TextEdit::new("");
-                    s.set_deep.transform_inst_input = TextEdit::new("");
-                    s.set_deep.transform_hotkey_input = TextEdit::new("");
+                    s.set_deep.transform_editing_id = Some(id);
                     s.toast("Text transform saved", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -972,10 +975,6 @@ impl BackendBridge {
         self.run_blocking(
             |ctrl| ctrl.backup_status().ok(),
             |s, _, status| {
-                if let Some(st) = &status {
-                    s.set_deep.backup_retention_input =
-                        TextEdit::new(st.retention_count.to_string());
-                }
                 s.backup_status = status;
             },
         );
@@ -1003,10 +1002,6 @@ impl BackendBridge {
                 s.set_deep.backup_busy = false;
                 match res {
                     Ok((info, status)) => {
-                        if let Some(st) = &status {
-                            s.set_deep.backup_retention_input =
-                                TextEdit::new(st.retention_count.to_string());
-                        }
                         s.backup_status = status;
                         s.set_deep.restore_path_input =
                             TextEdit::new(if info.file_path.is_empty() {
@@ -1091,8 +1086,6 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(status) => {
-                    s.set_deep.backup_retention_input =
-                        TextEdit::new(status.retention_count.to_string());
                     s.set_deep.backup_schedule_error = None;
                     s.backup_status = Some(status);
                     s.toast("Backup schedule saved", ToastTone::Success, tx);
@@ -1160,37 +1153,25 @@ impl BackendBridge {
                         s.set_deep.pending_folder_change =
                             Some(PendingFolderChange { kind, label, path });
                     }
-                    FolderPickTarget::BackupDestination => {
-                        let freq = s
-                            .backup_status
-                            .as_ref()
-                            .map_or(BackupFrequency::Daily, |b| b.frequency);
-                        let retention = s
-                            .set_deep
-                            .backup_retention_input
-                            .text
-                            .trim()
-                            .parse::<usize>()
-                            .unwrap_or_else(|_| {
-                                s.backup_status.as_ref().map_or(7, |b| b.retention_count)
-                            })
-                            .clamp(1, 100);
+                    FolderPickTarget::BackupDestination(often) => {
+                        let plan = s.backup_status.as_ref();
+                        let often = often
+                            .or(plan.map(|b| b.frequency))
+                            .unwrap_or(BackupFrequency::Daily);
+                        let keep = plan.map_or(7, |b| b.retention_count);
                         if let Some(b) = s.backend.clone() {
-                            b.set_backup_schedule(freq, retention, path);
+                            b.set_backup_schedule(often, keep, path);
                         }
-                    }
-                    FolderPickTarget::BackupManualDestination => {
-                        let dest = PathBuf::from(&path)
-                            .join("RustyWhisper-backup.owbackup")
-                            .display()
-                            .to_string();
-                        s.set_deep.backup_custom_dest = TextEdit::new(dest);
                     }
                     FolderPickTarget::ActionWorkingFolder => {
                         if let Some(draft) = &mut s.set_deep.action_draft {
                             draft.agent_folder = TextEdit::new(&path);
                         }
                     }
+                    FolderPickTarget::MeetingKnowledge => s.save_core_all([
+                        ("meeting_context_folder_enabled", true.into()),
+                        ("meeting_context_folder_path", path.into()),
+                    ]),
                     FolderPickTarget::ProfileImportSource => {
                         s.set_deep.profile_import_path = TextEdit::new(&path);
                         s.set_deep.profile_import_entries = None;
@@ -1762,35 +1743,6 @@ impl BackendBridge {
                     }
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
-            },
-        );
-    }
-
-    pub fn refresh_snippet_hints(self: &Arc<Self>, trigger: String, expansion: String) {
-        self.run_blocking(
-            move |ctrl| {
-                let draft = ow_core::SnippetEntry {
-                    id: String::new(),
-                    trigger,
-                    text: expansion,
-                    formatted: false,
-                };
-                ctrl.snippet_hints(&draft).map_err(|e| e.to_string())
-            },
-            |s, _, res| {
-                if let Ok(hints) = res {
-                    let mut list = Vec::new();
-                    if !hints.note.trim().is_empty() {
-                        list.push(hints.note);
-                    }
-                    if hints.duplicate {
-                        list.push("Duplicate trigger".into());
-                    }
-                    if hints.characters > 0 {
-                        list.push(format!("{} chars", hints.characters));
-                    }
-                    s.set_deep.snippet_hints = list;
-                }
             },
         );
     }

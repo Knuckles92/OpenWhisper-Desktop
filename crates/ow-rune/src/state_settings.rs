@@ -6,7 +6,7 @@ use chrono::{Datelike as _, Local};
 use ow_ai::text::profiles::CleanupProfile;
 use ow_ai::text::transforms::TextTransform;
 use ow_app::controller::{ApiKeyVerifyResult, AppController, TestAutomationActionResult};
-use ow_app::controller_hooks::HookKind;
+use ow_app::controller_hooks::{HookItem, HookKind};
 use ow_automation::actions::desktop::{ActionEdit, ActionLibrary};
 use ow_automation::actions::{Action, ActionKind, ActionShaping};
 use ow_automation::hooks::models::{FilterKind, FilterStage};
@@ -25,36 +25,6 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum AutomateTab {
-    #[default]
-    Actions,
-    Hooks,
-    Plugins,
-    Mcp,
-}
-
-impl AutomateTab {
-    pub const ALL: [Self; 4] = [Self::Actions, Self::Hooks, Self::Plugins, Self::Mcp];
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Actions => "Actions",
-            Self::Hooks => "Hooks",
-            Self::Plugins => "Plugins",
-            Self::Mcp => "API & MCP",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum StorageTab {
-    #[default]
-    StorageBackups,
-    UpdatesRuntime,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum StatsScope {
@@ -104,10 +74,10 @@ impl StatsPeriod {
 /// Which MCP client setup format is currently selected in the preview/copy pane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum McpClientFormat {
-    #[default]
     GenericJson,
     ClaudeCode,
     Chatgpt,
+    #[default]
     Prompt,
 }
 
@@ -163,11 +133,15 @@ impl McpClientFormat {
 /// Destination for a native folder picker dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderPickTarget {
-    SaveFolder { kind: String, label: String },
-    BackupDestination,
-    BackupManualDestination,
+    SaveFolder {
+        kind: String,
+        label: String,
+    },
+    /// Where automatic backups go, and how often from now on when that was just chosen.
+    BackupDestination(Option<ow_db::BackupFrequency>),
     ActionWorkingFolder,
     ProfileImportSource,
+    MeetingKnowledge,
     ProfileImportCustom(String),
 }
 
@@ -504,6 +478,45 @@ impl HookEditorState {
             confirm_rotate_secret: false,
         }
     }
+
+    /// The editor filled in from a saved hook.
+    #[must_use]
+    pub fn from_item(item: &HookItem) -> Self {
+        match item {
+            HookItem::Webhook(hook) => Self {
+                id: hook.id.clone(),
+                name: TextEdit::new(&hook.name),
+                url: TextEdit::new(&hook.url),
+                events: hook.events.clone(),
+                enabled: hook.enabled,
+                ..Self::new_blank(HookKind::Webhook)
+            },
+            HookItem::Program(hook) => Self {
+                id: hook.id.clone(),
+                name: TextEdit::new(&hook.name),
+                program: TextEdit::new(&hook.program),
+                args: TextEdit::new(hook.args.join("\n")),
+                timeout: TextEdit::new(hook.timeout_s.to_string()),
+                filter_kind: FilterKind::Program,
+                events: hook.events.clone(),
+                enabled: hook.enabled,
+                ..Self::new_blank(HookKind::Program)
+            },
+            HookItem::Filter(hook) => Self {
+                id: hook.id.clone(),
+                name: TextEdit::new(&hook.name),
+                url: TextEdit::new(&hook.url),
+                program: TextEdit::new(&hook.program),
+                args: TextEdit::new(hook.args.join("\n")),
+                timeout: TextEdit::new(hook.timeout_ms.to_string()),
+                filter_kind: hook.kind,
+                filter_stage: hook.stage,
+                events: Vec::new(),
+                enabled: hook.enabled,
+                ..Self::new_blank(HookKind::Filter)
+            },
+        }
+    }
 }
 
 /// Editable draft value for a plugin option (bool, i64, or text).
@@ -641,12 +654,17 @@ impl AppInfoDiagnostics {
 /// Unified Settings, Automation, Storage/Backups, and Stats deep UI state.
 pub struct SettingsDeepState {
     // Sync & top-level navigation
-    pub show_home: bool,
     pub collapsed_chapters: std::collections::HashSet<&'static str>,
+    /// The number fields being typed in, by key. The saved value shows when there is none.
+    pub number_drafts: BTreeMap<&'static str, TextEdit>,
+    pub excluded_app_input: TextEdit,
+    pub walkthrough_title_input: TextEdit,
+    pub walkthrough_instructions_input: TextEdit,
+    pub review_consent_open: bool,
+    pub meeting_model_input: TextEdit,
+    pub meeting_agent_model_input: TextEdit,
+    pub meeting_backup_model_input: TextEdit,
     pub whats_new_dismissed: bool,
-    pub automate_tab: AutomateTab,
-    pub personalize_transforms_tab: bool,
-    pub storage_tab: StorageTab,
 
     // Core settings JSON map (`get_core_settings` / `patch_core_settings`)
     pub core: Map<String, Value>,
@@ -679,7 +697,6 @@ pub struct SettingsDeepState {
     pub transforms: Vec<TextTransform>,
     pub transform_name_input: TextEdit,
     pub transform_inst_input: TextEdit,
-    pub transform_hotkey_input: TextEdit,
     pub transform_editing_id: Option<String>,
 
     // Personalize & AI deep controls
@@ -715,10 +732,22 @@ pub struct SettingsDeepState {
     pub download_profiles: Vec<ow_core::download_profiles::DownloadProfile>,
 
     // Personalize rule dictation/polish, spelling rules & snippet hints
+    /// What the list of models shows: `all`, `installed`, `components` or `in:` a group.
+    pub models_shown: String,
+    pub models_by_engine: bool,
+    pub models_search: TextEdit,
+    pub models_status: &'static str,
+    pub models_order: &'static str,
+    /// The snippet in the fields, or none for a new one.
+    pub snippet_editing_id: Option<String>,
+    pub snippet_formatted: bool,
+    pub snippet_clipboard: bool,
+    pub snippet_enabled: bool,
+    pub rule_editing_id: Option<String>,
+    pub mcp_preferences_open: bool,
     pub rule_dictating: bool,
     pub rule_dictate_req_id: Option<String>,
     pub rule_polishing: bool,
-    pub snippet_hints: Vec<String>,
     pub spelling_rules_count: Option<usize>,
 
     // Live MCP connections & subscriptions
@@ -729,20 +758,15 @@ pub struct SettingsDeepState {
     pub mcp_preview_text: String,
     pub mcp_preview_open: bool,
     pub mcp_confirm_start_open: bool,
-    pub mcp_port_input: TextEdit,
     pub mcp_advanced_open: bool,
     pub mcp_busy: bool,
 
     // Storage, Save Folders, Backups, Restore, Import & Logs
     pub backup_include_recordings: bool,
-    pub backup_include_audio: bool,
-    pub backup_custom_dest: TextEdit,
     pub backup_busy: bool,
-    pub backup_retention_input: TextEdit,
     pub backup_schedule_error: Option<String>,
     pub backup_cal_year: i32,
     pub backup_cal_month: u32,
-    pub backup_cal_selected: Option<String>,
     pub restore_path_input: TextEdit,
     pub inspected_backup: Option<BackupArchiveInfo>,
     pub restore_confirm_open: bool,
@@ -774,12 +798,16 @@ impl Default for SettingsDeepState {
     fn default() -> Self {
         let today = Local::now().date_naive();
         Self {
-            show_home: true,
+            number_drafts: BTreeMap::new(),
+            excluded_app_input: TextEdit::new(""),
+            walkthrough_title_input: TextEdit::new(""),
+            walkthrough_instructions_input: TextEdit::new(""),
+            review_consent_open: false,
+            meeting_model_input: TextEdit::new(""),
+            meeting_agent_model_input: TextEdit::new(""),
+            meeting_backup_model_input: TextEdit::new(""),
             collapsed_chapters: std::collections::HashSet::new(),
             whats_new_dismissed: false,
-            automate_tab: AutomateTab::Actions,
-            personalize_transforms_tab: false,
-            storage_tab: StorageTab::StorageBackups,
             core: Map::new(),
             action_library: None,
             action_gallery_open: false,
@@ -802,7 +830,6 @@ impl Default for SettingsDeepState {
             transforms: ow_ai::text::transforms::starter_transforms(),
             transform_name_input: TextEdit::new(""),
             transform_inst_input: TextEdit::new(""),
-            transform_hotkey_input: TextEdit::new(""),
             transform_editing_id: None,
             dict_search: TextEdit::new(""),
             dict_notes_input: TextEdit::new(""),
@@ -816,11 +843,10 @@ impl Default for SettingsDeepState {
             cleanup_runner_consent: None,
             profile_trial: None,
             binding_hotkey_modal: None,
-            mcp_format: McpClientFormat::GenericJson,
+            mcp_format: McpClientFormat::default(),
             mcp_preview_text: String::new(),
-            mcp_preview_open: true,
+            mcp_preview_open: false,
             mcp_confirm_start_open: false,
-            mcp_port_input: TextEdit::new("8767"),
             mcp_advanced_open: false,
             mcp_busy: false,
             api_key_masked: true,
@@ -837,21 +863,27 @@ impl Default for SettingsDeepState {
             custom_speech_models: Vec::new(),
             custom_speech_inspect: None,
             download_profiles: Vec::new(),
+            models_shown: "all".into(),
+            models_by_engine: false,
+            models_search: TextEdit::new(""),
+            models_status: "",
+            models_order: "",
+            snippet_editing_id: None,
+            snippet_formatted: false,
+            snippet_clipboard: false,
+            snippet_enabled: true,
+            rule_editing_id: None,
+            mcp_preferences_open: false,
             rule_dictating: false,
             rule_dictate_req_id: None,
             rule_polishing: false,
-            snippet_hints: Vec::new(),
             spelling_rules_count: None,
             mcp_connections: None,
             backup_include_recordings: true,
-            backup_include_audio: true,
-            backup_custom_dest: TextEdit::new(""),
             backup_busy: false,
-            backup_retention_input: TextEdit::new("7"),
             backup_schedule_error: None,
             backup_cal_year: today.year(),
             backup_cal_month: today.month(),
-            backup_cal_selected: None,
             restore_path_input: TextEdit::new(""),
             inspected_backup: None,
             restore_confirm_open: false,
@@ -886,6 +918,25 @@ impl SettingsDeepState {
             .get(key)
             .and_then(Value::as_bool)
             .unwrap_or(default)
+    }
+
+    /// The saved core setting `key`, or what it is before anyone changes it.
+    #[must_use]
+    pub fn core_value(&self, key: &str) -> &Value {
+        static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+            serde_json::to_value(ow_core::settings::AppSettings::default()).unwrap_or_default()
+        });
+        self.core.get(key).unwrap_or(&DEFAULTS[key])
+    }
+
+    #[must_use]
+    pub fn core_on(&self, key: &str) -> bool {
+        self.core_value(key).as_bool().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn core_str(&self, key: &str) -> &str {
+        self.core_value(key).as_str().unwrap_or_default()
     }
 
     pub fn sync_runner_from_settings(&mut self, provider: &str, model: &str) {

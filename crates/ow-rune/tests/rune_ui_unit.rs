@@ -2,7 +2,7 @@
 //! state transitions, and direct `ow-app` integration without opening any OS desktop windows.
 
 use openwhisper_rune::looks::{ALL_LOOKS, BAND_H, listen, meter, tidy, verdict, work};
-use openwhisper_rune::state::{AppState, OverlayPhase, Page, SettingsGroup};
+use openwhisper_rune::state::{AppState, OverlayPhase, Page};
 use openwhisper_rune::theme::theme;
 use openwhisper_rune::voice::Voice;
 use rune::Shape;
@@ -123,7 +123,6 @@ fn offline_state_boots_with_all_surfaces_populated() {
     assert!(s.selected_meeting.is_some());
     assert!(!s.walkthroughs.is_empty());
     assert!(s.selected_walkthrough.is_some());
-    assert_eq!(SettingsGroup::ALL.len(), 10);
 
     s.overlay_phase = OverlayPhase::Recording;
     for _ in 0..65 {

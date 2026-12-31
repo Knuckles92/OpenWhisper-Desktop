@@ -11,7 +11,7 @@ use crate::settings::AppSettings;
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Preference {
     pub key: String,
-    label: String,
+    pub label: String,
     group: String,
     #[serde(rename = "type")]
     kind: String,

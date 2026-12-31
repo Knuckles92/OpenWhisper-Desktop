@@ -77,9 +77,8 @@ async function ui(name, action = "Wait", capture) {
 }
 
 async function openUpdates() {
-  // The navigation rail exposes checked buttons as UIA toggles.
-  await ui("Settings", "Toggle");
-  await ui("Software Updates", "Press");
+  await ui("Help", "Press");
+  await ui("Check for Updates…", "Press");
 }
 
 async function applyOffer(label) {
@@ -115,8 +114,7 @@ try {
   await ui("No stable release has been published yet. Turn on Get beta updates to receive test releases.");
   await ui("Beta channel", "Toggle");
   await until("beta preference saved", 15, () => JSON.parse(readFileSync(profile, "utf8")).update_beta_track_enabled);
-  // The footer changes as soon as the automatic check finds a release.
-  await ui("Close", "Press");
+  // The title bar changes as soon as the automatic check finds a release.
   await ui("Close", "Press");
   await ui(`Update ${brokenVersion} available`, "Press");
   await applyOffer("broken");

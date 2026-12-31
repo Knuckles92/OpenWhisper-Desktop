@@ -6,13 +6,14 @@ use crate::icons;
 use crate::looks::meter;
 use crate::state::{
     AppState, ConfirmAction, ConfirmDialogState, ConsentDialogState, DropdownMenu,
-    QuitConfirmState, SettingsGroup, ToastTone,
+    QuitConfirmState, SettingsPage, ToastTone,
 };
 use crate::theme::{Theme, font};
 use crate::voice::Voice;
 use crate::widgets::{
-    badge, card, divider, empty_state, modal_shell, modal_shell_trapped, pill_button, scroll_area,
-    search_field, section_label, single_line_input, solid_danger_button, switch,
+    DialogButton, badge, card, check_row, dialog_button, divider, empty_state, modal_shell,
+    modal_shell_trapped, pill_button, scroll_area, search_field, section_label, single_line_input,
+    switch,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{El, Shape, TextEdit, Tx, canvas_with_live, col, el, icon, row, text, text_input};
@@ -183,7 +184,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .padding(10.0)
         .gap(5.0)
         .fill(t.rail)
-        .child(section_label(t, "LOG DAYS"));
+        .child(section_label(t, "Log days"));
     if let Some(p) = page
         && !p.days.is_empty()
     {
@@ -377,26 +378,30 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState, w: f3
     }
     info = info.child(
         text(prompt.detail.clone())
-            .font(font(14.0, 440.0).lh(21.0))
+            .font(font(13.0, 440.0).lh(17.0))
             .color(t.body)
             .wrap()
             .w_full(),
     );
     let mut actions = row().w_full().justify_end().gap(8.0).flex_wrap().child(
-        pill_button(t, "consent-deny", prompt.deny_label.clone(), None, false).on_press(
-            move |s: &mut AppState| {
-                if let Some(b) = &s.backend {
-                    b.respond_consent(deny_id.clone(), false);
-                } else {
-                    s.remove_consent(&deny_id);
-                }
-            },
-        ),
+        dialog_button(
+            t,
+            "consent-deny",
+            prompt.deny_label.clone(),
+            DialogButton::Plain,
+        )
+        .on_press(move |s: &mut AppState| {
+            if let Some(b) = &s.backend {
+                b.respond_consent(deny_id.clone(), false);
+            } else {
+                s.remove_consent(&deny_id);
+            }
+        }),
     );
     if prompt.kind == "meeting_system_audio" {
         let retry_id = prompt.request_id.clone();
         actions = actions.child(
-            pill_button(t, "consent-retry", "Retry", Some(&icons::REFRESH), false).on_press(
+            dialog_button(t, "consent-retry", "Retry", DialogButton::Plain).on_press(
                 move |s: &mut AppState| {
                     if let Some(b) = &s.backend {
                         b.retry_system_audio(retry_id.clone());
@@ -408,15 +413,19 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState, w: f3
         );
     }
     actions = actions.child(
-        pill_button(t, "consent-allow", prompt.allow_label.clone(), None, true).on_press(
-            move |s: &mut AppState| {
-                if let Some(b) = &s.backend {
-                    b.respond_consent(allow_id.clone(), true);
-                } else {
-                    s.remove_consent(&allow_id);
-                }
-            },
-        ),
+        dialog_button(
+            t,
+            "consent-allow",
+            prompt.allow_label.clone(),
+            DialogButton::Primary,
+        )
+        .on_press(move |s: &mut AppState| {
+            if let Some(b) = &s.backend {
+                b.respond_consent(allow_id.clone(), true);
+            } else {
+                s.remove_consent(&allow_id);
+            }
+        }),
     );
     let body = col()
         .w_full()
@@ -430,15 +439,7 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState, w: f3
         "consent-modal",
         title,
         ((w - 24.0).min(520.0), 320.0),
-        Some(|s, _| {
-            if let Some(front) = s.consent_queue.front().cloned() {
-                if let Some(b) = s.backend.clone() {
-                    b.respond_consent(front.request_id, false);
-                } else {
-                    s.consent_queue.pop_front();
-                }
-            }
-        }),
+        None,
         body,
     )
 }
@@ -447,17 +448,16 @@ pub fn consent_modal(s: &AppState, t: &Theme, prompt: &ConsentDialogState, w: f3
 #[must_use]
 pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> El {
     let action = confirm.action.clone();
-    let confirm_btn = if confirm.danger {
-        solid_danger_button(t, "confirm-ok", confirm.confirm_label.clone(), None)
-    } else {
-        pill_button(
-            t,
-            "confirm-ok",
-            confirm.confirm_label.clone(),
-            Some(&icons::CHECK),
-            true,
-        )
-    }
+    let confirm_btn = dialog_button(
+        t,
+        "confirm-ok",
+        confirm.confirm_label.clone(),
+        if confirm.danger {
+            DialogButton::Delete
+        } else {
+            DialogButton::Primary
+        },
+    )
     .on_press(move |s: &mut AppState, tx: &mut Tx| {
         s.confirm_dialog = None;
         match &action {
@@ -572,42 +572,31 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> 
     };
     let mut details = col().w_full().gap(16.0).child(
         text(confirm.message.clone())
-            .font(font(13.5, 440.0).lh(20.5))
+            .font(font(13.0, 440.0).lh(17.0))
             .color(t.body)
             .wrap()
             .w_full(),
     );
     if let Some(delete_audio) = audio_choice {
         details = details.child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Also delete saved audio")
-                        .font(font(13.0, 520.0))
-                        .color(t.text),
-                )
-                .child(switch(
-                    t,
-                    "confirm-delete-audio",
-                    "Also delete saved audio",
-                    delete_audio,
-                    |s, _| {
-                        if let Some(dialog) = &mut s.confirm_dialog {
-                            match &mut dialog.action {
-                                ConfirmAction::ClearLocalHistory { delete_audio }
-                                | ConfirmAction::DeleteHistoryEntry {
-                                    delete_audio: Some(delete_audio),
-                                    ..
-                                } => {
-                                    *delete_audio = !*delete_audio;
-                                }
-                                _ => {}
-                            }
-                        }
-                    },
-                )),
+            check_row(
+                t,
+                "confirm-delete-audio",
+                "Also delete saved audio",
+                delete_audio,
+            )
+            .on_press(|s: &mut AppState| {
+                if let Some(dialog) = &mut s.confirm_dialog {
+                    match &mut dialog.action {
+                        ConfirmAction::ClearLocalHistory { delete_audio }
+                        | ConfirmAction::DeleteHistoryEntry {
+                            delete_audio: Some(delete_audio),
+                            ..
+                        } => *delete_audio = !*delete_audio,
+                        _ => {}
+                    }
+                }
+            }),
         );
     }
     let body = col()
@@ -621,7 +610,7 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> 
                 .justify_end()
                 .gap(10.0)
                 .child(
-                    pill_button(t, "confirm-cancel", "Cancel", None, false)
+                    dialog_button(t, "confirm-cancel", "Cancel", DialogButton::Close)
                         .on_press(|s: &mut AppState| s.confirm_dialog = None),
                 )
                 .child(confirm_btn),
@@ -641,7 +630,7 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> 
                 232.0
             },
         ),
-        Some(|s, _| s.confirm_dialog = None),
+        None,
         body,
     )
 }
@@ -671,7 +660,7 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState, w: f32) -> El {
         .gap(14.0)
         .child(
             text("RustyWhisper has active work in progress. Quitting now may interrupt:")
-                .font(font(13.5, 450.0))
+                .font(font(13.0, 440.0).lh(17.0))
                 .color(t.body)
                 .wrap()
                 .w_full(),
@@ -683,16 +672,17 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState, w: f32) -> El {
                 .justify_end()
                 .gap(10.0)
                 .child(
-                    pill_button(t, "quit-keep-open", "Keep Open", None, false)
+                    dialog_button(t, "quit-keep-open", "Keep Open", DialogButton::Close)
                         .on_press(|s: &mut AppState| s.quit_confirm = None),
                 )
                 .child(
-                    solid_danger_button(t, "quit-force", "Quit Anyway", Some(&icons::WARNING))
-                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    dialog_button(t, "quit-force", "Quit Anyway", DialogButton::Delete).on_press(
+                        |s: &mut AppState, tx: &mut Tx| {
                             s.shutdown();
                             s.quit_confirm = None;
                             tx.quit();
-                        }),
+                        },
+                    ),
                 ),
         );
 
@@ -700,8 +690,11 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState, w: f32) -> El {
         t,
         "quit-confirm-modal",
         "Active Work in Progress",
-        ((w - 24.0).min(480.0), 290.0),
-        Some(|s, _| s.quit_confirm = None),
+        (
+            (w - 24.0).min(480.0),
+            220.0 + 34.0 * quit.reasons.len() as f32,
+        ),
+        None,
         body,
     )
 }
@@ -774,25 +767,18 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .py(12.0)
         .center_y()
         .justify_between()
-        .fill(t.rail)
         .child(
             row()
                 .gap(8.0)
                 .child(
-                    pill_button(
-                        t,
-                        "wiz-all-settings",
-                        "All Settings",
-                        Some(&icons::SLIDERS_HORIZONTAL),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| {
-                        s.setup_wizard_open = false;
-                        crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
-                    }),
+                    dialog_button(t, "wiz-all-settings", "All Settings", DialogButton::Plain)
+                        .on_press(|s: &mut AppState| {
+                            s.setup_wizard_open = false;
+                            crate::pages::settings::open_page(s, SettingsPage::VoiceModel);
+                        }),
                 )
                 .child(
-                    pill_button(t, "wiz-not-now", "Not now", None, false).on_press(
+                    dialog_button(t, "wiz-not-now", "Not now", DialogButton::Close).on_press(
                         |s: &mut AppState| {
                             s.setup_wizard_open = false;
                             s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -809,17 +795,17 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             row()
                 .gap(8.0)
                 .child(if let Some(prev) = step.prev() {
-                    pill_button(t, "wiz-prev", "Back", Some(&icons::ARROW_LEFT), false)
+                    dialog_button(t, "wiz-prev", "Back", DialogButton::Close)
                         .on_press(move |s: &mut AppState| s.setup_wizard.step = prev)
                 } else {
                     el()
                 })
                 .child(if let Some(next) = step.next() {
-                    pill_button(t, "wiz-next", "Continue", None, true)
+                    dialog_button(t, "wiz-next", "Continue", DialogButton::Primary)
                         .on_press(move |s: &mut AppState| s.setup_wizard.step = next)
                 } else {
-                    pill_button(t, "wiz-finish", "Finish Setup", Some(&icons::CHECK), true)
-                        .on_press(|s: &mut AppState| {
+                    dialog_button(t, "wiz-finish", "Finish Setup", DialogButton::Primary).on_press(
+                        |s: &mut AppState| {
                             if s.mic_test_active
                                 && let Some(b) = s.backend.clone()
                             {
@@ -837,7 +823,8 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                 ),
                                 ..Default::default()
                             });
-                        })
+                        },
+                    )
                 }),
         );
 
@@ -845,9 +832,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .child(stepper)
-        .child(divider(t))
         .child(scroll_area("wiz-body-scroll", step_body))
-        .child(divider(t))
         .child(footer);
 
     modal_shell(
@@ -949,7 +934,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "SPEECH ENGINE & MODELS"))
+            .child(section_label(t, "Speech engine & models"))
             .child(badge(
                 if s.runtime_status.ready {
                     format!(
@@ -1078,7 +1063,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .child(section_label(t, "IMPORT FROM EXISTING OPENWHISPER"))
+            .child(section_label(t, "Import from existing OpenWhisper"))
             .child(
                 pill_button(
                     t,
@@ -1246,7 +1231,7 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
         .child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "MICROPHONE & LIVE LEVEL"))
+                .child(section_label(t, "Microphone & live level"))
                 .child(
                     row()
                         .w_full()
@@ -1269,7 +1254,11 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
                                         Some(&icons::MIC),
                                         false,
                                     )
-                                    .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::Mic)),
+                                    .on_press(
+                                        |s: &mut AppState| {
+                                            s.open_menu(DropdownMenu::Mic, "wiz-pick-mic")
+                                        },
+                                    ),
                                 )
                                 .child(
                                     pill_button(
@@ -1317,7 +1306,7 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
         .child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "RECORD SHORTCUT & TRIGGER MODE"))
+                .child(section_label(t, "Record shortcut & trigger mode"))
                 .child(
                     row()
                         .w_full()
@@ -1544,7 +1533,7 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                     )
                     .on_press(|s: &mut AppState| {
                         s.setup_wizard_open = false;
-                        crate::pages::settings::open_group(s, SettingsGroup::AiCleanup);
+                        crate::pages::settings::open_page(s, SettingsPage::Cleanup);
                     }),
                 ),
         )
@@ -1579,7 +1568,7 @@ fn wizard_output_step(s: &AppState, t: &Theme) -> El {
     col().w_full().padding(20.0).gap(12.0).child(
         card(t)
             .gap(4.0)
-            .child(section_label(t, "HOW DICTATED TEXT IS DELIVERED"))
+            .child(section_label(t, "How dictated text is delivered"))
             .child(row_sw(
                 "wiz-auto-paste",
                 "Auto-paste at cursor",

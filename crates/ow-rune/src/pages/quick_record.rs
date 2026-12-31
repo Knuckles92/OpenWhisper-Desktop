@@ -1,23 +1,23 @@
-//! Quick Record screen wired directly to `AppController`: live dictation controls,
-//! microphone / language / overlay look selectors, live GPU audio level meter, cleanup profile
-//! cards, audio file upload queue, live preview, result viewer, and recent recordings list.
+//! Quick Record, laid out as in the Python app: the record button and its options in a column,
+//! and a stage that shows the cleanup profiles, the running recording, or its finished words.
 
 use crate::bridge::ProbedUploadInfo;
 use crate::icons;
-use crate::looks::{look_label, meter};
-use crate::pages::extra_modals::edit_profile_state;
-use crate::state::{AppState, DropdownMenu, OverlayPhase, Page, SettingsGroup, ToastTone};
-use crate::theme::{MORPH, Theme, font, mono, profile_tone, profile_wash};
+use crate::looks::meter;
+use crate::state::{AppState, DropdownMenu, OverlayPhase, Page, SettingsPage, ToastTone};
+use crate::theme::{MORPH, ProfileTint, Theme, blend, font, profile_tint};
 use crate::voice::Voice;
 use crate::widgets::{
-    badge, card, danger_button, empty_state, fmt_clock, fmt_duration_ms, heading, icon_button,
-    panel, pill_button, ref_chip, section_label, short_timestamp, single_line_input, switch,
+    COLUMN_WIDTH, badge, big_button, card, fmt_clock, fmt_duration_ms, heading, icon_button,
+    link_button, panel, pill_button, ref_chip, section_label, short_timestamp, single_line_input,
+    small_switch,
 };
 use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry, UiUploadFileInput};
 use ow_engine::batch::{BatchRelation, UploadOptions};
 use rune::tok::motion;
 use rune::{
-    Color, El, ScrollSpec, Shape, Transition, Tx, canvas_with_live, col, el, icon, row, text,
+    Color, Cursor, El, ScrollSpec, Shape, Transition, Tx, canvas_with_live, col, el, icon, row,
+    text,
 };
 use std::sync::Arc;
 
@@ -28,34 +28,53 @@ const AUDIO_DROP_EXTS: &[&str] = &[
 
 #[must_use]
 pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
+    let busy = s.is_busy_dictating();
     if wide {
+        let stage_w = content_w - COLUMN_WIDTH - 90.0;
         row()
             .key("quick-record-wide")
             .w_full()
             .h_full()
-            .px(22.0)
-            .pt(16.0)
-            .pb(18.0)
+            .pl(25.0)
+            .pr(49.0)
+            .py(16.0)
             .gap(16.0)
             .child(
                 col()
                     .key("qr-left-scroll")
-                    .w(324.0)
+                    .w(COLUMN_WIDTH)
                     .h_full()
                     .scroll(ScrollSpec::default())
-                    .child(controls_column(s, t).w(324.0)),
+                    .child(
+                        col()
+                            .w(COLUMN_WIDTH)
+                            .gap(12.0)
+                            .child(record_controls(s, t))
+                            .child(model_card(s, t))
+                            .child(options_card(s, t))
+                            .child(files_card(s, t)),
+                    ),
             )
-            .child(
-                panel(t).grow(1.0).min_w(0.0).h_full().child(
-                    col()
-                        .key("qr-stage-scroll")
-                        .w_full()
-                        .h_full()
-                        .scroll(ScrollSpec::default())
-                        .child(stage_panel(s, t, (content_w - 384.0).max(320.0)).padding(24.0)),
-                ),
-            )
+            .child(panel(t).grow(1.0).min_w(0.0).h_full().child(if busy {
+                live_stage(s, t).h_full()
+            } else if let Some(entry) = &s.last_result {
+                result_stage(s, t, entry).h_full()
+            } else {
+                col()
+                    .key("qr-stage-scroll")
+                    .w_full()
+                    .h_full()
+                    .scroll(ScrollSpec::default())
+                    .child(idle_stage(s, t, stage_w))
+            }))
     } else {
+        let stage = if busy {
+            live_stage(s, t)
+        } else if let Some(entry) = &s.last_result {
+            result_stage(s, t, entry)
+        } else {
+            idle_stage(s, t, content_w - 80.0)
+        };
         col()
             .key("qr-narrow-scroll")
             .w_full()
@@ -64,445 +83,332 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
             .child(
                 col()
                     .w_full()
-                    .padding(14.0)
-                    .pb(96.0)
-                    .gap(14.0)
-                    .child(record_action_card(s, t))
-                    .child(
-                        panel(t)
-                            .w_full()
-                            .child(stage_panel(s, t, content_w - 28.0).padding(18.0)),
-                    )
-                    .child(engine_summary_card(s, t))
-                    .child(input_settings_card(s, t))
-                    .child(upload_card(s, t)),
+                    .pl(16.0)
+                    .pr(32.0)
+                    .py(16.0)
+                    .gap(12.0)
+                    .child(record_controls(s, t))
+                    .child(panel(t).w_full().child(stage))
+                    .child(model_card(s, t))
+                    .child(options_card(s, t))
+                    .child(files_card(s, t)),
             )
     }
 }
 
-fn controls_column(s: &AppState, t: &Theme) -> El {
-    col()
-        .gap(14.0)
-        .pb(18.0)
-        .child(record_action_card(s, t))
-        .child(engine_summary_card(s, t))
-        .child(input_settings_card(s, t))
-        .child(upload_card(s, t))
-}
-
-fn engine_summary_card(s: &AppState, t: &Theme) -> El {
+fn model_card(s: &AppState, t: &Theme) -> El {
     let model = s
         .runtime_status
         .loaded_model_name
         .as_deref()
-        .unwrap_or(&s.settings.selected_model_id);
-    let remote_paired = s.settings.remote_paired_host.as_deref();
-    let remote_connected = s.settings.remote_connected;
-    let host_on = s
-        .remote_status
-        .as_ref()
-        .is_some_and(|r| r.host_mode_enabled);
-
-    let mut row_badges = row()
-        .w_full()
-        .gap(6.0)
-        .flex_wrap()
-        .child(badge(
-            s.runtime_status.device_active.clone(),
-            if s.runtime_status.ready {
-                t.green_text
-            } else {
-                t.amber_text
-            },
-            if s.runtime_status.ready {
-                t.green_wash
-            } else {
-                t.amber_wash
-            },
-        ))
-        .child(badge(
-            s.runtime_status.runtime_name.clone(),
-            t.muted,
-            t.field,
-        ));
-
-    if let Some(host) = remote_paired {
-        row_badges = row_badges.child(badge(
-            if remote_connected {
-                format!("Remote: {host}")
-            } else {
-                format!("Paired (offline): {host}")
-            },
-            if remote_connected {
-                t.purple_text
-            } else {
-                t.amber_text
-            },
-            if remote_connected {
-                t.purple_wash
-            } else {
-                t.amber_wash
-            },
-        ));
-    } else if host_on {
-        row_badges = row_badges.child(badge("Sharing as Host", t.purple_text, t.purple_wash));
-    }
+        .unwrap_or(&s.settings.selected_model_id)
+        .trim();
+    let busy = s.is_busy_dictating();
+    let status = if s.runtime_status.ready || busy {
+        let place = match s.settings.remote_paired_host.as_deref() {
+            Some(host) if s.settings.remote_connected => format!(" on {host}"),
+            Some(host) => format!(", {host} is offline"),
+            None => String::new(),
+        };
+        let what = if busy {
+            "Recording in progress…"
+        } else {
+            "Ready to record"
+        };
+        format!("{what}{place}")
+    } else if s.runtime_status.message.trim().is_empty() {
+        "Getting the speech engine ready…".to_owned()
+    } else {
+        s.runtime_status.message.clone()
+    };
+    let details = format!(
+        "{} on {}",
+        s.runtime_status.runtime_name, s.runtime_status.device_active
+    );
 
     card(t)
         .key("qr-engine-summary")
-        .gap(8.0)
+        .px(18.0)
+        .py(15.0)
+        .gap(7.0)
         .child(
             row()
                 .w_full()
                 .center_y()
-                .justify_between()
-                .child(section_label(t, "TRANSCRIPTION MODEL"))
+                .gap(8.0)
+                .child(icon(&icons::AUDIO_LINES, 17.0).color(t.accent_soft))
                 .child(
-                    row()
-                        .gap(4.0)
-                        .child(
-                            icon_button(
-                                t,
-                                "qr-eng-audio",
-                                "Audio & Speech Settings",
-                                &icons::SLIDERS_HORIZONTAL,
-                                t.muted,
-                                24.0,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
-                            }),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                "qr-eng-remote",
-                                "Remote Engine Settings",
-                                &icons::WIFI,
-                                if remote_connected || host_on {
-                                    t.purple_text
-                                } else {
-                                    t.muted
-                                },
-                                24.0,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                crate::pages::settings::open_group(s, SettingsGroup::Remote);
-                            }),
-                        ),
+                    text("Transcription model")
+                        .font(font(13.0, 500.0).lh(18.0))
+                        .color(t.body)
+                        .grow(1.0),
+                )
+                .child(
+                    link_button(t, "qr-model-change", "Change")
+                        .help("Choose another speech model")
+                        .on_press(|s: &mut AppState| {
+                            s.open_menu(DropdownMenu::Model, "qr-model-change");
+                        }),
                 ),
         )
         .child(
             text(
-                if model.trim().is_empty() {
+                if model.is_empty() {
                     "Choose a model"
                 } else {
                     model
                 }
                 .to_owned(),
             )
-            .font(font(16.0, 620.0))
+            .font(font(17.0, 600.0).lh(23.0))
             .color(t.text)
             .truncate(),
         )
-        .child(row_badges)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .pl(4.0)
+                .center_y()
+                .help(details)
+                .child(
+                    el().size(8.0, 8.0)
+                        .radius(4.0)
+                        .fill(if s.runtime_status.ready {
+                            t.off
+                        } else {
+                            t.amber
+                        })
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(status)
+                        .font(font(12.0, 420.0).lh(17.0))
+                        .color(t.muted)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        )
 }
 
-fn record_action_card(s: &AppState, t: &Theme) -> El {
-    let recording = s.overlay_phase == OverlayPhase::Recording;
-    let busy = s.is_busy_dictating();
-    let label = match s.overlay_phase {
-        OverlayPhase::Recording => format!("Stop Recording  {}", fmt_clock(s.recording_secs)),
-        OverlayPhase::Transcribing => "Transcribing…".into(),
-        OverlayPhase::Cleaning => "Cleaning up…".into(),
-        _ => "Start Recording".into(),
-    };
+/// The name Start's profile goes by, or `None` for plain dictation.
+fn start_profile_name(s: &AppState) -> Option<&str> {
+    match s.start_profile_id() {
+        "" => None,
+        "standard-cleanup" => Some("Standard cleanup"),
+        id => Some(
+            s.profiles
+                .iter()
+                .find(|p| p.id == id)
+                .map_or("Custom profile", |p| p.name.as_str()),
+        ),
+    }
+}
 
-    let foreground = if busy {
-        Color::WHITE
-    } else {
-        Color::BLACK.alpha(0.85)
-    };
-    let mut primary_btn = row()
-        .key("qr-record-btn")
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .w_full()
-        .h(52.0)
-        .gap(10.0)
-        .center()
-        .radius(13.0)
-        .continuous_corners()
-        .fill(if recording {
-            t.red
-        } else if busy {
-            t.accent.alpha(0.75)
-        } else {
-            t.green
-        })
-        .hover_brightness(1.08)
-        .press_scale(0.98)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_toggle_dictation(tx))
-        .child(
-            icon(
-                if recording {
-                    &icons::SQUARE
-                } else {
-                    &icons::MIC
-                },
-                18.0,
-            )
-            .color(foreground),
-        )
-        .child(text(label).font(font(15.0, 650.0)).color(foreground));
+/// Start, or Stop beside Cancel while a recording is being made.
+fn record_controls(s: &AppState, t: &Theme) -> El {
     let shortcut = s.settings.record_toggle_hotkey.trim();
-    if s.settings.global_hotkeys_enabled
-        && !busy
-        && !shortcut.is_empty()
-        && shortcut.chars().count() <= 16
-    {
-        primary_btn = primary_btn.child(badge(
-            shortcut.to_owned(),
-            foreground,
-            Color::WHITE.alpha(0.32),
-        ));
+    let tip = if s.settings.global_hotkeys_enabled && !shortcut.is_empty() {
+        format!("Shortcut: {shortcut}")
+    } else {
+        "Record what you say".to_owned()
+    };
+    let main = match s.overlay_phase {
+        OverlayPhase::Recording => big_button(t, "qr-record-btn", "Stop", t.red),
+        OverlayPhase::Transcribing => {
+            big_button(t, "qr-record-btn", "Transcribing…", t.green).opacity(0.6)
+        }
+        OverlayPhase::Cleaning => {
+            big_button(t, "qr-record-btn", "Cleaning up…", t.green).opacity(0.6)
+        }
+        _ => big_button(t, "qr-record-btn", "Start Recording", t.green),
+    }
+    .help(tip)
+    .grow(1.0)
+    .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_toggle_dictation(tx));
+
+    let mut buttons = row().w_full().gap(8.0).child(main);
+    if s.is_busy_dictating() {
+        buttons = buttons.child(
+            big_button(t, "qr-cancel-btn", "Cancel", t.amber)
+                .w(88.0)
+                .help("Throw this recording away (Esc)")
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_cancel_dictation(tx)),
+        );
+        return buttons;
     }
 
-    let voice_arc = Arc::clone(&s.meter_voice);
+    let below = if s.mic_test_active {
+        mic_test_meter(s, t)
+    } else {
+        let profile = start_profile_name(s);
+        row()
+            .w_full()
+            .h(18.0)
+            .center()
+            .gap(6.0)
+            .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
+            .child(
+                text(profile.unwrap_or("Plain dictation").to_owned())
+                    .truncate()
+                    .min_w(0.0)
+                    .font(font(13.0, 700.0).lh(18.0))
+                    .color(t.text),
+            )
+            .child(
+                text(if profile.is_some() {
+                    "·  AI cleanup on"
+                } else {
+                    "·  AI cleanup off"
+                })
+                .font(font(13.0, 420.0).lh(18.0))
+                .color(t.body),
+            )
+    };
+    col().w_full().gap(10.0).child(buttons).child(below)
+}
+
+fn mic_test_meter(s: &AppState, t: &Theme) -> El {
+    let voice = Arc::clone(&s.meter_voice);
     let colors = [t.accent, t.green, t.amber, t.border];
-    let meter_view = el()
+    row()
         .key("qr-level-meter")
         .w_full()
         .h(34.0)
-        .px(6.0)
-        .py(4.0)
-        .radius(9.0)
-        .fill(t.field)
-        .border(1.0, t.border)
+        .gap(8.0)
+        .center_y()
         .child(
             canvas_with_live(&s.meter_rev, move |[w, h], _, shape: Shape| {
-                let v = voice_arc
+                let v = voice
                     .lock()
                     .map(|g| g.clone())
                     .unwrap_or_else(|_| Voice::new());
                 meter(shape, &v, w, h, colors)
             })
-            .w_full()
-            .h_full()
+            .grow(1.0)
+            .h(26.0)
             .a11y_hidden(),
-        );
-
-    let selected = match s.start_profile_id() {
-        "" => "Plain dictation · AI cleanup off",
-        "standard-cleanup" => "Standard cleanup",
-        id => s
-            .profiles
-            .iter()
-            .find(|p| p.id == id)
-            .map_or("Custom profile", |p| p.name.as_str()),
-    };
-    let mut c = col().w_full().gap(9.0).child(primary_btn);
-    if busy || s.mic_test_active {
-        c = c.child(meter_view);
-    } else {
-        c = c.child(
-            row()
-                .w_full()
-                .center()
-                .gap(7.0)
-                .child(icon(&icons::AUDIO_LINES, 15.0).color(t.accent_soft))
-                .child(
-                    text(selected.to_owned())
-                        .truncate()
-                        .min_w(0.0)
-                        .font(font(13.0, 540.0))
-                        .color(t.body),
-                ),
-        );
-    }
-
-    if busy {
-        c = c.child(
-            danger_button(
-                t,
-                "qr-cancel-btn",
-                "Cancel Recording (Esc)",
-                Some(&icons::X),
-            )
-            .w_full()
-            .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_cancel_dictation(tx)),
-        );
-    } else {
-        let mic_testing = s.mic_test_active;
-        c = c.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    pill_button(
-                        t,
-                        "qr-mic-test",
-                        if mic_testing {
-                            "Stop Mic Test"
-                        } else {
-                            "Test Mic"
-                        },
-                        Some(&icons::VOLUME),
-                        false,
-                    )
-                    .grow(1.0)
-                    .on_press(move |s: &mut AppState| {
-                        let dev = s.settings.audio_input_device_id.clone();
-                        if let Some(b) = s.backend.clone() {
-                            b.toggle_mic_test(!mic_testing, dev);
-                        } else {
-                            s.mic_test_active = !mic_testing;
-                        }
-                    }),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "qr-look-pick",
-                        look_label(s.look),
-                        Some(&icons::PALETTE),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::Look)),
-                ),
-        );
-    }
-
-    c
+        )
+        .child(
+            link_button(t, "qr-mic-test-stop", "Stop test")
+                .on_press(|s: &mut AppState| s.toggle_mic_test()),
+        )
 }
 
-fn input_settings_card(s: &AppState, t: &Theme) -> El {
+fn options_card(s: &AppState, t: &Theme) -> El {
+    let busy = s.is_busy_dictating();
     let mic_name = s
         .settings
         .audio_input_device_id
         .as_deref()
-        .and_then(|id| {
-            s.devices
-                .iter()
-                .find(|d| d.id == id)
-                .map(|d| d.name.as_str())
-        })
-        .unwrap_or("System Default");
-
-    let lang_code = if s.settings.active_language.is_empty() {
+        .and_then(|id| s.devices.iter().find(|d| d.id == id))
+        .map_or("System default", |d| d.name.as_str());
+    let language = if s.settings.active_language.is_empty() {
         s.settings.language.as_str()
     } else {
         s.settings.active_language.as_str()
     };
-    let lang_name = ow_core::catalog::language_label(lang_code);
 
-    let picker_row = |key: &'static str,
-                      label: &'static str,
-                      value: String,
-                      mark: &'static rune::Icon,
-                      menu: DropdownMenu| {
+    let picker = |key: &'static str,
+                  label: &'static str,
+                  value: String,
+                  mark: &'static rune::Icon,
+                  menu: DropdownMenu| {
         row()
             .key(key)
             .role("button")
             .label(format!("{label}: {value}"))
             .focusable(true)
             .w_full()
-            .h(32.0)
-            .px(4.0)
+            .h(28.0)
+            .pr(4.0)
             .gap(8.0)
             .center_y()
-            .radius(7.0)
+            .radius(6.0)
             .hover_fill(t.hover)
-            .on_press(move |s: &mut AppState| s.menu = Some(menu))
-            .child(icon(mark, 15.0).color(icons::tint(t, mark, t.muted)))
-            .child(text(label).font(font(13.0, 520.0)).color(t.text))
-            .child(el().grow(1.0))
+            .on_press(move |s: &mut AppState| s.open_menu(menu, key))
+            .child(icon(mark, 16.0).color(t.muted))
+            .child(
+                text(label)
+                    .font(font(13.0, 500.0).lh(18.0))
+                    .color(t.text)
+                    .grow(1.0),
+            )
             .child(
                 text(value)
-                    .font(font(12.5, 450.0))
-                    .color(t.body)
+                    .font(font(12.0, 500.0).lh(17.0))
+                    .color(t.text)
                     .truncate()
                     .min_w(0.0)
-                    .max_w(138.0),
+                    .max_w(150.0),
             )
             .child(icon(&icons::CHEVRON_DOWN, 14.0).color(t.muted))
     };
 
     let streaming = s.settings.streaming_enabled;
-    let live_preview_allowed =
-        s.runtime_status.live_preview_supported && !s.settings.echo_cancellation;
     let echo = s.settings.echo_cancellation;
-    let auto_paste = s.settings.auto_paste;
+    let supported = s.runtime_status.live_preview_supported;
+    let preview_allowed = supported && !echo;
 
     card(t)
+        .py(11.0)
         .gap(6.0)
-        .child(picker_row(
+        .child(picker(
             "qr-mic-picker",
             "Microphone",
-            mic_name.to_string(),
+            mic_name.to_owned(),
             &icons::MIC,
             DropdownMenu::Mic,
         ))
-        .child(picker_row(
+        .child(picker(
             "qr-lang-picker",
             "Language",
-            lang_name.to_string(),
+            ow_core::catalog::language_label(language).to_string(),
             &icons::GLOBE,
             DropdownMenu::Lang,
         ))
-        .child(crate::widgets::divider(t))
+        .child(el().w_full().h(1.0).fill(t.border_strong).a11y_hidden())
         .child(
             toggle_row(
                 t,
                 "qr-streaming-sw",
                 "Live preview",
-                if !s.runtime_status.live_preview_supported {
-                    "Unsupported by active model"
+                if !supported {
+                    "This model can't show words while you speak"
                 } else if echo {
-                    "Unavailable while echo cancellation is on"
+                    "Unavailable while echo cancel is on"
                 } else {
-                    "Stream words while you speak"
+                    "Show words while you speak"
                 },
-                streaming && live_preview_allowed,
+                streaming && preview_allowed,
                 move |s, _| {
-                    if !live_preview_allowed {
-                        return;
+                    if preview_allowed {
+                        s.dispatch_patch_settings(UiAppSettingsPatch {
+                            streaming_enabled: Some(!streaming),
+                            ..Default::default()
+                        });
                     }
+                },
+            )
+            .opacity(if preview_allowed && !busy { 1.0 } else { 0.45 }),
+        )
+        .child(
+            toggle_row(
+                t,
+                "qr-echo-sw",
+                "Echo cancel",
+                "Remove what your speakers play from the recording",
+                echo,
+                move |s, _| {
                     s.dispatch_patch_settings(UiAppSettingsPatch {
-                        streaming_enabled: Some(!streaming),
+                        echo_cancellation: Some(!echo),
                         ..Default::default()
                     });
                 },
             )
-            .opacity(if live_preview_allowed { 1.0 } else { 0.55 }),
+            .opacity(if busy { 0.45 } else { 1.0 }),
         )
-        .child(toggle_row(
-            t,
-            "qr-autopaste-sw",
-            "Auto-paste",
-            "Insert transcript at cursor",
-            auto_paste,
-            move |s, _| {
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    auto_paste: Some(!auto_paste),
-                    ..Default::default()
-                });
-            },
-        ))
-        .child(toggle_row(
-            t,
-            "qr-echo-sw",
-            "Echo cancellation",
-            "Reduce speaker bleed",
-            echo,
-            move |s, _| {
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    echo_cancellation: Some(!echo),
-                    ..Default::default()
-                });
-            },
-        ))
 }
 
 fn toggle_row(
@@ -515,12 +421,12 @@ fn toggle_row(
 ) -> El {
     row()
         .w_full()
-        .h(30.0)
+        .h(31.0)
         .center_y()
         .justify_between()
         .help(detail)
-        .child(text(title).font(font(13.0, 520.0)).color(t.text))
-        .child(switch(t, key, title, on, on_toggle))
+        .child(text(title).font(font(13.0, 500.0).lh(18.0)).color(t.text))
+        .child(small_switch(t, key, title, on, on_toggle))
 }
 
 fn format_file_size(bytes: u64) -> String {
@@ -687,95 +593,40 @@ fn probed_preview_card(t: &Theme, info: &ProbedUploadInfo) -> El {
         )
 }
 
-fn upload_card(s: &AppState, t: &Theme) -> El {
-    let completed_transcripts: Vec<String> = s
+/// Audio and video files: the drop zone, the files waiting, and their progress.
+fn files_card(s: &AppState, t: &Theme) -> El {
+    let completed: Vec<&str> = s
         .upload_jobs
         .iter()
         .filter(|j| j.status == "completed")
         .filter_map(|j| j.transcript.as_deref().map(str::trim))
         .filter(|txt| !txt.is_empty())
-        .map(str::to_string)
         .collect();
-    let has_completed = !completed_transcripts.is_empty();
-    let all_completed_text = completed_transcripts.join("\n\n---\n\n");
-    let copy_all_done = s
-        .copied_key
-        .as_ref()
-        .is_some_and(|(k, _)| k == "qr-upload-copy-all");
-
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .child(section_label(t, "TRANSCRIBE AUDIO FILES"));
-    if has_completed {
-        header = header.child(
-            pill_button(
-                t,
-                "qr-upload-copy-all",
-                if copy_all_done {
-                    "Copied All"
-                } else {
-                    "Copy All"
-                },
-                Some(if copy_all_done {
-                    &icons::CHECK
-                } else {
-                    &icons::COPY
-                }),
-                false,
-            )
-            .h(26.0)
-            .px(8.0)
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                s.copy_text("qr-upload-copy-all", all_completed_text.clone(), tx);
-            }),
+    let mut c = col().w_full().gap(10.0).child(drop_zone(s, t));
+    if !completed.is_empty() {
+        let copied = s
+            .copied_key
+            .as_ref()
+            .is_some_and(|(k, _)| k == "qr-upload-copy-all");
+        let words = completed.join("\n\n---\n\n");
+        c = c.child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(section_label(t, "Finished files"))
+                .child(
+                    link_button(
+                        t,
+                        "qr-upload-copy-all",
+                        if copied { "Copied" } else { "Copy all" },
+                    )
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.copy_text("qr-upload-copy-all", words.clone(), tx);
+                    }),
+                ),
         );
     }
-
-    let mut c = card(t).gap(10.0).child(header).child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(
-                pill_button(
-                    t,
-                    "qr-upload-pick",
-                    "Browse files",
-                    Some(&icons::UPLOAD),
-                    false,
-                )
-                .grow(1.0)
-                .min_w(0.0)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    if let Some(b) = s.backend.clone() {
-                        b.pick_stage_upload_files();
-                    } else {
-                        s.toast(
-                            "File upload requires a live backend session",
-                            ToastTone::Info,
-                            tx,
-                        );
-                    }
-                }),
-            )
-            .child(
-                pill_button(t, "qr-upload-probe", "File info", Some(&icons::SCAN), false)
-                    .help("Inspect audio duration, sample rate & channels before queuing")
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        if let Some(b) = s.backend.clone() {
-                            b.pick_and_probe_upload_file();
-                        } else {
-                            s.toast(
-                                "Audio file probing requires a live backend session",
-                                ToastTone::Info,
-                                tx,
-                            );
-                        }
-                    }),
-            ),
-    );
 
     // Batch upload options (cleanup profile + Separate / Sequential / Custom relation)
     let mut rel_row = row().w_full().gap(4.0);
@@ -864,6 +715,24 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
                             .color(t.text)
                             .truncate()
                             .grow(1.0),
+                    )
+                    .child(
+                        icon_button(
+                            t,
+                            format!("qr-stg-info-{idx}"),
+                            "File info",
+                            &icons::SCAN,
+                            t.muted,
+                            20.0,
+                        )
+                        .on_press({
+                            let path = item.file_path.clone();
+                            move |s: &mut AppState| {
+                                if let (Some(b), Some(path)) = (s.backend.clone(), path.clone()) {
+                                    b.probe_upload_file(path);
+                                }
+                            }
+                        }),
                     )
                     .child(
                         icon_button(
@@ -966,15 +835,7 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
         c = c.child(probed_preview_card(t, &probed));
     }
 
-    if s.upload_jobs.is_empty() && s.quick_extra.staged_uploads.is_empty() {
-        c = c.child(
-            text("Drop audio or video here, or onto a profile to use its cleanup settings.")
-                .font(font(12.0, 400.0).lh(17.0))
-                .color(t.muted)
-                .wrap()
-                .w_full(),
-        );
-    } else if !s.upload_jobs.is_empty() {
+    {
         for job in &s.upload_jobs {
             let jid = job.id.clone();
             let pct = (job.progress.min(100) as f32) / 100.0;
@@ -1114,6 +975,63 @@ fn upload_card(s: &AppState, t: &Theme) -> El {
     c
 }
 
+fn drop_zone(s: &AppState, t: &Theme) -> El {
+    let hint = |label: &'static str, color: Color| {
+        text(label).font(font(14.0, 700.0).lh(19.0)).color(color)
+    };
+    row()
+        .key("qr-upload-pick")
+        .role("button")
+        .label("Choose audio or video files to transcribe")
+        .focusable(true)
+        .w_full()
+        .h(80.0)
+        .gap(12.0)
+        .center()
+        .radius(12.0)
+        .border(2.0, t.border_strong)
+        .border_dash(8.0, 6.0)
+        .hover_border(t.accent)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .opacity(if s.is_busy_dictating() { 0.45 } else { 1.0 })
+        .accepts_extensions(AUDIO_DROP_EXTS)
+        .on_drop_files(|s: &mut AppState, files, tx| s.handle_dropped_files(files, tx))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            if let Some(b) = s.backend.clone() {
+                b.pick_stage_upload_files();
+            } else {
+                s.toast(
+                    "File upload requires a live backend session",
+                    ToastTone::Info,
+                    tx,
+                );
+            }
+        })
+        .child(
+            el().size(36.0, 36.0)
+                .radius(18.0)
+                .center()
+                .fill(profile_tint(t, "blue", 0).rest)
+                .child(icon(&icons::UPLOAD, 20.0).color(t.accent_soft))
+                .a11y_hidden(),
+        )
+        .child(
+            col()
+                .gap(2.0)
+                .child(
+                    row()
+                        .gap(5.0)
+                        .child(hint("Drop audio here or", t.text))
+                        .child(hint("browse", t.accent_soft)),
+                )
+                .child(
+                    text("Drop on a profile to use it")
+                        .font(font(14.0, 420.0).lh(19.0))
+                        .color(t.muted),
+                ),
+        )
+}
+
 fn speech_setup_banner(s: &AppState, t: &Theme) -> Option<El> {
     if s.booting || s.runtime_status.ready {
         return None;
@@ -1165,7 +1083,7 @@ fn speech_setup_banner(s: &AppState, t: &Theme) -> Option<El> {
                     pill_button(
                         t,
                         "qr-open-wizard",
-                        "Setup Wizard",
+                        "Guided setup",
                         Some(&icons::SPARKLES),
                         false,
                     )
@@ -1272,7 +1190,7 @@ fn speech_setup_banner(s: &AppState, t: &Theme) -> Option<El> {
                 false,
             )
             .on_press(|s: &mut AppState| {
-                crate::pages::settings::open_group(s, crate::state::SettingsGroup::AudioSpeech);
+                crate::pages::settings::open_page(s, crate::state::SettingsPage::VoiceModel);
             }),
         );
 
@@ -1328,22 +1246,18 @@ fn gpu_crash_banner(s: &AppState, t: &Theme) -> Option<El> {
     )
 }
 
-fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
-    // 1. Live recording / transcribing / cleaning stage
-    if s.is_busy_dictating() {
-        return live_dictation_stage(s, t);
-    }
-
-    // 2. Freshly completed result card
-    if let Some(entry) = &s.last_result {
-        return result_stage(s, t, entry);
-    }
-
-    // 3. Idle home: "What are you making?" + AI Cleanup Profiles + Recent Dictations
+/// Nothing recording: pick what to make, or take a recent recording.
+fn idle_stage(s: &AppState, t: &Theme, width: f32) -> El {
     let plain_on = s.start_profile_id().is_empty();
     let standard_on = s.start_profile_id() == "standard-cleanup";
 
-    let mut stage = col().key("qr-stage-idle").w_full().gap(16.0);
+    let mut stage = col()
+        .key("qr-stage-idle")
+        .w_full()
+        .px(24.0)
+        .pt(20.0)
+        .pb(16.0)
+        .gap(12.0);
     if s.meeting_recording {
         stage = stage.child(
             row()
@@ -1397,156 +1311,88 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
                         .min_w(0.0),
                 )
                 .child(
-                    icon_button(
-                        t,
-                        "qr-open-settings",
-                        "Edit cleanup profiles",
-                        &icons::SLIDERS_HORIZONTAL,
-                        t.accent_soft,
-                        30.0,
-                    )
-                    .help("Edit cleanup profiles")
-                    .on_press(|s: &mut AppState| {
-                        crate::pages::settings::open_group(s, SettingsGroup::AiCleanup)
-                    }),
+                    link_button(t, "qr-open-settings", "Edit profiles")
+                        .help("Change cleanup profiles and their recording shortcuts")
+                        .on_press(|s: &mut AppState| {
+                            crate::pages::settings::open_page(s, SettingsPage::Profiles);
+                        }),
                 ),
         )
-        .child(
-            profile_card_wide(
-                t,
-                "profile-plain",
-                "Plain dictation",
-                "Transcription only. No AI cleanup.",
-                &icons::AUDIO_LINES,
-                plain_on,
-                0,
-                |s, _| s.choose_start_profile(""),
-            )
-            .accepts_extensions(AUDIO_DROP_EXTS)
-            .on_drop_files(|s: &mut AppState, files, tx| {
-                s.enqueue_dropped_media_with_profile(files, String::new(), tx);
-            }),
-        )
+        .child(plain_tile(t, plain_on))
         .child(
             row()
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "AI CLEANUP PROFILES"))
                 .child(
-                    pill_button(
-                        t,
-                        "qr-new-profile",
-                        "New Profile",
-                        Some(&icons::PLUS),
-                        false,
-                    )
-                    .h(26.0)
-                    .px(9.0)
-                    .on_press(|s: &mut AppState| {
+                    text("AI cleanup profiles")
+                        .font(font(13.0, 600.0).lh(17.0))
+                        .color(t.text),
+                )
+                .child(link_button(t, "qr-new-profile", "+ New profile").on_press(
+                    |s: &mut AppState| {
                         s.profile_editor = Some(crate::app_models::ProfileEditorState::default());
-                    }),
-                ),
+                    },
+                )),
         );
 
-    let columns = if width >= 678.0 {
-        3
-    } else if width >= 482.0 {
-        2
-    } else {
-        1
-    };
-    let mut grid = col().key("qr-profile-grid").w_full().gap(10.0);
-    let mut tiles = vec![standard_cleanup_card(t, standard_on)];
-    for (idx, p) in s.profiles.iter().enumerate() {
-        let id = p.id.clone();
-        let drop_id = p.id.clone();
-        let on = s.start_profile_id() == p.id;
-        let tile = profile_tile(t, p, profile_icon(&p.id), on, idx + 2, move |s, _| {
-            s.choose_start_profile(&id)
-        })
-        .accepts_extensions(AUDIO_DROP_EXTS)
-        .on_drop_files(move |s: &mut AppState, files, tx| {
-            s.enqueue_dropped_media_with_profile(files, drop_id.clone(), tx);
-        });
-        tiles.push(tile);
+    const TILE_MIN_WIDTH: f32 = 186.0;
+    const GAP: f32 = 12.0;
+    let columns = (((width + GAP) / (TILE_MIN_WIDTH + GAP)) as usize).clamp(1, 3);
+    let mut grid = col().key("qr-profile-grid").w_full().gap(GAP);
+    let mut tiles = vec![profile_tile(
+        t,
+        ProfileTile {
+            id: "standard-cleanup",
+            name: "Standard cleanup",
+            summary: "Fixes punctuation and removes filler words".to_owned(),
+            mark: &icons::WAND_SPARKLES,
+            tint: profile_tint(t, "green", 4),
+            on: standard_on,
+            shortcut: "",
+        },
+    )];
+    for (place, p) in s.profiles.iter().enumerate() {
+        tiles.push(profile_tile(
+            t,
+            ProfileTile {
+                id: &p.id,
+                name: &p.name,
+                summary: profile_summary(&p.id, &p.instructions),
+                mark: profile_icon(&p.icon, &p.name),
+                tint: profile_tint(t, &p.color, place),
+                on: s.start_profile_id() == p.id,
+                shortcut: &p.hotkey,
+            },
+        ));
     }
     let mut tiles = tiles.into_iter();
     while !tiles.as_slice().is_empty() {
         let mut line = row()
             .key(format!("qr-profile-row-{}", tiles.len()))
             .w_full()
-            .gap(10.0);
+            .gap(GAP);
+        let mut filled = 0;
         for tile in tiles.by_ref().take(columns) {
             line = line.child(tile.w(0.0).grow(1.0).min_w(0.0));
+            filled += 1;
+        }
+        for _ in filled..columns {
+            line = line.child(el().w(0.0).grow(1.0).min_w(0.0));
         }
         grid = grid.child(line);
     }
     stage = stage.child(grid);
-    if standard_on {
-        stage = stage.child(standard_levels(s, t).key("qr-cleanup-levels"));
-    }
 
-    // Recent dictations list
-    stage = stage.child(
-        row()
-            .w_full()
-            .mt(6.0)
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "RECENT DICTATIONS"))
-            .child(el().grow(1.0))
-            .child(
-                icon_button(
-                    t,
-                    "qr-copy-last-raw",
-                    "Copy last raw dictation",
-                    &icons::COPY,
-                    t.muted,
-                    28.0,
-                )
-                .help("Copy last raw dictation")
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    if let Some(b) = &s.backend {
-                        b.copy_last_raw_dictation();
-                    } else if let Some(first) = s.history.first() {
-                        let raw = if first.raw_text.is_empty() {
-                            first.text.clone()
-                        } else {
-                            first.raw_text.clone()
-                        };
-                        s.copy_text("qr-raw-last", raw, tx);
-                    }
-                }),
-            )
-            .child(
-                row()
-                    .key("qr-open-all-history")
-                    .role("button")
-                    .label("Open History")
-                    .focusable(true)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(6.0)
-                    .hover_fill(t.hover)
-                    .on_press(|s: &mut AppState| s.history_open = true)
-                    .child(
-                        text("View all →")
-                            .font(font(12.0, 550.0))
-                            .color(t.accent_soft),
-                    ),
-            ),
-    );
-
+    stage = stage.child(section_label(t, "Recent").mt(6.0));
     if s.history.is_empty() {
-        stage = stage.child(empty_state(
-            t,
-            &icons::MIC,
-            "No recordings yet",
-            "Press Start Recording or your global hotkey to capture your first dictation.",
-        ));
+        stage = stage.child(
+            text("Your recordings show up here, ready to copy.")
+                .font(font(12.0, 420.0).lh(17.0))
+                .color(t.muted),
+        );
     } else {
-        let mut recent = col().w_full().gap(4.0);
+        let mut recent = col().w_full();
         for entry in s.history.iter().take(8) {
             recent = recent.child(recent_row(s, t, entry));
         }
@@ -1564,86 +1410,125 @@ fn stage_panel(s: &AppState, t: &Theme, width: f32) -> El {
                 .w_full(),
         );
     }
-    if width < 540.0 {
-        stage = stage.child(
-            pill_button(
-                t,
-                "qr-footer-wizard",
-                "Setup Wizard",
-                Some(&icons::SPARKLES),
-                false,
-            )
-            .on_press(|s: &mut AppState| s.setup_wizard_open = true),
-        );
-    }
-
     stage
 }
 
-fn live_dictation_stage(s: &AppState, t: &Theme) -> El {
-    let title = match s.overlay_phase {
-        OverlayPhase::Recording => format!("Listening · {}", fmt_clock(s.recording_secs)),
-        OverlayPhase::Transcribing => "Transcribing speech…".into(),
-        OverlayPhase::Cleaning => "Running AI cleanup…".into(),
-        _ => "Working…".into(),
+/// A recording on the stage, and the moments after it while the words are made.
+fn live_stage(s: &AppState, t: &Theme) -> El {
+    let phase = match s.overlay_phase {
+        OverlayPhase::Transcribing => Some("Transcribing…"),
+        OverlayPhase::Cleaning => Some("Cleaning up…"),
+        _ => None,
     };
+    let title = start_profile_name(s).unwrap_or("Recording");
+    let mut head = row()
+        .w_full()
+        .h(64.0)
+        .pl(18.0)
+        .pr(16.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .border(
+            1.0,
+            if phase.is_none() {
+                t.red.alpha(0.42)
+            } else {
+                t.border
+            },
+        );
+    if phase.is_none() {
+        head = head.fill(blend(t.sunken, t.red, 0.16)).child(
+            el().size(10.0, 10.0)
+                .radius(5.0)
+                .fill(t.red)
+                .outline(4.0, 0.0, t.red.alpha(0.25))
+                .a11y_hidden(),
+        );
+    } else {
+        head = head.fill(t.surface);
+    }
+    head = head.child(
+        text(title.to_owned())
+            .font(font(16.0, 700.0).lh(22.0))
+            .color(t.text)
+            .truncate(),
+    );
+    head = match phase {
+        None => head.child(level_strip(s, t)),
+        Some(phase) => head.child(
+            text(phase)
+                .font(font(12.0, 420.0).lh(17.0))
+                .color(t.muted)
+                .grow(1.0),
+        ),
+    };
+    head = head.child(
+        text(fmt_clock(s.recording_secs))
+            .font(font(20.0, 700.0).lh(26.0))
+            .color(t.text),
+    );
 
+    let words = s.live_preview_text.trim();
+    let placeholder = if s.settings.streaming_enabled {
+        "Your words show up here as you speak."
+    } else {
+        "Your words show up here when you stop."
+    };
     col()
         .key("qr-stage-live")
         .w_full()
-        .gap(16.0)
+        .padding(16.0)
+        .gap(14.0)
+        .child(head)
         .child(
-            row()
+            col()
+                .key("qr-live-words")
                 .w_full()
-                .center_y()
-                .justify_between()
-                .child(heading(t, title))
-                .child(badge(look_label(s.look), t.accent_soft, t.tint)),
-        )
-        .child(
-            el().w_full()
-                .min_h(160.0)
-                .padding(20.0)
-                .radius(14.0)
-                .fill(t.field)
-                .border(1.0, t.border)
+                .grow(1.0)
+                .min_h(120.0)
+                .px(12.0)
+                .py(8.0)
+                .scroll(ScrollSpec::default())
                 .child(
-                    text(if s.live_preview_text.trim().is_empty() {
-                        "Speak naturally — live words appear here as your speech model decodes."
-                            .to_string()
-                    } else {
-                        s.live_preview_text.clone()
-                    })
-                    .font(font(16.0, 440.0).lh(25.0))
-                    .color(if s.live_preview_text.trim().is_empty() {
-                        t.faint
-                    } else {
-                        t.text
-                    })
-                    .wrap()
-                    .w_full(),
-                ),
-        )
-        .child(
-            row()
-                .gap(10.0)
-                .child(
-                    pill_button(
-                        t,
-                        "qr-live-stop",
-                        "Finish & Insert",
-                        Some(&icons::CHECK),
-                        true,
-                    )
-                    .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_toggle_dictation(tx)),
-                )
-                .child(
-                    danger_button(t, "qr-live-cancel", "Discard", Some(&icons::X))
-                        .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_cancel_dictation(tx)),
+                    text(if words.is_empty() { placeholder } else { words }.to_owned())
+                        .font(font(16.0, 420.0).lh(24.0))
+                        .color(if words.is_empty() { t.faint } else { t.text })
+                        .wrap()
+                        .w_full(),
                 ),
         )
 }
 
+/// The voice as bars, newest at the right.
+fn level_strip(s: &AppState, t: &Theme) -> El {
+    const STEP: f32 = 6.0;
+    let voice = Arc::clone(&s.meter_voice);
+    let color = t.red_text;
+    canvas_with_live(&s.meter_rev, move |[w, h], _, mut shape: Shape| {
+        let voice = voice
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| Voice::new());
+        let count = (w / STEP).max(1.0) as usize;
+        for place in 0..count {
+            let along = place as f32 / count as f32;
+            let tall = (voice.at(along) * (h - 4.0)).max(3.0);
+            shape = shape.rounded_rect(
+                [place as f32 * STEP, (h - tall) / 2.0, 3.0, tall],
+                1.5,
+                color.alpha(0.25 + 0.75 * along),
+            );
+        }
+        shape
+    })
+    .grow(1.0)
+    .min_w(40.0)
+    .h(44.0)
+    .a11y_hidden()
+}
+
+/// Finished words: copy them, compare with what was heard, or write them in another style.
 fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
     let id = entry.id.clone();
     let copy_id = format!("result-{id}");
@@ -1655,295 +1540,219 @@ fn result_stage(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
         .filter(|(eid, _, _)| eid == &entry.id);
     let has_raw = !entry.raw_text.trim().is_empty() && entry.raw_text.trim() != entry.text.trim();
     let show_raw = s.quick_extra.result_show_raw && has_raw;
-    let display_text = if show_raw {
+    let words = if show_raw {
         entry.raw_text.clone()
-    } else if let Some((_, _, txt)) = restyled {
-        txt.clone()
+    } else if let Some((_, _, words)) = restyled {
+        words.clone()
     } else {
         entry.text.clone()
     };
-    let content = display_text.clone();
-    let entry_clone = entry.clone();
 
-    let mut header_meta = row().gap(6.0).center_y();
-    if let Some(r) = &entry.reference {
-        header_meta = header_meta.child(ref_chip(s, t, "qr-res", r));
+    let profile = restyled.map(|(_, name, _)| name.as_str()).or_else(|| {
+        entry
+            .source_name
+            .as_deref()?
+            .strip_prefix("Quick Record · ")
+    });
+    let mut meta = vec![
+        format!("{} words", entry.word_count),
+        fmt_duration_ms(entry.duration_ms),
+    ];
+    if entry.cleaned_up || restyled.is_some() {
+        meta.push("cleaned up".to_owned());
     }
-    if let Some((_, pname, _)) = restyled {
-        header_meta = header_meta.child(badge(
-            format!("Restyled: {pname}"),
-            t.purple_text,
-            t.purple_wash,
-        ));
+    if let Some(stats) = &entry.dictation_stats {
+        meta.push(format!("written in {} ms", stats.transcription_ms));
     }
-    header_meta = header_meta.child(badge(
-        format!(
-            "{} words · {}",
-            entry.word_count,
-            fmt_duration_ms(entry.duration_ms)
-        ),
-        t.muted,
-        t.field,
-    ));
 
-    // Restyle with profile pill strip
-    let mut restyle_row = row().w_full().gap(6.0).center_y().flex_wrap().child(
-        text(if s.quick_extra.restyle_busy {
-            "Restyling…"
-        } else {
-            "Restyle as:"
-        })
-        .font(font(12.0, 560.0))
-        .color(t.muted),
-    );
-    for p in s.profiles.iter().take(6) {
-        let eid = entry.id.clone();
-        let pid = p.id.clone();
-        let pname = p.name.clone();
-        let active = restyled.is_some_and(|(_, rn, _)| rn == &p.name);
-        restyle_row = restyle_row.child(
-            pill_button(
-                t,
-                format!("qr-restyle-{}", p.id),
-                p.name.clone(),
-                Some(&icons::WAND_SPARKLES),
-                active,
-            )
-            .on_press(move |s: &mut AppState| {
-                s.quick_extra.restyle_busy = true;
-                if let Some(b) = s.backend.clone() {
-                    b.restyle_dictation(eid.clone(), pid.clone(), pname.clone());
-                } else {
-                    s.quick_extra.restyle_busy = false;
-                }
-            }),
+    let mut head = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(icon(&icons::TEXT_PLUS, 24.0).color(t.muted))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(profile.unwrap_or("Dictation").to_owned())
+                        .font(font(16.0, 700.0).lh(21.0))
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(meta.join(" · "))
+                        .font(font(12.0, 420.0).lh(16.0))
+                        .color(t.muted)
+                        .truncate(),
+                )
+                .help(result_timing(entry)),
         );
+    if let Some(reference) = &entry.reference {
+        head = head.child(ref_chip(s, t, "qr-res", reference));
     }
-
-    let mut res_col = col().key("qr-stage-result").w_full().gap(14.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(heading(
-                t,
-                if show_raw {
-                    "Original Raw Transcript"
-                } else if entry.cleaned_up {
-                    "Cleaned Transcript"
-                } else {
-                    "Transcript"
-                },
-            ))
-            .child(header_meta),
+    head = head.child(
+        icon_button(
+            t,
+            "qr-result-back",
+            "Back to profiles",
+            &icons::X,
+            t.muted,
+            28.0,
+        )
+        .on_press(|s: &mut AppState| {
+            s.last_result = None;
+            s.quick_extra.restyled_preview = None;
+            s.quick_extra.result_show_raw = false;
+        }),
     );
 
+    let copy_words = words.clone();
+    let mut actions = row().w_full().gap(10.0).center_y().flex_wrap().child(
+        pill_button(
+            t,
+            "qr-result-copy",
+            if copied { "Copied" } else { "Copy" },
+            Some(if copied { &icons::CHECK } else { &icons::COPY }),
+            true,
+        )
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.copy_text(copy_id.clone(), copy_words.clone(), tx);
+        }),
+    );
     if has_raw {
-        res_col = res_col.child(
+        let side = |key: &'static str, label: &'static str, on: bool, raw: bool| {
+            el().key(key)
+                .role("radio")
+                .label(label)
+                .checked(on)
+                .focusable(true)
+                .h(26.0)
+                .px(12.0)
+                .center()
+                .radius(6.0)
+                .fill(if on { t.accent } else { Color::TRANSPARENT })
+                .focus_ring(1.5, 0.0, t.focus_ring_color())
+                .on_press(move |s: &mut AppState| s.quick_extra.result_show_raw = raw)
+                .child(
+                    text(label)
+                        .font(font(12.0, 600.0).lh(16.0))
+                        .color(if on { Color::WHITE } else { t.muted })
+                        .a11y_hidden(),
+                )
+        };
+        actions = actions.child(
             row()
                 .key("qr-result-tabs")
-                .gap(6.0)
-                .child(
-                    pill_button(
-                        t,
-                        "qr-res-tab-fixed",
-                        "Fixed",
-                        Some(&icons::WAND_SPARKLES),
-                        !show_raw,
-                    )
-                    .h(28.0)
-                    .on_press(|s: &mut AppState| s.quick_extra.result_show_raw = false),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "qr-res-tab-raw",
-                        "Raw",
-                        Some(&icons::AUDIO_LINES),
-                        show_raw,
-                    )
-                    .h(28.0)
-                    .on_press(|s: &mut AppState| s.quick_extra.result_show_raw = true),
-                ),
+                .padding(2.0)
+                .radius(8.0)
+                .fill(t.bg)
+                .border(1.0, t.border)
+                .child(side("qr-res-tab-fixed", "AI", !show_raw, false))
+                .child(side("qr-res-tab-raw", "Original", show_raw, true)),
         );
     }
-
-    res_col = res_col.child(
-        el().w_full()
-            .padding(18.0)
-            .radius(13.0)
-            .fill(t.field)
-            .border(1.0, t.border)
-            .child(
-                text(display_text)
-                    .font(font(15.0, 440.0).lh(24.0))
-                    .color(t.text)
-                    .wrap()
-                    .w_full()
-                    .selectable(true),
-            ),
-    );
-
-    if let Some(stats) = &entry.dictation_stats {
-        let expanded = s.quick_extra.result_stats_expanded;
-        let mut stats_box = col()
-            .key("qr-res-stats")
-            .w_full()
-            .px(12.0)
-            .py(8.0)
-            .gap(6.0)
-            .radius(10.0)
-            .fill(t.surface)
-            .border(1.0, t.border)
-            .child(
-                row()
-                    .key("qr-res-stats-toggle")
-                    .role("button")
-                    .label("Toggle transcription timing details")
-                    .focusable(true)
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .on_press(|s: &mut AppState| {
-                        s.quick_extra.result_stats_expanded = !s.quick_extra.result_stats_expanded;
-                    })
-                    .child(
-                        text(format!(
-                            "ASR {} ms{}",
-                            stats.transcription_ms,
-                            stats
-                                .cleanup_ms
-                                .map(|c| format!(" · Cleanup {c} ms"))
-                                .unwrap_or_default()
-                        ))
-                        .font(mono(11.5, 560.0))
-                        .color(t.muted),
-                    )
-                    .child(
-                        icon(
-                            if expanded {
-                                &icons::CHEVRON_UP
-                            } else {
-                                &icons::CHEVRON_DOWN
-                            },
-                            13.0,
-                        )
-                        .color(t.muted),
-                    ),
-            );
-        if expanded {
-            let mut detail_parts = vec![format!("Transcription: {} ms", stats.transcription_ms)];
-            if let Some(c) = stats.cleanup_ms {
-                detail_parts.push(format!("AI Cleanup: {c} ms"));
-            }
-            if let Some(host) = &stats.remote_host {
-                detail_parts.push(format!("Host: {host}"));
-            }
-            if let Some(hms) = stats.host_ms {
-                detail_parts.push(format!("Host processing: {hms} ms"));
-            }
-            if let Some(nms) = stats.network_ms {
-                detail_parts.push(format!("Network: {nms} ms"));
-            }
-            if let Some(sz) = stats.file_size_bytes {
-                detail_parts.push(format!("Audio size: {}", format_file_size(sz)));
-            }
-            stats_box = stats_box.child(
-                text(detail_parts.join("  ·  "))
-                    .font(font(11.5, 450.0).lh(17.0))
-                    .color(t.faint)
-                    .wrap()
-                    .w_full(),
-            );
-        }
-        res_col = res_col.child(stats_box);
-    }
-
-    res_col.child(restyle_row).child(
-        row()
-            .gap(8.0)
-            .flex_wrap()
-            .child(
-                pill_button(
-                    t,
-                    "qr-result-copy",
-                    if copied { "Copied" } else { "Copy Text" },
-                    Some(if copied { &icons::CHECK } else { &icons::COPY }),
-                    true,
-                )
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    s.copy_text(copy_id.clone(), content.clone(), tx);
-                }),
-            )
-            .child({
-                let raw_content = if entry.raw_text.trim().is_empty() {
-                    entry.text.clone()
-                } else {
-                    entry.raw_text.clone()
-                };
-                let raw_copy_key = format!("qr-res-raw-{id}");
-                let raw_copied = s
-                    .copied_key
-                    .as_ref()
-                    .is_some_and(|(k, _)| k == &raw_copy_key);
-                pill_button(
-                    t,
-                    "qr-result-copy-raw",
-                    if raw_copied { "Copied Raw" } else { "Copy Raw" },
-                    Some(if raw_copied {
-                        &icons::CHECK
-                    } else {
-                        &icons::AUDIO_LINES
-                    }),
-                    false,
-                )
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    s.copy_text(raw_copy_key.clone(), raw_content.clone(), tx);
-                })
-            })
-            .child(
-                pill_button(
-                    t,
-                    "qr-result-inspect",
-                    if entry.audio_path.is_some() {
-                        "Details & Audio"
-                    } else {
-                        "Details"
-                    },
-                    Some(&icons::FILE_TEXT),
-                    false,
-                )
-                .on_press(move |s: &mut AppState| {
-                    s.open_history_entry(entry_clone.clone());
-                }),
-            )
-            .child(if entry.audio_path.is_some() {
-                pill_button(
-                    t,
-                    "qr-result-retry",
-                    "Transcribe again",
-                    Some(&icons::REFRESH),
-                    false,
-                )
-                .on_press(move |s: &mut AppState| {
+    actions = actions.child(el().grow(1.0));
+    if entry.audio_path.is_some() {
+        actions = actions.child(
+            link_button(t, "qr-result-retry", "Transcribe again").on_press(
+                move |s: &mut AppState| {
                     s.review_saved_recording(
                         id.clone(),
                         crate::state::SavedRecordingAction::Transcribe { scope: None },
                     );
-                })
-            } else {
-                el()
-            })
-            .child(
-                pill_button(t, "qr-result-back", "Back", Some(&icons::ARROW_LEFT), false).on_press(
-                    |s: &mut AppState| {
-                        s.last_result = None;
-                        s.quick_extra.restyled_preview = None;
-                        s.quick_extra.result_show_raw = false;
-                    },
-                ),
+                },
             ),
-    )
+        );
+    }
+    let open_entry = entry.clone();
+    actions = actions
+        .child(
+            link_button(t, "qr-result-inspect", "Open recording")
+                .on_press(move |s: &mut AppState| s.open_history_entry(open_entry.clone())),
+        )
+        .child(
+            link_button(
+                t,
+                "qr-restyle",
+                if s.quick_extra.restyle_busy {
+                    "Writing…"
+                } else {
+                    "Try another style"
+                },
+            )
+            .help("Write what you said again, in another profile")
+            .on_press(|s: &mut AppState| {
+                if !s.quick_extra.restyle_busy {
+                    s.open_menu(DropdownMenu::Restyle, "qr-restyle");
+                }
+            }),
+        );
+
+    col()
+        .key("qr-stage-result")
+        .w_full()
+        .px(24.0)
+        .py(18.0)
+        .gap(12.0)
+        .child(head)
+        .child(
+            col()
+                .key("qr-result-words")
+                .w_full()
+                .grow(1.0)
+                .min_h(120.0)
+                .px(4.0)
+                .scroll(ScrollSpec::default())
+                .child(
+                    text(words)
+                        .font(font(16.0, 420.0).lh(24.0))
+                        .color(t.text)
+                        .wrap()
+                        .w_full()
+                        .selectable(true),
+                ),
+        )
+        .child(actions)
+}
+
+/// How long each step of a recording took, for the tooltip over its word count.
+fn result_timing(entry: &UiHistoryEntry) -> String {
+    let Some(stats) = &entry.dictation_stats else {
+        return format!("{} words", entry.word_count);
+    };
+    let mut parts = vec![format!("Transcription: {} ms", stats.transcription_ms)];
+    if let Some(ms) = stats.cleanup_ms {
+        parts.push(format!("AI cleanup: {ms} ms"));
+    }
+    if let Some(host) = &stats.remote_host {
+        parts.push(format!("Host: {host}"));
+    }
+    if let Some(ms) = stats.host_ms {
+        parts.push(format!("Host processing: {ms} ms"));
+    }
+    if let Some(ms) = stats.network_ms {
+        parts.push(format!("Network: {ms} ms"));
+    }
+    if let Some(size) = stats.file_size_bytes {
+        parts.push(format!("Audio size: {}", format_file_size(size)));
+    }
+    parts.join(" · ")
+}
+
+/// `9:42 AM` today, else `Yesterday` or the date.
+fn when_text(created_at: &str) -> String {
+    let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(created_at) else {
+        return short_timestamp(created_at);
+    };
+    let then = stamp.with_timezone(&chrono::Local);
+    let days = (chrono::Local::now().date_naive() - then.date_naive()).num_days();
+    match days {
+        0 => then.format("%-I:%M %p").to_string(),
+        1 => "Yesterday".to_owned(),
+        _ => then.format("%b %-d").to_string(),
+    }
 }
 
 fn recent_row(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
@@ -1952,350 +1761,395 @@ fn recent_row(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
     let copied = s.copied_key.as_ref().is_some_and(|(k, _)| k == &copy_key);
     let open_entry = entry.clone();
     let copy_text = entry.text.clone();
-    let preview = entry.text.replace('\n', " ");
+    let words = entry.text.split_whitespace().collect::<Vec<_>>().join(" ");
 
-    row()
+    let mut line = row()
         .key(format!("qr-recent-{id}"))
         .w_full()
         .h(44.0)
-        .pl(12.0)
+        .pl(10.0)
         .pr(6.0)
         .gap(10.0)
         .center_y()
         .radius(10.0)
+        .border(1.0, Color::TRANSPARENT)
         .hover_fill(t.surface)
+        .hover_border(t.border)
         .motion(MORPH)
         .transition(Transition::offset(0.0, -8.0))
         .role("button")
         .label(format!("Open recording {}", entry.title))
         .focusable(true)
+        .focus_ring(1.5, -1.0, t.focus_ring_color())
         .on_press(move |s: &mut AppState| {
             s.open_history_entry(open_entry.clone());
-        })
-        .child(
-            icon(
-                if entry.cleaned_up {
-                    &icons::WAND_SPARKLES
-                } else {
-                    &icons::AUDIO_LINES
-                },
-                15.0,
-            )
-            .color(if entry.cleaned_up {
-                t.purple_text
-            } else {
-                t.accent_soft
-            }),
+        });
+    let profile = entry
+        .source_name
+        .as_deref()
+        .and_then(|name| name.strip_prefix("Quick Record · "))
+        .and_then(|name| s.profiles.iter().enumerate().find(|(_, p)| p.name == name));
+    if let Some((place, p)) = profile {
+        line = line.child(
+            icon(profile_icon(&p.icon, &p.name), 18.0).color(profile_tint(t, &p.color, place).ink),
+        );
+    }
+    line.child(
+        text(words)
+            .font(font(13.0, 420.0).lh(18.0))
+            .color(t.body)
+            .truncate()
+            .grow(1.0),
+    )
+    .child(
+        text(when_text(&entry.created_at))
+            .font(font(12.0, 420.0).lh(16.0))
+            .color(t.muted),
+    )
+    .child(
+        icon_button(
+            t,
+            format!("qr-copy-{id}"),
+            if copied { "Copied" } else { "Copy" },
+            if copied { &icons::CHECK } else { &icons::COPY },
+            if copied { t.green_text } else { t.muted },
+            28.0,
         )
-        .child(
-            text(preview)
-                .font(font(13.0, 440.0))
-                .color(t.body)
-                .truncate()
-                .grow(1.0),
-        )
-        .child(
-            text(short_timestamp(&entry.created_at))
-                .font(font(11.5, 400.0))
-                .color(t.faint),
-        )
-        .child(
-            icon_button(
-                t,
-                format!("qr-copy-{id}"),
-                if copied { "Copied" } else { "Copy" },
-                if copied { &icons::CHECK } else { &icons::COPY },
-                if copied { t.green_text } else { t.muted },
-                30.0,
-            )
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                s.copy_text(copy_key.clone(), copy_text.clone(), tx);
-            }),
-        )
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.copy_text(copy_key.clone(), copy_text.clone(), tx);
+        }),
+    )
 }
 
-fn check_dot(t: &Theme, on: bool, tone: Color) -> El {
-    el().size(20.0, 20.0)
+/// The circle that is filled and checked on the chosen tile.
+fn check_dot(t: &Theme, on: bool) -> El {
+    el().size(18.0, 18.0)
         .center()
-        .radius(10.0)
-        .border(1.5, if on { tone } else { t.faint })
-        .fill(if on { tone } else { tone.alpha(0.0) })
+        .radius(9.0)
+        .border(
+            1.0,
+            if on {
+                t.accent_soft
+            } else {
+                t.muted.alpha(0.6)
+            },
+        )
+        .fill(if on {
+            t.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
         .motion(motion::SNAPPY)
         .child(
-            icon(&icons::CHECK, 12.0)
-                .color(if t.dark { t.bg } else { Color::WHITE })
+            icon(&icons::CHECK, 13.0)
+                .color(t.bg)
                 .opacity(if on { 1.0 } else { 0.0 }),
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn profile_card_wide(
-    t: &Theme,
-    key: &'static str,
-    name: &'static str,
-    detail: &'static str,
-    mark: &'static rune::Icon,
-    on: bool,
-    idx: usize,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let tone = profile_tone(t, idx);
+/// What every tile shares: one choice of several, outlined when it is the chosen one.
+fn tile(t: &Theme, key: String, name: String, on: bool) -> El {
     el().key(key)
         .role("radio")
         .label(name)
         .checked(on)
         .focusable(true)
+        .cursor(Cursor::Pointer)
+        .radius(12.0)
+        .border(
+            2.0,
+            if on {
+                t.accent_soft
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .focus_ring(2.0, -1.0, t.focus_ring_color())
+        .motion(motion::SNAPPY)
+        .accepts_extensions(AUDIO_DROP_EXTS)
+}
+
+fn plain_tile(t: &Theme, on: bool) -> El {
+    let tint = profile_tint(t, "blue", 0);
+    tile(t, "profile-plain".into(), "Plain dictation".into(), on)
         .w_full()
-        .radius(13.0)
-        .continuous_corners()
-        .fill(if on { profile_wash(t, idx) } else { t.surface })
-        .border(if on { 2.0 } else { 1.0 }, if on { tone } else { t.border })
-        .hover_brightness(if t.dark { 1.1 } else { 0.98 })
-        .press_scale(0.985)
-        .on_press(on_press)
+        .h(66.0)
+        .fill(if on {
+            blend(t.surface, t.accent, 0.18)
+        } else {
+            t.surface
+        })
+        .hover_fill(if on {
+            blend(t.surface, t.accent, 0.28)
+        } else {
+            t.hover
+        })
+        .on_drop_files(|s: &mut AppState, files, tx| {
+            s.enqueue_dropped_media_with_profile(files, String::new(), tx);
+        })
+        .on_press(|s: &mut AppState| s.choose_start_profile(""))
         .child(
             row()
                 .w_full()
-                .px(16.0)
-                .h(64.0)
-                .gap(14.0)
+                .h_full()
+                .px(14.0)
+                .gap(12.0)
                 .center_y()
-                .child(icon(mark, 20.0).color(tone))
+                .child(icon(&icons::AUDIO_LINES, 24.0).color(tint.ink))
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(3.0)
-                        .child(text(name).font(font(14.5, 580.0)).color(t.text))
                         .child(
-                            text(detail)
-                                .font(font(12.0, 400.0))
-                                .color(t.muted)
+                            text("Plain dictation")
+                                .font(font(14.7, 600.0).lh(18.0))
+                                .color(t.text),
+                        )
+                        .child(
+                            text("Transcription only. No AI cleanup.")
+                                .font(font(12.0, 420.0).lh(16.0))
+                                .color(t.body)
                                 .truncate(),
                         ),
                 )
-                .child(check_dot(t, on, tone)),
+                .child(check_dot(t, on)),
         )
 }
 
-fn standard_levels(s: &AppState, t: &Theme) -> El {
-    let mut levels = row().w_full().gap(5.0).center_y().flex_wrap().child(
-        text("Cleanup level")
-            .font(font(12.5, 500.0))
-            .color(t.body)
-            .grow(1.0),
-    );
-    for (value, label) in [("light", "Light"), ("medium", "Medium"), ("high", "High")] {
-        levels = levels.child(
-            pill_button(
-                t,
-                format!("qr-std-lvl-{value}"),
-                label,
-                None,
-                s.settings.cleanup_level == value,
-            )
-            .h(26.0)
-            .px(9.0)
-            .on_press(move |s: &mut AppState| {
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    cleanup_level: Some(value.to_owned()),
-                    ..Default::default()
-                });
-            }),
+struct ProfileTile<'a> {
+    id: &'a str,
+    name: &'a str,
+    summary: String,
+    mark: &'static rune::Icon,
+    tint: ProfileTint,
+    on: bool,
+    shortcut: &'a str,
+}
+
+/// A cleanup profile: click to use it for Start, right-click for more, or drop audio on it.
+fn profile_tile(t: &Theme, p: ProfileTile<'_>) -> El {
+    let choose = p.id.to_owned();
+    let drop = p.id.to_owned();
+    let menu = p.id.to_owned();
+    let mut top = row()
+        .w_full()
+        .h(24.0)
+        .gap(6.0)
+        .center_y()
+        .child(icon(p.mark, 24.0).color(p.tint.ink))
+        .child(el().grow(1.0));
+    if !p.shortcut.is_empty() {
+        top = top.child(
+            text(p.shortcut.to_owned())
+                .font(font(11.0, 600.0).lh(14.0))
+                .color(t.body)
+                .truncate()
+                .min_w(0.0),
         );
     }
-    levels
-}
-
-fn standard_cleanup_card(t: &Theme, on: bool) -> El {
-    let tone = profile_tone(t, 1);
-    col()
-        .key("profile-standard")
-        .role("radio")
-        .label("Standard cleanup")
-        .checked(on)
-        .focusable(true)
-        .radius(13.0)
-        .continuous_corners()
-        .fill(profile_wash(t, 1))
-        .border(
-            if on { 2.0 } else { 1.0 },
-            if on { tone } else { tone.alpha(0.18) },
-        )
-        .hover_brightness(if t.dark { 1.1 } else { 0.98 })
-        .press_scale(0.985)
-        .accepts_extensions(AUDIO_DROP_EXTS)
-        .on_drop_files(|s: &mut AppState, files, tx| {
-            s.enqueue_dropped_media_with_profile(files, "standard-cleanup".into(), tx);
+    tile(t, format!("profile-{}", p.id), p.name.to_owned(), p.on)
+        .h(124.0)
+        .fill(p.tint.rest)
+        .hover_fill(p.tint.hover)
+        .help(format!(
+            "Use {} for Start and the record shortcut. Right-click for more.",
+            p.name
+        ))
+        .on_press(move |s: &mut AppState| s.choose_start_profile(&choose))
+        .on_secondary_press(move |s: &mut AppState, at, _| {
+            s.open_profile_menu(menu.clone(), [at.x, at.y]);
         })
-        .on_press(|s: &mut AppState| s.choose_start_profile("standard-cleanup"))
+        .on_drop_files(move |s: &mut AppState, files, tx| {
+            s.enqueue_dropped_media_with_profile(files, drop.clone(), tx);
+        })
         .child(
             col()
                 .w_full()
+                .h_full()
                 .padding(14.0)
-                .gap(7.0)
-                .min_h(116.0)
+                .child(top.child(check_dot(t, p.on)))
                 .child(
-                    row()
-                        .h(22.0)
-                        .w_full()
-                        .center_y()
-                        .justify_between()
-                        .child(icon(&icons::WAND_SPARKLES, 20.0).color(tone))
-                        .child(check_dot(t, on, tone)),
-                )
-                .child(
-                    text("Standard cleanup")
-                        .font(font(14.0, 600.0))
-                        .color(t.text),
-                )
-                .child(
-                    text("Fixes punctuation and removes filler words.")
-                        .font(font(12.0, 400.0).lh(16.5))
-                        .color(t.body)
-                        .wrap()
-                        .w_full(),
-                ),
-        )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn profile_tile(
-    t: &Theme,
-    profile: &ow_ai::text::profiles::CleanupProfile,
-    mark: &'static rune::Icon,
-    on: bool,
-    idx: usize,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let tone = profile_tone(t, idx);
-    let rec_id = profile.id.clone();
-    let edit_prof = profile.clone();
-    let detail = match profile.id.as_str() {
-        "email"
-            if profile
-                .instructions
-                .starts_with("Turn the dictation into a concise") =>
-        {
-            "Writes an email with a subject line.".to_owned()
-        }
-        "support-ticket"
-            if profile
-                .instructions
-                .starts_with("Format the dictation as a clear") =>
-        {
-            "Creates a ticket with steps to reproduce.".to_owned()
-        }
-        _ => {
-            let mut chars = profile.instructions.trim().chars();
-            let mut summary = chars.by_ref().take(76).collect::<String>();
-            if chars.next().is_some() {
-                summary.push('…');
-            }
-            summary
-        }
-    };
-
-    let top_right = row()
-        .gap(4.0)
-        .center_y()
-        .child(
-            icon_button(
-                t,
-                format!("prof-rec-once-{}", profile.id),
-                format!("Record once with {}", profile.name),
-                &icons::MIC,
-                tone,
-                22.0,
-            )
-            .help(if profile.hotkey.is_empty() {
-                format!("Record once with {}", profile.name)
-            } else {
-                format!("Record once with {} ({})", profile.name, profile.hotkey)
-            })
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if let Some(b) = s.backend.clone() {
-                    b.start_dictation(Some(rec_id.clone()));
-                } else {
-                    s.dispatch_toggle_dictation(tx);
-                }
-            }),
-        )
-        .child(
-            icon_button(
-                t,
-                format!("prof-edit-{}", profile.id),
-                format!("Edit {}", profile.name),
-                &icons::SLIDERS_HORIZONTAL,
-                t.muted,
-                22.0,
-            )
-            .on_press(move |s: &mut AppState| {
-                s.profile_editor = Some(edit_profile_state(&edit_prof));
-            }),
-        )
-        .child(check_dot(t, on, tone));
-
-    el().key(format!("profile-{}", profile.id))
-        .role("radio")
-        .label(profile.name.clone())
-        .checked(on)
-        .focusable(true)
-        .radius(13.0)
-        .continuous_corners()
-        .fill(profile_wash(t, idx))
-        .border(
-            if on { 2.0 } else { 1.0 },
-            if on { tone } else { tone.alpha(0.18) },
-        )
-        .hover_brightness(if t.dark { 1.12 } else { 0.98 })
-        .press_scale(0.985)
-        .on_press(on_press)
-        .child(
-            col()
-                .w_full()
-                .padding(14.0)
-                .min_h(116.0)
-                .gap(7.0)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .justify_between()
-                        .child(icon(mark, 20.0).color(tone))
-                        .child(top_right),
-                )
-                .child(
-                    text(profile.name.clone())
+                    text(p.name.to_owned())
+                        .mt(8.0)
                         .w_full()
                         .truncate()
-                        .font(font(14.0, 600.0))
+                        .font(font(14.7, 600.0).lh(19.0))
                         .color(t.text),
                 )
                 .child(
-                    text(detail)
-                        .font(font(12.0, 400.0).lh(16.5))
+                    text(p.summary)
+                        .mt(2.0)
+                        .font(font(12.0, 420.0).lh(15.0))
                         .color(t.body)
                         .wrap()
+                        .max_lines(2)
                         .w_full(),
                 ),
         )
 }
 
-fn profile_icon(id: &str) -> &'static rune::Icon {
-    let lower = id.to_ascii_lowercase();
-    if lower.contains("email") || lower.contains("mail") {
-        &icons::MAIL
-    } else if lower.contains("ticket") || lower.contains("bug") {
-        &icons::BUG
-    } else {
-        &icons::WAND_SPARKLES
+/// The first sentence of what a profile asks for, or the starter profiles' own short line.
+pub(crate) fn profile_summary(id: &str, instructions: &str) -> String {
+    match id {
+        "email" if instructions.starts_with("Turn the dictation into a concise") => {
+            return "Writes a professional email with a subject line.".to_owned();
+        }
+        "support-ticket" if instructions.starts_with("Format the dictation as a clear") => {
+            return "Creates a ticket with a title and steps to reproduce.".to_owned();
+        }
+        _ => {}
+    }
+    let words = instructions
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let end = words
+        .match_indices(['.', '!', '?'])
+        .map(|(at, _)| at)
+        .find(|at| words[at + 1..].starts_with(' ') || at + 1 == words.len());
+    match end {
+        Some(at) if words[at..].starts_with('.') => words[..at].to_owned(),
+        Some(at) => words[..=at].to_owned(),
+        None => words,
+    }
+}
+
+/// The icon picked for a profile, or the one its name suggests.
+pub(crate) fn profile_icon(icon: &str, name: &str) -> &'static rune::Icon {
+    const BY_WORD: [(&[&str], &rune::Icon); 10] = [
+        (
+            &[
+                "email",
+                "emails",
+                "e-mail",
+                "mail",
+                "letter",
+                "reply",
+                "newsletter",
+            ],
+            &icons::MAIL,
+        ),
+        (
+            &[
+                "bug", "bugs", "ticket", "tickets", "issue", "issues", "support", "incident",
+            ],
+            &icons::BUG,
+        ),
+        (
+            &[
+                "code", "commit", "commits", "prompt", "prompts", "terminal", "command",
+                "commands", "pr", "dev",
+            ],
+            &icons::TERMINAL,
+        ),
+        (
+            &[
+                "chat", "message", "messages", "slack", "team", "teams", "discord", "text",
+                "texts", "sms", "dm", "comment", "comments",
+            ],
+            &icons::MESSAGE,
+        ),
+        (
+            &[
+                "todo",
+                "todos",
+                "to-do",
+                "task",
+                "tasks",
+                "checklist",
+                "action",
+                "actions",
+            ],
+            &icons::CHECK,
+        ),
+        (
+            &[
+                "note", "notes", "bullet", "bullets", "list", "lists", "outline", "agenda",
+                "minutes", "summary", "standup",
+            ],
+            &icons::LIST,
+        ),
+        (
+            &[
+                "doc", "docs", "document", "report", "article", "blog", "post", "spec", "proposal",
+            ],
+            &icons::FILE_TEXT,
+        ),
+        (&["journal", "diary", "story", "book"], &icons::BOOK),
+        (
+            &["status", "update", "updates", "progress"],
+            &icons::CHART_COLUMN,
+        ),
+        (
+            &[
+                "translate",
+                "translation",
+                "english",
+                "spanish",
+                "french",
+                "german",
+                "japanese",
+                "portuguese",
+            ],
+            &icons::GLOBE,
+        ),
+    ];
+    match icon {
+        "wand" => &icons::WAND_SPARKLES,
+        "mail" => &icons::MAIL,
+        "message" => &icons::MESSAGE,
+        "send" => &icons::SEND,
+        "bug" => &icons::BUG,
+        "check" => &icons::CHECK,
+        "list" => &icons::LIST,
+        "notes" => &icons::NOTEBOOK,
+        "file" => &icons::FILE_TEXT,
+        "book" => &icons::BOOK,
+        "pencil" => &icons::EDIT,
+        "typography" => &icons::TYPE_TEXT,
+        "terminal" => &icons::TERMINAL,
+        "bolt" => &icons::ZAP,
+        "users" => &icons::USERS,
+        "world" => &icons::GLOBE,
+        "chart" => &icons::CHART_COLUMN,
+        "star" => &icons::STAR,
+        _ => {
+            let name = name.to_lowercase();
+            let has = |word: &str| {
+                name.split(|c: char| !c.is_alphanumeric() && c != '-')
+                    .any(|part| part == word)
+            };
+            BY_WORD
+                .iter()
+                .find(|(words, _)| words.iter().any(|word| has(word)))
+                .map_or(&icons::WAND_SPARKLES, |(_, mark)| *mark)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_shows_its_picked_icon_or_the_one_its_name_suggests() {
+        assert_eq!(profile_icon("bug", "Email").name, "bug");
+        assert_eq!(profile_icon("", "Quick email").name, "mail");
+        assert_eq!(profile_icon("", "Commit message").name, "terminal");
+        assert_eq!(profile_icon("", "Prose").name, "wand");
+    }
+
+    #[test]
+    fn a_profile_is_summed_up_by_its_first_sentence() {
+        assert_eq!(
+            profile_summary("custom", "Draft a short reply. Include details."),
+            "Draft a short reply"
+        );
+        assert_eq!(
+            profile_summary("custom", "Version 1.5 notes"),
+            "Version 1.5 notes"
+        );
+    }
 
     #[test]
     fn format_media_meta_renders_duration_rate_channels_and_size() {

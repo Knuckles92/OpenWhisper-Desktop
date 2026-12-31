@@ -2,6 +2,7 @@
 //! App Update, Meeting Setup, Cleanup Profile Editor, Automation Action Editor, Interactive
 //! Hotkey Capture, and Remote Host Pairing.
 
+use super::settings_kit::Kit;
 use crate::app_models::{
     ActionEditorState, HistoryExportState, LogReviewUiState, ProfileEditorState,
 };
@@ -9,20 +10,19 @@ use crate::icons;
 use crate::state::{AppState, ToastTone};
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    badge, card, danger_button, divider, modal_shell, pill_button, scroll_area, section_label,
-    single_line_input, switch,
+    DialogButton, badge, card, check_row, danger_button, dialog_button, divider, modal_shell,
+    pill_button, radio_row, scroll_area, section_label, single_line_input, switch, window_dialog,
 };
-use chrono::{Datelike as _, NaiveDate};
+use chrono::NaiveDate;
 use ow_ai::text::profiles::CleanupProfile;
 use ow_app::controller::{AutomationActionInput, UiAppSettingsPatch, UiHistoryEntry};
 use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text, text_input};
-use std::collections::HashMap;
 
 // -----------------------------------------------------------------------------
-// 1. 2-Column History Calendar & Day Agenda Modal
+// 1. While the history library loads for the calendar or an export
 // -----------------------------------------------------------------------------
 
-fn archive_status(
+pub(super) fn archive_status(
     s: &AppState,
     t: &Theme,
     w: f32,
@@ -41,534 +41,6 @@ fn archive_status(
         body.child(text("Loading history…").color(t.muted))
     };
     modal_shell(t, key, title, ((w - 32.0).min(380.0), 190.0), close, body)
-}
-
-#[must_use]
-pub fn history_calendar_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
-    let Some(cal) = s.history_calendar else {
-        return el();
-    };
-    let Some(Ok(archive)) = &s.archive else {
-        return archive_status(s, t, w, "history-calendar", "History Calendar", |s, _| {
-            s.history_calendar = None
-        });
-    };
-    let today = chrono::Local::now().date_naive();
-    let mut dict_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
-    let mut mtg_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
-    let mut month_totals: HashMap<(i32, u32), usize> = HashMap::new();
-
-    for d in archive.days.iter().flatten() {
-        *dict_counts
-            .entry((d.year(), d.month(), d.day()))
-            .or_insert(0) += 1;
-        *month_totals.entry((d.year(), d.month())).or_insert(0) += 1;
-    }
-    for d in archive.meeting_days.iter().flatten() {
-        *mtg_counts
-            .entry((d.year(), d.month(), d.day()))
-            .or_insert(0) += 1;
-        *month_totals.entry((d.year(), d.month())).or_insert(0) += 1;
-    }
-
-    let first = NaiveDate::from_ymd_opt(cal.year, cal.month, 1)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date"));
-    let first_wd = first.weekday().num_days_from_sunday();
-    let days_in_month = (1..=31)
-        .rev()
-        .find(|&d| NaiveDate::from_ymd_opt(cal.year, cal.month, d).is_some())
-        .unwrap_or(30);
-
-    // Busiest day in displayed month
-    let mut busiest: Option<(u32, usize)> = None;
-    for d in 1..=days_in_month {
-        let total = dict_counts
-            .get(&(cal.year, cal.month, d))
-            .copied()
-            .unwrap_or(0)
-            + mtg_counts
-                .get(&(cal.year, cal.month, d))
-                .copied()
-                .unwrap_or(0);
-        if total > 0 && busiest.is_none_or(|(_, best)| total > best) {
-            busiest = Some((d, total));
-        }
-    }
-
-    let month_name = |m: u32| match m {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        _ => "December",
-    };
-    let month_short = |m: u32| &month_name(m)[..3];
-    let cur_month_name = month_name(cal.month);
-
-    let nav_row = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .gap(6.0)
-        .child(
-            row()
-                .gap(5.0)
-                .child(
-                    pill_button(t, "cal-prev", "Prev", Some(&icons::CHEVRON_LEFT), false)
-                        .h(28.0)
-                        .px(8.0)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(c) = &mut s.history_calendar {
-                                if c.month == 1 {
-                                    c.year -= 1;
-                                    c.month = 12;
-                                } else {
-                                    c.month -= 1;
-                                }
-                            }
-                        }),
-                )
-                .child(
-                    pill_button(t, "cal-today", "Today", None, false)
-                        .h(28.0)
-                        .px(8.0)
-                        .on_press(move |s: &mut AppState| {
-                            if let Some(c) = &mut s.history_calendar {
-                                c.year = today.year();
-                                c.month = today.month();
-                                c.selected_day = Some((today.year(), today.month(), today.day()));
-                            }
-                        }),
-                ),
-        )
-        .child(
-            text(format!("{cur_month_name} {}", cal.year))
-                .font(font(15.5, 650.0))
-                .color(t.text),
-        )
-        .child(
-            pill_button(t, "cal-next", "Next", Some(&icons::CHEVRON_RIGHT), false)
-                .h(28.0)
-                .px(8.0)
-                .on_press(|s: &mut AppState| {
-                    if let Some(c) = &mut s.history_calendar {
-                        if c.month == 12 {
-                            c.year += 1;
-                            c.month = 1;
-                        } else {
-                            c.month += 1;
-                        }
-                    }
-                }),
-        );
-
-    // 12-month YearStrip
-    let mut year_strip = row().key("cal-year-strip").w_full().gap(3.0);
-    for m in 1..=12u32 {
-        let on = m == cal.month;
-        let has_data = month_totals.get(&(cal.year, m)).copied().unwrap_or(0) > 0;
-        year_strip = year_strip.child(
-            row()
-                .key(format!("cal-yr-m-{m}"))
-                .role("button")
-                .label(month_name(m))
-                .focusable(true)
-                .grow(1.0)
-                .h(24.0)
-                .center()
-                .radius(6.0)
-                .fill(if on {
-                    t.accent
-                } else if has_data {
-                    t.tint
-                } else {
-                    t.field
-                })
-                .on_press(move |s: &mut AppState| {
-                    if let Some(c) = &mut s.history_calendar {
-                        c.month = m;
-                    }
-                })
-                .child(
-                    text(month_short(m))
-                        .font(font(10.0, if on { 700.0 } else { 520.0 }))
-                        .color(if on {
-                            Color::WHITE
-                        } else if has_data {
-                            t.accent_soft
-                        } else {
-                            t.muted
-                        }),
-                ),
-        );
-    }
-
-    let mut wd_row = row().w_full().gap(5.0);
-    for wd in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
-        wd_row = wd_row.child(
-            el().grow(1.0)
-                .h(20.0)
-                .center()
-                .child(text(wd).font(font(10.5, 650.0)).color(t.faint)),
-        );
-    }
-
-    let active_day = cal
-        .selected_day
-        .filter(|&(y, m, _)| (y, m) == (cal.year, cal.month))
-        .unwrap_or_else(|| {
-            let day = if (cal.year, cal.month) == (today.year(), today.month()) {
-                today.day()
-            } else {
-                busiest.map_or(1, |(day, _)| day)
-            };
-            (cal.year, cal.month, day)
-        });
-
-    let mut grid = col().w_full().gap(5.0);
-    let mut day_cursor: i32 = 1 - (first_wd as i32);
-    for week in 0..6 {
-        if day_cursor > days_in_month as i32 {
-            break;
-        }
-        let mut r = row().key(format!("cal-wk-{week}")).w_full().gap(5.0);
-        for _ in 0..7 {
-            if day_cursor < 1 || day_cursor > days_in_month as i32 {
-                r = r.child(el().grow(1.0).h(46.0));
-            } else {
-                let d = day_cursor as u32;
-                let key_tuple = (cal.year, cal.month, d);
-                let dc = dict_counts.get(&key_tuple).copied().unwrap_or(0);
-                let mc = mtg_counts.get(&key_tuple).copied().unwrap_or(0);
-                let count = dc + mc;
-                let selected = active_day == key_tuple;
-                let is_today = (today.year(), today.month(), today.day()) == key_tuple;
-                let mut dots = row().gap(3.0).center();
-                if dc > 0 {
-                    dots = dots.child(el().size(5.0, 5.0).radius(2.5).fill(if selected {
-                        Color::WHITE
-                    } else {
-                        t.accent_soft
-                    }));
-                }
-                if mc > 0 {
-                    dots = dots.child(el().size(5.0, 5.0).radius(2.5).fill(if selected {
-                        Color::WHITE.alpha(0.85)
-                    } else {
-                        t.purple
-                    }));
-                }
-                r = r.child(
-                    col()
-                        .key(format!("cal-d-{d}"))
-                        .role("button")
-                        .label(format!("{cur_month_name} {d}, {count} item(s)"))
-                        .focusable(true)
-                        .grow(1.0)
-                        .h(46.0)
-                        .center()
-                        .gap(3.0)
-                        .radius(9.0)
-                        .fill(if selected {
-                            t.accent
-                        } else if count > 0 {
-                            t.tint
-                        } else {
-                            t.field
-                        })
-                        .border(
-                            if is_today { 1.5 } else { 1.0 },
-                            if selected {
-                                t.accent_soft
-                            } else if is_today {
-                                t.green
-                            } else if count > 0 {
-                                t.accent.alpha(0.45)
-                            } else {
-                                t.border
-                            },
-                        )
-                        .hover_fill(if selected { t.accent } else { t.hover })
-                        .on_press(move |s: &mut AppState| {
-                            if let Some(c) = &mut s.history_calendar {
-                                c.selected_day = Some(key_tuple);
-                            }
-                        })
-                        .child(
-                            text(format!("{d}"))
-                                .font(font(
-                                    12.5,
-                                    if count > 0 || selected || is_today {
-                                        650.0
-                                    } else {
-                                        450.0
-                                    },
-                                ))
-                                .color(if selected { Color::WHITE } else { t.text }),
-                        )
-                        .child(if count > 0 { dots } else { el().h(5.0) }),
-                );
-            }
-            day_cursor += 1;
-        }
-        grid = grid.child(r);
-    }
-
-    let summary_pills = row()
-        .w_full()
-        .gap(6.0)
-        .flex_wrap()
-        .center_y()
-        .child(badge(
-            format!("Streak: {}d", s.stats.streak_days),
-            t.green_text,
-            t.green_wash,
-        ))
-        .child(if let Some((bd, bc)) = busiest {
-            badge(
-                format!("Busiest: {} {bd} ({bc})", month_short(cal.month)),
-                t.purple_text,
-                t.purple_wash,
-            )
-        } else {
-            badge("No activity this month", t.muted, t.field)
-        });
-
-    let left_col = col()
-        .key("cal-left-col")
-        .grow(1.15)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(nav_row)
-        .child(year_strip)
-        .child(wd_row)
-        .child(grid)
-        .child(summary_pills);
-
-    // Right Column: Day Agenda (Dictations + Meetings on `active_day`)
-    let (ay, am, ad) = active_day;
-    let date = NaiveDate::from_ymd_opt(ay, am, ad);
-    let day_dicts: Vec<_> = archive
-        .entries
-        .iter()
-        .zip(&archive.days)
-        .filter_map(|(e, day)| (*day == date).then_some(e))
-        .collect();
-    let day_mtgs: Vec<_> = archive
-        .meetings
-        .iter()
-        .zip(&archive.meeting_days)
-        .filter_map(|(m, day)| (*day == date).then_some(m))
-        .collect();
-
-    let mut agenda_list = col().w_full().gap(6.0);
-    if day_dicts.is_empty() && day_mtgs.is_empty() {
-        agenda_list = agenda_list.child(
-            text("No dictations or meetings recorded on this day.")
-                .font(font(12.0, 420.0))
-                .color(t.muted)
-                .wrap(),
-        );
-    } else {
-        for m in &day_mtgs {
-            let mid = m.id.clone();
-            agenda_list = agenda_list.child(
-                col()
-                    .key(format!("cal-ag-m-{}", m.id))
-                    .role("button")
-                    .label(m.title.clone())
-                    .focusable(true)
-                    .w_full()
-                    .padding(9.0)
-                    .gap(3.0)
-                    .radius(9.0)
-                    .fill(t.purple_wash)
-                    .border(1.0, t.purple.alpha(0.35))
-                    .on_press(move |s: &mut AppState| {
-                        s.history_calendar = None;
-                        s.navigate_to_page(crate::state::Page::Meeting);
-                        s.select_meeting(mid.clone());
-                    })
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .justify_between()
-                            .child(badge("Meeting", t.purple_text, t.surface))
-                            .child(
-                                text(format!("{}w", m.word_count))
-                                    .font(font(10.5, 500.0))
-                                    .color(t.muted),
-                            ),
-                    )
-                    .child(
-                        text(if m.title.trim().is_empty() {
-                            "Untitled meeting".to_string()
-                        } else {
-                            m.title.clone()
-                        })
-                        .font(font(12.5, 600.0))
-                        .color(t.text)
-                        .truncate(),
-                    ),
-            );
-        }
-        for e in &day_dicts {
-            let open_e = (*e).clone();
-            agenda_list = agenda_list.child(
-                col()
-                    .key(format!("cal-ag-d-{}", e.id))
-                    .role("button")
-                    .label(e.title.clone())
-                    .focusable(true)
-                    .w_full()
-                    .padding(9.0)
-                    .gap(3.0)
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .hover_fill(t.hover)
-                    .on_press(move |s: &mut AppState| {
-                        s.history_calendar = None;
-                        s.open_history_entry(open_e.clone());
-                    })
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .justify_between()
-                            .child(
-                                text(if e.title.trim().is_empty() {
-                                    "Dictation".to_string()
-                                } else {
-                                    e.title.clone()
-                                })
-                                .font(font(12.2, 600.0))
-                                .color(t.text)
-                                .truncate()
-                                .grow(1.0),
-                            )
-                            .child(
-                                text(format!("{}w", e.word_count))
-                                    .font(font(10.5, 500.0))
-                                    .color(t.faint),
-                            ),
-                    )
-                    .child(
-                        text(e.text.replace('\n', " "))
-                            .font(font(11.2, 420.0))
-                            .color(t.muted)
-                            .truncate(),
-                    ),
-            );
-        }
-    }
-
-    let right_col = col()
-        .key("cal-right-agenda")
-        .grow(0.95)
-        .min_w(0.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .radius(12.0)
-        .fill(t.surface)
-        .border(1.0, t.border)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text(format!("{} {ad}, {ay}", month_name(am)))
-                        .font(font(13.5, 650.0))
-                        .color(t.text),
-                )
-                .child(
-                    row()
-                        .gap(4.0)
-                        .child(badge(
-                            format!("{} dict", day_dicts.len()),
-                            t.accent_soft,
-                            t.tint,
-                        ))
-                        .child(badge(
-                            format!("{} mtg", day_mtgs.len()),
-                            t.purple_text,
-                            t.purple_wash,
-                        )),
-                ),
-        )
-        .child(scroll_area("cal-agenda-scroll", agenda_list))
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    pill_button(
-                        t,
-                        "cal-filter-day",
-                        "Filter History to Day",
-                        Some(&icons::CHECK),
-                        true,
-                    )
-                    .grow(1.0)
-                    .on_press(move |s: &mut AppState| {
-                        s.navigate_to_page(crate::state::Page::QuickRecord);
-                        s.history_query = TextEdit::new("");
-                        s.history_starred_only = false;
-                        s.history_source_filter = None;
-                        if let Some(b) = &s.backend {
-                            b.query_history(String::new(), false, None);
-                        }
-                        s.history_day_filter = Some(active_day);
-                        s.history_open = true;
-                        s.history_calendar = None;
-                    }),
-                )
-                .child(pill_button(t, "cal-clear", "Clear", None, false).on_press(
-                    |s: &mut AppState| {
-                        s.history_day_filter = None;
-                        s.history_calendar = None;
-                    },
-                )),
-        );
-
-    let body = if w < 780.0 || h < 590.0 {
-        scroll_area(
-            "calendar-scroll",
-            col()
-                .w_full()
-                .padding(12.0)
-                .gap(12.0)
-                .child(left_col.w_full())
-                .child(right_col.w_full().h(300.0)),
-        )
-    } else {
-        row()
-            .w_full()
-            .h_full()
-            .padding(18.0)
-            .gap(16.0)
-            .child(left_col)
-            .child(right_col)
-    };
-
-    modal_shell(
-        t,
-        "history-calendar",
-        "History Calendar & Day Agenda",
-        ((w - 48.0).min(820.0), (h - 48.0).min(540.0)),
-        |s, _| s.history_calendar = None,
-        body,
-    )
 }
 
 // -----------------------------------------------------------------------------
@@ -822,8 +294,11 @@ fn filter_export_entries<'a>(
                 .map_err(|_| "Enter a valid date in YYYY-MM-DD format")
         }
     };
-    let from = parse(&exp.from_date.text)?;
-    let to = parse(&exp.to_date.text)?;
+    let (from, to) = if exp.date_range {
+        (parse(&exp.from_date.text)?, parse(&exp.to_date.text)?)
+    } else {
+        (None, None)
+    };
     if from.zip(to).is_some_and(|(start, end)| start > end) {
         return Err("From date must be on or before To date");
     }
@@ -892,39 +367,11 @@ fn run_history_export(s: &mut AppState, tx: &mut Tx, save_to_disk: bool) {
     }
 }
 
-fn export_picker(t: &Theme, exp: &HistoryExportState, entries: &[&UiHistoryEntry]) -> El {
+/// Search and tick single recordings, while "Selected transcriptions" is chosen.
+fn export_picker(t: &Theme, exp: &HistoryExportState, entries: &[&UiHistoryEntry]) -> Option<El> {
     const PAGE_SIZE: usize = 6;
-    let mut list = col().key("exp-picker").w_full().gap(6.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(
-                text("Choose individual recordings")
-                    .font(font(12.5, 560.0))
-                    .color(t.text),
-            )
-            .child(switch(
-                t,
-                "exp-choose",
-                "Choose individual recordings",
-                exp.selected_ids.is_some(),
-                |s, _| {
-                    if let Some(e) = &mut s.history_export {
-                        e.selected_ids = if e.selected_ids.is_some() {
-                            None
-                        } else {
-                            Some(Default::default())
-                        };
-                        e.selection_page = 0;
-                        e.selection_search = TextEdit::new("");
-                    }
-                },
-            )),
-    );
-    let Some(selected) = &exp.selected_ids else {
-        return list;
-    };
+    let selected = exp.selected_ids.as_ref()?;
+    let mut list = col().key("exp-picker").w_full().gap(6.0);
     // Search only narrows the picker. Keep choices from other searches and pages.
     let selected_count = entries
         .iter()
@@ -980,22 +427,8 @@ fn export_picker(t: &Theme, exp: &HistoryExportState, entries: &[&UiHistoryEntry
         )
         .replace(['\r', '\n'], " ");
         list = list.child(
-            row()
-                .key(format!("exp-row-{id}"))
-                .role("checkbox")
-                .checked(checked)
-                .label(label.clone())
-                .focusable(true)
-                .cursor(rune::Cursor::Pointer)
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .gap(8.0)
-                .center_y()
-                .radius(8.0)
-                .fill(if checked { t.tint } else { t.surface })
-                .hover_fill(t.hover)
-                .on_press(move |s: &mut AppState| {
+            check_row(t, format!("exp-row-{id}"), label, checked).on_press(
+                move |s: &mut AppState| {
                     if let Some(ids) = s
                         .history_export
                         .as_mut()
@@ -1004,26 +437,8 @@ fn export_picker(t: &Theme, exp: &HistoryExportState, entries: &[&UiHistoryEntry
                     {
                         ids.insert(id.clone());
                     }
-                })
-                .child(
-                    el().size(16.0, 16.0)
-                        .radius(4.0)
-                        .center()
-                        .border(1.0, if checked { t.accent } else { t.border_strong })
-                        .child(if checked {
-                            icon(&icons::CHECK, 12.0).color(t.accent_soft)
-                        } else {
-                            el()
-                        }),
-                )
-                .child(
-                    text(label)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .font(font(12.5, 480.0))
-                        .color(t.text)
-                        .truncate(),
-                ),
+                },
+            ),
         );
     }
     if pages > 1 {
@@ -1059,7 +474,7 @@ fn export_picker(t: &Theme, exp: &HistoryExportState, entries: &[&UiHistoryEntry
         }
         list = list.child(pager);
     }
-    list
+    Some(list)
 }
 
 #[cfg(test)]
@@ -1089,6 +504,7 @@ fn export_uses_inclusive_local_days_and_ignores_the_sidebar_query() {
     let selected = export_rows(&state, &exp).unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].id, "invalid");
+    exp.date_range = true;
     exp.from_date = TextEdit::new("2025-01-02");
     assert!(export_rows(&state, &exp).is_err());
     exp.to_date = TextEdit::new("2025-01-02");
@@ -1099,250 +515,260 @@ fn export_uses_inclusive_local_days_and_ignores_the_sidebar_query() {
     assert!(filter_export_entries(&state, &exp).is_err());
 }
 
+fn edit_export(change: impl Fn(&mut HistoryExportState) + 'static) -> impl Fn(&mut AppState) {
+    move |s| {
+        if let Some(exp) = &mut s.history_export {
+            change(exp);
+        }
+    }
+}
+
+/// A card with a small blue name at the top.
+fn export_section(t: &Theme, name: &str) -> El {
+    col()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(
+            text(name.to_uppercase())
+                .label(name)
+                .font(font(11.0, 700.0).lh(14.0).tracking(1.0))
+                .color(t.accent_soft),
+        )
+}
+
 #[must_use]
 pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let Some(exp) = &s.history_export else {
         return el();
     };
-    let mut fmt_row = row().w_full().gap(6.0).flex_wrap();
-    for (val, lbl) in [
-        ("md", "Markdown"),
-        ("json", "JSON"),
-        ("csv", "CSV"),
-        ("txt", "Plain Text"),
-        ("srt", "SRT"),
-        ("vtt", "VTT"),
-    ] {
-        let on = exp.format == val || (val == "md" && exp.format == "markdown");
-        fmt_row = fmt_row.child(
-            pill_button(t, format!("exp-fmt-{val}"), lbl, None, on)
-                .h(28.0)
-                .px(9.0)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(e) = &mut s.history_export {
-                        e.format = val.to_string();
-                    }
-                }),
-        );
-    }
-
-    let mut version_row = row().w_full().gap(6.0);
-    for (val, lbl) in [
-        ("cleaned", "Cleaned"),
-        ("raw", "Original Raw"),
-        ("both", "Both"),
-    ] {
-        let on = exp.include_text == val;
-        version_row = version_row.child(
-            pill_button(t, format!("exp-ver-{val}"), lbl, None, on)
-                .h(28.0)
-                .grow(1.0)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(e) = &mut s.history_export {
-                        e.include_text = val.to_string();
-                    }
-                }),
-        );
-    }
-
     if !matches!(s.archive, Some(Ok(_))) {
         return archive_status(s, t, w, "history-export", "Export History", |s, _| {
             s.history_export = None
         });
     }
+    let kit = Kit { s, t, wide: false };
     let matching = filter_export_entries(s, exp);
-
-    let mut body = col()
-        .w_full()
-        .padding(18.0)
-        .gap(12.0)
-        .child(section_label(t, "EXPORT FORMAT"))
-        .child(fmt_row)
-        .child(section_label(t, "TRANSCRIPT VERSION"))
-        .child(version_row)
+    let picking = exp.selected_ids.is_some();
+    let choose = |on: bool| {
+        edit_export(move |exp| {
+            if exp.selected_ids.is_some() != on {
+                exp.selected_ids = on.then(Default::default);
+                exp.selection_page = 0;
+                exp.selection_search = TextEdit::new("");
+            }
+        })
+    };
+    let which = export_section(t, "Transcriptions")
         .child(
             row()
-                .w_full()
-                .gap(10.0)
+                .gap(20.0)
+                .child(radio_row(t, "exp-all", "All history", !picking).on_press(choose(false)))
                 .child(
-                    col()
-                        .grow(1.0)
-                        .gap(4.0)
-                        .child(
-                            text("From date (YYYY-MM-DD)")
-                                .font(font(11.0, 520.0))
-                                .color(t.muted),
-                        )
-                        .child(single_line_input(
-                            t,
-                            "exp-from-date",
-                            "e.g. 2026-01-01",
-                            &exp.from_date,
-                            |s| &mut s.history_export.as_mut().expect("history export").from_date,
-                        )),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(4.0)
-                        .child(
-                            text("To date (YYYY-MM-DD)")
-                                .font(font(11.0, 520.0))
-                                .color(t.muted),
-                        )
-                        .child(single_line_input(
-                            t,
-                            "exp-to-date",
-                            "e.g. 2026-12-31",
-                            &exp.to_date,
-                            |s| &mut s.history_export.as_mut().expect("history export").to_date,
-                        )),
+                    radio_row(t, "exp-choose", "Selected transcriptions", picking)
+                        .on_press(choose(true)),
                 ),
         )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(
-                            text("Starred entries only")
-                                .font(font(12.5, 560.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text(match &matching {
-                                Ok(rows) if rows.len() == 1 => "1 recording matches".to_owned(),
-                                Ok(rows) => format!("{} recordings match", rows.len()),
-                                Err(err) => err.to_string(),
-                            })
-                            .font(font(11.5, 420.0))
-                            .color(if matching.is_err() {
-                                t.amber_text
-                            } else {
-                                t.muted
-                            }),
-                        ),
-                )
-                .child(switch(
-                    t,
-                    "exp-starred",
-                    "Starred entries only",
-                    exp.starred_only,
-                    |s, _| {
-                        if let Some(e) = &mut s.history_export {
-                            e.starred_only = !e.starred_only;
-                        }
-                    },
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Only entries with saved audio")
-                        .font(font(12.5, 560.0))
-                        .color(t.text),
-                )
-                .child(switch(
-                    t,
-                    "exp-audio-only",
-                    "Audio entries only",
-                    exp.audio_only,
-                    |s, _| {
-                        if let Some(e) = &mut s.history_export {
-                            e.audio_only = !e.audio_only;
-                        }
-                    },
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Save each recording as a separate file")
-                        .min_w(0.0)
-                        .grow(1.0)
-                        .wrap()
-                        .font(font(12.5, 560.0))
-                        .color(t.text),
-                )
-                .child(switch(
-                    t,
-                    "exp-separate",
-                    "Separate files",
-                    exp.separate_files,
-                    |s, _| {
-                        if let Some(e) = &mut s.history_export {
-                            e.separate_files = !e.separate_files;
-                        }
-                    },
-                )),
-        )
-        .child(export_picker(
+        .children(export_picker(
             t,
             exp,
             matching.as_deref().unwrap_or_default(),
         ))
         .child(
+            check_row(t, "exp-range", "Limit to a date range", exp.date_range)
+                .on_press(edit_export(|exp| exp.date_range = !exp.date_range)),
+        )
+        .children(exp.date_range.then(|| {
             row()
                 .w_full()
-                .gap(8.0)
-                .flex_wrap()
+                .gap(10.0)
+                .child(kit.field(
+                    "From (YYYY-MM-DD)",
+                    single_line_input(t, "exp-from-date", "2026-01-01", &exp.from_date, |s| {
+                        &mut s.history_export.as_mut().expect("history export").from_date
+                    }),
+                ))
+                .child(kit.field(
+                    "To (YYYY-MM-DD)",
+                    single_line_input(t, "exp-to-date", "2026-12-31", &exp.to_date, |s| {
+                        &mut s.history_export.as_mut().expect("history export").to_date
+                    }),
+                ))
+        }))
+        .child(
+            check_row(
+                t,
+                "exp-audio-only",
+                "Only entries with saved audio",
+                exp.audio_only,
+            )
+            .on_press(edit_export(|exp| exp.audio_only = !exp.audio_only)),
+        )
+        .child(
+            check_row(t, "exp-starred", "Only starred entries", exp.starred_only)
+                .on_press(edit_export(|exp| exp.starred_only = !exp.starred_only)),
+        );
+
+    let cleaned = exp.include_text != "raw";
+    let raw = exp.include_text != "cleaned";
+    // An export needs a transcript, so turning off the only one turns on the other.
+    let content = export_section(t, "Content")
+        .child(kit.field(
+            "Format",
+            kit.choice(
+                "exp-format",
+                "Format",
+                &[
+                    ("md", "Markdown"),
+                    ("txt", "Plain text"),
+                    ("json", "JSON"),
+                    ("csv", "CSV"),
+                    ("srt", "SRT subtitles"),
+                    ("vtt", "VTT subtitles"),
+                ],
+                &exp.format,
+                true,
+                |s, value| {
+                    if let Some(exp) = &mut s.history_export {
+                        exp.format = value.to_owned();
+                    }
+                },
+            ),
+        ))
+        .child(
+            check_row(
+                t,
+                "exp-separate",
+                "One file per transcription",
+                exp.separate_files,
+            )
+            .on_press(edit_export(|exp| exp.separate_files = !exp.separate_files)),
+        )
+        .child(
+            check_row(t, "exp-cleaned", "Include cleaned transcript", cleaned).on_press(
+                edit_export(move |exp| {
+                    exp.include_text = if cleaned { "raw" } else { "both" }.into();
+                }),
+            ),
+        )
+        .child(
+            check_row(t, "exp-raw", "Include raw transcript", raw).on_press(edit_export(
+                move |exp| {
+                    exp.include_text = if raw { "cleaned" } else { "both" }.into();
+                },
+            )),
+        );
+
+    let (count, problem) = match &matching {
+        Ok(rows) => {
+            let chosen = exp.selected_ids.as_ref();
+            let n = rows
+                .iter()
+                .filter(|e| chosen.is_none_or(|ids| ids.contains(&e.id)))
+                .count();
+            let words = if n == 1 {
+                "1 recording will be exported.".to_owned()
+            } else {
+                format!("{n} recordings will be exported.")
+            };
+            (words, false)
+        }
+        Err(err) => ((*err).to_owned(), true),
+    };
+    let output = export_section(t, "Output")
+        .child(
+            text(count)
+                .font(font(13.0, 440.0).lh(18.0))
+                .color(if problem { t.amber_text } else { t.text }),
+        )
+        .child(kit.note(if exp.separate_files {
+            "Each transcription becomes its own file. Export asks which folder to fill."
+        } else {
+            "Everything is written to a single file. Export asks where to save it. Turn on “One file per transcription” to fill a folder instead."
+        }))
+        .children(exp.last_preview.as_ref().map(|preview| {
+            text(preview.clone())
+                .font(font(12.0, 420.0).lh(17.0))
+                .color(t.body)
+                .wrap()
+                .max_lines(8)
+                .w_full()
+                .selectable(true)
+        }));
+
+    let body = col()
+        .w_full()
+        .h_full()
+        .child(
+            col()
+                .w_full()
+                .px(28.0)
+                .pt(24.0)
+                .pb(12.0)
+                .gap(10.0)
                 .child(
-                    pill_button(
-                        t,
-                        "exp-save-disk",
-                        if exp.separate_files {
-                            "Save to Folder…"
-                        } else {
-                            "Save File…"
-                        },
-                        Some(&icons::SAVE),
-                        true,
-                    )
-                    .grow(1.0)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, true)),
+                    text("Export History")
+                        .font(font(20.0, 700.0).lh(26.0))
+                        .color(t.text),
                 )
                 .child(
-                    pill_button(t, "exp-run", "Copy to Clipboard", Some(&icons::COPY), false)
+                    text("Choose which transcriptions to export, what each document includes, and where the files are written.")
+                        .font(font(13.0, 420.0).lh(16.0))
+                        .color(t.muted)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(scroll_area(
+            "exp-scroll",
+            col()
+                .w_full()
+                .px(28.0)
+                .gap(14.0)
+                .child(which)
+                .child(content)
+                .child(output),
+        ))
+        .child(
+            row()
+                .w_full()
+                .px(28.0)
+                .pt(20.0)
+                .pb(20.0)
+                .gap(8.0)
+                .child(
+                    dialog_button(t, "exp-run", "Copy to clipboard", DialogButton::Plain)
                         .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, false)),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    dialog_button(t, "exp-close", "Close", DialogButton::Close)
+                        .on_press(|s: &mut AppState| s.history_export = None),
+                )
+                .child(
+                    dialog_button(t, "exp-save-disk", "Export", DialogButton::Primary)
+                        .min_w(140.0)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, true)),
                 ),
         );
-
-    if let Some(preview) = &exp.last_preview {
-        body = body.child(
-            card(t).gap(6.0).child(section_label(t, "PREVIEW")).child(
-                text(preview.clone())
-                    .font(font(12.0, 420.0).lh(17.0))
-                    .color(t.body)
-                    .wrap()
-                    .w_full()
-                    .selectable(true),
-            ),
-        );
+    let mut height = 700.0;
+    if picking {
+        height += 220.0;
     }
-
-    modal_shell(
+    if exp.date_range {
+        height += 66.0;
+    }
+    window_dialog(
         t,
         "history-export",
         "Export History",
-        (
-            (w - 48.0).min(620.0),
-            (h - 48.0).min(if exp.selected_ids.is_some() {
-                920.0
-            } else {
-                614.0
-            }),
-        ),
+        ((w - 48.0).min(600.0), (h - 48.0).min(height)),
         |s, _| s.history_export = None,
-        scroll_area("exp-scroll", body),
+        body,
     )
 }
 
@@ -1589,74 +1015,59 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .unwrap_or_default();
     let sha = outcome.and_then(|u| u.sha256.clone()).unwrap_or_default();
 
+    let heading = if rollback.is_some() {
+        "Previous update failed and was rolled back".to_owned()
+    } else if s.update_checking {
+        "Checking for updates…".to_owned()
+    } else if available {
+        format!("RustyWhisper {latest} is available")
+    } else if checked {
+        "RustyWhisper is up to date".to_owned()
+    } else {
+        "Software Updates".to_owned()
+    };
     let mut body = col()
         .w_full()
-        .padding(20.0)
+        .padding(24.0)
         .gap(14.0)
         .child(
-            row()
+            col()
                 .w_full()
-                .center_y()
-                .justify_between()
+                .gap(4.0)
                 .child(
-                    col()
-                        .gap(3.0)
-                        .child(
-                            text(if rollback.is_some() {
-                                "Previous update failed and was rolled back".into()
-                            } else if s.update_checking {
-                                "Checking for updates…".into()
-                            } else if available {
-                                format!("RustyWhisper {latest} is available")
-                            } else if !checked {
-                                "RustyWhisper".into()
-                            } else {
-                                "RustyWhisper is up to date".into()
-                            })
-                            .font(font(16.0, 650.0))
-                            .color(t.text),
-                        )
-                        .child(
-                            text(format!("Installed version: v{current}"))
-                                .font(font(12.5, 430.0))
-                                .color(t.muted),
-                        ),
+                    text(heading)
+                        .font(font(20.0, 700.0).lh(26.0))
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
                 )
-                .child(badge(
-                    if available {
-                        "Update Ready"
-                    } else if checked {
-                        "Current"
-                    } else {
-                        "Installed"
-                    },
-                    if available {
-                        t.green_text
-                    } else {
-                        t.accent_soft
-                    },
-                    if available { t.green_wash } else { t.tint },
-                )),
-        )
-        .child(
-            card(t)
-                .gap(8.0)
-                .child(section_label(
-                    t,
-                    if rollback.is_some() {
-                        "UPDATE ERROR"
-                    } else {
-                        "RELEASE NOTES"
-                    },
-                ))
                 .child(
-                    text(rollback.cloned().unwrap_or(notes))
-                        .font(font(13.0, 420.0).lh(19.5))
+                    text(format!("Installed version: v{current}"))
+                        .font(font(13.0, 420.0).lh(18.0))
+                        .color(t.muted),
+                ),
+        )
+        .child(if let Some(error) = rollback {
+            text(error.clone())
+                .font(font(13.0, 440.0).lh(18.0))
+                .color(t.red_text)
+                .wrap()
+                .w_full()
+        } else {
+            col()
+                .w_full()
+                .padding(14.0)
+                .radius(10.0)
+                .fill(t.surface)
+                .border(1.0, t.border)
+                .child(
+                    text(notes)
+                        .font(font(13.0, 420.0).lh(19.0))
                         .color(t.body)
                         .wrap()
                         .w_full(),
-                ),
-        );
+                )
+        });
 
     if s.update_modal.downloading {
         let frac = (f32::from(s.update_modal.progress_pct) / 100.0).clamp(0.0, 1.0);
@@ -1731,80 +1142,43 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let auto_check = s.settings.check_for_updates;
     let notify_upd = s.settings.notify_updates;
     let beta_chan = s.settings.beta_channel;
+    let patch = |patch: UiAppSettingsPatch| {
+        move |s: &mut AppState| s.dispatch_patch_settings(patch.clone())
+    };
     body = body.child(
-        card(t)
-            .gap(6.0)
-            .child(section_label(t, "UPDATE PREFERENCES"))
+        col()
+            .gap(8.0)
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Check automatically on startup")
-                            .font(font(12.5, 520.0))
-                            .color(t.text),
-                    )
-                    .child(switch(
-                        t,
-                        "upd-pref-auto",
-                        "Check automatically",
-                        auto_check,
-                        move |s, _| {
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                check_for_updates: Some(!auto_check),
-                                ..Default::default()
-                            });
-                        },
-                    )),
+                check_row(
+                    t,
+                    "upd-pref-auto",
+                    "Check automatically on startup",
+                    auto_check,
+                )
+                .on_press(patch(UiAppSettingsPatch {
+                    check_for_updates: Some(!auto_check),
+                    ..Default::default()
+                })),
             )
-            .child(divider(t))
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Show update notifications")
-                            .font(font(12.5, 520.0))
-                            .color(t.text),
-                    )
-                    .child(switch(
-                        t,
-                        "upd-pref-notify",
-                        "Notify updates",
-                        notify_upd,
-                        move |s, _| {
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                notify_updates: Some(!notify_upd),
-                                ..Default::default()
-                            });
-                        },
-                    )),
+                check_row(
+                    t,
+                    "upd-pref-notify",
+                    "Show update notifications",
+                    notify_upd,
+                )
+                .on_press(patch(UiAppSettingsPatch {
+                    notify_updates: Some(!notify_upd),
+                    ..Default::default()
+                })),
             )
-            .child(divider(t))
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Include beta / pre-release builds")
-                            .font(font(12.5, 520.0))
-                            .color(t.text),
-                    )
-                    .child(switch(
-                        t,
-                        "upd-pref-beta",
-                        "Beta channel",
-                        beta_chan,
-                        move |s, _| {
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                beta_channel: Some(!beta_chan),
-                                ..Default::default()
-                            });
-                        },
-                    )),
+                check_row(t, "upd-pref-beta", "Beta channel", beta_chan).on_press(patch(
+                    UiAppSettingsPatch {
+                        beta_channel: Some(!beta_chan),
+                        ..Default::default()
+                    },
+                )),
             ),
     );
 
@@ -1812,90 +1186,93 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         body = body.child(text(msg.clone()).font(font(12.0, 500.0)).color(t.muted));
     }
 
-    body = body.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .flex_wrap()
-            .child(
-                pill_button(t, "upd-check", "Check Again", Some(&icons::REFRESH), false)
-                    .on_press(AppState::check_for_updates),
+    let actions = row()
+        .w_full()
+        .gap(8.0)
+        .flex_wrap()
+        .px(24.0)
+        .pt(14.0)
+        .pb(20.0)
+        .child(
+            dialog_button(t, "upd-check", "Check Again", DialogButton::Plain)
+                .on_press(AppState::check_for_updates),
+        )
+        .child(
+            dialog_button(
+                t,
+                "upd-release-page",
+                "Open releases page",
+                DialogButton::Plain,
             )
-            .child(
-                pill_button(
-                    t,
-                    "upd-release-page",
-                    "Release Page",
-                    Some(&icons::EXTERNAL_LINK),
-                    false,
-                )
-                .on_press(|s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.open_update_release_page();
-                    }
-                }),
-            )
-            .child(
-                if s.update_modal.downloading
-                    && let Some(tx_id) = s.update_modal.transaction_id.clone()
-                {
-                    danger_button(t, "upd-cancel-dl", "Cancel", Some(&icons::X)).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.cancel_app_update(tx_id.clone());
-                            } else {
-                                s.update_modal.downloading = false;
-                            }
-                        },
-                    )
-                } else {
-                    el()
-                },
-            )
-            .child(el().grow(1.0))
-            .child(
-                if available
-                    && !s.update_checking
-                    && rollback.is_none()
-                    && !dl_url.is_empty()
-                    && !s.update_needs_restart
-                    && !s.update_modal.downloading
-                {
-                    let target_ver = latest.clone();
-                    pill_button(
-                        t,
-                        "upd-install",
-                        "Download & Install",
-                        Some(&icons::DOWNLOAD),
-                        true,
-                    )
-                    .on_press(move |s: &mut AppState| {
+            .on_press(|s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.open_update_release_page();
+                }
+            }),
+        )
+        .child(
+            if s.update_modal.downloading
+                && let Some(tx_id) = s.update_modal.transaction_id.clone()
+            {
+                dialog_button(t, "upd-cancel-dl", "Cancel", DialogButton::Delete).on_press(
+                    move |s: &mut AppState| {
                         if let Some(b) = s.backend.clone() {
-                            s.update_modal.transaction_id = None;
-                            s.update_modal.progress_pct = 0;
-                            s.update_modal.status_message = None;
-                            s.update_modal.downloading = true;
-                            b.download_and_apply_update(
-                                dl_url.clone(),
-                                sha.clone(),
-                                target_ver.clone(),
-                            );
+                            b.cancel_app_update(tx_id.clone());
+                        } else {
+                            s.update_modal.downloading = false;
                         }
-                    })
-                } else {
-                    pill_button(t, "upd-close-btn", "Done", Some(&icons::CHECK), true)
-                        .on_press(|s: &mut AppState| s.update_modal.open = false)
-                },
-            ),
-    );
+                    },
+                )
+            } else {
+                el()
+            },
+        )
+        .child(el().grow(1.0))
+        .child(
+            if available
+                && !s.update_checking
+                && rollback.is_none()
+                && !dl_url.is_empty()
+                && !s.update_needs_restart
+                && !s.update_modal.downloading
+            {
+                let target_ver = latest.clone();
+                dialog_button(
+                    t,
+                    "upd-install",
+                    "Download & Install",
+                    DialogButton::Primary,
+                )
+                .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        s.update_modal.transaction_id = None;
+                        s.update_modal.progress_pct = 0;
+                        s.update_modal.status_message = None;
+                        s.update_modal.downloading = true;
+                        b.download_and_apply_update(
+                            dl_url.clone(),
+                            sha.clone(),
+                            target_ver.clone(),
+                        );
+                    }
+                })
+            } else {
+                dialog_button(t, "upd-close-btn", "Close", DialogButton::Close)
+                    .on_press(|s: &mut AppState| s.update_modal.open = false)
+            },
+        );
 
-    modal_shell(
+    window_dialog(
         t,
         "app-update-modal",
         "Software Updates",
-        ((w - 56.0).min(600.0), (h - 56.0).min(560.0)),
+        ((w - 56.0).min(600.0), (h - 56.0).min(500.0)),
         |s, _| s.update_modal.open = false,
-        scroll_area("upd-scroll", body),
+        col()
+            .w_full()
+            .h_full()
+            .child(scroll_area("upd-scroll", body))
+            .child(actions),
     )
 }
 
@@ -1919,7 +1296,7 @@ pub fn meeting_setup_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(
             card(t)
                 .gap(10.0)
-                .child(section_label(t, "CAPTURE CHECKLIST"))
+                .child(section_label(t, "Capture checklist"))
                 .child(
                     row()
                         .w_full()
@@ -2067,7 +1444,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(20.0)
         .gap(12.0)
-        .child(section_label(t, "PROFILE NAME"))
+        .child(section_label(t, "Profile name"))
         .child(single_line_input(
             t,
             "prof-ed-name",
@@ -2075,7 +1452,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             &ed.name,
             |s| &mut s.profile_editor.as_mut().expect("profile editor").name,
         ))
-        .child(section_label(t, "AI INSTRUCTIONS"))
+        .child(section_label(t, "AI instructions"))
         .child(
             el().w_full()
                 .h(120.0)
@@ -2110,7 +1487,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(6.0)
-                        .child(section_label(t, "DEDICATED HOTKEY (OPTIONAL)"))
+                        .child(section_label(t, "Dedicated hotkey (optional)"))
                         .child(single_line_input(
                             t,
                             "prof-ed-hotkey",
@@ -2122,7 +1499,7 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(
                     col()
                         .gap(6.0)
-                        .child(section_label(t, "ACCENT COLOR"))
+                        .child(section_label(t, "Accent color"))
                         .child(color_row),
                 ),
         )
@@ -2260,7 +1637,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .padding(20.0)
         .gap(12.0)
-        .child(section_label(t, "ACTION NAME"))
+        .child(section_label(t, "Action name"))
         .child(single_line_input(
             t,
             "act-ed-name",
@@ -2268,9 +1645,9 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             &ed.name,
             |s| &mut s.action_editor.as_mut().expect("action editor").name,
         ))
-        .child(section_label(t, "ACTION TYPE"))
+        .child(section_label(t, "Action type"))
         .child(kind_row)
-        .child(section_label(t, "TARGET URL / COMMAND / AGENT"))
+        .child(section_label(t, "Target URL / command / agent"))
         .child(single_line_input(
             t,
             "act-ed-target",
@@ -2286,7 +1663,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(6.0)
-                        .child(section_label(t, "VOICE TRIGGER PHRASE"))
+                        .child(section_label(t, "Voice trigger phrase"))
                         .child(single_line_input(
                             t,
                             "act-ed-voice",
@@ -2299,7 +1676,7 @@ pub fn action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     col()
                         .grow(1.0)
                         .gap(6.0)
-                        .child(section_label(t, "HOTKEY (OPTIONAL)"))
+                        .child(section_label(t, "Hotkey (optional)"))
                         .child(single_line_input(
                             t,
                             "act-ed-hotkey",
@@ -2556,7 +1933,7 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     )
 }
 
-fn apply_captured_hotkey(s: &mut AppState, field_key: &str, value: String) {
+pub fn apply_captured_hotkey(s: &mut AppState, field_key: &str, value: String) {
     let mut patch = UiAppSettingsPatch::default();
     match field_key {
         "recordToggleHotkey" => {
