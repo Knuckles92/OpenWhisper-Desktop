@@ -557,6 +557,7 @@ fn header_bar(s: &AppState, t: &Theme, w: f32, chrome: ChromeInsets) -> El {
                 },
                 true,
             )
+            .label(format!("Update {} available", update.latest_version))
             .help("Open Software Updates")
             .on_press(|s: &mut AppState| s.update_modal.open = true),
         );
