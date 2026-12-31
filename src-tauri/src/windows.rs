@@ -671,6 +671,25 @@ fn show_secondary_window_with_focus(
         return Ok(existing);
     }
 
+    let window = build_secondary_window(app, kind, focus)?;
+    reveal_new_window(app, &window, kind, focus)?;
+    Ok(window)
+}
+
+/// Create the walkthrough panel without showing it.
+pub fn prepare_walkthrough_panel(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let kind = SecondaryWindowKind::Walkthrough;
+    if let Some(window) = app.get_webview_window(kind.label()) {
+        return Ok(window);
+    }
+    build_secondary_window(app, kind, false)
+}
+
+fn build_secondary_window(
+    app: &AppHandle,
+    kind: SecondaryWindowKind,
+    focus: bool,
+) -> Result<WebviewWindow, String> {
     let (width, height) = kind.default_size();
     let mut builder =
         WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(kind.route_url().into()))
@@ -703,6 +722,9 @@ fn show_secondary_window_with_focus(
             builder = builder
                 .decorations(false)
                 .transparent(true)
+                // Each card draws its own edge. A native shadow also makes
+                // Windows frame and fill the clear space around the card.
+                .shadow(false)
                 .resizable(false)
                 .skip_taskbar(true)
                 .visible(false)
@@ -710,9 +732,7 @@ fn show_secondary_window_with_focus(
                 .focused(false)
                 .content_protected(true);
             if kind == SecondaryWindowKind::WalkthroughReady {
-                builder = builder
-                    .shadow(false)
-                    .visible_on_all_workspaces(cfg!(target_os = "macos"));
+                builder = builder.visible_on_all_workspaces(cfg!(target_os = "macos"));
             }
         }
         SecondaryWindowKind::CallCard => {
@@ -725,22 +745,29 @@ fn show_secondary_window_with_focus(
         }
     }
 
-    let window = builder.build().map_err(|err| {
+    builder.build().map_err(|err| {
         warn!(
             window = kind.label(),
             "Failed to create secondary window: {err}"
         );
         format!("failed to create window `{}`: {err}", kind.label())
-    })?;
+    })
+}
 
+fn reveal_new_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    kind: SecondaryWindowKind,
+    focus: bool,
+) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if kind == SecondaryWindowKind::Scratchpad
         && let Some(controller) = app.try_state::<Arc<AppController>>()
     {
-        connect_focused_shortcuts(&window, &controller);
+        connect_focused_shortcuts(window, &controller);
     }
     if kind == SecondaryWindowKind::Scratchpad {
-        if let Some((rect, screen)) = saved_window(&window, WindowKind::Scratchpad) {
+        if let Some((rect, screen)) = saved_window(window, WindowKind::Scratchpad) {
             let work = screen
                 .work_area()
                 .size
@@ -750,24 +777,24 @@ fn show_secondary_window_with_focus(
                 f64::from(rect.height).max(250.).min(work.height),
             );
             let _ = window.set_size(Size::Logical(size));
-            let _ = place_in_work_area(&window, &screen, size, Some(rect));
+            let _ = place_in_work_area(window, &screen, size, Some(rect));
         }
         if focus {
             window.show().map_err(|err| err.to_string())?;
             let _ = window.set_focus();
         } else {
-            reveal_without_focus(&window)?;
+            reveal_without_focus(window)?;
         }
     } else if kind == SecondaryWindowKind::Walkthrough {
-        show_walkthrough_panel(app, &window)?;
+        show_walkthrough_panel(app, window)?;
     } else if kind == SecondaryWindowKind::WalkthroughReady {
-        show_walkthrough_ready(app, &window)?;
+        show_walkthrough_ready(app, window)?;
     } else if kind == SecondaryWindowKind::CallCard {
-        place_call_card(&window);
+        place_call_card(window);
         window.show().map_err(|err| err.to_string())?;
     }
 
-    Ok(window)
+    Ok(())
 }
 
 /// Put the call card in the bottom right corner without taking focus from the call.
