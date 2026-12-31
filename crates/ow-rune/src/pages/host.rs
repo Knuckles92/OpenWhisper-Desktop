@@ -12,9 +12,10 @@
 use crate::app_models::WindowMode;
 use crate::icons;
 use crate::pages::remote_panels::{
-    host_service_chip, host_storage_and_folders_section, invite_card_body, overlay_modal,
-    pending_approval_banner, remote_link_wire,
+    host_service_chip, invite_card_body, overlay_modal, pending_approval_banner, remote_link_wire,
 };
+use crate::pages::settings_kit::Kit;
+use crate::pages::settings_storage;
 use crate::state::{AppState, SettingsPage, ToastTone};
 use crate::state_remote::{
     HostActivityTone, HostViewMode, PairModalTab, RenameModalState, format_bytes, format_hours,
@@ -193,7 +194,14 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     let paired_clients = paired_clients_card(t, clients);
     let mcp = mcp_quick_card(s, t);
     let activity = activity_card(s, t);
-    let storage_folders = host_storage_and_folders_section(s, t, "dash-host");
+    let storage_folders = col()
+        .w_full()
+        .gap(12.0)
+        .children(settings_storage::host_records(&Kit {
+            s,
+            t,
+            wide: size[0] >= 900.0,
+        }));
     let nearby = nearby_hosts_card(s, t);
 
     let stage = match active_view {

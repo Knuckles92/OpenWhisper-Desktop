@@ -3316,6 +3316,19 @@ impl BackendBridge {
         );
     }
 
+    pub fn open_saved_folder(self: &Arc<Self>, path: String) {
+        self.run_blocking(
+            move |_| {
+                ow_app::logging::open_folder(std::path::Path::new(&path)).map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
     pub fn open_data_dir(self: &Arc<Self>) {
         self.run_blocking(
             |ctrl| ow_app::logging::open_folder(&ctrl.paths().data_dir).map_err(|e| e.to_string()),

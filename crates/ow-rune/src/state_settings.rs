@@ -133,9 +133,12 @@ impl McpClientFormat {
 /// Destination for a native folder picker dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderPickTarget {
-    SaveFolder { kind: String, label: String },
-    BackupDestination,
-    BackupManualDestination,
+    SaveFolder {
+        kind: String,
+        label: String,
+    },
+    /// Where automatic backups go, and how often from now on when that was just chosen.
+    BackupDestination(Option<ow_db::BackupFrequency>),
     ActionWorkingFolder,
     ProfileImportSource,
     MeetingKnowledge,
@@ -729,6 +732,12 @@ pub struct SettingsDeepState {
     pub download_profiles: Vec<ow_core::download_profiles::DownloadProfile>,
 
     // Personalize rule dictation/polish, spelling rules & snippet hints
+    /// What the list of models shows: `all`, `installed`, `components` or `in:` a group.
+    pub models_shown: String,
+    pub models_by_engine: bool,
+    pub models_search: TextEdit,
+    pub models_status: &'static str,
+    pub models_order: &'static str,
     /// The snippet in the fields, or none for a new one.
     pub snippet_editing_id: Option<String>,
     pub snippet_formatted: bool,
@@ -754,14 +763,10 @@ pub struct SettingsDeepState {
 
     // Storage, Save Folders, Backups, Restore, Import & Logs
     pub backup_include_recordings: bool,
-    pub backup_include_audio: bool,
-    pub backup_custom_dest: TextEdit,
     pub backup_busy: bool,
-    pub backup_retention_input: TextEdit,
     pub backup_schedule_error: Option<String>,
     pub backup_cal_year: i32,
     pub backup_cal_month: u32,
-    pub backup_cal_selected: Option<String>,
     pub restore_path_input: TextEdit,
     pub inspected_backup: Option<BackupArchiveInfo>,
     pub restore_confirm_open: bool,
@@ -858,6 +863,11 @@ impl Default for SettingsDeepState {
             custom_speech_models: Vec::new(),
             custom_speech_inspect: None,
             download_profiles: Vec::new(),
+            models_shown: "all".into(),
+            models_by_engine: false,
+            models_search: TextEdit::new(""),
+            models_status: "",
+            models_order: "",
             snippet_editing_id: None,
             snippet_formatted: false,
             snippet_clipboard: false,
@@ -870,14 +880,10 @@ impl Default for SettingsDeepState {
             spelling_rules_count: None,
             mcp_connections: None,
             backup_include_recordings: true,
-            backup_include_audio: true,
-            backup_custom_dest: TextEdit::new(""),
             backup_busy: false,
-            backup_retention_input: TextEdit::new("7"),
             backup_schedule_error: None,
             backup_cal_year: today.year(),
             backup_cal_month: today.month(),
-            backup_cal_selected: None,
             restore_path_input: TextEdit::new(""),
             inspected_backup: None,
             restore_confirm_open: false,

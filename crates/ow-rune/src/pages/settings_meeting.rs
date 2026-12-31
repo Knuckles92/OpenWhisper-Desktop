@@ -547,7 +547,7 @@ fn agent_model_field(
 
 #[must_use]
 pub fn insights(kit: &Kit) -> El {
-    let (s, t) = (kit.s, kit.t);
+    let s = kit.s;
     let taker = s.set_deep.core_str("meeting_agent_core");
     let mode = match taker {
         "none" | "external_mcp" => "off",
@@ -620,7 +620,7 @@ pub fn insights(kit: &Kit) -> El {
     if mode == "api" {
         page = page
             .child(insights_model(kit))
-            .child(text_endpoints_card(s, t));
+            .child(text_endpoints_card(kit));
     }
     if mode != "off" {
         let backup = s.set_deep.core_str("meeting_backup_agent");

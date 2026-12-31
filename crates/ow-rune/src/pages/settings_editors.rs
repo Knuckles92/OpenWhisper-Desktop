@@ -1880,26 +1880,8 @@ pub fn plugins(kit: &Kit) -> El {
                         b.pick_action_program(ProgramPickTarget::PluginLocalFile);
                     }
                 })),
-        );
-    let file = s.set_deep.plugin_local_path.text.trim();
-    if !file.is_empty() {
-        add = add.below(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(kit.note(file).grow(1.0).min_w(0.0))
-                .child(kit.button("plug-add-local", "Add this file", |s, _| {
-                    let path = s.set_deep.plugin_local_path.text.trim().to_owned();
-                    if let Some(b) = s.backend.clone() {
-                        s.set_deep.plugin_busy = true;
-                        b.add_plugin_from_file(path);
-                    }
-                })),
-        );
-    }
-    add =
-        add.below(kit.note("New plugins stay off until you enable them. Only run code you trust."));
+        )
+        .below(kit.note("New plugins stay off until you enable them. Only run code you trust."));
     if let Some(problem) = &s.set_deep.plugin_error {
         add = add.below(
             text(problem.clone())

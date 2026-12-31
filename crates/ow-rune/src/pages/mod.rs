@@ -18,6 +18,7 @@ pub mod settings_editors;
 pub mod settings_kit;
 pub mod settings_meeting;
 pub mod settings_pages;
+pub mod settings_storage;
 pub mod settings_window;
 pub mod stats;
 pub mod walkthrough;

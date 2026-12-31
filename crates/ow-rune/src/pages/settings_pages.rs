@@ -5,9 +5,7 @@
 use crate::icons;
 use crate::looks::BAND_H;
 use crate::pages::settings_kit::{Kit, core_list};
-use crate::pages::{
-    remote_panels, settings, settings_automate, settings_editors, settings_meeting,
-};
+use crate::pages::{remote_panels, settings, settings_editors, settings_meeting, settings_storage};
 use crate::state::{AppState, OVERLAY_PILL_W, SettingsPage, ToastTone};
 use crate::theme::{Theme, blend, font};
 use crate::widgets::{badge, icon_button, link_button, pill_button, single_line_input};
@@ -27,7 +25,7 @@ pub(super) use save;
 
 #[must_use]
 pub fn page(kit: &Kit, page: SettingsPage) -> El {
-    let (s, t, wide) = (kit.s, kit.t, kit.wide);
+    let (s, t) = (kit.s, kit.t);
     match page {
         SettingsPage::Home => home(kit),
         SettingsPage::Recording => recording(kit),
@@ -87,21 +85,16 @@ pub fn page(kit: &Kit, page: SettingsPage) -> El {
         SettingsPage::MeetingJudge => settings_meeting::judge(kit),
         SettingsPage::MeetingAfter => settings_meeting::after(kit),
         SettingsPage::MeetingDashboard => settings_meeting::dashboard(kit),
-        SettingsPage::Models => models(kit),
-        SettingsPage::Folders => settings_automate::save_folders_card(s, t),
-        SettingsPage::HostMode => host_mode(kit),
-        SettingsPage::Backup => col()
-            .child(settings_automate::create_backup_card(s, t))
-            .child(settings_automate::backup_schedule_card(s, t, wide))
-            .child(settings_automate::inspect_restore_card(s, t))
-            .child(settings_automate::profile_import_card(s, t)),
+        SettingsPage::Models => settings_storage::models(kit),
+        SettingsPage::Folders => settings_storage::folders(kit),
+        SettingsPage::HostMode => settings_storage::host_mode(kit),
+        SettingsPage::Backup => settings_storage::backup(kit),
         SettingsPage::General => general(kit),
         SettingsPage::Appearance => appearance(kit),
         SettingsPage::Hotkeys => hotkeys(kit),
-        SettingsPage::ApiKeys => settings::api_keys_card(s, t),
+        SettingsPage::ApiKeys => settings_storage::api_keys(kit),
         SettingsPage::About => col()
-            .child(settings::about_diagnostics_card(s, t))
-            .child(settings_automate::logs_and_reset_card(t)),
+            .child(settings::about(kit)).children(settings::logs_and_reset(kit)),
         SettingsPage::Developer => developer(kit),
     }
 }
@@ -1008,7 +1001,7 @@ fn cleanup(kit: &Kit) -> El {
             .el(),
         )
         .child(prompt)
-        .child(settings::text_endpoints_card(s, t))
+        .child(settings::text_endpoints_card(kit))
 }
 
 fn agents_found(s: &AppState) -> String {
@@ -1920,128 +1913,6 @@ fn actions(kit: &Kit) -> El {
 // Models & storage
 // -----------------------------------------------------------------------------
 
-fn models(kit: &Kit) -> El {
-    let (s, t) = (kit.s, kit.t);
-    let installed: Vec<_> = s.models.iter().filter(|m| m.installed).collect();
-    let mb: u64 = installed.iter().map(|m| m.size_mb).sum();
-    col()
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    kit.note(format!(
-                        "{} of {} speech models · {:.1} GB used",
-                        installed.len(),
-                        s.models.len(),
-                        mb as f64 / 1024.0
-                    ))
-                    .grow(1.0)
-                    .min_w(0.0),
-                )
-                .child(kit.button("set-reload-rt", "Reload engine", |s, _| {
-                    if let Some(b) = s.backend.clone() {
-                        b.reload_runtime();
-                    }
-                }))
-                .child(kit.button("set-models-folder", "Open folder", |s, _| {
-                    if let Some(b) = s.backend.clone() {
-                        b.open_models_folder();
-                    }
-                })),
-        )
-        .child(settings::speech_models_card(s, t))
-        .child(settings::custom_speech_models_card(s, t))
-        .child(settings::components_manager_card(s, t))
-        .child(
-            kit.tile(
-                &icons::DOWNLOAD,
-                "When a model is missing from this computer",
-                "RustyWhisper downloads models from Hugging Face.",
-            )
-            .below(kit.choice(
-                "set-hf-policy",
-                "When a model is missing",
-                &[
-                    ("ask", "Ask before downloading"),
-                    ("always", "Always allow downloads"),
-                    ("offline", "Never connect (fully offline)"),
-                ],
-                &s.settings.hf_access_policy,
-                true,
-                |s, policy| save!(s, hf_access_policy: policy.to_owned()),
-            ))
-            .el(),
-        )
-}
-
-fn host_mode(kit: &Kit) -> El {
-    let (s, t) = (kit.s, kit.t);
-    if s.client_only {
-        return col().child(
-            kit.note("This edition uses another computer's engine, so it can't be a host."),
-        );
-    }
-    let sharing = s
-        .remote_status
-        .as_ref()
-        .is_some_and(|remote| remote.host_mode_enabled);
-    let clients = s
-        .remote_status
-        .as_ref()
-        .map_or(0, |remote| remote.connected_clients.len());
-    col()
-        .child(
-            kit.toggle(
-                "set-remote-host",
-                &icons::SERVER,
-                [
-                    "Share this computer",
-                    "Let paired computers use this computer's speech engine and storage.",
-                ],
-                sharing,
-                |s, on| {
-                    if let Some(b) = s.backend.clone() {
-                        b.set_remote_host_mode(on);
-                    }
-                },
-            )
-            .below(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(kit.button("set-host-dashboard", "Host dashboard", |s, _| {
-                        s.settings_open = false;
-                        s.switch_window_mode(crate::app_models::WindowMode::Host);
-                    }))
-                    .child(kit.go(
-                        "set-host-sharing",
-                        "Sharing & AI settings",
-                        SettingsPage::RemoteEngine,
-                    ))
-                    .child(kit.note(match clients {
-                        0 => "No computers connected.".to_owned(),
-                        1 => "1 computer connected.".to_owned(),
-                        n => format!("{n} computers connected."),
-                    })),
-            )
-            .el(),
-        )
-        .child(
-            kit.core_toggle(
-                "remote_host_hide_stats_names",
-                &icons::EYE_OFF,
-                [
-                    "Hide device names in shared stats",
-                    "Show numbered labels for other devices in Connected host stats. Names stay visible on this host.",
-                ],
-            )
-            .el(),
-        )
-        .child(remote_panels::host_storage_and_folders_section(s, t, "set-host"))
-}
-
 // -----------------------------------------------------------------------------
 // App
 // -----------------------------------------------------------------------------
@@ -2801,7 +2672,7 @@ fn developer(kit: &Kit) -> El {
         .child(kit.group("Developer", ""))
         .child(tools)
         .children(
-            (dev && s.diagnostics.is_some()).then(|| settings::diagnostics_card(s, kit.t)),
+            dev.then(|| settings::diagnostics_card(kit)).flatten(),
         )
 }
 

@@ -27,9 +27,6 @@ use std::sync::Arc;
 pub(crate) fn initialize(s: &mut AppState, bridge: &Arc<BackendBridge>) {
     s.set_deep
         .sync_runner_from_settings(&s.settings.cleanup_provider, &s.settings.cleanup_model);
-    if let Some(b) = &s.backup_status {
-        s.set_deep.backup_retention_input = TextEdit::new(b.retention_count.to_string());
-    }
     bridge.refresh_settings_deep_all(s.set_deep.mcp_format.setup_kind());
 }
 
@@ -978,10 +975,6 @@ impl BackendBridge {
         self.run_blocking(
             |ctrl| ctrl.backup_status().ok(),
             |s, _, status| {
-                if let Some(st) = &status {
-                    s.set_deep.backup_retention_input =
-                        TextEdit::new(st.retention_count.to_string());
-                }
                 s.backup_status = status;
             },
         );
@@ -1009,10 +1002,6 @@ impl BackendBridge {
                 s.set_deep.backup_busy = false;
                 match res {
                     Ok((info, status)) => {
-                        if let Some(st) = &status {
-                            s.set_deep.backup_retention_input =
-                                TextEdit::new(st.retention_count.to_string());
-                        }
                         s.backup_status = status;
                         s.set_deep.restore_path_input =
                             TextEdit::new(if info.file_path.is_empty() {
@@ -1097,8 +1086,6 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(status) => {
-                    s.set_deep.backup_retention_input =
-                        TextEdit::new(status.retention_count.to_string());
                     s.set_deep.backup_schedule_error = None;
                     s.backup_status = Some(status);
                     s.toast("Backup schedule saved", ToastTone::Success, tx);
@@ -1166,31 +1153,15 @@ impl BackendBridge {
                         s.set_deep.pending_folder_change =
                             Some(PendingFolderChange { kind, label, path });
                     }
-                    FolderPickTarget::BackupDestination => {
-                        let freq = s
-                            .backup_status
-                            .as_ref()
-                            .map_or(BackupFrequency::Daily, |b| b.frequency);
-                        let retention = s
-                            .set_deep
-                            .backup_retention_input
-                            .text
-                            .trim()
-                            .parse::<usize>()
-                            .unwrap_or_else(|_| {
-                                s.backup_status.as_ref().map_or(7, |b| b.retention_count)
-                            })
-                            .clamp(1, 100);
+                    FolderPickTarget::BackupDestination(often) => {
+                        let plan = s.backup_status.as_ref();
+                        let often = often
+                            .or(plan.map(|b| b.frequency))
+                            .unwrap_or(BackupFrequency::Daily);
+                        let keep = plan.map_or(7, |b| b.retention_count);
                         if let Some(b) = s.backend.clone() {
-                            b.set_backup_schedule(freq, retention, path);
+                            b.set_backup_schedule(often, keep, path);
                         }
-                    }
-                    FolderPickTarget::BackupManualDestination => {
-                        let dest = PathBuf::from(&path)
-                            .join("RustyWhisper-backup.owbackup")
-                            .display()
-                            .to_string();
-                        s.set_deep.backup_custom_dest = TextEdit::new(dest);
                     }
                     FolderPickTarget::ActionWorkingFolder => {
                         if let Some(draft) = &mut s.set_deep.action_draft {

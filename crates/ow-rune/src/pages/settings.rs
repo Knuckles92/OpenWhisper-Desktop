@@ -12,9 +12,9 @@ use crate::widgets::{
 };
 use ow_ai::text::profiles::CleanupProfile;
 use ow_ai::text::transforms::TextTransform;
-use ow_app::controller::{AutomationActionItem, UiAppSettingsPatch, UiAppStyleRuleInput};
+use ow_app::controller::{AutomationActionItem, UiAppStyleRuleInput};
 use ow_platform::hotkeys::ConflictKind;
-use rune::{El, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, TextEdit, col, row, text};
 
 /// Something of the user's that a shortcut can start.
 #[derive(Clone, Copy)]
@@ -65,380 +65,6 @@ pub fn binding_shortcut(kit: &Kit, item: Bound) -> El {
                 saving: false,
             });
         })
-}
-
-#[must_use]
-pub fn custom_speech_models_card(s: &AppState, t: &Theme) -> El {
-    if s.client_only {
-        return card(t)
-            .gap(8.0)
-            .child(section_label(t, "Client edition"))
-            .child(
-                text("You are running RustyWhisper Client Edition. Local model downloads are disabled — install Full Edition to run speech models directly on this computer.")
-                    .font(font(12.2, 430.0).lh(17.5))
-                    .color(t.muted)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(
-                pill_button(
-                    t,
-                    "set-full-ed-dl",
-                    "Download Full Edition",
-                    Some(&icons::DOWNLOAD),
-                    true,
-                )
-                .on_press(|s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.open_full_edition_download();
-                    }
-                }),
-            );
-    }
-
-    let mut c = card(t).gap(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .flex_wrap()
-            .gap(6.0)
-            .child(section_label(t, "Custom local speech models & folders"))
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(
-                        pill_button(
-                            t,
-                            "set-pick-custom-speech",
-                            "Add Local Model…",
-                            Some(&icons::PLUS),
-                            false,
-                        )
-                        .h(26.0)
-                        .px(8.0)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.pick_and_inspect_custom_speech_model();
-                            }
-                        }),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            "set-open-models-dir",
-                            "Models Folder",
-                            Some(&icons::FOLDER),
-                            false,
-                        )
-                        .h(26.0)
-                        .px(8.0)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.open_models_folder();
-                            }
-                        }),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            "set-open-recs-dir",
-                            "Recordings",
-                            Some(&icons::FOLDER),
-                            false,
-                        )
-                        .h(26.0)
-                        .px(8.0)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.open_recordings_folder();
-                            }
-                        }),
-                    ),
-            ),
-    );
-
-    if let Some(insp) = &s.set_deep.custom_speech_inspect {
-        let model_to_reg = ow_core::custom_speech::CustomSpeechModel {
-            key: format!(
-                "custom:{}",
-                insp.label.to_ascii_lowercase().replace(' ', "-")
-            ),
-            label: insp.label.clone(),
-            path: insp.path.clone(),
-            backend: insp
-                .backend
-                .clone()
-                .unwrap_or_else(|| "whisper".to_string()),
-            arch: insp.architecture.clone(),
-            streaming: None,
-            meeting: None,
-            multilingual: None,
-            vad_gate: None,
-        };
-        c = c.child(
-            row()
-                .key("set-custom-speech-insp")
-                .w_full()
-                .padding(10.0)
-                .gap(8.0)
-                .center_y()
-                .justify_between()
-                .radius(9.0)
-                .fill(t.tint)
-                .border(1.0, t.accent.alpha(0.5))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(format!("{} ({})", insp.label, insp.architecture))
-                                .font(font(12.5, 620.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text(insp.path.clone())
-                                .font(font(11.0, 420.0))
-                                .color(t.muted)
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "set-reg-custom-speech",
-                        "Register",
-                        Some(&icons::CHECK),
-                        true,
-                    )
-                    .h(26.0)
-                    .px(9.0)
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.register_custom_speech_model(model_to_reg.clone());
-                        }
-                    }),
-                ),
-        );
-    }
-
-    if s.set_deep.custom_speech_models.is_empty() {
-        c = c.child(
-            text("Register custom GGUF / ONNX / NeMo speech models from disk alongside built-in catalog models.")
-                .font(font(11.8, 420.0))
-                .color(t.muted),
-        );
-    } else {
-        for m in &s.set_deep.custom_speech_models {
-            let key_del = m.key.clone();
-            c = c.child(
-                row()
-                    .key(format!("set-csm-{}", m.key))
-                    .w_full()
-                    .padding(9.0)
-                    .center_y()
-                    .justify_between()
-                    .radius(8.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(format!("{} · {}", m.label, m.backend))
-                                    .font(font(12.5, 600.0))
-                                    .color(t.text),
-                            )
-                            .child(
-                                text(m.path.clone())
-                                    .font(font(11.0, 420.0))
-                                    .color(t.muted)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        icon_button(
-                            t,
-                            format!("set-csm-rm-{}", m.key),
-                            "Forget custom model",
-                            &icons::TRASH,
-                            t.red_text,
-                            24.0,
-                        )
-                        .on_press(move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.forget_custom_speech_model(key_del.clone());
-                            }
-                        }),
-                    ),
-            );
-        }
-    }
-    c
-}
-
-#[must_use]
-pub fn text_endpoints_card(s: &AppState, t: &Theme) -> El {
-    let mut ep_card = card(t).gap(9.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "Custom LLM endpoints & local servers"))
-            .child(
-                pill_button(
-                    t,
-                    "set-detect-llm",
-                    if s.set_deep.detecting_text_servers {
-                        "Scanning…"
-                    } else {
-                        "Detect Local Servers"
-                    },
-                    Some(&icons::SCAN),
-                    false,
-                )
-                .h(26.0)
-                .px(8.0)
-                .on_press(|s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        s.set_deep.detecting_text_servers = true;
-                        b.detect_local_text_servers();
-                    }
-                }),
-            ),
-    );
-
-    if !s.set_deep.detected_text_servers.is_empty() {
-        let mut srv_row = row().w_full().gap(6.0).flex_wrap();
-        for (name, url) in &s.set_deep.detected_text_servers {
-            let n = name.clone();
-            let u = url.clone();
-            srv_row = srv_row.child(
-                pill_button(
-                    t,
-                    format!("det-srv-{name}"),
-                    format!("Use {name}"),
-                    Some(&icons::ZAP),
-                    false,
-                )
-                .h(26.0)
-                .px(8.0)
-                .on_press(move |s: &mut AppState| {
-                    s.set_deep.text_ep_name = TextEdit::new(&n);
-                    s.set_deep.text_ep_url = TextEdit::new(&u);
-                }),
-            );
-        }
-        ep_card = ep_card.child(srv_row);
-    }
-
-    ep_card = ep_card.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .child(
-                single_line_input(
-                    t,
-                    "set-tep-name",
-                    "Name (e.g. LM Studio)",
-                    &s.set_deep.text_ep_name,
-                    |s| &mut s.set_deep.text_ep_name,
-                )
-                .grow(0.9),
-            )
-            .child(
-                single_line_input(
-                    t,
-                    "set-tep-url",
-                    "Base URL (http://127.0.0.1:1234/v1)",
-                    &s.set_deep.text_ep_url,
-                    |s| &mut s.set_deep.text_ep_url,
-                )
-                .grow(1.5),
-            )
-            .child(
-                pill_button(t, "set-tep-add", "Save Endpoint", Some(&icons::PLUS), true).on_press(
-                    |s: &mut AppState| {
-                        let name = s.set_deep.text_ep_name.text.trim().to_string();
-                        let base_url = s.set_deep.text_ep_url.text.trim().to_string();
-                        let api_key_env = s.set_deep.text_ep_key_env.text.trim().to_string();
-                        if !name.is_empty()
-                            && !base_url.is_empty()
-                            && let Some(b) = s.backend.clone()
-                        {
-                            b.save_text_endpoint(ow_ai::llm::endpoints::TextEndpointEdit {
-                                id: None,
-                                name,
-                                base_url,
-                                api_key_env,
-                                protocol: ow_ai::llm::profiles::LlmProtocol::Chat,
-                            });
-                        }
-                    },
-                ),
-            ),
-    );
-
-    for ep in &s.set_deep.text_endpoints {
-        let ep_id = ep.id.clone();
-        ep_card = ep_card.child(
-            row()
-                .key(format!("set-tep-{}", ep.id))
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .center_y()
-                .justify_between()
-                .radius(8.0)
-                .fill(t.field)
-                .border(1.0, t.border)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .center_y()
-                                .child(text(ep.name.clone()).font(font(12.5, 600.0)).color(t.text))
-                                .child(if ep.in_use {
-                                    badge("Active", t.green_text, t.green_wash)
-                                } else {
-                                    el()
-                                }),
-                        )
-                        .child(
-                            text(ep.base_url.clone())
-                                .font(font(11.0, 420.0))
-                                .color(t.muted)
-                                .truncate(),
-                        ),
-                )
-                .child(if !ep.builtin {
-                    icon_button(
-                        t,
-                        format!("set-tep-del-{}", ep.id),
-                        "Delete endpoint",
-                        &icons::TRASH,
-                        t.red_text,
-                        24.0,
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.delete_text_endpoint(ep_id.clone());
-                        }
-                    })
-                } else {
-                    badge("Built-in", t.muted, t.surface)
-                }),
-        );
-    }
-
-    ep_card
 }
 
 #[must_use]
@@ -581,234 +207,56 @@ pub fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
     c
 }
 
+/// The text model servers people added, and the fields that add one.
 #[must_use]
-pub fn about_diagnostics_card(s: &AppState, t: &Theme) -> El {
-    let diag = &s.set_deep.app_info;
-    let report_copy = diag.report_text();
-    let copied = s
-        .copied_key
-        .as_ref()
-        .is_some_and(|(k, _)| k == "app-info-diag");
-
-    let mut c = card(t)
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(8.0)
-                .child(section_label(t, "About & diagnostics"))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            pill_button(
-                                t,
-                                "about-refresh-info",
-                                "Refresh",
-                                Some(&icons::REFRESH),
-                                false,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.get_app_info();
-                                }
-                            }),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                "about-copy-diag",
-                                if copied { "Copied" } else { "Copy Diagnostics" },
-                                Some(&icons::COPY),
-                                false,
-                            )
-                            .on_press(
-                                move |s: &mut AppState, tx: &mut Tx| {
-                                    s.copy_text("app-info-diag", report_copy.clone(), tx);
-                                },
-                            ),
-                        ),
-                ),
+pub fn text_endpoints_card(kit: &Kit) -> El {
+    let (s, t) = (kit.s, kit.t);
+    let deep = &s.set_deep;
+    let mut tile = kit
+        .tile(
+            &icons::SERVER,
+            "Your own endpoints",
+            "Add a model server on this computer or any address that speaks the OpenAI chat API.",
         )
-        .child(
-            row()
-                .w_full()
-                .padding(10.0)
-                .gap(10.0)
-                .center_y()
-                .justify_between()
-                .radius(9.0)
-                .fill(t.field)
-                .border(1.0, t.border)
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(
-                                    text(diag.info.name.clone())
-                                        .font(font(14.0, 650.0))
-                                        .color(t.text),
-                                )
-                                .child(badge(
-                                    format!("v{}", diag.info.version),
-                                    t.accent_soft,
-                                    t.tint,
-                                )),
-                        )
-                        .child(
-                            text(format!("Platform: {} ({})", diag.info.platform, diag.arch))
-                                .font(font(12.0, 450.0))
-                                .color(t.muted),
-                        ),
-                )
-                .child(badge(
-                    if diag.loaded {
-                        "Live Paths"
-                    } else {
-                        "Build Metadata"
-                    },
-                    if diag.loaded { t.green_text } else { t.muted },
-                    if diag.loaded { t.green_wash } else { t.surface },
-                )),
-        );
-
-    if let Some(paths) = &diag.paths {
-        let rows: [(&str, &str, String); 6] = [
-            ("data", "Data folder", paths.data_dir.display().to_string()),
-            (
-                "config",
-                "Config folder",
-                paths.config_dir.display().to_string(),
-            ),
-            ("logs", "Logs folder", paths.log_dir.display().to_string()),
-            (
-                "backups",
-                "Backups folder",
-                paths.backups_dir.display().to_string(),
-            ),
-            (
-                "models",
-                "Models folder",
-                paths.models_dir.display().to_string(),
-            ),
-            (
-                "runtimes",
-                "Runtimes folder",
-                paths.runtimes_dir.display().to_string(),
-            ),
-        ];
-        for (key, label, value) in rows {
-            let copy_id = format!("app-path-{key}");
-            let is_copied = s
-                .copied_key
-                .as_ref()
-                .is_some_and(|(k, _)| k == copy_id.as_str());
-            let val_copy = value.clone();
-            c = c.child(
-                row()
-                    .key(format!("app-info-path-{key}"))
-                    .w_full()
-                    .px(10.0)
-                    .py(7.0)
-                    .gap(8.0)
-                    .center_y()
-                    .justify_between()
-                    .radius(8.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(text(label).font(font(11.5, 600.0)).color(t.muted))
-                            .child(
-                                text(value)
-                                    .font(font(12.0, 460.0))
-                                    .color(t.text)
-                                    .truncate()
-                                    .w_full(),
-                            ),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            format!("copy-app-path-{key}"),
-                            if is_copied { "Copied" } else { "Copy" },
-                            Some(&icons::COPY),
-                            false,
-                        )
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            s.copy_text(copy_id.clone(), val_copy.clone(), tx);
-                        }),
-                    ),
-            );
+        .side(kit.button(
+            "set-detect-llm",
+            if deep.detecting_text_servers {
+                "Looking…"
+            } else {
+                "Find local servers"
+            },
+            |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    s.set_deep.detecting_text_servers = true;
+                    b.detect_local_text_servers();
+                }
+            },
+        ));
+    if !deep.detected_text_servers.is_empty() {
+        let mut found = row().w_full().gap(8.0).flex_wrap();
+        for (name, url) in &deep.detected_text_servers {
+            let (name, url) = (name.clone(), url.clone());
+            found = found.child(kit.button(
+                format!("det-srv-{name}"),
+                format!("Use {name}"),
+                move |s, _| {
+                    s.set_deep.text_ep_name = TextEdit::new(&name);
+                    s.set_deep.text_ep_url = TextEdit::new(&url);
+                },
+            ));
         }
-    } else {
-        c = c.child(
-            text("Runtime directories populate automatically once the local backend finishes initializing.")
-                .font(font(11.5, 440.0))
-                .color(t.muted)
-                .wrap(),
-        );
+        tile = tile.below(found);
     }
-
-    c
-}
-
-#[must_use]
-pub fn components_manager_card(s: &AppState, t: &Theme) -> El {
-    let mut c = card(t)
-        .gap(8.0)
-        .child(section_label(t, "Runtime components & models"));
-    if let Some(msg) = &s.remote_extra.gpu_crash_offer_message {
-        c = c.child(
+    for endpoint in &deep.text_endpoints {
+        let id = endpoint.id.clone();
+        tile = tile.below(
             row()
+                .key(format!("set-tep-{}", endpoint.id))
                 .w_full()
-                .padding(10.0)
+                .px(12.0)
+                .py(8.0)
                 .gap(8.0)
                 .center_y()
-                .justify_between()
-                .radius(9.0)
-                .fill(t.amber_wash)
-                .border(1.0, t.amber.alpha(0.5))
-                .child(
-                    text(msg.clone())
-                        .font(font(12.0, 500.0))
-                        .color(t.amber_text)
-                        .wrap()
-                        .grow(1.0),
-                )
-                .child(
-                    pill_button(t, "gpu-fallback-cpu", "Switch to CPU", None, true).on_press(
-                        |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.dismiss_gpu_crash_offer(true);
-                            } else {
-                                s.remote_extra.gpu_crash_offer_message = None;
-                            }
-                        },
-                    ),
-                ),
-        );
-    }
-    for comp in &s.remote_extra.components {
-        let installed = comp.status == "installed";
-        let cid = comp.id.clone();
-        let mb = comp.size_bytes / (1024 * 1024);
-        c = c.child(
-            row()
-                .key(format!("comp-{}", comp.id))
-                .w_full()
-                .padding(10.0)
-                .center_y()
-                .justify_between()
                 .radius(9.0)
                 .fill(t.field)
                 .border(1.0, t.border)
@@ -816,374 +264,230 @@ pub fn components_manager_card(s: &AppState, t: &Theme) -> El {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(2.0)
+                        .gap(1.0)
                         .child(
-                            row()
-                                .gap(6.0)
-                                .center_y()
-                                .child(
-                                    text(comp.name.clone())
-                                        .font(font(13.0, 600.0))
-                                        .color(t.text),
-                                )
-                                .child(badge(format!("{mb} MB"), t.muted, t.surface)),
+                            text(endpoint.name.clone())
+                                .font(font(13.0, 600.0).lh(18.0))
+                                .color(t.text),
                         )
-                        .child(
-                            text(comp.detail.clone())
-                                .font(font(11.5, 420.0))
-                                .color(t.muted)
-                                .truncate()
-                                .w_full(),
-                        ),
+                        .child(kit.note(endpoint.base_url.clone())),
                 )
-                .child(if installed {
-                    danger_button(
-                        t,
-                        format!("comp-rm-{}", comp.id),
-                        "Remove",
-                        Some(&icons::TRASH),
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.remove_component(cid.clone());
-                        }
-                    })
-                } else if let Some(dl) = s.quick_extra.downloads.get(&comp.id) {
-                    let cancel_cid = comp.id.clone();
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(badge(format!("{}%", dl.percent), t.accent_soft, t.tint))
-                        .child(
-                            danger_button(
-                                t,
-                                format!("comp-cancel-{}", comp.id),
-                                "Cancel",
-                                Some(&icons::X),
-                            )
-                            .h(28.0)
-                            .px(9.0)
-                            .on_press(move |s: &mut AppState| {
-                                if let Some(b) = s.backend.clone() {
-                                    b.cancel_component_download(cancel_cid.clone());
-                                }
-                            }),
-                        )
+                .children(
+                    endpoint
+                        .in_use
+                        .then(|| badge("In use", t.green_text, t.green_wash)),
+                )
+                .child(if endpoint.builtin {
+                    badge("Built in", t.muted, t.border)
                 } else {
-                    pill_button(
+                    icon_button(
                         t,
-                        format!("comp-dl-{}", comp.id),
-                        "Download",
-                        Some(&icons::DOWNLOAD),
-                        true,
+                        format!("set-tep-del-{}", endpoint.id),
+                        format!("Delete {}", endpoint.name),
+                        &icons::TRASH,
+                        t.red_text,
+                        28.0,
                     )
                     .on_press(move |s: &mut AppState| {
                         if let Some(b) = s.backend.clone() {
-                            b.download_component(cid.clone());
+                            b.delete_text_endpoint(id.clone());
                         }
                     })
                 }),
         );
     }
-    c
+    tile.below(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(
+                single_line_input(
+                    t,
+                    "set-tep-name",
+                    "Name, e.g. LM Studio",
+                    &deep.text_ep_name,
+                    |s| &mut s.set_deep.text_ep_name,
+                )
+                .flex_basis(0.0)
+                .grow(1.0)
+                .min_w(0.0),
+            )
+            .child(
+                single_line_input(
+                    t,
+                    "set-tep-url",
+                    "http://127.0.0.1:1234/v1",
+                    &deep.text_ep_url,
+                    |s| &mut s.set_deep.text_ep_url,
+                )
+                .flex_basis(0.0)
+                .grow(1.6)
+                .min_w(0.0),
+            )
+            .child(
+                kit.button("set-tep-add", "Add endpoint", |s, _| {
+                    let name = s.set_deep.text_ep_name.text.trim().to_owned();
+                    let base_url = s.set_deep.text_ep_url.text.trim().to_owned();
+                    let api_key_env = s.set_deep.text_ep_key_env.text.trim().to_owned();
+                    if !name.is_empty()
+                        && !base_url.is_empty()
+                        && let Some(b) = s.backend.clone()
+                    {
+                        b.save_text_endpoint(ow_ai::llm::endpoints::TextEndpointEdit {
+                            id: None,
+                            name,
+                            base_url,
+                            api_key_env,
+                            protocol: ow_ai::llm::profiles::LlmProtocol::Chat,
+                        });
+                    }
+                })
+                .h(36.0),
+            ),
+    )
+    .el()
 }
 
+/// This version and where its files are.
 #[must_use]
-pub fn speech_models_card(s: &AppState, t: &Theme) -> El {
-    let mut models_card = card(t).gap(8.0).child(section_label(t, "Speech models"));
-
-    for m in &s.models {
-        let mid = m.id.clone();
-        let backend = m.backend.clone();
-        let active = m.active || m.id == s.settings.selected_model_id;
-        models_card = models_card.child(
+pub fn about(kit: &Kit) -> El {
+    let (s, t) = (kit.s, kit.t);
+    let app = &s.set_deep.app_info;
+    let copied = |key: &str| s.copied_key.as_ref().is_some_and(|(k, _)| k == key);
+    let report = app.report_text();
+    let mut tile = kit
+        .tile(
+            &icons::HARD_DRIVE,
+            format!("{} {}", app.info.name, app.info.version),
+            format!("{} ({})", app.info.platform, app.arch),
+        )
+        .side(kit.button(
+            "about-copy-diag",
+            if copied("app-info-diag") {
+                "Copied"
+            } else {
+                "Copy diagnostics"
+            },
+            move |s, tx| s.copy_text("app-info-diag", report.clone(), tx),
+        ));
+    let Some(paths) = &app.paths else {
+        return tile
+            .below(kit.note("Folders appear here once the app has started."))
+            .el();
+    };
+    for (key, label, folder) in [
+        ("data", "Data folder", &paths.data_dir),
+        ("config", "Config folder", &paths.config_dir),
+        ("logs", "Logs folder", &paths.log_dir),
+        ("backups", "Backups folder", &paths.backups_dir),
+        ("models", "Models folder", &paths.models_dir),
+        ("runtimes", "Engines folder", &paths.runtimes_dir),
+    ] {
+        let id = format!("app-path-{key}");
+        let folder = folder.display().to_string();
+        tile = tile.below(
             row()
-                .key(format!("model-{}", m.id))
+                .key(format!("app-info-path-{key}"))
                 .w_full()
-                .padding(11.0)
                 .gap(10.0)
                 .center_y()
-                .justify_between()
-                .radius(10.0)
-                .fill(if active { t.tint } else { t.field })
-                .border(
-                    1.0,
-                    if active {
-                        t.accent.alpha(0.6)
-                    } else {
-                        t.border
-                    },
+                .child(
+                    text(label)
+                        .font(font(13.0, 600.0).lh(18.0))
+                        .color(t.text)
+                        .w(130.0),
                 )
                 .child(
-                    col()
+                    text(folder.clone())
+                        .font(font(12.0, 420.0).lh(17.0))
+                        .color(t.muted)
+                        .selectable(true)
+                        .truncate()
                         .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .center_y()
-                                .child(text(m.name.clone()).font(font(13.5, 600.0)).color(t.text))
-                                .child(badge(format!("{} MB", m.size_mb), t.muted, t.surface))
-                                .child(if m.installed {
-                                    badge("Installed", t.green_text, t.green_wash)
-                                } else {
-                                    badge("Available", t.muted, t.surface)
-                                }),
-                        )
-                        .child(
-                            text(format!("{} · {}", m.languages, m.description))
-                                .font(font(11.5, 400.0))
-                                .color(t.muted)
-                                .truncate(),
-                        ),
+                        .min_w(0.0),
                 )
                 .child(
-                    pill_button(
-                        t,
-                        format!("use-model-{}", m.id),
-                        if active { "Active" } else { "Select" },
-                        None,
-                        active,
+                    kit.button(
+                        format!("copy-app-path-{key}"),
+                        if copied(&id) { "Copied" } else { "Copy path" },
+                        move |s, tx| s.copy_text(id.clone(), folder.clone(), tx),
                     )
-                    .on_press(move |s: &mut AppState| {
-                        s.dispatch_patch_settings(UiAppSettingsPatch {
-                            selected_model_id: Some(mid.clone()),
-                            selected_backend: Some(backend.clone()),
-                            ..Default::default()
-                        });
-                    }),
+                    .h(28.0),
                 ),
         );
     }
-    models_card
+    tile.el()
 }
 
+/// The app's logs, and putting its settings back.
 #[must_use]
-pub fn api_keys_card(s: &AppState, t: &Theme) -> El {
-    let mut keys_list = col().w_full().gap(6.0);
-    for status in &s.api_keys {
-        let prov = status.provider.clone();
-        let prov_verify = status.provider.clone();
-        let prov_select = status.provider.clone();
-        let verifying = s.set_deep.api_key_verifying.as_deref() == Some(status.provider.as_str());
-        let verify_res = s.set_deep.api_key_verify_results.get(&status.provider);
-
-        keys_list = keys_list.child(
-            col()
-                .key(format!("apikey-{}", status.provider))
-                .w_full()
-                .px(10.0)
-                .py(8.0)
-                .gap(5.0)
-                .radius(9.0)
-                .fill(t.field)
-                .border(
-                    1.0,
-                    if s.api_key_provider.eq_ignore_ascii_case(&status.provider) {
-                        t.accent.alpha(0.5)
-                    } else {
-                        t.border
-                    },
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .justify_between()
-                        .gap(8.0)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .on_press(move |s: &mut AppState| {
-                                    s.api_key_provider = prov_select.clone();
-                                })
-                                .child(icon(&icons::KEY, 14.0).color(t.icon_blue))
-                                .child(
-                                    text(status.provider.clone())
-                                        .font(font(13.0, 580.0))
-                                        .color(t.text),
-                                )
-                                .child(badge(
-                                    if status.configured {
-                                        format!("Configured ({})", status.source)
-                                    } else {
-                                        "Not set".into()
-                                    },
-                                    if status.configured {
-                                        t.green_text
-                                    } else {
-                                        t.muted
-                                    },
-                                    if status.configured {
-                                        t.green_wash
-                                    } else {
-                                        t.surface
-                                    },
-                                )),
-                        )
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .center_y()
-                                .child(
-                                    pill_button(
-                                        t,
-                                        format!("ver-key-{prov}"),
-                                        if verifying {
-                                            "Verifying…"
-                                        } else {
-                                            "Verify Key"
-                                        },
-                                        Some(&icons::CHECK),
-                                        false,
-                                    )
-                                    .on_press(
-                                        move |s: &mut AppState| {
-                                            let base =
-                                                s.set_deep.api_key_base_url.text.trim().to_string();
-                                            s.set_deep.api_key_verifying =
-                                                Some(prov_verify.clone());
-                                            if let Some(b) = s.backend.clone() {
-                                                b.verify_api_key(
-                                                    prov_verify.clone(),
-                                                    (!base.is_empty()).then_some(base),
-                                                );
-                                            } else {
-                                                s.set_deep.api_key_verifying = None;
-                                            }
-                                        },
-                                    ),
-                                )
-                                .child(if status.configured {
-                                    danger_button(t, format!("del-key-{prov}"), "Remove", None)
-                                        .on_press(move |s: &mut AppState| {
-                                            if let Some(b) = s.backend.clone() {
-                                                b.delete_api_key(prov.clone());
-                                            }
-                                        })
-                                } else {
-                                    el()
-                                }),
-                        ),
-                )
-                .child(if let Some(res) = verify_res {
-                    let count_str = res
-                        .models_count
-                        .map(|n| format!(" · {n} models"))
-                        .unwrap_or_default();
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(badge(
-                            if res.valid { "Verified" } else { "Failed" },
-                            if res.valid { t.green_text } else { t.red_text },
-                            if res.valid { t.green_wash } else { t.red_wash },
-                        ))
-                        .child(
-                            text(format!("{}{count_str}", res.message))
-                                .font(font(11.5, 450.0))
-                                .color(if res.valid { t.green_text } else { t.red_text })
-                                .truncate()
-                                .grow(1.0),
-                        )
-                } else {
-                    el()
-                }),
-        );
-    }
-
-    card(t)
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(section_label(t, "API credentials (OS keyring)"))
-                .child(badge(
-                    format!("Selected: {}", s.api_key_provider),
-                    t.accent_soft,
-                    t.tint,
-                )),
+pub fn logs_and_reset(kit: &Kit) -> [El; 2] {
+    [
+        kit.tile(
+            &icons::FILE_TEXT,
+            "Logs",
+            "Review them before you share them: names, paths and words you said can be taken out.",
         )
-        .child(keys_list)
-        .child(
+        .below(
             row()
                 .w_full()
                 .gap(8.0)
+                .flex_wrap()
                 .child(
-                    single_line_input(
-                        t,
-                        "set-apikey-input",
-                        if s.set_deep.api_key_masked {
-                            "Paste API key (hidden when masked)…"
+                    kit.button("set-review-logs", "Review & redact logs…", |s, _| {
+                        if let Some(b) = s.backend.clone() {
+                            b.begin_log_review(true);
                         } else {
-                            "Paste API key for selected provider…"
-                        },
-                        &s.api_key_input,
-                        |s| &mut s.api_key_input,
-                    )
-                    .grow(1.0),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "set-apikey-mask",
-                        if s.set_deep.api_key_masked {
-                            "Show"
-                        } else {
-                            "Hide"
-                        },
-                        Some(if s.set_deep.api_key_masked {
-                            &icons::EYE_OFF
-                        } else {
-                            &icons::CHECK
-                        }),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| {
-                        s.set_deep.api_key_masked = !s.set_deep.api_key_masked;
+                            s.log_review = Some(crate::pages::extra_modals::sample_log_review());
+                        }
                     }),
                 )
-                .child(
-                    pill_button(t, "set-apikey-save", "Save Key", Some(&icons::SAVE), true)
-                        .on_press(|s: &mut AppState| {
-                            let key = s.api_key_input.text.trim().to_string();
-                            let prov = s.api_key_provider.clone();
-                            if !key.is_empty()
-                                && let Some(b) = s.backend.clone()
-                            {
-                                b.save_api_key(prov, key);
-                            }
-                        }),
-                ),
+                .child(kit.button("set-open-logs", "Open logs folder", |s, _| {
+                    if let Some(b) = s.backend.clone() {
+                        b.open_logs_folder();
+                    }
+                }))
+                .child(kit.button("set-reveal-log", "Show last export", |s, _| {
+                    let exported = s.set_deep.last_exported_log_path.clone();
+                    if let Some(b) = s.backend.clone() {
+                        b.reveal_log_export(exported);
+                    }
+                })),
         )
-        .child(single_line_input(
-            t,
-            "set-apikey-base",
-            "Optional custom base URL for Verify Key (e.g. http://127.0.0.1:11434/v1)…",
-            &s.set_deep.api_key_base_url,
-            |s| &mut s.set_deep.api_key_base_url,
-        ))
+        .el(),
+        kit.tile(
+            &icons::REFRESH,
+            "Reset all settings to defaults",
+            "Your history, meetings, and walkthroughs stay as they are.",
+        )
+        .side(
+            danger_button(kit.t, "set-reset-all", "Reset settings…", None)
+                .on_press(|s: &mut AppState| s.set_deep.reset_settings_confirm_open = true),
+        )
+        .el(),
+    ]
 }
 
-/// What the running app says about itself, for developers.
+/// What the running app reports about itself, for developer mode.
 #[must_use]
-pub fn diagnostics_card(s: &AppState, t: &Theme) -> El {
-    let Some(d) = &s.diagnostics else {
-        return el();
-    };
-    let mut lines = vec![
+pub fn diagnostics_card(kit: &Kit) -> Option<El> {
+    let d = kit.s.diagnostics.as_ref()?;
+    let mut tile = kit.tile(
+        &icons::CPU,
+        "Runtime diagnostics",
         format!(
-            "Version: {} ({}) · Packaged: {}",
+            "Version {} ({}), {}",
             d.version,
             d.platform,
-            if d.packaged { "yes" } else { "no" }
+            if d.packaged {
+                "installed"
+            } else {
+                "not packaged"
+            }
         ),
-        format!("Data root: {}", d.data_root),
+    );
+    let mut lines = vec![
+        format!("Data folder: {}", d.data_root),
         format!(
             "Database: {} MB ({}, schema v{})",
             d.db_size_mb,
@@ -1191,33 +495,27 @@ pub fn diagnostics_card(s: &AppState, t: &Theme) -> El {
             d.schema_version
         ),
         format!(
-            "Keyring: {} ({}) · Staged restarts: {}",
+            "Credential manager: {} ({})",
             d.credential_backend,
             if d.credential_available {
                 "ready"
             } else {
                 "unavailable"
-            },
+            }
+        ),
+        format!(
+            "Changes waiting for a restart: {}",
             d.staged_restarts_pending
         ),
     ];
     if !d.installed_components.is_empty() {
-        lines.push(format!("Components: {}", d.installed_components.join(", ")));
+        lines.push(format!("Engines: {}", d.installed_components.join(", ")));
     }
     if !d.bootstrap_warnings.is_empty() {
         lines.push(format!("Warnings: {}", d.bootstrap_warnings.join(" · ")));
     }
-    let mut diag = card(t)
-        .gap(6.0)
-        .child(section_label(t, "Runtime diagnostics"));
     for line in lines {
-        diag = diag.child(
-            text(line)
-                .font(font(12.0, 450.0))
-                .color(t.muted)
-                .wrap()
-                .w_full(),
-        );
+        tile = tile.below(kit.note(line));
     }
-    diag
+    Some(tile.el())
 }
