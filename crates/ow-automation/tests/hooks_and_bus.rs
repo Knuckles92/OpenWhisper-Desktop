@@ -521,6 +521,76 @@ async fn text_filter_leases_and_pipeline_rewrite_cancel_and_failure() {
 }
 
 #[tokio::test]
+async fn saved_and_leased_filters_share_one_budget_per_stage() {
+    use ow_automation::hooks::filters::{FilterSet, FilterStageRun};
+
+    let stage = FilterStage::BeforeCleanup;
+    let leases = FilterLeaseRegistry::new();
+    let lease = leases
+        .register_lease("http://127.0.0.1:9/lease", stage, 500, None)
+        .unwrap();
+    let mut settings = AppSettings::default();
+    settings.automation.api_text_filters = true;
+    settings.automation.automation_filters = vec![json!({
+        "id":"first", "name":"Slow", "kind":"http", "stage":stage,
+        "url":"http://127.0.0.1:9/saved"
+    })];
+    let ctx = FilterContext {
+        mode: "dictation".into(),
+        ..Default::default()
+    };
+    let web = Arc::new(MockHttpTransport::new());
+    web.set_handler(|request| {
+        if request.url.ends_with("/saved") {
+            std::thread::sleep(request.timeout);
+            return Err(HttpTransportError::Timeout);
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: br#"{"text":"leased"}"#.to_vec(),
+        })
+    });
+    let bus = EventBus::new(16, 0);
+    let pipeline = TextFilterPipeline::new(
+        web.clone(),
+        Arc::new(FakeProgramLauncher::new()),
+        leases,
+        bus.clone(),
+    )
+    .with_stage_budget(Duration::from_millis(100));
+    let mut run = FilterStageRun::new(stage);
+    for set in [FilterSet::Saved, FilterSet::Leased] {
+        let out = pipeline
+            .apply_part(
+                &mut run,
+                set,
+                "original",
+                &ctx,
+                &settings,
+                std::future::pending(),
+            )
+            .await;
+        assert_eq!(out.text, "original");
+        assert!(!out.program_changed);
+    }
+    assert_eq!(web.captured_requests().len(), 1);
+    let failures = bus.recent(10, None);
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[1].data["filter_id"], lease.id);
+    assert_eq!(
+        failures[1].data["reason"],
+        "Skipped: this stage's 0.1 s for filters ran out"
+    );
+
+    let next = pipeline
+        .apply_leased(stage, "new take", &ctx, &settings)
+        .await;
+    assert_eq!(next.text, "leased");
+    assert!(next.program_changed);
+}
+
+#[tokio::test]
 async fn automation_service_opt_in_start_stop_and_event_dispatch() {
     use std::net::{IpAddr, Ipv4Addr};
 

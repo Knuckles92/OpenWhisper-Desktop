@@ -478,7 +478,11 @@ fn label_row(s: &AppState, t: &Theme) -> El {
         }
     }
     let command = is_command(s);
-    let notice = s.overlay_notice.clone().filter(|_| !command);
+    let notice = if phase == OverlayPhase::Transcribing {
+        Some(s.transcription_label())
+    } else {
+        s.overlay_notice.clone().filter(|_| !command)
+    };
     let (words, tone) = match phase {
         OverlayPhase::Recording if command => ("Listening for an edit", t.accent_soft),
         OverlayPhase::Recording if s.settings.streaming_enabled => ("Listening", t.text),

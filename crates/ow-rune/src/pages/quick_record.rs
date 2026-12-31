@@ -217,7 +217,7 @@ fn record_controls(s: &AppState, t: &Theme) -> El {
     let main = match s.overlay_phase {
         OverlayPhase::Recording => big_button(t, "qr-record-btn", "Stop", t.red),
         OverlayPhase::Transcribing => {
-            big_button(t, "qr-record-btn", "Transcribing…", t.green).opacity(0.6)
+            big_button(t, "qr-record-btn", s.transcription_label(), t.green).opacity(0.6)
         }
         OverlayPhase::Cleaning => {
             big_button(t, "qr-record-btn", "Cleaning up…", t.green).opacity(0.6)
@@ -836,6 +836,7 @@ fn files_card(s: &AppState, t: &Theme) -> El {
     }
 
     {
+        let show_progress = s.set_deep.core_bool("show_transcription_progress", true);
         for job in &s.upload_jobs {
             let jid = job.id.clone();
             let pct = (job.progress.min(100) as f32) / 100.0;
@@ -880,7 +881,11 @@ fn files_card(s: &AppState, t: &Theme) -> El {
                                 .grow(1.0),
                         )
                         .child(badge(
-                            format!("{} {}%", job.status, job.progress),
+                            if show_progress {
+                                format!("{} {}%", job.status, job.progress)
+                            } else {
+                                job.status.clone()
+                            },
                             if job.status == "completed" {
                                 t.green_text
                             } else if job.status == "failed" {
@@ -954,8 +959,8 @@ fn files_card(s: &AppState, t: &Theme) -> El {
                         ),
                 );
             }
-            c = c.child(
-                row_card.child(
+            if show_progress {
+                row_card = row_card.child(
                     row()
                         .w_full()
                         .h(4.0)
@@ -968,8 +973,9 @@ fn files_card(s: &AppState, t: &Theme) -> El {
                                 .fill(bar_color),
                         )
                         .child(el().grow((1.0 - pct.max(0.03)).max(0.001))),
-                ),
-            );
+                );
+            }
+            c = c.child(row_card);
         }
     }
     c
@@ -1416,8 +1422,8 @@ fn idle_stage(s: &AppState, t: &Theme, width: f32) -> El {
 /// A recording on the stage, and the moments after it while the words are made.
 fn live_stage(s: &AppState, t: &Theme) -> El {
     let phase = match s.overlay_phase {
-        OverlayPhase::Transcribing => Some("Transcribing…"),
-        OverlayPhase::Cleaning => Some("Cleaning up…"),
+        OverlayPhase::Transcribing => Some(s.transcription_label()),
+        OverlayPhase::Cleaning => Some("Cleaning up…".into()),
         _ => None,
     };
     let title = start_profile_name(s).unwrap_or("Recording");

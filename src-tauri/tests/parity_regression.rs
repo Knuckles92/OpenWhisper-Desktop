@@ -3,7 +3,10 @@
 //! the current Python checkout and OW_QT_PYTHON to its Python executable.
 #[allow(dead_code)]
 mod common;
-use openwhisper_app_lib::{controller::UiAppSettingsPatch, speech_router::ActiveSpeechRoute};
+use openwhisper_app_lib::{
+    controller::{CaptureRegionInput, UiAppSettingsPatch},
+    speech_router::ActiveSpeechRoute,
+};
 use ow_core::DictationState;
 use ow_engine::Transcript;
 use ow_meeting::capture::{AudioChannel, AudioFrame};
@@ -2174,6 +2177,16 @@ fn stopping_walkthrough_transcription_preserves_the_draft_without_publishing() {
     assert_eq!(c.query_history(Default::default()).unwrap().len(), 1);
 }
 
+// The manual microphone does not feed more blocks while a screenshot is
+// encoded. Keep that work and the writer's PDF setup within their real
+// deadlines even in an unoptimized build.
+const SMALL_SHOT: CaptureRegionInput = CaptureRegionInput {
+    x: 0,
+    y: 0,
+    width: 64,
+    height: 48,
+};
+
 #[test]
 fn walkthrough_transcribes_each_side_of_one_screenshot_on_the_chosen_server() {
     use axum::{Json, Router, body::Bytes, routing::post};
@@ -2230,7 +2243,7 @@ fn walkthrough_transcribes_each_side_of_one_screenshot_on_the_chosen_server() {
         .collect();
     assert!(mic.push_frames(samples.clone()));
     wait_for_walkthrough_pcm(&folder, 16_384);
-    c.capture_walkthrough_shot(&id, None).unwrap();
+    c.capture_walkthrough_shot(&id, Some(SMALL_SHOT)).unwrap();
     assert!(mic.push_frames(samples));
     wait_for_walkthrough_pcm(&folder, 32_768);
     let detail = c.stop_walkthrough(&id).unwrap().unwrap();
@@ -2294,7 +2307,7 @@ fn held_walkthrough_note_is_checkpointed_ends_on_pause_and_stays_out_of_exports(
     assert_eq!(notes[1]["held"], false);
     assert_eq!(notes[1]["atSec"].as_f64(), checkpoint()[0][1]);
     c.pause_walkthrough(id, false).unwrap();
-    c.capture_walkthrough_shot(id, None).unwrap();
+    c.capture_walkthrough_shot(id, Some(SMALL_SHOT)).unwrap();
     h.speech.push_response(Ok(Transcript {
         text: "Only for the writer".into(),
         ..Default::default()
@@ -3678,7 +3691,7 @@ fn final_history_failure_does_not_prevent_or_repeat_paste() {
 }
 
 mod walkthrough_writing {
-    use super::{DictationState, Duration, UiAppSettingsPatch, common};
+    use super::{DictationState, Duration, SMALL_SHOT, UiAppSettingsPatch, common};
     use openwhisper_app_lib::controller::AppController;
     use ow_ai::agents::{
         AgentModel, InstalledAgent, InstalledAgentRunner, PassOutcome, PassRequest,
@@ -3773,7 +3786,7 @@ mod walkthrough_writing {
             .start_interactive_walkthrough("Guide".into(), false, Some("Walkthrough".into()))
             .unwrap()
             .id;
-        c.capture_walkthrough_shot(&id, None).unwrap();
+        c.capture_walkthrough_shot(&id, Some(SMALL_SHOT)).unwrap();
         let worker = {
             let c = Arc::clone(&c);
             std::thread::spawn(move || c.stop_interactive_walkthrough(&id))
@@ -3822,7 +3835,7 @@ mod walkthrough_writing {
             .start_interactive_walkthrough("Guide".into(), false, Some("Walkthrough".into()))
             .unwrap()
             .id;
-        c.capture_walkthrough_shot(&id, None).unwrap();
+        c.capture_walkthrough_shot(&id, Some(SMALL_SHOT)).unwrap();
         let worker = {
             let (c, id) = (Arc::clone(&c), id.clone());
             std::thread::spawn(move || c.stop_interactive_walkthrough(&id))
@@ -3898,7 +3911,7 @@ mod walkthrough_writing {
         let h = common::build_harness(vec![]);
         let c = Arc::new(h.controller);
         let id = c.start_walkthrough("Manual".into()).unwrap().id;
-        c.capture_walkthrough_shot(&id, None).unwrap();
+        c.capture_walkthrough_shot(&id, Some(SMALL_SHOT)).unwrap();
         let saved = c.stop_walkthrough(&id).unwrap().unwrap();
         h.clipboard.simulate_external_copy("keep");
         for operation in ["first", "retry"] {
@@ -3965,7 +3978,7 @@ mod walkthrough_writing {
             .start_interactive_walkthrough("Guide".into(), false, Some("Walkthrough".into()))
             .unwrap()
             .id;
-        c.capture_walkthrough_shot(&id, None).unwrap();
+        c.capture_walkthrough_shot(&id, Some(SMALL_SHOT)).unwrap();
         let saved = c.stop_interactive_walkthrough(&id).unwrap().unwrap();
         assert_eq!(saved.copied, Some(true));
         assert_eq!(c.walkthrough_ready().unwrap().write_up_error, Some(reason));

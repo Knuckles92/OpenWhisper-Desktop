@@ -3,7 +3,7 @@
 use crate::state::AppState;
 use crate::widgets::local_day;
 use chrono::NaiveDate;
-use ow_app::controller::{AppController, UiHistoryEntry, UiHistoryQuery, UiMeetingSummary};
+use ow_app::controller::{AppController, UiHistoryEntry, UiMeetingSummary};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -55,14 +55,7 @@ impl Archive {
     }
 
     fn load(ctrl: &AppController, include_meetings: bool) -> Result<Self, String> {
-        let entries = pages(|limit, offset| {
-            ctrl.query_history(UiHistoryQuery {
-                limit: Some(limit),
-                offset: Some(offset),
-                ..Default::default()
-            })
-            .map_err(|e| e.to_string())
-        })?;
+        let entries = ctrl.history_archive().map_err(|e| e.to_string())?;
         let meetings = if include_meetings {
             pages(|limit, offset| {
                 ctrl.meeting_cards_page(false, limit, offset)

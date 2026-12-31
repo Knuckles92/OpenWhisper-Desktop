@@ -1,6 +1,7 @@
 //! Recording a dictation, finishing it and delivering the text.
 
 use super::*;
+use ow_automation::hooks::filters::FilterStageRun;
 
 /// The recorder and everything one recording needs until its text is delivered.
 pub(crate) struct Dictation {
@@ -1389,12 +1390,14 @@ impl AppController {
             });
         }
         if !active.command_mode {
+            let mut before = FilterStageRun::new(FilterStage::BeforeCleanup);
             let context = self.filter_context(&active, target.as_ref(), &language);
             match self.filter_words(
-                FilterStage::BeforeCleanup,
+                &mut before,
                 &spoken,
                 context,
                 FilterSet::Saved,
+                &finish.cleanup,
             ) {
                 Filtered::Words { text, .. } => spoken = text,
                 Filtered::Handled => handled_by_filter = true,
@@ -1434,10 +1437,11 @@ impl AppController {
             if leased_allowed && !handled_by_filter {
                 let context = self.filter_context(&active, target.as_ref(), &language);
                 match self.filter_words(
-                    FilterStage::BeforeCleanup,
+                    &mut before,
                     &spoken,
                     context,
                     FilterSet::Leased,
+                    &finish.cleanup,
                 ) {
                     Filtered::Words { text, by_program } => {
                         spoken = text;
@@ -1616,7 +1620,8 @@ impl AppController {
                 FilterSet::Saved
             };
             let context = self.filter_context(&active, target.as_ref(), &language);
-            match self.filter_words(FilterStage::AfterCleanup, &final_text, context, set) {
+            let mut after = FilterStageRun::new(FilterStage::AfterCleanup);
+            match self.filter_words(&mut after, &final_text, context, set, &finish.cleanup) {
                 Filtered::Words { text, by_program } => {
                     final_text = text;
                     program_words |= by_program;
@@ -2179,7 +2184,7 @@ impl AppController {
         self.event_emitter.emit("dictation:state", payload);
     }
 
-    /// Show a take being split for a cloud upload limit. Other progress keeps the current stage.
+    /// Split notifications change the stage. Position reports only update an active decode.
     fn split_overlay(
         &self,
         cancel: &ow_engine::CancellationToken,
@@ -2192,14 +2197,23 @@ impl AppController {
         )
         .to_owned();
         let emitter = Arc::clone(&self.event_emitter);
+        let settings = Arc::clone(&self.settings);
         let cancel = cancel.clone();
         Arc::new(move |update| {
             // A late report must not replace the canceled notice.
-            if !cancel.is_canceled()
-                && let Some(mut payload) = split_overlay_state(&update)
-            {
+            if cancel.is_canceled() {
+                return;
+            }
+            if let Some(mut payload) = split_overlay_state(&update) {
                 payload["look"] = json!(look);
                 emitter.emit("overlay:state", payload);
+            } else if update.transcribing
+                && let Some(fraction) = update.fraction.filter(|n| n.is_finite() && *n > 0.0)
+                && settings::show_transcription_progress(&settings)
+            {
+                // Like Python, reserve the last 4% for finalizing the transcript.
+                let percent = (fraction.min(1.0) * 96.0) as u8;
+                emitter.emit("dictation:progress", json!({"percent":percent}));
             }
         })
     }

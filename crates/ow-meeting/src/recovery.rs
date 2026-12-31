@@ -11,9 +11,7 @@ use ow_engine::{CancellationToken, TARGET_SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
 
 use crate::asr::MeetingAsrWorker;
-use crate::capture::{
-    AudioChannel, SessionWav, SpoolManifest, pcm16_file_to_wav, write_pcm_stream,
-};
+use crate::capture::{AudioChannel, SessionWav, SpoolManifest, session_offset, write_pcm_stream};
 use crate::error::{MeetingError, MeetingResult};
 use crate::playback::plain;
 use crate::state::{MeetingState, MeetingStateStore, StoredSegment};
@@ -151,6 +149,14 @@ fn scan_excluding_live(
     Ok(found)
 }
 
+fn read_manifest(dir: &Path) -> Option<SpoolManifest> {
+    let path = dir.join("manifest.json");
+    if !plain(&path, false) {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
 fn inspect_spool(dir: PathBuf, active: Option<&str>) -> Option<InterruptedMeeting> {
     // Opening the live manifest for inspection can block its atomic replacement
     // on Windows. Exclude the recording before looking inside its folder.
@@ -160,7 +166,6 @@ fn inspect_spool(dir: PathBuf, active: Option<&str>) -> Option<InterruptedMeetin
     if !plain(&dir, true) || dir.join(".deleted").exists() {
         return None;
     }
-    let manifest_path = dir.join("manifest.json");
     let meeting_id = dir
         .file_name()
         .and_then(|s| s.to_str())
@@ -170,13 +175,7 @@ fn inspect_spool(dir: PathBuf, active: Option<&str>) -> Option<InterruptedMeetin
         return None;
     }
 
-    let manifest = if plain(&manifest_path, false) {
-        std::fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<SpoolManifest>(&raw).ok())
-    } else {
-        None
-    };
+    let manifest = read_manifest(&dir);
 
     let is_interrupted = match &manifest {
         Some(m) => {
@@ -357,28 +356,44 @@ pub fn salvage_pcm_tails(
     spool_dir: &Path,
     sample_rate: u32,
 ) -> MeetingResult<(Option<PathBuf>, Option<PathBuf>)> {
-    let mut mic_wav = None;
-    let mut lb_wav = None;
+    salvage_tracks(spool_dir, sample_rate, read_manifest(spool_dir).as_ref())
+}
 
-    let mic_pcm = spool_dir.join("session_mic.pcm");
-    let mic_target = spool_dir.join("session_mic.wav");
-    if has_non_empty(&mic_pcm) {
-        pcm16_file_to_wav(&mic_pcm, &mic_target, sample_rate)?;
-        mic_wav = Some(mic_target);
-    } else if has_non_empty(&mic_target) {
-        mic_wav = Some(mic_target);
-    }
-
-    let lb_pcm = spool_dir.join("session_loopback.pcm");
-    let lb_target = spool_dir.join("session_loopback.wav");
-    if has_non_empty(&lb_pcm) {
-        pcm16_file_to_wav(&lb_pcm, &lb_target, sample_rate)?;
-        lb_wav = Some(lb_target);
-    } else if has_non_empty(&lb_target) {
-        lb_wav = Some(lb_target);
-    }
-
-    Ok((mic_wav, lb_wav))
+fn salvage_tracks(
+    spool_dir: &Path,
+    sample_rate: u32,
+    manifest: Option<&SpoolManifest>,
+) -> MeetingResult<(Option<PathBuf>, Option<PathBuf>)> {
+    let salvage = |channel: AudioChannel| -> MeetingResult<Option<PathBuf>> {
+        let name = channel.wire_name();
+        let pcm = spool_dir.join(format!("session_{name}.pcm"));
+        let wav = spool_dir.join(format!("session_{name}.wav"));
+        let minimum = manifest.map_or(0, |m| m.registered_samples(channel));
+        // The normal capture seal rejects a truncated session. Don't publish
+        // that same short track on retry or replace a previously complete WAV.
+        let saved = if plain(&wav, false) {
+            SessionWav::open(&wav)
+                .ok()
+                .filter(|s| s.rate == sample_rate)
+                .map_or(0, |s| s.samples as u64)
+        } else {
+            0
+        };
+        if plain(&pcm, false) {
+            let input = std::fs::File::open(pcm)?;
+            let bytes = input.metadata()?.len();
+            if bytes >= 2 && bytes / 2 >= minimum.max(saved) {
+                write_pcm_stream(&wav, input, bytes, sample_rate)?;
+                return Ok(Some(wav));
+            }
+        }
+        if saved > 0 && saved >= minimum {
+            return Ok(Some(wav));
+        }
+        // Recovery can still reconstruct this channel from the indexed WAVs.
+        Ok(None)
+    };
+    Ok((salvage(AudioChannel::Me)?, salvage(AudioChannel::Others)?))
 }
 
 /// Reconcile orphan chunk WAVs in `<spool_dir>/chunks/` when `manifest.json` is missing or incomplete.
@@ -431,29 +446,34 @@ fn rebuild_track(
         .into_iter()
         .flat_map(|m| &m.chunks)
         .filter(|r| r.channel == name)
-        .map(|r| (dir.join(&r.path), r.start_s))
+        .map(|r| (dir.join(&r.path), r))
         .collect();
     let mut files: Vec<_> = chunks
         .iter()
         .filter(|(ch, _)| *ch == channel)
         .map(|(_, path)| (path, registered.get(path).copied()))
         .collect();
-    if files.iter().filter(|(_, start)| start.is_some()).count() < registered.len() {
+    if files.iter().filter(|(_, record)| record.is_some()).count() < registered.len() {
         return Err(MeetingError::Capture(format!(
             "Missing {name} audio chunks. The original transcript was kept."
         )));
     }
     if files.is_empty() {
+        if has_non_empty(&dir.join(format!("session_{name}.wav"))) {
+            return Err(MeetingError::Capture(format!(
+                "Cannot recover the {name} recording. The original transcript was kept."
+            )));
+        }
         return Ok(None);
     }
     files.sort_by(|a, b| {
-        a.1.unwrap_or(f64::INFINITY)
-            .total_cmp(&b.1.unwrap_or(f64::INFINITY))
+        a.1.map_or(f64::INFINITY, |r| r.start_s)
+            .total_cmp(&b.1.map_or(f64::INFINITY, |r| r.start_s))
     });
-    let origin = files[0].1.unwrap_or(0.);
+    let origin = files[0].1.map_or(0., |r| r.start_s);
     let mut tmp = tempfile::tempfile_in(dir)?;
     let mut cursor = 0u64;
-    for (path, time) in files {
+    for (path, record) in files {
         cancel.check()?;
         let mut wav = SessionWav::open(path)?;
         if wav.rate != TARGET_SAMPLE_RATE {
@@ -462,10 +482,14 @@ fn rebuild_track(
                 path.display()
             )));
         }
-        let offset = time.map_or(cursor, |s| {
-            ((s - origin) * f64::from(TARGET_SAMPLE_RATE)).round_ties_even() as u64
-        });
-        if offset > cursor + 1 {
+        if record.is_some_and(|r| r.sample_count != wav.samples) {
+            return Err(MeetingError::Capture(format!(
+                "Recorded audio changed for {}.",
+                path.display()
+            )));
+        }
+        let offset = record.map_or(cursor, |r| session_offset(origin, r.start_s, cursor));
+        if offset > cursor {
             if offset > u64::from(u32::MAX) / 2 {
                 return Err(MeetingError::Capture(
                     "Meeting gap exceeds the WAV size limit.".into(),
@@ -522,16 +546,14 @@ pub fn recover_with_optional_speech(
     cancel.check()?;
     require_recording_folder(interrupted)?;
     let dir = &interrupted.spool_dir;
+    let manifest = read_manifest(dir);
     let (mut mic_wav, mut lb_wav) = if interrupted.python {
         (None, None)
     } else {
-        salvage_pcm_tails(dir, TARGET_SAMPLE_RATE)?
+        salvage_tracks(dir, TARGET_SAMPLE_RATE, manifest.as_ref())?
     };
     if !interrupted.python && (mic_wav.is_none() || lb_wav.is_none()) {
         let chunks = reconcile_orphan_wavs(dir);
-        let manifest = std::fs::read_to_string(dir.join("manifest.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<SpoolManifest>(&raw).ok());
         for (track, channel) in [
             (&mut mic_wav, AudioChannel::Me),
             (&mut lb_wav, AudioChannel::Others),
@@ -674,32 +696,16 @@ pub fn recover_with_optional_speech(
 
     // Mark spool manifest as recovered so startup does not prompt again.
     let manifest_path = interrupted.spool_dir.join("manifest.json");
-    let mut manifest = if plain(&manifest_path, false) {
-        std::fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<SpoolManifest>(&raw).ok())
-            .unwrap_or_else(|| SpoolManifest {
-                meeting_id: interrupted.meeting_id.clone(),
-                title: interrupted.title.clone(),
-                status: "recovered".to_owned(),
-                sample_rate: TARGET_SAMPLE_RATE,
-                started_at: interrupted.started_at.clone(),
-                updated_at: Utc::now().to_rfc3339(),
-                remote_asr_used: interrupted.remote_asr_used,
-                chunks: Vec::new(),
-            })
-    } else {
-        SpoolManifest {
-            meeting_id: interrupted.meeting_id.clone(),
-            title: interrupted.title.clone(),
-            status: "recovered".to_owned(),
-            sample_rate: TARGET_SAMPLE_RATE,
-            started_at: interrupted.started_at.clone(),
-            updated_at: Utc::now().to_rfc3339(),
-            remote_asr_used: interrupted.remote_asr_used,
-            chunks: Vec::new(),
-        }
-    };
+    let mut manifest = manifest.unwrap_or_else(|| SpoolManifest {
+        meeting_id: interrupted.meeting_id.clone(),
+        title: interrupted.title.clone(),
+        status: "recovered".to_owned(),
+        sample_rate: TARGET_SAMPLE_RATE,
+        started_at: interrupted.started_at.clone(),
+        updated_at: Utc::now().to_rfc3339(),
+        remote_asr_used: interrupted.remote_asr_used,
+        chunks: Vec::new(),
+    });
     manifest.status = "recovered".to_owned();
     manifest.updated_at = Utc::now().to_rfc3339();
     for ch in &mut manifest.chunks {

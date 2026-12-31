@@ -110,6 +110,14 @@ impl AppController {
     }
 
     pub(super) fn history_to_ui(&self, entry: DbHistory) -> UiHistoryEntry {
+        self.history_row(entry, |id| self.reference(RecordKind::Transcription, id))
+    }
+
+    fn history_row(
+        &self,
+        entry: DbHistory,
+        reference: impl FnOnce(&str) -> Option<String>,
+    ) -> UiHistoryEntry {
         let origin = host_index::origin(entry.metadata_json.as_deref());
         let mut ui = db_history_to_ui(entry);
         if let Some(origin) = origin {
@@ -117,7 +125,7 @@ impl AppController {
             ui.origin_device_id = Some(origin.device);
             ui.origin_device_name = Some(origin.name);
         } else {
-            ui.reference = self.reference(RecordKind::Transcription, &ui.id);
+            ui.reference = reference(&ui.id);
         }
         ui
     }
@@ -203,21 +211,41 @@ impl AppController {
 
     pub fn query_history(&self, query: UiHistoryQuery) -> ControllerResult<Vec<UiHistoryEntry>> {
         let entries = self.history_page_entries(query)?;
-        let ids: Vec<&str> = entries
-            .iter()
-            .filter(|e| e.is_local())
-            .map(|e| e.id.as_str())
-            .collect();
-        let mut annotations = self.load_annotation_map(&ids);
-        Ok(entries
+        Ok(self.history_rows(entries, |id| self.reference(RecordKind::Transcription, id)))
+    }
+
+    /// Calendar and export cover all visible history, including paired devices.
+    pub fn history_archive(&self) -> ControllerResult<Vec<UiHistoryEntry>> {
+        let entries = self
+            .history_repo
+            .export_snapshot(OriginFilter::All, false)?;
+        let mut refs = RefRepository::new(self.database.clone()).all(RecordKind::Transcription)?;
+        Ok(self.history_rows(entries, |id| refs.remove(id)))
+    }
+
+    fn history_rows(
+        &self,
+        entries: Vec<DbHistory>,
+        mut reference: impl FnMut(&str) -> Option<String>,
+    ) -> Vec<UiHistoryEntry> {
+        // Bound the number of SQL parameters even for large archives.
+        let mut annotations = HashMap::new();
+        for batch in entries.chunks(500) {
+            let ids: Vec<_> = batch
+                .iter()
+                .filter(|e| e.is_local())
+                .map(|e| e.id.as_str())
+                .collect();
+            annotations.extend(self.load_annotation_map(&ids));
+        }
+        entries
             .into_iter()
             .map(|e| {
-                let ann = annotations.remove(&e.id);
-                let mut ui = self.history_to_ui(e);
-                ui.annotations = ann;
+                let mut ui = self.history_row(e, &mut reference);
+                ui.annotations = annotations.remove(&ui.id);
                 ui
             })
-            .collect())
+            .collect()
     }
 
     pub fn get_history_entry(&self, id: &str) -> ControllerResult<Option<UiHistoryEntry>> {
@@ -705,11 +733,7 @@ impl AppController {
             list
         } else {
             self.history_repo
-                .list(&HistoryFilter {
-                    limit: 1000,
-                    ..HistoryFilter::default()
-                })?
-                .entries
+                .export_snapshot(OriginFilter::LocalOnly, true)?
         };
         let exported = export_entries(&entries, fmt, &ExportOptions::default())?;
         Ok(exported)

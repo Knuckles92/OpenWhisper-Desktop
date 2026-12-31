@@ -5,7 +5,7 @@ use super::*;
 use chrono::Utc;
 use ow_db::backup::GateActivity;
 use ow_db::{NewHistoryEntry, StatRecordInput};
-use ow_engine::backend::TranscribeOptions;
+use ow_engine::backend::{ProgressUpdate, TranscribeOptions};
 use ow_engine::scheduler::{SpeechJob, SpeechLane};
 use ow_remote::client::RemoteConnection;
 use serde_json::json;
@@ -14,6 +14,31 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use tracing::warn;
 use uuid::Uuid;
+
+fn upload_progress(
+    id: &str,
+    update: &ProgressUpdate,
+    show: bool,
+    offset: f64,
+    length: f64,
+    total: Option<f64>,
+) -> Option<Value> {
+    let progress = match (update.fraction, total) {
+        (Some(fraction), Some(seconds)) if show && seconds > 0.0 => {
+            let done = offset + f64::from(fraction) * length;
+            10 + (84. * (done / seconds).clamp(0., 1.)) as u8
+        }
+        // Keep the split and resume notices even without a position.
+        (None | Some(0.), _) if update.split.is_some() => 10,
+        _ => return None,
+    };
+    let mut payload = json!({"jobId":id,"status":"transcribing","progress":progress});
+    if let Some(split) = update.split {
+        payload["splitSizeMb"] = json!(split.size_mb);
+        payload["splitChunks"] = json!(split.chunks);
+    }
+    Some(payload)
+}
 
 impl AppController {
     #[must_use]
@@ -334,6 +359,7 @@ impl AppController {
             let path = path.to_path_buf();
             let id = job_id.to_owned();
             let emitter = self.event_emitter.clone();
+            let live_settings = Arc::clone(&self.settings);
             let opts = TranscribeOptions {
                 language: (!lang.is_empty()).then(|| lang.to_owned()),
                 cancel: cancel.clone(),
@@ -344,7 +370,9 @@ impl AppController {
                 let connection = RemoteConnection::connect(&pairing, &token, options)
                     .await.map_err(|err| err.to_string())?;
                 let result = ow_remote::file_decode::transcribe_file(&connection, &path, &opts, |fraction| {
-                    emitter.emit("upload:progress",json!({"jobId":id,"status":"transcribing","progress":10+(55.*fraction) as u8}));
+                    if !opts.cancel.is_canceled() && settings::show_transcription_progress(&live_settings) {
+                        emitter.emit("upload:progress",json!({"jobId":id,"status":"transcribing","progress":10+(55.*fraction) as u8}));
+                    }
                 }).await;
                 connection.close();
                 result.map_err(|err|err.to_string())
@@ -372,6 +400,8 @@ impl AppController {
                 let length = window.samples.len() as f64 / f64::from(ow_engine::TARGET_SAMPLE_RATE);
                 let id = job_id.to_owned();
                 let emitter = self.event_emitter.clone();
+                let live_settings = Arc::clone(&self.settings);
+                let progress_cancel = cancel.clone();
                 let job = SpeechJob {
                     lane: SpeechLane::FileUpload,
                     pcm_16k: window.samples,
@@ -382,22 +412,15 @@ impl AppController {
                     },
                     coalesce_key: None,
                     progress_cb: Some(std::sync::Arc::new(move |update| {
-                        let progress = match (update.fraction, total) {
-                            (Some(fraction), Some(seconds)) => {
-                                let done = offset + f64::from(fraction) * length;
-                                10 + (84. * (done / seconds).clamp(0., 1.)) as u8
-                            }
-                            // The split is worth showing even when the length is unknown.
-                            _ if update.split.is_some() => 10,
-                            _ => return,
-                        };
-                        let mut payload =
-                            json!({"jobId":id,"status":"transcribing","progress":progress});
-                        if let Some(split) = update.split {
-                            payload["splitSizeMb"] = json!(split.size_mb);
-                            payload["splitChunks"] = json!(split.chunks);
+                        if progress_cancel.is_canceled() {
+                            return;
                         }
-                        emitter.emit("upload:progress", payload);
+                        let show = settings::show_transcription_progress(&live_settings);
+                        if let Some(payload) =
+                            upload_progress(&id, &update, show, offset, length, total)
+                        {
+                            emitter.emit("upload:progress", payload);
+                        }
                     })),
                 };
                 let part = self
@@ -508,5 +531,37 @@ impl AppController {
     #[allow(dead_code)]
     pub(crate) fn shutdown_flag_set(&self) -> bool {
         self.root_cancel_flag.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ow_engine::backend::SplitProgress;
+
+    #[test]
+    fn split_notices_survive_hidden_and_missing_positions() {
+        let report = |chunks: Option<usize>, fraction| ProgressUpdate {
+            message: String::new(),
+            fraction,
+            transcribing: chunks.is_some(),
+            split: Some(SplitProgress {
+                size_mb: 48.5,
+                chunks,
+            }),
+        };
+        for show in [false, true] {
+            for fraction in [None, Some(0.)] {
+                for chunks in [None, Some(3)] {
+                    let update = report(chunks, fraction);
+                    let event = upload_progress("take", &update, show, 0., 10., None).unwrap();
+                    assert_eq!(event["splitSizeMb"], 48.5);
+                    assert_eq!(event["splitChunks"], json!(chunks));
+                }
+            }
+            let update = report(Some(3), Some(0.5));
+            let event = upload_progress("take", &update, show, 0., 10., Some(10.));
+            assert_eq!(event.is_some(), show);
+        }
     }
 }

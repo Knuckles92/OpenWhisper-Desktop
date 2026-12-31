@@ -169,8 +169,14 @@ impl PluginEngine {
         timeout: Duration,
     ) -> FilterVerdict {
         let started = Instant::now();
+        // Finding Python can itself run several probes, each with its own
+        // timeout. The stage's limit includes this work and the worker call.
+        let timeout = timeout.min(FILTER_TIMEOUT);
+        let call = self.call(plugin, Some(request), timeout);
         let reply = tokio::select! {
-            reply = self.call(plugin, Some(request), timeout.min(FILTER_TIMEOUT)) => reply,
+            reply = tokio::time::timeout(timeout, call) => reply.unwrap_or_else(|_| {
+                Err(format!("Timed out after {} s", timeout.as_secs_f64()))
+            }),
             () = self.turned_off(plugin) => {
                 self.record(plugin, stage.as_str(), started, CANCELED, true);
                 return FilterVerdict::Keep;

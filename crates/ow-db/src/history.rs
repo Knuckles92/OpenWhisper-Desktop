@@ -943,6 +943,28 @@ impl HistoryRepository {
         self.list_by_origin(filter, crate::OriginFilter::LocalOnly)
     }
 
+    /// Read the whole export in one SQLite snapshot. Paging by offset can
+    /// repeat or skip entries if another recording finishes between pages.
+    pub fn export_snapshot(
+        &self,
+        origin: crate::OriginFilter<'_>,
+        include_archived: bool,
+    ) -> DbResult<Vec<HistoryEntry>> {
+        self.db.with_read(|conn| {
+            let filter = HistoryFilter {
+                archived: (!include_archived).then_some(false),
+                ..Default::default()
+            };
+            let (clause, params) = build_filter_clause(conn, &filter, origin)?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {SELECT_HISTORY_COLUMNS} FROM transcription_history h
+                 {clause} ORDER BY h.created_at DESC, h.id DESC"
+            ))?;
+            let rows = stmt.query_map(params_from_iter(params.iter()), row_to_history_entry)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn list_by_origin(
         &self,
         filter: &HistoryFilter,
