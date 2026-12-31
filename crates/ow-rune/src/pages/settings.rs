@@ -77,7 +77,7 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
     list = list.child(search_field(
         t,
         "settings-search",
-        "Search settings, models, profiles… (Ctrl+K)",
+        "Search settings… (Ctrl+K)",
         &s.settings_query,
         |s| &mut s.settings_query,
         Some(|s, _| s.settings_query = TextEdit::new("")),
@@ -89,6 +89,7 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         .grow(1.0)
         .min_h(0.0)
         .mt(4.0)
+        .pb(16.0)
         .gap(3.0)
         .scroll(ScrollSpec::default());
 
