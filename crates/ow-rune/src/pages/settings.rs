@@ -104,15 +104,18 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         .w(244.0)
         .h_full()
         .fill(t.rail)
-        .padding(12.0)
+        .py(12.0)
         .gap(6.0)
-        .child(settings_search(s, t));
+        .child(col().w_full().px(12.0).child(settings_search(s, t)));
+    // The side padding belongs to the scroll area, not its parent: a row flush with the clip edge
+    // loses its left border when display scaling puts that edge between two pixels.
     let mut items = col()
         .key("settings-nav-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .mt(4.0)
+        .px(12.0)
+        .pt(4.0)
         .pb(16.0)
         .gap(3.0)
         .scroll(ScrollSpec::default());
@@ -309,14 +312,16 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
     }
 
     list.child(items).child(
-        pill_button(
-            t,
-            "set-nav-updates",
-            "Software Updates",
-            Some(&icons::DOWNLOAD),
-            false,
-        )
-        .on_press(AppState::check_for_updates),
+        col().w_full().px(12.0).child(
+            pill_button(
+                t,
+                "set-nav-updates",
+                "Software Updates",
+                Some(&icons::DOWNLOAD),
+                false,
+            )
+            .on_press(AppState::check_for_updates),
+        ),
     )
 }
 
