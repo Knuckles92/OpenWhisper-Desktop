@@ -6,7 +6,7 @@ use chrono::{Datelike as _, Local};
 use ow_ai::text::profiles::CleanupProfile;
 use ow_ai::text::transforms::TextTransform;
 use ow_app::controller::{ApiKeyVerifyResult, AppController, TestAutomationActionResult};
-use ow_app::controller_hooks::HookKind;
+use ow_app::controller_hooks::{HookItem, HookKind};
 use ow_automation::actions::desktop::{ActionEdit, ActionLibrary};
 use ow_automation::actions::{Action, ActionKind, ActionShaping};
 use ow_automation::hooks::models::{FilterKind, FilterStage};
@@ -74,10 +74,10 @@ impl StatsPeriod {
 /// Which MCP client setup format is currently selected in the preview/copy pane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum McpClientFormat {
-    #[default]
     GenericJson,
     ClaudeCode,
     Chatgpt,
+    #[default]
     Prompt,
 }
 
@@ -475,6 +475,45 @@ impl HookEditorState {
             confirm_rotate_secret: false,
         }
     }
+
+    /// The editor filled in from a saved hook.
+    #[must_use]
+    pub fn from_item(item: &HookItem) -> Self {
+        match item {
+            HookItem::Webhook(hook) => Self {
+                id: hook.id.clone(),
+                name: TextEdit::new(&hook.name),
+                url: TextEdit::new(&hook.url),
+                events: hook.events.clone(),
+                enabled: hook.enabled,
+                ..Self::new_blank(HookKind::Webhook)
+            },
+            HookItem::Program(hook) => Self {
+                id: hook.id.clone(),
+                name: TextEdit::new(&hook.name),
+                program: TextEdit::new(&hook.program),
+                args: TextEdit::new(hook.args.join("\n")),
+                timeout: TextEdit::new(hook.timeout_s.to_string()),
+                filter_kind: FilterKind::Program,
+                events: hook.events.clone(),
+                enabled: hook.enabled,
+                ..Self::new_blank(HookKind::Program)
+            },
+            HookItem::Filter(hook) => Self {
+                id: hook.id.clone(),
+                name: TextEdit::new(&hook.name),
+                url: TextEdit::new(&hook.url),
+                program: TextEdit::new(&hook.program),
+                args: TextEdit::new(hook.args.join("\n")),
+                timeout: TextEdit::new(hook.timeout_ms.to_string()),
+                filter_kind: hook.kind,
+                filter_stage: hook.stage,
+                events: Vec::new(),
+                enabled: hook.enabled,
+                ..Self::new_blank(HookKind::Filter)
+            },
+        }
+    }
 }
 
 /// Editable draft value for a plugin option (bool, i64, or text).
@@ -655,7 +694,6 @@ pub struct SettingsDeepState {
     pub transforms: Vec<TextTransform>,
     pub transform_name_input: TextEdit,
     pub transform_inst_input: TextEdit,
-    pub transform_hotkey_input: TextEdit,
     pub transform_editing_id: Option<String>,
 
     // Personalize & AI deep controls
@@ -691,10 +729,16 @@ pub struct SettingsDeepState {
     pub download_profiles: Vec<ow_core::download_profiles::DownloadProfile>,
 
     // Personalize rule dictation/polish, spelling rules & snippet hints
+    /// The snippet in the fields, or none for a new one.
+    pub snippet_editing_id: Option<String>,
+    pub snippet_formatted: bool,
+    pub snippet_clipboard: bool,
+    pub snippet_enabled: bool,
+    pub rule_editing_id: Option<String>,
+    pub mcp_preferences_open: bool,
     pub rule_dictating: bool,
     pub rule_dictate_req_id: Option<String>,
     pub rule_polishing: bool,
-    pub snippet_hints: Vec<String>,
     pub spelling_rules_count: Option<usize>,
 
     // Live MCP connections & subscriptions
@@ -705,7 +749,6 @@ pub struct SettingsDeepState {
     pub mcp_preview_text: String,
     pub mcp_preview_open: bool,
     pub mcp_confirm_start_open: bool,
-    pub mcp_port_input: TextEdit,
     pub mcp_advanced_open: bool,
     pub mcp_busy: bool,
 
@@ -782,7 +825,6 @@ impl Default for SettingsDeepState {
             transforms: ow_ai::text::transforms::starter_transforms(),
             transform_name_input: TextEdit::new(""),
             transform_inst_input: TextEdit::new(""),
-            transform_hotkey_input: TextEdit::new(""),
             transform_editing_id: None,
             dict_search: TextEdit::new(""),
             dict_notes_input: TextEdit::new(""),
@@ -796,11 +838,10 @@ impl Default for SettingsDeepState {
             cleanup_runner_consent: None,
             profile_trial: None,
             binding_hotkey_modal: None,
-            mcp_format: McpClientFormat::GenericJson,
+            mcp_format: McpClientFormat::default(),
             mcp_preview_text: String::new(),
-            mcp_preview_open: true,
+            mcp_preview_open: false,
             mcp_confirm_start_open: false,
-            mcp_port_input: TextEdit::new("8767"),
             mcp_advanced_open: false,
             mcp_busy: false,
             api_key_masked: true,
@@ -817,10 +858,15 @@ impl Default for SettingsDeepState {
             custom_speech_models: Vec::new(),
             custom_speech_inspect: None,
             download_profiles: Vec::new(),
+            snippet_editing_id: None,
+            snippet_formatted: false,
+            snippet_clipboard: false,
+            snippet_enabled: true,
+            rule_editing_id: None,
+            mcp_preferences_open: false,
             rule_dictating: false,
             rule_dictate_req_id: None,
             rule_polishing: false,
-            snippet_hints: Vec::new(),
             spelling_rules_count: None,
             mcp_connections: None,
             backup_include_recordings: true,

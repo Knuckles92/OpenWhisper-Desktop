@@ -3,7 +3,7 @@
 use crate::icons;
 use crate::pages::extra_modals::edit_profile_state;
 use crate::pages::settings_kit::Kit;
-use crate::pages::{settings_meeting, settings_pages};
+use crate::pages::{settings_editors, settings_meeting, settings_pages};
 use crate::state::{AppState, SettingsPage};
 use crate::theme::{Theme, blend, font};
 use crate::widgets::{badge, pill_button, rule, scroll_area};
@@ -434,6 +434,17 @@ pub fn open_page(s: &mut AppState, page: SettingsPage) {
     s.set_deep.walkthrough_instructions_input =
         TextEdit::new(s.set_deep.core_str("walkthrough_write_up_instructions"));
     super::settings_meeting::load_models(s);
+    match page {
+        SettingsPage::Snippets => {
+            let first = s.snippets.first().cloned();
+            settings_editors::open_snippet(s, first.as_ref());
+        }
+        SettingsPage::Commands => {
+            let first = s.set_deep.transforms.first().cloned();
+            settings_editors::open_transform(s, first.as_ref());
+        }
+        _ => {}
+    }
     refresh(s, page);
 }
 
@@ -461,10 +472,6 @@ fn refresh(s: &mut AppState, page: SettingsPage) {
             b.list_text_endpoints();
             b.refresh_fast_judge();
         }
-        SettingsPage::Snippets => b.refresh_snippet_hints(
-            s.snippet_trigger_input.text.clone(),
-            s.snippet_expand_input.text.clone(),
-        ),
         SettingsPage::Commands => b.list_transforms(),
         SettingsPage::Hotkeys => {
             b.list_transforms();
@@ -581,9 +588,16 @@ pub fn view(s: &AppState, t: &Theme, [w, _]: [f32; 2]) -> El {
                 .center_y()
                 .justify_between()
                 .child(
-                    text("Changes save automatically")
-                        .font(font(11.5, 440.0).lh(16.0))
-                        .color(t.faint),
+                    text(match s.settings_page {
+                        SettingsPage::Snippets
+                        | SettingsPage::Profiles
+                        | SettingsPage::Commands
+                        | SettingsPage::Actions
+                        | SettingsPage::Hooks => "Use Save on this page to keep edits",
+                        _ => "Changes save automatically",
+                    })
+                    .font(font(11.5, 440.0).lh(16.0))
+                    .color(t.faint),
                 )
                 .child(
                     pill_button(t, "settings-done", "Done", None, false)

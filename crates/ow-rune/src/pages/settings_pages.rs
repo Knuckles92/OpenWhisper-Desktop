@@ -5,12 +5,12 @@
 use crate::icons;
 use crate::looks::BAND_H;
 use crate::pages::settings_kit::{Kit, core_list};
-use crate::pages::{remote_panels, settings, settings_automate, settings_meeting};
+use crate::pages::{
+    remote_panels, settings, settings_automate, settings_editors, settings_meeting,
+};
 use crate::state::{AppState, OVERLAY_PILL_W, SettingsPage, ToastTone};
 use crate::theme::{Theme, blend, font};
-use crate::widgets::{
-    badge, icon_button, link_button, pill_button, single_line_input, small_switch,
-};
+use crate::widgets::{badge, icon_button, link_button, pill_button, single_line_input};
 use ow_app::controller::{UiAppSettings, UiAppSettingsPatch, UiOverlayLabelParts};
 use rune::{Color, Cursor, El, TextEdit, Tx, canvas_live, col, el, icon, row, text, text_input};
 
@@ -34,7 +34,7 @@ pub fn page(kit: &Kit, page: SettingsPage) -> El {
         SettingsPage::VoiceModel => voice_model(kit),
         SettingsPage::Cleanup => cleanup(kit),
         SettingsPage::RemoteEngine => col()
-            .child(settings::remote_roles(s, t))
+            .child(remote_role(kit))
             .children(remote_panels::settings_extra_cards(s, t)),
         SettingsPage::Walkthroughs => walkthroughs(kit),
         SettingsPage::Dictionary => dictionary(kit),
@@ -50,14 +50,14 @@ pub fn page(kit: &Kit, page: SettingsPage) -> El {
                 )
                 .el(),
             )
-            .child(settings::snippets_tab_view(s, t)),
+            .child(settings_editors::snippets(kit)),
         SettingsPage::Styles => styles(kit),
         SettingsPage::Rules => col()
             .children((!s.settings.cleanup_enabled).then(|| {
                 cleanup_off(kit, "Learned rules only apply when AI cleanup runs.")
             }))
-            .child(settings::cleanup_rules_tab_view(s, t)),
-        SettingsPage::Profiles => col().child(settings::profiles_manager_card(s, t)).child(
+            .children(settings_editors::rules(kit)),
+        SettingsPage::Profiles => col().children(settings_editors::profiles(kit)).child(
             row()
                 .w_full()
                 .gap(6.0)
@@ -78,11 +78,9 @@ pub fn page(kit: &Kit, page: SettingsPage) -> El {
         ),
         SettingsPage::Commands => commands(kit),
         SettingsPage::Actions => actions(kit),
-        SettingsPage::Hooks => settings_automate::hooks_tab_view(s, t),
-        SettingsPage::Plugins => settings_automate::plugins_tab_view(s, t),
-        SettingsPage::Mcp => col()
-            .child(settings_automate::mcp_tab_view(s, t, wide))
-            .child(writable_preferences(kit)),
+        SettingsPage::Hooks => col().children(settings_editors::hooks(kit)),
+        SettingsPage::Plugins => settings_editors::plugins(kit),
+        SettingsPage::Mcp => settings_editors::mcp(kit),
         SettingsPage::MeetingVoice => settings_meeting::voice(kit),
         SettingsPage::MeetingCalls => settings_meeting::calls(kit),
         SettingsPage::MeetingInsights => settings_meeting::insights(kit),
@@ -224,6 +222,47 @@ pub fn text_box(
                 .placeholder(hint, t.faint)
                 .on_edit(lens),
         )
+}
+
+/// Whether this computer borrows another one's power or lends its own.
+fn remote_role(kit: &Kit) -> El {
+    let s = kit.s;
+    let sharing = s
+        .remote_status
+        .as_ref()
+        .is_some_and(|r| r.host_mode_enabled);
+    let paired = s
+        .settings
+        .remote_paired_host
+        .as_deref()
+        .unwrap_or("Not paired");
+    let mut roles = vec![("use", "Use another computer", paired)];
+    if !s.client_only {
+        roles.push((
+            "share",
+            "Share this computer",
+            if sharing { "On" } else { "Off" },
+        ));
+    }
+    kit.options(
+        "set-role",
+        &roles,
+        if sharing { "share" } else { "use" },
+        true,
+        move |s, role, _| {
+            if role == "share" || sharing {
+                if let Some(b) = s.backend.clone() {
+                    b.set_remote_host_mode(role == "share");
+                }
+            } else {
+                s.remote_extra.pair_modal_open = true;
+                s.rem_deep.pair_modal_tab = crate::state_remote::PairModalTab::Client;
+                if let Some(b) = s.backend.clone() {
+                    b.scan_remote_hosts();
+                }
+            }
+        },
+    )
 }
 
 // -----------------------------------------------------------------------------
@@ -1499,7 +1538,7 @@ fn copy_format(s: &AppState) -> &str {
 // -----------------------------------------------------------------------------
 
 fn dictionary(kit: &Kit) -> El {
-    let (s, t) = (kit.s, kit.t);
+    let s = kit.s;
     col()
         .children((!s.settings.cleanup_enabled).then(|| {
             cleanup_off(
@@ -1507,7 +1546,7 @@ fn dictionary(kit: &Kit) -> El {
                 "Engines that can't listen for your words only get Sounds like spellings fixed. AI cleanup uses your words too.",
             )
         }))
-        .child(settings::dictionary_tab_view(s, t))
+        .children(settings_editors::words(kit))
         .child(kit.group("How your dictionary is used", ""))
         .child(
             kit.core_toggle(
@@ -1779,8 +1818,7 @@ fn styles(kit: &Kit) -> El {
 fn commands(kit: &Kit) -> El {
     let (s, t) = (kit.s, kit.t);
     let mut own = col().w_full().gap(8.0);
-    let with_keys = s.profiles.iter().filter(|p| !p.hotkey.is_empty());
-    for profile in with_keys.clone() {
+    for profile in s.profiles.iter().filter(|p| !p.hotkey.is_empty()) {
         own = own.child(
             kit.tile(&icons::KEYBOARD, profile.name.clone(), "")
                 .plain()
@@ -1818,20 +1856,19 @@ fn commands(kit: &Kit) -> El {
             "Transforms",
             "Saved rewrites for selected text. Give one a shortcut to use it in any app.",
         ))
-        .child(settings_automate::transforms_panel(s, t))
-        .child(kit.group(
-            "Profile shortcuts",
-            "Profiles record with their own shortcuts and format what you say.",
-        ))
-        .child(if with_keys.count() == 0 {
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(kit.note("No profile has a shortcut yet.").grow(1.0))
-                .child(kit.go("set-open-profiles", "Open Profiles", SettingsPage::Profiles))
-        } else {
-            own
-        })
+        .child(settings_editors::transforms(kit))
+        .child(
+            kit.tile(
+                &icons::KEYBOARD,
+                "Profile shortcuts",
+                "Profiles record with their own shortcuts and format what you say.",
+            )
+            .side(link_button(t, "set-open-profiles", "Open Profiles").on_press(
+                |s: &mut AppState| settings::open_page(s, SettingsPage::Profiles),
+            ))
+            .below(own)
+            .el(),
+        )
 }
 
 // -----------------------------------------------------------------------------
@@ -1839,7 +1876,7 @@ fn commands(kit: &Kit) -> El {
 // -----------------------------------------------------------------------------
 
 fn actions(kit: &Kit) -> El {
-    let (s, t) = (kit.s, kit.t);
+    let s = kit.s;
     let routes = s.set_deep.core_on("voice_routing_enabled");
     let state = s
         .quick_extra
@@ -1848,7 +1885,7 @@ fn actions(kit: &Kit) -> El {
         .map(|r| r.message.as_str())
         .filter(|message| routes && !message.is_empty());
     col()
-        .child(settings_automate::actions_tab_view(s, t))
+        .children(settings_editors::actions(kit))
         .child(kit.pair(
             kit.core_toggle(
                 "voice_routing_enabled",
@@ -1877,61 +1914,6 @@ fn actions(kit: &Kit) -> El {
             &s.settings.route_by_voice_hotkey,
         ))
         .child(kit.note("Everything you record with the Route by voice shortcut is given to the Fast judgments judge to choose the action."))
-}
-
-/// The preferences a connected assistant may change, one switch each.
-fn writable_preferences(kit: &Kit) -> El {
-    let (s, t) = (kit.s, kit.t);
-    let readable = s.set_deep.core_on("mcp_settings_access");
-    let granted = s.set_deep.core_value("mcp_writable_settings");
-    let mut list = col().w_full().gap(8.0);
-    for control in ow_core::mcp_preferences::CONTROLS.iter() {
-        let key = control.key.as_str();
-        let on = granted
-            .get(key)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or_default();
-        list = list.child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(
-                    text(control.label.clone())
-                        .font(font(13.0, 450.0).lh(18.0))
-                        .color(if readable { t.text } else { t.faint })
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(small_switch(
-                    t,
-                    format!("set-mcp-write-{key}"),
-                    control.label.clone(),
-                    on,
-                    move |s, _| {
-                        let change = serde_json::json!({ key: !on });
-                        // Only this one is sent, so a permission removed elsewhere stays removed.
-                        if let Some(b) = s.backend.clone() {
-                            b.patch_core(serde_json::Map::from_iter([(
-                                "mcp_writable_settings".to_owned(),
-                                change,
-                            )]));
-                        } else {
-                            s.save_core("mcp_writable_settings", change);
-                        }
-                    },
-                )),
-        );
-    }
-    kit.tile(
-        &icons::SLIDERS_HORIZONTAL,
-        "Settings an assistant may change",
-        "Off for each one until you allow it. Needs Read app preferences above.",
-    )
-    .enabled(readable)
-    .below(list)
-    .el()
 }
 
 // -----------------------------------------------------------------------------

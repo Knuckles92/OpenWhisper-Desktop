@@ -33,18 +33,31 @@ pub fn tint(t: &Theme, mark: &Icon, neutral: Color) -> Color {
     match mark.name {
         "microphone" | "waveform" | "home" | "world" | "mail" | "book" | "file-text" | "notes"
         | "box" | "folder" | "server" | "cpu" | "key" | "plus" | "refresh" | "download"
-        | "cloud-upload" | "layout-grid" | "list" | "adjustments" | "history" | "save" | "plug" => {
-            t.icon_blue
-        }
+        | "cloud-upload" | "layout-grid" | "list" | "adjustments" | "history" | "save" | "plug"
+        | "webhook" => t.icon_blue,
         "bolt" | "check" | "terminal" | "keyboard" | "text-plus" | "phone" => t.icon_green,
         "users" | "bug" | "sun" | "alert-triangle" => t.icon_amber,
-        "wand" | "camera" | "chart" | "palette" | "send" | "message" | "sparkles" | "moon" => {
-            t.icon_purple
-        }
+        "wand" | "filter" | "camera" | "chart" | "palette" | "send" | "message" | "sparkles"
+        | "moon" => t.icon_purple,
         _ => neutral,
     }
 }
 
+tabler!(
+    STACK,
+    "stack",
+    r##"<path d="M12 4l-8 4l8 4l8 -4l-8 -4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 12l8 4l8 -4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16l8 4l8 -4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+tabler!(
+    FILTER,
+    "filter",
+    r##"<path d="M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+tabler!(
+    WEBHOOK,
+    "webhook",
+    r##"<path d="M4.876 13.61a4 4 0 1 0 6.124 3.39h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.066 20.502a4 4 0 1 0 1.934 -7.502c-.706 0 -1.424 .179 -2 .5l-3 -5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 8a4 4 0 1 0 -8 0c0 1.506 .77 2.818 2 3.5l-3 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
 tabler!(
     TO_TRAY,
     "arrow-bar-to-down",

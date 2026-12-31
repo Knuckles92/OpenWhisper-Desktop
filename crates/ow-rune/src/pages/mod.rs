@@ -14,6 +14,7 @@ pub mod quick_record;
 pub mod remote_panels;
 pub mod settings;
 pub mod settings_automate;
+pub mod settings_editors;
 pub mod settings_kit;
 pub mod settings_meeting;
 pub mod settings_pages;

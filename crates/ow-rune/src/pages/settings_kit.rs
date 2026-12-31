@@ -96,21 +96,33 @@ impl Tile<'_> {
                 }),
             ));
         }
-        let mut body =
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .child(col().w_full().gap(1.0).child(heading).children(
-                    (!self.detail.is_empty()).then(|| {
-                        text(self.detail)
-                            .font(font(12.0, 420.0).lh(15.0))
-                            .color(words)
-                            .wrap()
-                            .w_full()
-                    }),
-                ))
-                .children(self.below);
+        let stacked = !self.below.is_empty();
+        // Beside the name when more comes under it, else in the middle of the tile.
+        let (corner, side) = if stacked {
+            (self.side, None)
+        } else {
+            (None, self.side)
+        };
+        let mut body = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(col().grow(1.0).min_w(0.0).gap(1.0).child(heading).children(
+                        (!self.detail.is_empty()).then(|| {
+                            text(self.detail)
+                                .font(font(12.0, 420.0).lh(15.0))
+                                .color(words)
+                                .wrap()
+                                .w_full()
+                        }),
+                    ))
+                    .children(corner.map(|side| side.shrink_by(0.0))),
+            )
+            .children(self.below);
         if !on {
             body = body.opacity(0.75);
         }
@@ -146,7 +158,7 @@ impl Tile<'_> {
                 still_switch(t, key, self.title, checked)
             });
         }
-        if let Some(side) = self.side {
+        if let Some(side) = side {
             tile = tile.child(col().h_full().justify_center().child(side));
         }
         tile

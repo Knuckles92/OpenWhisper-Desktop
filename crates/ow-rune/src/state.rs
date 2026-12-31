@@ -415,7 +415,6 @@ pub struct AppState {
     pub snippet_expand_input: TextEdit,
     pub style_app_input: TextEdit,
     pub style_tone_input: TextEdit,
-    pub rule_name_input: TextEdit,
     pub rule_inst_input: TextEdit,
 
     // AI keys & custom prompt
@@ -651,7 +650,6 @@ impl AppState {
             snippet_expand_input: TextEdit::new(""),
             style_app_input: TextEdit::new(""),
             style_tone_input: TextEdit::new(""),
-            rule_name_input: TextEdit::new(""),
             rule_inst_input: TextEdit::new(""),
             api_keys: Vec::new(),
             api_key_provider: "openai".into(),

@@ -1922,14 +1922,13 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| {
                 ctrl.upsert_snippet_entry(input)
-                    .and_then(|_| ctrl.list_snippets())
+                    .and_then(|saved| Ok((saved, ctrl.list_snippets()?)))
                     .map_err(|e| e.to_string())
             },
             |s, tx, res| match res {
-                Ok(list) => {
+                Ok((saved, list)) => {
                     s.snippets = list;
-                    s.snippet_trigger_input = rune::TextEdit::new("");
-                    s.snippet_expand_input = rune::TextEdit::new("");
+                    crate::pages::settings_editors::open_snippet(s, Some(&saved));
                     s.toast("Snippet saved", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -1994,7 +1993,6 @@ impl BackendBridge {
             |s, tx, res| match res {
                 Ok(list) => {
                     s.cleanup_rules = list;
-                    s.rule_name_input = rune::TextEdit::new("");
                     s.rule_inst_input = rune::TextEdit::new("");
                     s.toast("Cleanup rule saved", ToastTone::Success, tx);
                 }

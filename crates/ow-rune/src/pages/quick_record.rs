@@ -1989,7 +1989,7 @@ fn profile_tile(t: &Theme, p: ProfileTile<'_>) -> El {
 }
 
 /// The first sentence of what a profile asks for, or the starter profiles' own short line.
-fn profile_summary(id: &str, instructions: &str) -> String {
+pub(crate) fn profile_summary(id: &str, instructions: &str) -> String {
     match id {
         "email" if instructions.starts_with("Turn the dictation into a concise") => {
             return "Writes a professional email with a subject line.".to_owned();
