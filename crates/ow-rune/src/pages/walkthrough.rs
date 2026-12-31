@@ -14,10 +14,10 @@ use crate::state_walkthrough::{
 };
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    COLUMN_WIDTH, badge, big_button, card, danger_button, divider, empty_state, field_button,
-    fmt_clock, form_row, heading, icon_button, link_button, modal_shell, numbered_steps, overline,
-    panel, pill_button, ref_chip, rule, search_field, section_label, short_timestamp,
-    single_line_input, solid_danger_button, switch,
+    COLUMN_WIDTH, badge, big_button, card, danger_button, day_words, divider, empty_state,
+    field_button, fmt_clock, form_row, heading, icon_button, link_button, modal_shell,
+    modal_shell_fit, numbered_steps, overline, panel, pill_button, ref_chip, rule, search_field,
+    section_label, short_timestamp, single_line_input, solid_danger_button, switch,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use ow_automation::actions::walkthrough::Destination as WalkthroughSendDestination;
@@ -828,7 +828,7 @@ fn recent_walkthrough(s: &AppState, t: &Theme, item: &UiWalkthroughSummary) -> E
     };
     let meta = [
         item.reference.clone().unwrap_or_default(),
-        short_timestamp(&item.created_at),
+        day_words(&item.created_at),
         format!(
             "{} screenshot{}",
             item.shot_count,
@@ -1817,6 +1817,7 @@ pub(super) fn review_send_popover(
             box_col = box_col
                 .child(
                     row()
+                        .center_y()
                         .w_full()
                         .gap(6.0)
                         .child(el().grow(1.0).child(single_line_input(
@@ -2134,8 +2135,9 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             }
             meta_line = meta_line.child(
                 text(format!(
-                    "{} shots · {} · {}",
+                    "{} screenshot{} · {} · {}",
                     item.shot_count,
+                    if item.shot_count == 1 { "" } else { "s" },
                     fmt_clock(item.duration_sec),
                     short_timestamp(&item.created_at)
                 ))
@@ -2431,7 +2433,7 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     } else {
         if !pm.naming {
-            let mut preset_row = row().w_full().gap(5.0);
+            let mut preset_row = row().w_full().gap(6.0).flex_wrap();
             for st in styles.iter().take(5) {
                 let on = current_style.is_some_and(|c| c.id == st.id);
                 let sid = st.id.clone();
@@ -2459,9 +2461,9 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(section_label(
                     t,
                     if pm.mode == PromptModalMode::Redo {
-                        "NAME TO SAVE AS A STYLE (OPTIONAL)"
+                        "Name to save as a style (optional)"
                     } else {
-                        "STYLE NAME"
+                        "Style name"
                     },
                 ))
                 .child(single_line_input(
@@ -2483,18 +2485,22 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .child(section_label(
                 t,
                 if pm.mode == PromptModalMode::Redo {
-                    "WHAT SHOULD THE WRITE-UP BE?"
+                    "What should the write-up be?"
                 } else {
-                    "INSTRUCTIONS"
+                    "Instructions"
                 },
             ))
             .child(
-                el().w_full()
+                col()
+                    .key("pm-instructions-box")
+                    .w_full()
                     .h(148.0)
                     .padding(10.0)
                     .radius(10.0)
                     .fill(t.field)
                     .border(1.0, t.border)
+                    .clip_rounded(10.0)
+                    .scroll(ScrollSpec::default())
                     .child(
                         text_input(&pm.instructions_input, font(13.0, 430.0).lh(19.0))
                             .key("pm-instructions")
@@ -2730,7 +2736,7 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             col()
                 .key("pm-body-scroll")
                 .w_full()
-                .grow(1.0)
+                .shrink_by(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(content),
@@ -2738,7 +2744,7 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(divider(t))
         .child(footer);
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "wt-prompt-modal",
         title,
@@ -2893,11 +2899,11 @@ fn delete_confirm_modal(_s: &AppState, t: &Theme, id: &str) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "wt-delete-confirm-modal",
         "Delete walkthrough?",
-        (440.0, 196.0),
+        (440.0, 400.0),
         |s, _| s.wt_deep.delete_confirm_id = None,
         body,
     )
@@ -2991,11 +2997,11 @@ fn library_confirm_modal(s: &AppState, t: &Theme, pending: &PendingLibraryAction
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "wt-lib-confirm-modal",
         title,
-        (460.0, 210.0),
+        (460.0, 400.0),
         |s, _| s.wt_deep.pending_library_action = None,
         body,
     )

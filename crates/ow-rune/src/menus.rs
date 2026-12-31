@@ -14,7 +14,7 @@ use crate::state_walkthrough::{
     active_writeup_version, detail_versions, parse_copy_format, style_for_instructions,
 };
 use crate::theme::{MOTION_CALM, MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font};
-use crate::widgets::modal_shell;
+use crate::widgets::modal_shell_fit;
 use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntryPatch};
 use ow_db::history::TranscriptVersion;
 use ow_walkthrough::desktop::WalkthroughDocumentAction;
@@ -1350,7 +1350,7 @@ pub fn about_modal(t: &Theme) -> El {
                 .wrap()
                 .w_full(),
         );
-    modal_shell(
+    modal_shell_fit(
         t,
         "about",
         "About RustyWhisper",

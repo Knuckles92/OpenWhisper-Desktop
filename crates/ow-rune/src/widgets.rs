@@ -5,6 +5,7 @@
 use crate::icons;
 use crate::state::AppState;
 use crate::theme::{MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, blend, font, mono};
+use chrono::Datelike as _;
 use rune::{
     Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Span, TextEdit, Transition, Tx, col, el,
     icon, rich, row, text, text_input,
@@ -969,6 +970,22 @@ pub fn modal_shell(
     on_close: fn(&mut AppState, &mut Tx),
     body: El,
 ) -> El {
+    let size = DialogSize::Fixed(size.0, size.1);
+    modal_shell_inner(t, key, title, size, Some(on_close), true, body)
+}
+
+/// [`modal_shell`] that is only as tall as what it holds. `size` is the width and the most height
+/// it may take; past that, whatever scrolls inside it gives way.
+#[must_use]
+pub fn modal_shell_fit(
+    t: &Theme,
+    key: &'static str,
+    title: impl Into<String>,
+    size: (f32, f32),
+    on_close: fn(&mut AppState, &mut Tx),
+    body: El,
+) -> El {
+    let size = DialogSize::Fit(size.0, size.1);
     modal_shell_inner(t, key, title, size, Some(on_close), true, body)
 }
 
@@ -983,14 +1000,22 @@ pub fn modal_shell_trapped(
     on_close: Option<fn(&mut AppState, &mut Tx)>,
     body: El,
 ) -> El {
+    let size = DialogSize::Fit(size.0, size.1);
     modal_shell_inner(t, key, title, size, on_close, false, body)
+}
+
+/// How big a dialog is: always this size, or this wide and up to this tall.
+#[derive(Clone, Copy)]
+enum DialogSize {
+    Fixed(f32, f32),
+    Fit(f32, f32),
 }
 
 fn modal_shell_inner(
     t: &Theme,
     key: &'static str,
     title: impl Into<String>,
-    size: (f32, f32),
+    size: DialogSize,
     on_close: Option<fn(&mut AppState, &mut Tx)>,
     click_outside_dismiss: bool,
     body: El,
@@ -1001,13 +1026,18 @@ fn modal_shell_inner(
         .w_full()
         .pt(16.0)
         .px(20.0)
+        .shrink_by(0.0)
+        .gap(12.0)
         .center_y()
         .justify_between()
         .child(
             text(title_str.clone())
                 .key(format!("{key}-title"))
                 .font(font(18.0, 700.0).lh(30.0))
-                .color(t.text),
+                .color(t.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
         );
     if let Some(close_fn) = on_close {
         header = header.child(
@@ -1017,11 +1047,16 @@ fn modal_shell_inner(
         );
     }
 
-    let whole = col()
-        .w_full()
-        .h_full()
-        .child(header)
-        .child(body.grow(1.0).min_h(0.0).w_full());
+    let body = body.min_h(0.0).w_full();
+    let whole = match size {
+        DialogSize::Fixed(..) => col().w_full().h_full().child(header).child(body.grow(1.0)),
+        DialogSize::Fit(..) => col()
+            .w_full()
+            .min_h(0.0)
+            .shrink_by(1.0)
+            .child(header)
+            .child(body.shrink_by(1.0)),
+    };
     let dismiss = on_close.filter(|_| click_outside_dismiss);
     dialog_frame(t, key, title_str, size, dismiss, whole)
 }
@@ -1036,6 +1071,22 @@ pub fn window_dialog(
     on_close: fn(&mut AppState, &mut Tx),
     body: El,
 ) -> El {
+    let size = DialogSize::Fixed(size.0, size.1);
+    dialog_frame(t, key, title.into(), size, Some(on_close), body)
+}
+
+/// [`window_dialog`] that is only as tall as what it holds, up to the height in `size`.
+#[must_use]
+pub fn window_dialog_fit(
+    t: &Theme,
+    key: &'static str,
+    title: impl Into<String>,
+    size: (f32, f32),
+    on_close: fn(&mut AppState, &mut Tx),
+    body: El,
+) -> El {
+    let size = DialogSize::Fit(size.0, size.1);
+    let body = body.min_h(0.0).shrink_by(1.0);
     dialog_frame(t, key, title.into(), size, Some(on_close), body)
 }
 
@@ -1043,7 +1094,7 @@ fn dialog_frame(
     t: &Theme,
     key: &'static str,
     title: String,
-    size: (f32, f32),
+    size: DialogSize,
     dismiss: Option<fn(&mut AppState, &mut Tx)>,
     body: El,
 ) -> El {
@@ -1051,7 +1102,6 @@ fn dialog_frame(
         .key(key)
         .role("dialog")
         .label(title)
-        .size(size.0, size.1)
         .radius(12.0)
         .clip_rounded(12.0)
         .fill(t.bg)
@@ -1060,6 +1110,11 @@ fn dialog_frame(
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .transition_motion(MOTION_POP, MOTION_SNAP)
         .child(body);
+
+    dialog = match size {
+        DialogSize::Fixed(w, h) => dialog.size(w, h),
+        DialogSize::Fit(w, h) => dialog.w(w).max_h(h),
+    };
 
     if let Some(close_fn) = dismiss {
         dialog = dialog.modal_tx(true, close_fn);
@@ -1109,6 +1164,33 @@ pub fn scroll_area(key: impl Into<String>, child: El) -> El {
         .child(child)
 }
 
+/// [`scroll_area`] for a dialog from [`modal_shell_fit`]: as tall as what it holds, and scrolling
+/// only once the dialog can't grow any more.
+#[must_use]
+pub fn scroll_fit(key: impl Into<String>, child: El) -> El {
+    // No `grow`: that would size it by the space left over, and a fitted dialog has none.
+    col()
+        .key(key.into())
+        .w_full()
+        .shrink_by(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(child)
+}
+
+/// A dialog's scrolling part with its buttons kept in view under it.
+#[must_use]
+pub fn with_footer(t: &Theme, content: El, footer: Option<El>) -> El {
+    let Some(footer) = footer else {
+        return content;
+    };
+    col()
+        .w_full()
+        .child(content)
+        .child(divider(t))
+        .child(footer.px(20.0).py(12.0).shrink_by(0.0))
+}
+
 /// A scrolling list of a fixed width beside other content in a row. A bare `scroll_area` grows,
 /// so in a row it would take an equal share of the width whatever `.w(..)` says.
 #[must_use]
@@ -1144,6 +1226,7 @@ pub fn empty_state(t: &Theme, mark: &'static Icon, title: &str, detail: &str) ->
             text(detail.to_string())
                 .font(font(12.5, 420.0).lh(19.0))
                 .color(t.muted)
+                .align(rune::Align::Center)
                 .wrap()
                 .w_full()
                 .max_w(340.0),
@@ -1764,19 +1847,33 @@ pub fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok()
 }
 
+/// "Today", "Yesterday", or the date.
+#[must_use]
+pub fn day_words(iso: &str) -> String {
+    let today = chrono::Local::now().date_naive();
+    match local_day(iso) {
+        Some(day) if day == today => "Today".to_owned(),
+        Some(day) if Some(day) == today.pred_opt() => "Yesterday".to_owned(),
+        Some(day) if day.year() == today.year() => day.format("%b %-d").to_string(),
+        Some(day) => day.format("%b %-d, %Y").to_string(),
+        None => String::new(),
+    }
+}
+
+/// `Yesterday · 9:42 AM`, or the date in place of the day.
 #[must_use]
 pub fn short_timestamp(iso: &str) -> String {
     if let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(iso) {
         return stamp
             .with_timezone(&chrono::Local)
-            .format("%m-%d %H:%M")
+            .format(&format!("{} · %-I:%M %p", day_words(iso)))
             .to_string();
     }
-    if let Some(day) = local_day(iso) {
+    if local_day(iso).is_some() {
         if let Some(time) = iso.get(11..16) {
-            return format!("{} {time}", day.format("%m-%d"));
+            return format!("{} · {time}", day_words(iso));
         }
-        return day.to_string();
+        return day_words(iso);
     }
     iso.chars().take(16).collect()
 }

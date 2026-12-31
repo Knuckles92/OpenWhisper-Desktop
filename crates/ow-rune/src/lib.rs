@@ -15,6 +15,7 @@ pub mod media;
 mod menus;
 pub mod overlay;
 pub mod pages;
+mod preview_scenes;
 pub mod shell;
 pub mod state;
 pub mod state_meeting;
@@ -203,6 +204,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
 
     widen_for_panel(s, tx);
+    pages::settings::reveal_open_page(s, tx);
 
     let changed = s.step(dt);
     if !s.needs_archive() {
@@ -707,7 +709,9 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("history-entry-menu", |s| {
             s.history_open = true;
-            s.open_entry_menu("sample-1".into(), [900.0, 200.0]);
+            if let Some(id) = s.history.first().map(|entry| entry.id.clone()) {
+                s.open_entry_menu(id, [900.0, 200.0]);
+            }
         }),
         ("history-menu", |s| {
             s.history_open = true;
@@ -1137,6 +1141,8 @@ fn make_spec() -> AppSpec<AppState> {
             s.settings_page = SettingsPage::Actions;
         }),
     ];
+    // The tooling needs one list that lives as long as the app.
+    spec.scenes = Vec::leak([spec.scenes, preview_scenes::SCENES].concat());
     spec
 }
 
@@ -1146,11 +1152,16 @@ const SLOW_STARTUP: Duration = Duration::from_secs(10);
 
 /// Launch the OpenWhisper Rune desktop application.
 pub fn run(config: LaunchConfig) {
-    let offline = config.demo_mode || config.headless_snap;
+    let headless_snap = config.headless_snap;
+    let offline = config.demo_mode || headless_snap;
     let spec = make_spec();
     let mut app = App::new_with(spec, move || {
         if offline {
-            AppState::new_with_backend(None, true)
+            let mut s = AppState::new_with_backend(None, true);
+            if headless_snap {
+                preview_scenes::seed_from_environment(&mut s);
+            }
+            s
         } else {
             AppState::new_booting()
         }

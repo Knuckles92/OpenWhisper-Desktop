@@ -11,7 +11,7 @@ use crate::state_meeting::{MeetingSetupMode, MeetingSetupPhase, NoteTakerChoice}
 use crate::theme::{Theme, blend, font};
 use crate::widgets::{big_button, card, icon_button, link_button, single_line_input};
 use ow_app::controller::{UiAppSettingsPatch, UiMeetingSummary};
-use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, text, text_input};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
 /// A meeting is being recorded, and is not yet saving.
 pub fn is_live(s: &AppState) -> bool {
@@ -687,12 +687,16 @@ fn brief(s: &AppState, t: &Theme) -> El {
                 |s| &mut s.meeting_title_input,
             ))
             .child(
-                el().w_full()
+                col()
+                    .key("meeting-brief-input-box")
+                    .w_full()
                     .h(74.0)
                     .padding(10.0)
                     .radius(9.0)
                     .fill(t.field)
                     .border(1.0, t.border)
+                    .clip_rounded(9.0)
+                    .scroll(ScrollSpec::default())
                     .child(
                         text_input(&s.mtg_deep.meeting_brief_input, font(12.5, 420.0).lh(18.0))
                             .key("meeting-brief-input")

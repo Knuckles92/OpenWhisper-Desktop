@@ -1754,44 +1754,54 @@ pub fn backup(kit: &Kit) -> El {
             },
         ))
         .below(
+            // The buttons go under the switch where the window is too narrow for both.
             row()
                 .w_full()
                 .gap(8.0)
+                .flex_wrap()
                 .center_y()
-                .child(small_switch(
-                    t,
-                    "bk-inc-rec",
-                    "Include saved recordings and captures",
-                    with_audio,
-                    |s, _| {
-                        s.set_deep.backup_include_recordings =
-                            !s.set_deep.backup_include_recordings;
-                    },
-                ))
                 .child(
-                    text("Include saved recordings and captures")
-                        .font(font(13.0, 440.0).lh(18.0))
-                        .color(t.text)
+                    row()
                         .grow(1.0)
-                        .min_w(0.0),
+                        .gap(8.0)
+                        .center_y()
+                        .child(small_switch(
+                            t,
+                            "bk-inc-rec",
+                            "Include saved recordings and captures",
+                            with_audio,
+                            |s, _| {
+                                s.set_deep.backup_include_recordings =
+                                    !s.set_deep.backup_include_recordings;
+                            },
+                        ))
+                        .child(
+                            text("Include saved recordings and captures")
+                                .font(font(13.0, 440.0).lh(18.0))
+                                .color(t.text),
+                        ),
                 )
-                .child(kit.button("bk-open-data", "Open data folder", |s, _| {
-                    if let Some(b) = s.backend.clone() {
-                        b.open_data_dir();
-                    }
-                }))
-                .child(kit.button("bk-create-now", "Back up now", move |s, _| {
-                    if let Some(b) = s.backend.clone() {
-                        s.set_deep.backup_busy = true;
-                        b.create_backup(None, Some(with_audio), Some(with_audio));
-                    }
-                }))
-                .child(create.on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        s.set_deep.backup_busy = true;
-                        b.save_backup_archive_dialog(with_audio);
-                    }
-                })),
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(kit.button("bk-open-data", "Open data folder", |s, _| {
+                            if let Some(b) = s.backend.clone() {
+                                b.open_data_dir();
+                            }
+                        }))
+                        .child(kit.button("bk-create-now", "Back up now", move |s, _| {
+                            if let Some(b) = s.backend.clone() {
+                                s.set_deep.backup_busy = true;
+                                b.create_backup(None, Some(with_audio), Some(with_audio));
+                            }
+                        }))
+                        .child(create.on_press(move |s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                s.set_deep.backup_busy = true;
+                                b.save_backup_archive_dialog(with_audio);
+                            }
+                        })),
+                ),
         )
         .below(kit.note("Speech models, API keys, and paired devices are excluded."))
         .below(kit.note("Backup files are not encrypted. Keep them in a private location."))
@@ -2162,6 +2172,7 @@ fn import(kit: &Kit) -> El {
         )
         .below(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(

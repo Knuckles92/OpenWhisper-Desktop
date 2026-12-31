@@ -10,9 +10,9 @@ use crate::state_meeting::{
 };
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    badge, card, danger_button, divider, fmt_clock, icon_button, markdown_view, modal_shell,
-    pill_button, ref_chip, scroll_area, section_label, short_timestamp, side_scroll,
-    single_line_input, switch,
+    badge, card, danger_button, divider, fmt_clock, fmt_thousands, icon_button, markdown_view,
+    modal_shell, modal_shell_fit, pill_button, ref_chip, scroll_fit, section_label,
+    short_timestamp, side_scroll, single_line_input, switch, with_footer,
 };
 use ow_app::controller::UiMeetingDetail;
 use ow_audio::meeting::setup::{CheckResult, Signal};
@@ -21,7 +21,7 @@ use ow_db::history::RecordAnnotationEdit;
 use ow_meeting::export::{ReaderFormat, format_elapsed};
 use ow_meeting::state::FinalizationStepState;
 use ow_meeting::state::reader::{ReaderLine, ReaderSpeaker};
-use rune::{Color, El, SurfaceFit, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 // -----------------------------------------------------------------------------
 // Top-level Modal Router (mounted by `shell.rs`)
@@ -964,13 +964,13 @@ fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(audio_card)
         .child(footer);
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-setup-wizard",
         "Set up Meeting Mode",
         ((w - 56.0).min(620.0), (h - 56.0).min(560.0)),
         close_setup_cancel,
-        scroll_area("mset-scroll", body),
+        scroll_fit("mset-scroll", body),
     )
 }
 
@@ -1341,6 +1341,7 @@ pub fn custom_report_section(s: &AppState, t: &Theme, meeting_id: &str) -> El {
         .child(presets)
         .child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -1591,7 +1592,7 @@ fn agent_setup_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .w_full(),
         )
         .child(
-            text("Live event and meeting write permissions stay enabled until you turn them off in Settings → Automation & MCP.")
+            text("Live event and meeting write permissions stay enabled until you turn them off in Settings → Automate → API & MCP.")
                 .font(font(12.0, 420.0).lh(17.5))
                 .color(t.muted)
                 .wrap()
@@ -1687,13 +1688,13 @@ fn agent_setup_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             ),
     );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-agent-setup-modal",
         "Copy meeting agent prompt",
         ((w - 64.0).min(540.0), (h - 64.0).min(430.0)),
         close_agent_setup,
-        scroll_area("mtg-ag-scroll", body),
+        scroll_fit("mtg-ag-scroll", body),
     )
 }
 
@@ -1885,11 +1886,11 @@ fn recovery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         }),
                     ),
             );
-        return modal_shell(
+        return modal_shell_fit(
             t,
             "meeting-recovery-discard",
             "Discard interrupted meeting?",
-            ((w - 64.0).min(480.0), (h - 64.0).min(260.0)),
+            ((w - 64.0).min(480.0), h - 64.0),
             close_recovery_modal,
             body,
         );
@@ -2032,13 +2033,13 @@ fn recovery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             ),
     );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-recovery-modal",
         "Some meetings did not finish",
         ((w - 56.0).min(640.0), (h - 56.0).min(480.0)),
         close_recovery_modal,
-        scroll_area("rec-scroll", list),
+        scroll_fit("rec-scroll", list),
     )
 }
 
@@ -2156,12 +2157,16 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             ))
             .child(section_label(t, "Notes (Markdown)"))
             .child(
-                el().w_full()
+                col()
+                    .key("red-agent-notes-box")
+                    .w_full()
                     .h(180.0)
                     .padding(12.0)
                     .radius(10.0)
                     .fill(t.field)
                     .border(1.0, t.border)
+                    .clip_rounded(10.0)
+                    .scroll(ScrollSpec::default())
                     .child(
                         text_input(&ed.agent_notes, font(13.5, 430.0).lh(20.0))
                             .key("red-agent-notes")
@@ -2231,12 +2236,16 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             ))
             .child(section_label(t, "Notes (Markdown)"))
             .child(
-                el().w_full()
+                col()
+                    .key("red-notes-box")
+                    .w_full()
                     .h(120.0)
                     .padding(12.0)
                     .radius(10.0)
                     .fill(t.field)
                     .border(1.0, t.border)
+                    .clip_rounded(10.0)
+                    .scroll(ScrollSpec::default())
                     .child(
                         text_input(&ed.notes, font(13.5, 430.0).lh(19.5))
                             .key("red-notes")
@@ -2258,6 +2267,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         // Speaker roster management
         let mut sp_card = card(t).gap(8.0).child(section_label(t, "Speakers")).child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -2330,6 +2340,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         if let Some(ridx) = ed.rename_speaker_idx {
             sp_card = sp_card.child(
                 row()
+                    .center_y()
                     .w_full()
                     .gap(8.0)
                     .child(
@@ -2389,7 +2400,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     .justify_between()
                     .child(section_label(
                         t,
-                        format!("TRANSCRIPT LINES ({}–{} of {total_segs})", start + 1, end),
+                        format!("Transcript lines ({}–{} of {total_segs})", start + 1, end),
                     ))
                     .child(
                         row()
@@ -2596,6 +2607,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     .child(divider(t))
                     .child(
                         row()
+                            .center_y()
                             .w_full()
                             .gap(8.0)
                             .child(
@@ -2859,15 +2871,15 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         });
 
     footer = footer.child(right_btns);
-    body = body.child(footer);
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-reader-editor",
         heading_title,
         ((w - 48.0).min(720.0), (h - 48.0).min(640.0)),
         close_reader_editor,
-        scroll_area("red-scroll", body),
+        // Save and Cancel stay in view however long the meeting is.
+        with_footer(t, scroll_fit("red-scroll", body), Some(footer)),
     )
 }
 
@@ -3099,7 +3111,7 @@ fn screenshots_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let mid_sv = mid.clone();
     let sid_sv = active_shot.id.clone();
 
-    let mut rail = col().w(168.0).h_full().gap(6.0);
+    let mut rail = col().w_full().gap(6.0);
     for (i, shot) in shots.iter().enumerate() {
         let on = i == idx;
         let mid_sel = mid.clone();
@@ -3138,7 +3150,8 @@ fn screenshots_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     let preview = if let Some(px) = s.media.pixels(&media_key) {
         el().key(format!("gal-img-{}", active_shot.id))
-            .w_full()
+            .h_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .radius(10.0)
@@ -3147,7 +3160,8 @@ fn screenshots_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .pixels_fit(px, SurfaceFit::Fit)
     } else {
         el().key("gal-loading")
-            .w_full()
+            .h_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .radius(10.0)
@@ -3168,7 +3182,7 @@ fn screenshots_gallery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let body = col()
         .w_full()
         .h_full()
-        .padding(18.0)
+        .padding(20.0)
         .gap(12.0)
         .child(
             text("Saved with this meeting · Hidden from guests")
@@ -3270,6 +3284,8 @@ fn archive_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .collect();
 
     let mut body = col().w_full().padding(20.0).gap(12.0);
+    // The Export button stays in view however long the list is.
+    let mut footer = None;
 
     if let Some(path) = &arch.saved_path {
         let cp = path.clone();
@@ -3436,7 +3452,7 @@ fn archive_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                     "{} · {} · {} words",
                                     short_timestamp(&m.started_at),
                                     fmt_clock(m.duration_sec.max(0) as u64),
-                                    m.word_count
+                                    fmt_thousands(m.word_count)
                                 ))
                                 .font(font(11.3, 420.0))
                                 .color(t.faint),
@@ -3465,7 +3481,7 @@ fn archive_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .collect();
         let fmt_clone = arch.format.clone();
 
-        body = body.child(
+        footer = Some(
             row()
                 .w_full()
                 .justify_end()
@@ -3505,7 +3521,7 @@ fn archive_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-archive-export",
         if arch.saved_path.is_some() {
@@ -3515,7 +3531,7 @@ fn archive_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         },
         ((w - 56.0).min(580.0), (h - 56.0).min(520.0)),
         close_archive_modal,
-        scroll_area("arch-scroll", body),
+        with_footer(t, scroll_fit("arch-scroll", body), footer),
     )
 }
 
@@ -3589,11 +3605,11 @@ fn delete_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "meeting-delete-confirm",
         "Delete meeting?",
-        ((w - 64.0).min(460.0), (h - 64.0).min(240.0)),
+        ((w - 64.0).min(460.0), h - 64.0),
         close_delete_confirm,
         body,
     )

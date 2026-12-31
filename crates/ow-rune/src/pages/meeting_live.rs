@@ -493,6 +493,7 @@ fn notes(t: &Theme, detail: Option<&UiMeetingDetail>) -> El {
 
 fn note_entry(s: &AppState, t: &Theme) -> El {
     row()
+        .center_y()
         .w_full()
         .gap(8.0)
         .child(

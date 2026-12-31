@@ -655,6 +655,8 @@ impl AppInfoDiagnostics {
 pub struct SettingsDeepState {
     // Sync & top-level navigation
     pub collapsed_chapters: std::collections::HashSet<&'static str>,
+    /// The page the list of pages last scrolled to.
+    pub revealed_page: Option<crate::state::SettingsPage>,
     /// The number fields being typed in, by key. The saved value shows when there is none.
     pub number_drafts: BTreeMap<&'static str, TextEdit>,
     pub excluded_app_input: TextEdit,
@@ -807,6 +809,7 @@ impl Default for SettingsDeepState {
             meeting_agent_model_input: TextEdit::new(""),
             meeting_backup_model_input: TextEdit::new(""),
             collapsed_chapters: std::collections::HashSet::new(),
+            revealed_page: None,
             whats_new_dismissed: false,
             core: Map::new(),
             action_library: None,

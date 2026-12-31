@@ -21,8 +21,8 @@ use crate::state_remote::{
 use crate::theme::{Theme, font};
 use crate::widgets::{
     badge, card, danger_button, divider, empty_state, fmt_duration_ms, fmt_thousands, icon_button,
-    modal_shell, pill_button, ref_chip, scroll_area, section_label, short_timestamp,
-    single_line_input, switch,
+    modal_shell, modal_shell_fit, pill_button, ref_chip, scroll_area, scroll_fit, section_label,
+    short_timestamp, single_line_input, switch,
 };
 use ow_app::phase8_dtos::{RemotePairingSave, RemotePendingApproval};
 use ow_core::host_jobs::{HostJob, RouteChange};
@@ -754,6 +754,7 @@ fn use_invite_card(s: &AppState, t: &Theme, key_prefix: &str) -> El {
         )
         .child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -2083,6 +2084,7 @@ fn paired_records_and_transfer_card(s: &AppState, t: &Theme, host_name: &str) ->
         )
         .child(
             row()
+                .center_y()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -3232,6 +3234,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                 )
                 .child(
                     row()
+                        .center_y()
                         .gap(6.0)
                         .child(
                             single_line_input(
@@ -4173,6 +4176,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
                 .child(section_label(t, "Manual address & 6-digit code"))
                 .child(
                     row()
+                        .center_y()
                         .w_full()
                         .gap(8.0)
                         .child(
@@ -4292,7 +4296,7 @@ fn pair_modal_host_tab(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section_label(t, "6-DIGIT PAIRING CODE"))
+                .child(section_label(t, "6-digit pairing code"))
                 .child(
                     row()
                         .gap(6.0)
@@ -4503,7 +4507,7 @@ fn standalone_approval_modal(
             approval,
             s.rem_deep.host_busy,
         ));
-    modal_shell(
+    modal_shell_fit(
         t,
         "incoming-pair-approval-modal",
         "Incoming Pairing Request",
@@ -4639,7 +4643,7 @@ fn invite_preview_modal(
         );
     }
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "invite-preview-modal",
         format!("Pair with {}?", preview.host_name),
@@ -4722,7 +4726,7 @@ fn rename_computer_modal(
             ),
     );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "rename-remote-modal",
         format!("Rename {}", modal.original_name),
@@ -4765,6 +4769,7 @@ fn host_folder_editor_modal(
             )
             .child(
                 row()
+                    .center_y()
                     .w_full()
                     .gap(8.0)
                     .child(
@@ -4907,7 +4912,7 @@ fn host_folder_editor_modal(
 
     body = body.child(el().grow(1.0)).child(footer);
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "host-folder-editor-modal",
         if ed.device_id.is_some() {
@@ -4957,7 +4962,7 @@ fn recover_host_records_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             "No records from unpaired former computers are waiting for recovery.",
         ));
     } else {
-        content = content.child(section_label(t, "1. STORED RECORDS FROM FORMER COMPUTER"));
+        content = content.child(section_label(t, "1. Stored records from former computer"));
         for f in &former {
             let selected = rm.owner_id.as_deref() == Some(f.device_id.as_str());
             let fid = f.device_id.clone();
@@ -4997,7 +5002,7 @@ fn recover_host_records_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             );
         }
 
-        content = content.child(section_label(t, "2. ASSIGN ACCESS TO PAIRED COMPUTER"));
+        content = content.child(section_label(t, "2. Assign access to paired computer"));
         for p in &paired {
             let selected = rm.device_id.as_deref() == Some(p.device_id.as_str());
             let pid = p.device_id.clone();
@@ -5156,7 +5161,7 @@ fn mcp_grant_modal(s: &AppState, t: &Theme, selected_peer: &str, [w, h]: [f32; 2
     let body = col()
         .w_full()
         .h_full()
-        .child(scroll_area("mcp-grant-scroll", list))
+        .child(scroll_fit("mcp-grant-scroll", list))
         .child(divider(t))
         .child(
             row()
@@ -5186,7 +5191,7 @@ fn mcp_grant_modal(s: &AppState, t: &Theme, selected_peer: &str, [w, h]: [f32; 2
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "mcp-grant-modal",
         "Grant Read-Only MCP Session",
@@ -5224,7 +5229,7 @@ fn paired_meeting_modal(
                     .gap(8.0)
                     .center_y()
                     .child(badge(
-                        format!("{} words", detail.word_count),
+                        format!("{} words", fmt_thousands(detail.word_count)),
                         t.accent_soft,
                         t.tint,
                     ))
@@ -6040,7 +6045,7 @@ fn host_model_confirm_modal(t: &Theme, confirm: &HostModelConfirmAction, [w, h]:
                 ),
         );
 
-    modal_shell(
+    modal_shell_fit(
         t,
         "host-model-confirm-modal",
         confirm.title.clone(),
