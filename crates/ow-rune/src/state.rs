@@ -131,6 +131,9 @@ pub enum SettingsPage {
     Developer,
 }
 
+/// What picking a value in a list does.
+pub type Pick = std::rc::Rc<dyn Fn(&mut AppState, &str)>;
+
 /// The open list of a drop-down that carries its own values: what they are and what picking does.
 #[derive(Clone)]
 pub struct ChoiceMenu {
@@ -139,7 +142,7 @@ pub struct ChoiceMenu {
     /// Each value and the words it is shown as.
     pub options: Vec<(String, String)>,
     pub current: String,
-    pub pick: std::rc::Rc<dyn Fn(&mut AppState, &str)>,
+    pub pick: Pick,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

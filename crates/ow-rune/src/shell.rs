@@ -72,6 +72,56 @@ fn attach_global_overlays(mut root: El, s: &AppState, t: &Theme, size: [f32; 2])
     root
 }
 
+/// The pop-ups that can open over a page or over Settings, in the order they stack.
+fn attach_modals(mut root: El, s: &AppState, t: &Theme, size: [f32; 2]) -> El {
+    if let Some(entry) = &s.viewing_entry {
+        root = root.child(pages::history::viewer_modal(s, t, entry, size));
+    }
+    if s.history_calendar.is_some() {
+        root = root.child(pages::extra_modals::history_calendar_modal(s, t, size));
+    }
+    if s.history_export.is_some() {
+        root = root.child(pages::extra_modals::history_export_modal(s, t, size));
+    }
+    if s.stats_open {
+        root = root.child(pages::stats::modal(s, t, size));
+    }
+    if s.profile_editor.is_some() {
+        root = root.child(pages::extra_modals::profile_editor_modal(s, t, size));
+    }
+    if s.hotkey_capture.is_some() {
+        root = root.child(pages::extra_modals::hotkey_capture_modal(s, t, size));
+    }
+    if s.update_modal.open {
+        root = root.child(pages::extra_modals::app_update_modal(s, t, size));
+    }
+    if s.scratchpad_open {
+        root = root.child(pages::modals::scratchpad_modal(s, t, size));
+    }
+    if s.logs_open {
+        root = root.child(pages::modals::logs_modal(s, t, size));
+    }
+    if s.log_review.is_some() {
+        root = root.child(pages::extra_modals::log_review_modal(s, t, size));
+    }
+    if s.setup_wizard_open {
+        root = root.child(pages::modals::setup_wizard_modal(s, t, size));
+    }
+    if let Some(el) = pages::walkthrough::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    if let Some(el) = pages::meeting_setup::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    if let Some(el) = pages::settings_automate::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    if let Some(el) = pages::remote_panels::overlay_modal(s, t, size) {
+        root = root.child(el);
+    }
+    root
+}
+
 #[must_use]
 pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> El {
     // Fullscreen headless preview scenes for Snap Picker / Markup / Live Ink overlays.
@@ -153,6 +203,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     .min_h(0.0)
                     .w_full(),
             );
+        let root = attach_modals(root, s, t, size);
         return attach_global_overlays(root, s, t, size);
     }
 
@@ -382,52 +433,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
         }
     }
 
-    // Modals (layered in priority order)
-    if let Some(entry) = &s.viewing_entry {
-        root = root.child(pages::history::viewer_modal(s, t, entry, size));
-    }
-    if s.history_calendar.is_some() {
-        root = root.child(pages::extra_modals::history_calendar_modal(s, t, size));
-    }
-    if s.history_export.is_some() {
-        root = root.child(pages::extra_modals::history_export_modal(s, t, size));
-    }
-    if s.stats_open {
-        root = root.child(pages::stats::modal(s, t, size));
-    }
-    if s.profile_editor.is_some() {
-        root = root.child(pages::extra_modals::profile_editor_modal(s, t, size));
-    }
-    if s.hotkey_capture.is_some() {
-        root = root.child(pages::extra_modals::hotkey_capture_modal(s, t, size));
-    }
-    if s.update_modal.open {
-        root = root.child(pages::extra_modals::app_update_modal(s, t, size));
-    }
-    if s.scratchpad_open {
-        root = root.child(pages::modals::scratchpad_modal(s, t, size));
-    }
-    if s.logs_open {
-        root = root.child(pages::modals::logs_modal(s, t, size));
-    }
-    if s.log_review.is_some() {
-        root = root.child(pages::extra_modals::log_review_modal(s, t, size));
-    }
-    if s.setup_wizard_open {
-        root = root.child(pages::modals::setup_wizard_modal(s, t, size));
-    }
-    if let Some(el) = pages::walkthrough::overlay_modal(s, t, size) {
-        root = root.child(el);
-    }
-    if let Some(el) = pages::meeting_setup::overlay_modal(s, t, size) {
-        root = root.child(el);
-    }
-    if let Some(el) = pages::settings_automate::overlay_modal(s, t, size) {
-        root = root.child(el);
-    }
-    if let Some(el) = pages::remote_panels::overlay_modal(s, t, size) {
-        root = root.child(el);
-    }
+    let root = attach_modals(root, s, t, size);
     attach_global_overlays(root, s, t, size)
 }
 

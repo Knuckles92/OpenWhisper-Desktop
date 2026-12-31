@@ -915,10 +915,41 @@ fn modal_shell_inner(
         );
     }
 
+    let whole = col()
+        .w_full()
+        .h_full()
+        .child(header)
+        .child(divider(t).key(format!("{key}-rule")))
+        .child(body.grow(1.0).min_h(0.0).w_full());
+    let dismiss = on_close.filter(|_| click_outside_dismiss);
+    dialog_frame(t, key, title_str, size, dismiss, whole)
+}
+
+/// A window of its own over the app, without a title row: Escape or a click outside closes it.
+#[must_use]
+pub fn window_dialog(
+    t: &Theme,
+    key: &'static str,
+    title: impl Into<String>,
+    size: (f32, f32),
+    on_close: fn(&mut AppState, &mut Tx),
+    body: El,
+) -> El {
+    dialog_frame(t, key, title.into(), size, Some(on_close), body)
+}
+
+fn dialog_frame(
+    t: &Theme,
+    key: &'static str,
+    title: String,
+    size: (f32, f32),
+    dismiss: Option<fn(&mut AppState, &mut Tx)>,
+    body: El,
+) -> El {
     let mut dialog = col()
         .key(key)
         .role("dialog")
-        .label(title_str)
+        .label(title)
         .size(size.0, size.1)
         .radius(12.0)
         .clip_rounded(12.0)
@@ -927,11 +958,9 @@ fn modal_shell_inner(
         .shadow(20.0, 56.0, t.shadow)
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .transition_motion(MOTION_POP, MOTION_SNAP)
-        .child(header)
-        .child(divider(t).key(format!("{key}-rule")))
-        .child(body.grow(1.0).min_h(0.0).w_full());
+        .child(body);
 
-    if click_outside_dismiss && let Some(close_fn) = on_close {
+    if let Some(close_fn) = dismiss {
         dialog = dialog.modal_tx(true, close_fn);
     } else {
         dialog = dialog.modal_trap();

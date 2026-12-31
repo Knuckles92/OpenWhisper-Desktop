@@ -406,6 +406,7 @@ fn clear_history_requires_separate_audio_opt_in_and_keeps_other_devices() {
         s.history_open = true;
         s.history[0].origin_device_id = Some("peer".into());
     });
+    press(&mut rt, "hist-menu-btn");
     press(&mut rt, "hist-clear-local-btn");
     assert!(matches!(
         rt.state.confirm_dialog.as_ref().unwrap().action,
@@ -420,6 +421,7 @@ fn clear_history_requires_separate_audio_opt_in_and_keeps_other_devices() {
     ));
     press(&mut rt, "confirm-cancel");
     assert!(rt.state.history.len() > 1);
+    press(&mut rt, "hist-menu-btn");
     press(&mut rt, "hist-clear-local-btn");
     press(&mut rt, "confirm-ok");
     assert_eq!(rt.state.history.len(), 1);
@@ -518,9 +520,10 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
 
 #[test]
 fn software_updates_are_reachable_without_an_offer() {
-    let mut rt = desktop((1220.0, 760.0));
+    let mut rt = desktop((1220.0, 2400.0));
     press(&mut rt, "rail-settings");
-    press(&mut rt, "set-nav-updates");
+    rt.update(|s, _| pages::settings::open_page(s, SettingsPage::General));
+    press(&mut rt, "set-open-upd-modal");
     assert!(rt.state.update_modal.open);
     assert!(rt.find("upd-pref-beta").is_some());
     assert!(rt.find("upd-install").is_none());

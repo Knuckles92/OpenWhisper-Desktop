@@ -363,7 +363,6 @@ fn workspace(s: &AppState, t: &Theme, detail: Option<&UiMeetingDetail>) -> El {
                 .fill(t.sunken)
                 .scroll(ScrollSpec {
                     stick_bottom: tab == TRANSCRIPT,
-                    ..Default::default()
                 })
                 .child(body.px(14.0).py(10.0)),
         );

@@ -376,7 +376,7 @@ fn view_items(s: &AppState, t: &Theme) -> Vec<El> {
         "view-dashboard",
         "Open Meeting Dashboard",
         "",
-        |s, tx| open_dashboard(s, tx),
+        open_dashboard,
     ));
     items.push(separator(t, "view-sep-2"));
     for (mode, key, label) in [
