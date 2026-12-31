@@ -43,6 +43,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const OVERLAY_PILL_W: f32 = 300.0;
+/// The overlay's right end, which cancels a dictation being worked on.
+pub const CANCEL_STRIP: f32 = 44.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -68,51 +70,81 @@ pub enum DropdownMenu {
     Lang,
     Look,
     MeetingMic,
+    Model,
+    Restyle,
+    Profile,
+    MeetingMore,
+    MeetingReader,
+    /// `☰` on the History panel.
+    History,
+    /// Right-click on a History entry.
+    HistoryEntry,
+    /// `☰` on the Past Meetings panel.
+    PastMeetings,
+    WalkthroughDelay,
+    WalkthroughAgent,
+    WalkthroughStyle,
+    WalkthroughCopy,
+    ReviewCopy,
+    ReviewMore,
+    ReviewVersion,
+    File,
+    View,
+    Help,
+    /// The list in `AppState::choice_menu`.
+    Choice,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SettingsGroup {
+/// A page of Settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SettingsPage {
+    #[default]
+    Home,
+    Recording,
+    VoiceModel,
+    Cleanup,
+    RemoteEngine,
+    Walkthroughs,
+    Dictionary,
+    Snippets,
+    Styles,
+    Rules,
+    Profiles,
+    Commands,
+    Actions,
+    Hooks,
+    Plugins,
+    Mcp,
+    MeetingVoice,
+    MeetingCalls,
+    MeetingInsights,
+    MeetingJudge,
+    MeetingAfter,
+    MeetingDashboard,
+    Models,
+    Folders,
+    HostMode,
+    Backup,
     General,
-    AudioSpeech,
-    AiCleanup,
     Appearance,
-    Personalize,
-    MeetingsWalkthrough,
-    Automation,
-    Remote,
-    StorageUpdates,
+    Hotkeys,
+    ApiKeys,
+    About,
     Developer,
 }
 
-impl SettingsGroup {
-    pub const ALL: [Self; 10] = [
-        Self::General,
-        Self::AudioSpeech,
-        Self::AiCleanup,
-        Self::Appearance,
-        Self::Personalize,
-        Self::MeetingsWalkthrough,
-        Self::Automation,
-        Self::Remote,
-        Self::StorageUpdates,
-        Self::Developer,
-    ];
+/// What picking a value in a list does.
+pub type Pick = std::rc::Rc<dyn Fn(&mut AppState, &str)>;
 
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::AudioSpeech => "Audio & Speech",
-            Self::AiCleanup => "AI & Cleanup",
-            Self::Appearance => "Overlay & Look",
-            Self::Personalize => "Personalize",
-            Self::MeetingsWalkthrough => "Meetings & Guide",
-            Self::Automation => "Automation & MCP",
-            Self::Remote => "Remote Engine",
-            Self::StorageUpdates => "Storage & Updates",
-            Self::Developer => "Developer options",
-        }
-    }
+/// The open list of a drop-down that carries its own values: what they are and what picking does.
+#[derive(Clone)]
+pub struct ChoiceMenu {
+    pub anchor: String,
+    pub title: String,
+    /// Each value and the words it is shown as.
+    pub options: Vec<(String, String)>,
+    pub current: String,
+    pub pick: Pick,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,14 +153,6 @@ pub enum MeetingReaderTab {
     Notes,
     Insights,
     Summary,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PersonalizeTab {
-    Dictionary,
-    Snippets,
-    AppStyles,
-    CleanupRules,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -229,9 +253,15 @@ pub struct AppState {
     pub dark_override: Option<bool>,
     pub painted_dark: Cell<bool>,
     pub menu: Option<DropdownMenu>,
+    /// Key of the control the open menu hangs from.
+    pub menu_anchor: &'static str,
+    pub about_open: bool,
+    /// The cleanup profile whose tile was right-clicked, and where.
+    pub profile_menu: (String, [f32; 2]),
     pub history_open: bool,
     pub settings_open: bool,
-    pub settings_group: SettingsGroup,
+    pub settings_page: SettingsPage,
+    pub choice_menu: Option<ChoiceMenu>,
     pub settings_query: TextEdit,
     pub stats_open: bool,
     pub scratchpad_open: bool,
@@ -339,9 +369,17 @@ pub struct AppState {
     pub history_search_debounce_secs: f32,
     pub history_starred_only: bool,
     pub history_source_filter: Option<String>,
-    pub sidebar_show_history_override: bool,
+    pub walkthrough_query: TextEdit,
+    pub meeting_query: TextEdit,
+    /// The History entry its right-click menu is about, and where that opened.
+    pub entry_menu: (String, [f32; 2]),
+    /// The main window's content size in points, once the system has reported it.
+    pub window_size: Option<(f32, f32)>,
+    /// Whether the window is already wider by the side panel.
+    pub widened_for_panel: bool,
     pub viewing_entry: Option<UiHistoryEntry>,
     pub viewing_raw_tab: bool,
+    pub viewer_part: crate::pages::history::ViewerPart,
     pub viewer_find_open: bool,
     pub viewer_find_query: TextEdit,
     pub viewer_zoom_pct: u16,
@@ -386,7 +424,6 @@ pub struct AppState {
     pub walkthrough_title_input: TextEdit,
 
     // Personalization (Settings -> Personalize)
-    pub personalize_tab: PersonalizeTab,
     pub dictionary: Vec<UiDictionaryEntry>,
     pub snippets: Vec<UiSnippetEntry>,
     pub app_styles: Vec<UiAppStyleRule>,
@@ -397,7 +434,6 @@ pub struct AppState {
     pub snippet_expand_input: TextEdit,
     pub style_app_input: TextEdit,
     pub style_tone_input: TextEdit,
-    pub rule_name_input: TextEdit,
     pub rule_inst_input: TextEdit,
 
     // AI keys & custom prompt
@@ -466,9 +502,13 @@ impl AppState {
             dark_override: None,
             painted_dark: Cell::new(true),
             menu: None,
+            menu_anchor: "",
+            about_open: false,
+            profile_menu: (String::new(), [0.0; 2]),
             history_open: false,
             settings_open: false,
-            settings_group: SettingsGroup::General,
+            settings_page: SettingsPage::Home,
+            choice_menu: None,
             settings_query: TextEdit::new(""),
             stats_open: false,
             scratchpad_open: false,
@@ -573,9 +613,14 @@ impl AppState {
             history_search_debounce_secs: 0.0,
             history_starred_only: false,
             history_source_filter: None,
-            sidebar_show_history_override: false,
+            walkthrough_query: TextEdit::new(""),
+            meeting_query: TextEdit::new(""),
+            entry_menu: (String::new(), [0.0; 2]),
+            window_size: None,
+            widened_for_panel: false,
             viewing_entry: None,
             viewing_raw_tab: false,
+            viewer_part: Default::default(),
             viewer_find_open: false,
             viewer_find_query: TextEdit::new(""),
             viewer_zoom_pct: 100,
@@ -619,7 +664,6 @@ impl AppState {
             walkthrough_paused: false,
             walkthrough_writing: false,
             walkthrough_title_input: TextEdit::new(""),
-            personalize_tab: PersonalizeTab::Dictionary,
             dictionary: Vec::new(),
             snippets: Vec::new(),
             app_styles: Vec::new(),
@@ -630,7 +674,6 @@ impl AppState {
             snippet_expand_input: TextEdit::new(""),
             style_app_input: TextEdit::new(""),
             style_tone_input: TextEdit::new(""),
-            rule_name_input: TextEdit::new(""),
             rule_inst_input: TextEdit::new(""),
             api_keys: Vec::new(),
             api_key_provider: "openai".into(),
@@ -1434,6 +1477,72 @@ impl AppState {
     }
 
     /// Switch between Normal, Compact, and Host Dashboard window modes with auto-refresh and persistence.
+    /// Opens `menu` under the control keyed `anchor`.
+    pub fn open_menu(&mut self, menu: DropdownMenu, anchor: &'static str) {
+        self.menu = Some(menu);
+        self.menu_anchor = anchor;
+    }
+
+    pub fn open_profile_menu(&mut self, profile_id: String, at: [f32; 2]) {
+        self.profile_menu = (profile_id, at);
+        self.menu = Some(DropdownMenu::Profile);
+    }
+
+    pub fn open_entry_menu(&mut self, id: String, at: [f32; 2]) {
+        self.entry_menu = (id, at);
+        self.menu = Some(DropdownMenu::HistoryEntry);
+    }
+
+    pub fn toggle_mic_test(&mut self) {
+        let start = !self.mic_test_active;
+        if let Some(b) = self.backend.clone() {
+            b.toggle_mic_test(start, self.settings.audio_input_device_id.clone());
+        } else {
+            self.mic_test_active = start;
+        }
+    }
+
+    pub fn open_stats(&mut self) {
+        self.stats_open = true;
+        self.menu = None;
+        if let Some(b) = self.backend.clone() {
+            b.refresh_stats();
+            b.get_usage();
+        }
+    }
+
+    pub fn open_logs(&mut self) {
+        self.logs_open = true;
+        if let Some(b) = self.backend.clone() {
+            b.read_log_page(
+                self.log_selected_day.clone(),
+                String::new(),
+                self.log_filter.text.clone(),
+                self.log_crash_tab,
+            );
+        } else {
+            self.refresh_logs_from_disk();
+        }
+    }
+
+    pub fn toggle_host_view(&mut self) {
+        self.switch_window_mode(if self.window_mode == WindowMode::Host {
+            WindowMode::Normal
+        } else {
+            WindowMode::Host
+        });
+    }
+
+    /// Hides the main window; the tray icon brings it back.
+    pub fn minimize_to_tray(&mut self) {
+        self.menu = None;
+        if self.tray_available
+            && let Some(window) = &self.main_handle
+        {
+            window.hide();
+        }
+    }
+
     pub fn switch_window_mode(&mut self, mode: WindowMode) {
         self.menu = None;
         if (mode == WindowMode::Host && self.client_only) || self.window_mode == mode {
@@ -1477,9 +1586,7 @@ impl AppState {
                 "py" => {
                     let p = path.to_string_lossy().into_owned();
                     self.settings_open = true;
-                    self.settings_group = SettingsGroup::Automation;
-                    self.set_deep.show_home = false;
-                    self.set_deep.automate_tab = crate::state_settings::AutomateTab::Plugins;
+                    self.settings_page = SettingsPage::Plugins;
                     self.set_deep.plugin_local_path = TextEdit::new(&p);
                     if let Some(b) = self.backend.clone() {
                         self.set_deep.plugin_busy = true;
@@ -1495,9 +1602,7 @@ impl AppState {
                 "owbackup" => {
                     let p = path.to_string_lossy().into_owned();
                     self.settings_open = true;
-                    self.settings_group = SettingsGroup::StorageUpdates;
-                    self.set_deep.show_home = false;
-                    self.set_deep.storage_tab = crate::state_settings::StorageTab::StorageBackups;
+                    self.settings_page = SettingsPage::Backup;
                     self.set_deep.restore_path_input = TextEdit::new(&p);
                     if let Some(b) = self.backend.clone() {
                         b.inspect_backup(p);
@@ -1747,6 +1852,7 @@ impl AppState {
             year: day.0,
             month: day.1,
             selected_day: Some(day),
+            ..Default::default()
         });
         self.load_archive();
     }
@@ -1759,7 +1865,8 @@ impl AppState {
         self.editing_notes = TextEdit::new("");
         self.editing_summary = TextEdit::new("");
         self.editing_tags = TextEdit::new(entry.tags.join(", "));
-        self.viewing_raw_tab = false;
+        self.viewing_raw_tab = entry.version == Some(ow_db::history::TranscriptVersion::Original);
+        self.viewer_part = Default::default();
         self.viewer_find_open = false;
         self.viewer_find_query = TextEdit::new("");
         self.viewer_annotation = None;
@@ -1867,7 +1974,7 @@ impl AppState {
     pub fn next_wake_interval(&self) -> Option<Duration> {
         if self.overlay_phase != OverlayPhase::Idle
             || self.mic_test_active
-            || (self.settings_open && self.settings_group == SettingsGroup::Appearance)
+            || (self.settings_open && self.settings_page == SettingsPage::Appearance)
         {
             return Some(Duration::from_millis(16));
         }
@@ -2072,7 +2179,7 @@ impl AppState {
             }
         }
 
-        if self.settings_open && self.settings_group == SettingsGroup::Appearance {
+        if self.settings_open && self.settings_page == SettingsPage::Appearance {
             let lvl = voice::sample_level(self.demo_voice.time + dt);
             self.demo_voice.advance(dt, lvl);
             let dark = self.painted_dark.get();
@@ -2116,6 +2223,7 @@ impl AppState {
                     self.overlay_phase = OverlayPhase::Idle;
                     rebuild = true;
                 }
+                OverlayPhase::Error if self.overlay_age < self.error_reading_secs() => {}
                 OverlayPhase::Canceled | OverlayPhase::Error if self.overlay_age > 1.1 => {
                     self.overlay_phase = OverlayPhase::Idle;
                     rebuild = true;
@@ -2128,16 +2236,30 @@ impl AppState {
         rebuild
     }
 
+    /// How long a problem stays on the overlay: long enough to read it.
+    fn error_reading_secs(&self) -> f32 {
+        let letters = self
+            .overlay_error_text
+            .as_ref()
+            .map_or(0, |e| e.chars().count());
+        (letters as f32).mul_add(0.025, 2.5)
+    }
+
     pub fn repaint_live_shapes(&mut self, dark: bool) {
         let t = theme(dark);
         let look = self.look;
         let v = &self.voice;
         let age = self.overlay_age;
         let w = OVERLAY_PILL_W;
+        // The cancel strip slides in from the right when the work starts.
+        let content = match self.overlay_phase {
+            OverlayPhase::Transcribing => w - CANCEL_STRIP * smooth(age / 0.25),
+            _ => w - CANCEL_STRIP,
+        };
         self.band.update(|s| match self.overlay_phase {
             OverlayPhase::Recording => listen(s, look, v, w, smooth(age / 0.35), dark),
-            OverlayPhase::Transcribing => work(s, look, v, w, smooth(age / 0.5), age, dark),
-            OverlayPhase::Cleaning => tidy(s, w, age, t.text, t.purple),
+            OverlayPhase::Transcribing => work(s, look, v, content, smooth(age / 0.5), age, dark),
+            OverlayPhase::Cleaning => tidy(s, content, age, t.text, t.purple),
             OverlayPhase::Done => verdict(s, w, age, true, t.green, [t.accent, t.amber, t.purple]),
             OverlayPhase::Canceled | OverlayPhase::Error => {
                 verdict(s, w, age, false, t.red, [t.red; 3])
@@ -2305,80 +2427,54 @@ impl AppState {
         }
     }
 
+    /// Saves one setting of the app core that the app settings above don't carry.
+    pub fn save_core(&mut self, key: &str, value: impl Into<serde_json::Value>) {
+        self.save_core_all([(key, value.into())]);
+    }
+
+    /// Saves several core settings that must change together.
+    pub fn save_core_all<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = (&'a str, serde_json::Value)>,
+    ) {
+        let patch: serde_json::Map<_, _> = changes
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        // Shown at once. A refused change comes back with the saved values.
+        self.set_deep.core.extend(patch.clone());
+        if let Some(b) = self.backend.clone() {
+            b.patch_core(patch);
+        }
+    }
+
+    /// Opens a drop-down's own list under the control keyed `menu.anchor`.
+    pub fn open_choice(&mut self, menu: ChoiceMenu) {
+        self.choice_menu = Some(menu);
+        self.menu = Some(DropdownMenu::Choice);
+    }
+
     pub fn dispatch_patch_settings(&mut self, patch: ow_app::controller::UiAppSettingsPatch) {
         if let Some(bridge) = self.backend.clone() {
             bridge.update_settings(patch);
         } else {
+            // Without a backend the preview keeps the change itself.
+            let merged = serde_json::to_value(&self.settings).and_then(|mut all| {
+                if let (Some(all), Ok(serde_json::Value::Object(patch))) =
+                    (all.as_object_mut(), serde_json::to_value(&patch))
+                {
+                    all.extend(patch.into_iter().filter(|(_, value)| !value.is_null()));
+                }
+                serde_json::from_value(all)
+            });
+            if let Ok(settings) = merged {
+                self.settings = settings;
+            }
             if let Some(look) = patch.overlay_look {
-                self.settings.overlay_look = look.clone();
                 self.look = ow_app::controller::parse_recording_overlay_look(&look);
             }
-            if let Some(theme_mode) = patch.theme_mode {
-                self.settings.theme_mode = theme_mode;
+            if patch.theme_mode.is_some() {
                 self.apply_theme_from_settings();
-            }
-            if let Some(accent) = patch.accent_color {
-                self.settings.accent_color = accent;
-            }
-            if let Some(scale) = patch.font_scale {
-                self.settings.font_scale = scale;
-            }
-            if let Some(parts) = patch.overlay_label_parts {
-                self.settings.overlay_label_parts = Some(parts);
-            }
-            if let Some(layout) = patch.preview_layout {
-                self.settings.preview_layout = layout;
-            }
-            if let Some(pt) = patch.preview_font_size_pt {
-                self.settings.preview_font_size_pt = pt;
-            }
-            if let Some(v) = patch.auto_paste {
-                self.settings.auto_paste = v;
-            }
-            if let Some(v) = patch.copy_to_clipboard {
-                self.settings.copy_to_clipboard = v;
-            }
-            if let Some(v) = patch.restore_clipboard {
-                self.settings.restore_clipboard = v;
-            }
-            if let Some(v) = patch.minimize_to_tray {
-                self.settings.minimize_to_tray = v;
-            }
-            if let Some(v) = patch.launch_at_login {
-                self.settings.launch_at_login = v;
-            }
-            if let Some(v) = patch.streaming_enabled {
-                self.settings.streaming_enabled = v;
-            }
-            if let Some(v) = patch.echo_cancellation {
-                self.settings.echo_cancellation = v;
-            }
-            if let Some(v) = patch.noise_suppression {
-                self.settings.noise_suppression = v;
-            }
-            if let Some(v) = patch.vad_enabled {
-                self.settings.vad_enabled = v;
-            }
-            if let Some(v) = patch.cleanup_enabled {
-                self.settings.cleanup_enabled = v;
-            }
-            if let Some(v) = patch.meeting_auto_notes {
-                self.settings.meeting_auto_notes = v;
-            }
-            if let Some(v) = patch.meeting_insights_enabled {
-                self.settings.meeting_insights_enabled = v;
-            }
-            if let Some(v) = patch.walkthrough_ai_writeup {
-                self.settings.walkthrough_ai_writeup = v;
-            }
-            if let Some(v) = patch.mcp_allow_write_tools {
-                self.settings.mcp_allow_write_tools = v;
-            }
-            if let Some(v) = patch.check_for_updates {
-                self.settings.check_for_updates = v;
-            }
-            if let Some(v) = patch.developer_mode {
-                self.settings.developer_mode = v;
             }
         }
     }

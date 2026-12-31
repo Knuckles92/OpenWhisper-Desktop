@@ -1,4 +1,4 @@
-//! OpenWhisper colour tokens (matching `ui/src/theme/tokens.css`), elevation helpers,
+//! OpenWhisper colour tokens (the Python app's `ui_qt/utils/palette.py`), surface helpers,
 //! typography helpers, and Rune motion tokens inspired by `kit-gallery` & `rune-kit`.
 
 use rune::tok::motion;
@@ -60,6 +60,8 @@ pub struct Theme {
     pub purple: Color,
     pub purple_text: Color,
     pub purple_wash: Color,
+    /// Teal, the fourth colour a cleanup profile can have.
+    pub cyan: Color,
     /// Icon tones shared by every accent preset (see `icons::tint`).
     pub icon_blue: Color,
     pub icon_green: Color,
@@ -81,11 +83,7 @@ impl Theme {
     /// Subtle hairline divider colour tuned for dark & light layering (inspired by `rune-kit` `border_weak`).
     #[must_use]
     pub fn border_subtle(&self) -> Color {
-        if self.dark {
-            Color::WHITE.alpha(0.085)
-        } else {
-            Color::BLACK.alpha(0.085)
-        }
+        if self.dark { self.surface } else { self.border }
     }
 
     /// Subtle translucent hover tint for ghost/flat interactive controls.
@@ -130,33 +128,6 @@ impl Theme {
         self.red.alpha(if self.dark { 0.84 } else { 0.76 })
     }
 
-    /// Crisp near-surface contact shadow under cards and raised buttons.
-    #[must_use]
-    pub fn card_shadow(&self) -> Color {
-        Color::BLACK.alpha(if self.dark { 0.28 } else { 0.065 })
-    }
-
-    /// Soft ambient elevation shadow under panels, cards, and floating sheets.
-    #[must_use]
-    pub fn card_shadow_ambient(&self) -> Color {
-        Color::BLACK.alpha(if self.dark { 0.16 } else { 0.045 })
-    }
-
-    /// Hairline contact edge under knobs and raised primary controls.
-    #[must_use]
-    pub fn control_edge(&self) -> Color {
-        Color::BLACK.alpha(if self.dark { 0.34 } else { 0.16 })
-    }
-
-    /// Subtle top-to-bottom sheen gradient for solid primary accent buttons (`rune-kit` style).
-    #[must_use]
-    pub fn accent_sheen(&self) -> [Color; 2] {
-        [
-            Color::WHITE.alpha(if self.dark { 0.16 } else { 0.20 }),
-            Color::WHITE.alpha(0.0),
-        ]
-    }
-
     /// Sunken surface fill for inline code pills and fenced code blocks.
     #[must_use]
     pub fn code_bg(&self) -> Color {
@@ -184,77 +155,79 @@ pub fn theme(dark: bool) -> Theme {
     if dark {
         Theme {
             dark,
-            bg: c(0x18181b),
-            rail: c(0x121215),
-            surface: c(0x26262b),
-            hover: c(0x323238),
-            sunken: c(0x1e1e22),
-            field: c(0x16161a),
-            border: c(0x34343c),
-            border_strong: c(0x4a4a54),
+            bg: c(0x1c1c1e),
+            rail: c(0x161618),
+            surface: c(0x2c2c2e),
+            hover: c(0x3a3a3c),
+            sunken: c(0x232326),
+            field: c(0x1c1c1e),
+            border: c(0x3a3a3c),
+            border_strong: c(0x48484a),
             text: c(0xf5f5f7),
-            body: c(0xd8d8df),
-            muted: c(0x9b9ba4),
-            faint: c(0x74747e),
+            body: c(0xd1d1d6),
+            muted: c(0x98989d),
+            faint: c(0x757579),
             accent: c(0x0a84ff),
-            accent_soft: c(0x6cb4ff),
-            tint: c(0x163154),
+            accent_soft: c(0x6fb1ff),
+            tint: c(0x17345a),
             green: c(0x30d158),
-            green_text: c(0x34d860),
-            green_wash: c(0x173121),
+            green_text: c(0x30d158),
+            green_wash: c(0x203d28),
             red: c(0xff453a),
-            red_text: c(0xff6b63),
-            red_wash: c(0x3b1c1e),
+            red_text: c(0xff6961),
+            red_wash: c(0x3a2023),
             amber: c(0xff9f0a),
-            amber_text: c(0xffb84d),
-            amber_wash: c(0x372814),
+            amber_text: c(0xe0a052),
+            amber_wash: c(0x3a2f1a),
             purple: c(0xbf5af2),
-            purple_text: c(0xd49ff7),
-            purple_wash: c(0x311e3e),
-            icon_blue: c(0x72baff),
-            icon_green: c(0x42df91),
+            purple_text: c(0xd29bf5),
+            purple_wash: c(0x392744),
+            cyan: c(0x64d2ff),
+            icon_blue: c(0x6fb1ff),
+            icon_green: c(0x30d158),
             icon_amber: c(0xe0a052),
-            icon_purple: c(0x8078ff),
-            off: c(0x46464f),
-            pill: c(0x18181c).alpha(0.93),
-            pill_border: c(0x5a5a66).alpha(0.65),
+            icon_purple: c(0xd29bf5),
+            off: c(0x545456),
+            pill: c(0x1c1c1e).alpha(0.93),
+            pill_border: c(0x545456).alpha(0.67),
             shadow: Color::BLACK.alpha(0.52),
         }
     } else {
         Theme {
             dark,
-            bg: c(0xf3f3f7),
-            rail: c(0xeaeaef),
+            bg: c(0xf2f2f7),
+            rail: c(0xe9e9ee),
             surface: c(0xffffff),
-            hover: c(0xe6e6ec),
-            sunken: c(0xfafafc),
-            field: c(0xf1f1f6),
-            border: c(0xd8d8e0),
-            border_strong: c(0xc2c2cc),
-            text: c(0x18181b),
-            body: c(0x36363c),
-            muted: c(0x5e5e68),
-            faint: c(0x7b7b86),
+            hover: c(0xe9e9ee),
+            sunken: c(0xf7f7f9),
+            field: c(0xf2f2f7),
+            border: c(0xd9d9de),
+            border_strong: c(0xc7c7cc),
+            text: c(0x1d1d1f),
+            body: c(0x3a3a3c),
+            muted: c(0x636368),
+            faint: c(0x7c7c82),
             accent: c(0x007aff),
-            accent_soft: c(0x0060df),
-            tint: c(0xdbeafe),
+            accent_soft: c(0x0066cc),
+            tint: c(0xd6e7fb),
             green: c(0x34c759),
-            green_text: c(0x1b8739),
-            green_wash: c(0xe2f6e8),
+            green_text: c(0x1e8e3e),
+            green_wash: c(0xd0eadb),
             red: c(0xff3b30),
-            red_text: c(0xd40014),
+            red_text: c(0xd70015),
             red_wash: c(0xfde8e7),
             amber: c(0xff9500),
-            amber_text: c(0xab4d00),
-            amber_wash: c(0xfef3e0),
+            amber_text: c(0xb25e00),
+            amber_wash: c(0xfdf0dc),
             purple: c(0xaf52de),
-            purple_text: c(0x8838bf),
-            purple_wash: c(0xf3e8fa),
-            icon_blue: c(0x0068d6),
-            icon_green: c(0x1b8739),
-            icon_amber: c(0xab5a00),
-            icon_purple: c(0x5b50d6),
-            off: c(0xcacad2),
+            purple_text: c(0x8e3fc4),
+            purple_wash: c(0xe6d5f3),
+            cyan: c(0x0b7fcf),
+            icon_blue: c(0x0066cc),
+            icon_green: c(0x1e8e3e),
+            icon_amber: c(0xb25e00),
+            icon_purple: c(0x8e3fc4),
+            off: c(0xc7c7cc),
             pill: c(0xfcfcfd).alpha(0.96),
             pill_border: Color::BLACK.alpha(0.14),
             shadow: Color::BLACK.alpha(0.18),
@@ -262,23 +235,56 @@ pub fn theme(dark: bool) -> Theme {
     }
 }
 
-/// Profile accent tone by index.
-#[must_use]
-pub fn profile_tone(t: &Theme, index: usize) -> Color {
-    match index % 4 {
-        0 => t.accent_soft,
-        1 => t.green_text,
-        2 => t.amber_text,
-        _ => t.purple_text,
-    }
+/// A linear colour channel as its 0-255 sRGB value.
+fn encode_srgb(c: f32) -> f32 {
+    let encoded = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    encoded * 255.0
 }
 
-/// Soft background wash for a profile card.
+/// `amount` of `top` over `under`, blended as the Python app's painter does.
 #[must_use]
-pub fn profile_wash(t: &Theme, index: usize) -> Color {
-    let dark = [0x1c324e, 0x1d3824, 0x352917, 0x362242];
-    let light = [0xe2edfd, 0xe2f6e8, 0xfef3e0, 0xf3e8fa];
-    Color::srgb(if t.dark { dark } else { light }[index % 4])
+pub fn blend(under: Color, top: Color, amount: f32) -> Color {
+    let [u, t] = [under, top].map(|color| [color.r, color.g, color.b].map(encode_srgb));
+    let [r, g, b] = [0, 1, 2].map(|i| (u[i] + (t[i] - u[i]) * amount).round() as u8);
+    Color::srgb_u8(r, g, b)
+}
+
+/// How much of a profile's colour shows over the window: its tile, and the tile under the pointer.
+const TINT_REST: f32 = 0.18;
+const TINT_HOVER: f32 = 0.28;
+
+/// One colour a cleanup profile's tile, stage and recordings are drawn in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ProfileTint {
+    pub ink: Color,
+    pub rest: Color,
+    pub hover: Color,
+}
+
+/// The colour saved for a profile, else the one its place in the list gives.
+#[must_use]
+pub fn profile_tint(t: &Theme, color: &str, place: usize) -> ProfileTint {
+    const ORDER: [&str; 5] = ["blue", "purple", "amber", "teal", "green"];
+    let index = ORDER
+        .iter()
+        .position(|name| *name == color)
+        .unwrap_or(place % ORDER.len());
+    let (fill, ink) = [
+        (t.accent, t.accent_soft),
+        (t.purple, t.purple_text),
+        (t.amber, t.amber_text),
+        (t.cyan, t.cyan),
+        (t.green, t.green_text),
+    ][index];
+    ProfileTint {
+        ink,
+        rest: blend(t.bg, fill, TINT_REST),
+        hover: blend(t.bg, fill, TINT_HOVER),
+    }
 }
 
 /// Speaker badge colour by speaker index.

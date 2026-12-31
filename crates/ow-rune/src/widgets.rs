@@ -4,7 +4,7 @@
 
 use crate::icons;
 use crate::state::AppState;
-use crate::theme::{MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, font, mono};
+use crate::theme::{MOTION_INSTANT, MOTION_POP, MOTION_SNAP, Theme, blend, font, mono};
 use rune::{
     Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Span, TextEdit, Transition, Tx, col, el,
     icon, rich, row, text, text_input,
@@ -13,12 +13,9 @@ use rune::{
 #[must_use]
 pub fn panel(t: &Theme) -> El {
     col()
-        .radius(16.0)
-        .continuous_corners()
+        .radius(14.0)
         .fill(t.sunken)
-        .border(t.hairline(), t.border)
-        .shadow(1.0, 2.0, t.card_shadow())
-        .shadow(6.0, 18.0, t.card_shadow_ambient())
+        .border(t.hairline(), t.border_subtle())
 }
 
 #[must_use]
@@ -26,32 +23,29 @@ pub fn card(t: &Theme) -> El {
     col()
         .w_full()
         .padding(16.0)
-        .radius(14.0)
-        .continuous_corners()
+        .radius(12.0)
         .fill(t.surface)
         .border(t.hairline(), t.border)
-        .shadow(1.0, 2.0, t.card_shadow())
-        .shadow(4.0, 14.0, t.card_shadow_ambient())
 }
 
 #[must_use]
 pub fn heading(t: &Theme, label: impl Into<String>) -> El {
     text(label.into())
-        .font(font(20.0, 650.0).tracking(-0.25).lh(26.0))
+        .font(font(18.0, 700.0).lh(24.0))
         .color(t.text)
 }
 
 #[must_use]
 pub fn subheading(t: &Theme, label: impl Into<String>) -> El {
     text(label.into())
-        .font(font(15.0, 600.0).tracking(-0.1).lh(21.0))
+        .font(font(15.0, 600.0).lh(20.0))
         .color(t.text)
 }
 
 #[must_use]
 pub fn section_label(t: &Theme, label: impl Into<String>) -> El {
     text(label.into())
-        .font(font(12.0, 600.0).lh(16.0))
+        .font(font(13.0, 600.0).lh(17.0))
         .color(t.muted)
 }
 
@@ -72,7 +66,6 @@ pub fn badge(label: impl Into<String>, fg: Color, bg: Color) -> El {
         .radius(11.0)
         .continuous_corners()
         .fill(bg)
-        .border(1.0, fg.alpha(0.18))
         .child(
             text(label.into())
                 .font(font(11.0, 600.0).lh(14.0))
@@ -241,7 +234,6 @@ pub fn audio_player_bar(
                         .radius(6.0)
                         .fill(Color::WHITE)
                         .border(2.0, t.accent)
-                        .shadow(1.0, 3.0, t.card_shadow())
                         .a11y_hidden(),
                 )
                 .child(el().grow(rem_frac).h_full()),
@@ -265,7 +257,6 @@ pub fn audio_player_bar(
                 t.border
             },
         )
-        .shadow(1.0, 3.0, t.card_shadow())
         .child(
             icon_button(
                 t,
@@ -390,51 +381,344 @@ pub fn pill_button(
     mark: Option<&'static Icon>,
     accent: bool,
 ) -> El {
-    let label_str = label.into();
     let fg = if accent { Color::WHITE } else { t.text };
-    let mut b = row()
-        .key(key.into())
+    let tone = mark.map(|ic| if accent { fg } else { icons::tint(t, ic, fg) });
+    let button = button_base(t, key.into(), label.into(), mark.zip(tone), fg);
+    if accent {
+        button
+            .fill(t.accent)
+            .hover_brightness(1.08)
+            .press_brightness(0.9)
+    } else {
+        button
+            .border(1.0, t.border_strong)
+            .hover_fill(t.hover)
+            .hover_border(t.off)
+            .press_fill(t.pressed_surface())
+    }
+}
+
+/// The app's one button shape: icon, then its words.
+fn button_base(
+    t: &Theme,
+    key: String,
+    label: String,
+    mark: Option<(&'static Icon, Color)>,
+    fg: Color,
+) -> El {
+    let mut button = row()
+        .key(key)
         .role("button")
-        .label(label_str.clone())
+        .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(13.0)
+        .h(32.0)
+        .px(14.0)
         .gap(7.0)
         .center()
-        .radius(9.0)
-        .continuous_corners()
-        .fill(if accent { t.accent } else { t.surface })
-        .press_scale(0.975)
+        .radius(8.0)
         .focus_ring(2.0, 1.5, t.focus_ring_color())
         .motion(MOTION_SNAP);
-    if accent {
-        let [sheen_top, sheen_bottom] = t.accent_sheen();
-        b = b
-            .gradient(sheen_top, sheen_bottom)
-            .border(t.hairline(), t.accent.mix(Color::WHITE, 0.12))
-            .shadow(1.0, 3.0, t.control_edge())
-            .hover_brightness(1.08)
-            .press_brightness(0.92);
-    } else {
-        b = b
-            .border(t.hairline(), t.border)
-            .shadow(1.0, 2.0, t.card_shadow())
-            .hover_fill(t.hover)
-            .hover_border(t.border_strong)
-            .press_fill(t.pressed_surface());
+    if let Some((mark, tone)) = mark {
+        button = button.child(icon(mark, 15.0).key("icon").color(tone).a11y_hidden());
     }
-    if let Some(ic) = mark {
-        let tone = if accent { fg } else { icons::tint(t, ic, fg) };
-        b = b.child(icon(ic, 14.0).key("icon").color(tone).a11y_hidden());
-    }
-    b.child(
-        text(label_str)
+    button.child(
+        text(label)
             .key("label")
-            .font(font(12.5, 560.0).lh(16.0))
+            .font(font(13.0, 600.0).lh(17.0))
             .color(fg)
             .a11y_hidden(),
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DialogButton {
+    Primary,
+    Plain,
+    /// Costs time or money, such as transcribing again.
+    Warning,
+    Delete,
+    Close,
+}
+
+/// The large buttons along the bottom of a pop-up.
+pub fn dialog_button(
+    t: &Theme,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    kind: DialogButton,
+) -> El {
+    let label = label.into();
+    let (fill, ink) = match kind {
+        DialogButton::Primary => (t.accent, Color::WHITE),
+        DialogButton::Plain => (Color::TRANSPARENT, t.text),
+        DialogButton::Warning => (t.amber.alpha(0.16), t.amber_text),
+        DialogButton::Delete => (t.red, Color::WHITE),
+        DialogButton::Close => (t.surface, t.accent_soft),
+    };
+    let button = row()
+        .key(key.into())
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(40.0)
+        .min_w(96.0)
+        .px(20.0)
+        .center()
+        .shrink_by(0.0)
+        .radius(8.0)
+        .fill(fill)
+        .press_brightness(0.9)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .motion(MOTION_SNAP)
+        .child(
+            text(label)
+                .font(font(14.0, 650.0).lh(19.0))
+                .color(ink)
+                .a11y_hidden(),
+        );
+    match kind {
+        DialogButton::Plain => button.border(1.0, t.border_strong).hover_fill(t.hover),
+        DialogButton::Close => button.hover_fill(t.hover),
+        _ => button.hover_brightness(1.08),
+    }
+}
+
+fn choice_row(t: &Theme, key: String, label: String, on: bool, role: &'static str) -> El {
+    let round = role == "radio";
+    let mark = el()
+        .size(18.0, 18.0)
+        .center()
+        .shrink_by(0.0)
+        .radius(if round { 9.0 } else { 4.0 })
+        .fill(if on { t.accent } else { t.sunken })
+        .border(1.0, if on { t.accent } else { t.border_strong })
+        .children(on.then(|| {
+            if round {
+                el().size(8.0, 8.0).radius(4.0).fill(Color::WHITE)
+            } else {
+                icon(&icons::CHECK, 12.0).color(Color::WHITE)
+            }
+        }));
+    row()
+        .key(key)
+        .role(role)
+        .label(label.clone())
+        .checked(on)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .min_h(22.0)
+        .gap(8.0)
+        .center_y()
+        .radius(4.0)
+        .focus_ring(2.0, 2.0, t.focus_ring_color())
+        .child(mark)
+        .child(
+            text(label)
+                .font(font(13.0, 440.0).lh(18.0))
+                .color(t.text)
+                .wrap()
+                .min_w(0.0)
+                .a11y_hidden(),
+        )
+}
+
+/// A tick box and its words.
+pub fn check_row(t: &Theme, key: impl Into<String>, label: impl Into<String>, on: bool) -> El {
+    choice_row(t, key.into(), label.into(), on, "checkbox")
+}
+
+/// One of a few choices, as a round button and its words.
+pub fn radio_row(t: &Theme, key: impl Into<String>, label: impl Into<String>, on: bool) -> El {
+    choice_row(t, key.into(), label.into(), on, "radio")
+}
+
+/// Blue words that act, such as "Change" beside a card's title.
+#[must_use]
+pub fn link_button(t: &Theme, key: impl Into<String>, label: impl Into<String>) -> El {
+    let label = label.into();
+    el().key(key.into())
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .px(4.0)
+        .py(2.0)
+        .radius(4.0)
+        .hover_fill(t.accent.alpha(0.14))
+        .focus_ring(1.5, 0.0, t.focus_ring_color())
+        .child(
+            text(label)
+                .font(font(12.0, 600.0).lh(16.0))
+                .color(t.accent_soft)
+                .a11y_hidden(),
+        )
+}
+
+/// The width of the column of controls beside each mode's stage.
+pub const COLUMN_WIDTH: f32 = 320.0;
+
+/// The wide coloured button at the top of a mode's column.
+pub fn big_button(t: &Theme, key: impl Into<String>, label: impl Into<String>, fill: Color) -> El {
+    let label = label.into();
+    row()
+        .key(key.into())
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(52.0)
+        .center()
+        .radius(8.0)
+        .fill(fill)
+        .hover_brightness(1.08)
+        .press_brightness(0.9)
+        .focus_ring(2.0, 1.5, t.focus_ring_color())
+        .child(
+            text(label)
+                .font(font(15.0, 700.0).lh(20.0))
+                .color(Color::WHITE)
+                .a11y_hidden(),
+        )
+}
+
+/// A line between two parts of a card. `divider` is the fainter one between panels.
+pub fn rule(t: &Theme) -> El {
+    el().w_full().h(1.0).fill(t.border).a11y_hidden()
+}
+
+/// One choice of a segmented bar. The bar is a bordered row the choices share.
+pub fn segment(t: &Theme, key: impl Into<String>, label: &str, on: bool) -> El {
+    row()
+        .key(key.into())
+        .role("radio")
+        .label(label)
+        .checked(on)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .grow(1.0)
+        .h(24.0)
+        .gap(5.0)
+        .center()
+        .radius(7.0)
+        .fill(if on { t.tint } else { Color::TRANSPARENT })
+        .border(1.0, if on { t.accent } else { Color::TRANSPARENT })
+        .hover_fill(if on { t.tint } else { t.hover })
+        .focus_ring(1.5, 0.0, t.focus_ring_color())
+        .child(
+            text(label)
+                .font(font(12.0, 600.0).lh(16.0))
+                .color(if on { t.accent_soft } else { t.body })
+                .a11y_hidden(),
+        )
+}
+
+/// A column's small capital section name.
+pub fn overline(t: &Theme, label: &str) -> El {
+    text(label.to_uppercase())
+        .label(label)
+        .font(font(11.0, 700.0).lh(14.0))
+        .color(t.muted)
+}
+
+/// A form row: what it is on the left, its control at the right edge.
+pub fn form_row(t: &Theme, name: &str, enabled: bool, control: El) -> El {
+    row()
+        .w_full()
+        .min_h(36.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .child(
+            text(name)
+                .font(font(13.0, 420.0).lh(18.0))
+                .color(if enabled { t.text } else { t.faint }),
+        )
+        .child(control)
+}
+
+/// A value that opens a list of others: its name, then a chevron.
+pub fn field_button(
+    t: &Theme,
+    key: impl Into<String>,
+    name: &str,
+    value: impl Into<String>,
+    enabled: bool,
+) -> El {
+    let value = value.into();
+    let field = row()
+        .key(key.into())
+        .role("button")
+        .label(format!("{name}: {value}"))
+        .w(164.0)
+        .h(34.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(10.0)
+        .border(1.0, if enabled { t.border } else { t.border_subtle() })
+        .child(
+            text(value)
+                .font(font(12.0, 500.0).lh(16.0))
+                .color(if enabled { t.text } else { t.faint })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden(),
+        )
+        .child(
+            icon(&icons::CHEVRON_DOWN, 13.0)
+                .color(if enabled { t.muted } else { t.faint })
+                .a11y_hidden(),
+        );
+    if enabled {
+        field
+            .focusable(true)
+            .hover_fill(t.hover)
+            .focus_ring(1.5, -1.0, t.focus_ring_color())
+    } else {
+        field
+    }
+}
+
+/// The numbered steps an empty stage explains itself with.
+pub fn numbered_steps(t: &Theme, steps: &[(&str, &str)]) -> El {
+    let badge_fill = blend(t.sunken, t.accent, 0.16);
+    steps
+        .iter()
+        .enumerate()
+        .fold(col().w_full().gap(14.0), |list, (at, (title, detail))| {
+            list.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(
+                        el().size(22.0, 22.0)
+                            .center()
+                            .radius(11.0)
+                            .fill(badge_fill)
+                            .child(
+                                text((at + 1).to_string())
+                                    .font(font(12.0, 700.0).lh(16.0))
+                                    .color(t.accent_soft),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(text(*title).font(font(14.0, 700.0).lh(18.0)).color(t.text))
+                            .child(
+                                text(*detail)
+                                    .font(font(12.0, 420.0).lh(15.0))
+                                    .color(t.muted)
+                                    .wrap()
+                                    .w_full(),
+                            ),
+                    ),
+            )
+        })
 }
 
 #[must_use]
@@ -444,38 +728,17 @@ pub fn danger_button(
     label: impl Into<String>,
     mark: Option<&'static Icon>,
 ) -> El {
-    let label_str = label.into();
-    let mut b = row()
-        .key(key.into())
-        .role("button")
-        .label(label_str.clone())
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(13.0)
-        .gap(7.0)
-        .center()
-        .radius(9.0)
-        .continuous_corners()
-        .fill(t.red_wash)
-        .border(t.hairline(), t.red.alpha(0.45))
-        .shadow(1.0, 2.0, t.card_shadow())
-        .hover_border(t.red.alpha(0.72))
-        .hover_brightness(1.08)
-        .press_brightness(0.92)
-        .press_scale(0.975)
-        .focus_ring(2.0, 1.5, t.danger_focus_ring())
-        .motion(MOTION_SNAP);
-    if let Some(ic) = mark {
-        b = b.child(icon(ic, 14.0).key("icon").color(t.red_text).a11y_hidden());
-    }
-    b.child(
-        text(label_str)
-            .key("label")
-            .font(font(12.5, 560.0).lh(16.0))
-            .color(t.red_text)
-            .a11y_hidden(),
+    button_base(
+        t,
+        key.into(),
+        label.into(),
+        mark.map(|ic| (ic, t.red_text)),
+        t.red_text,
     )
+    .border(1.0, t.red.alpha(0.55))
+    .hover_fill(t.red_wash)
+    .hover_border(t.red.alpha(0.8))
+    .focus_ring(2.0, 1.5, t.danger_focus_ring())
 }
 
 /// A borderless icon button. Pass `t.muted` as the tone for the icon's own colour.
@@ -520,37 +783,51 @@ pub fn switch(
     on: bool,
     on_toggle: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    let key_str = key.into();
-    el().key(key_str.clone())
+    switch_sized(t, key.into(), label.into(), on, [42.0, 24.0], on_toggle)
+}
+
+/// The smaller switch beside a one-line option.
+#[must_use]
+pub fn small_switch(
+    t: &Theme,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    on: bool,
+    on_toggle: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    switch_sized(t, key.into(), label.into(), on, [36.0, 20.0], on_toggle)
+}
+
+fn switch_sized(
+    t: &Theme,
+    key: String,
+    label: String,
+    on: bool,
+    [w, h]: [f32; 2],
+    on_toggle: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    const INSET: f32 = 3.0;
+    let knob = h - 2.0 * INSET;
+    let knob_key = format!("{key}-knob");
+    el().key(key)
         .role("switch")
-        .label(label.into())
+        .label(label)
         .checked(on)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .size(44.0, 25.0)
-        .radius(12.5)
+        .size(w, h)
+        .radius(h / 2.0)
         .fill(if on { t.accent } else { t.off })
-        .border(
-            t.hairline(),
-            if on {
-                t.accent.mix(Color::WHITE, 0.14)
-            } else {
-                t.border_strong.alpha(0.65)
-            },
-        )
-        .hover_brightness(if on { 1.06 } else { 1.08 })
-        .press_scale(0.96)
+        .hover_brightness(1.08)
         .focus_ring(2.0, 2.0, t.focus_ring_color())
         .motion(MOTION_SNAP)
         .on_press(on_toggle)
         .child(
-            el().key(format!("{key_str}-knob"))
-                .size(19.0, 19.0)
-                .absolute(if on { 22.0 } else { 3.0 }, 3.0)
-                .radius(9.5)
+            el().key(knob_key)
+                .size(knob, knob)
+                .absolute(if on { w - knob - INSET } else { INSET }, INSET)
+                .radius(knob / 2.0)
                 .fill(Color::WHITE)
-                .shadow(1.0, 3.0, Color::BLACK.alpha(0.28))
-                .shadow(0.0, 0.5, t.control_edge())
                 .motion(MOTION_SNAP)
                 .a11y_hidden(),
         )
@@ -573,8 +850,7 @@ pub fn search_field(
         .px(11.0)
         .gap(8.0)
         .center_y()
-        .radius(10.0)
-        .continuous_corners()
+        .radius(8.0)
         .fill(t.field)
         .border(t.hairline(), t.border)
         .hover_border(t.border_strong)
@@ -625,8 +901,7 @@ pub fn single_line_input(
         .h(36.0)
         .px(11.0)
         .center_y()
-        .radius(9.0)
-        .continuous_corners()
+        .radius(8.0)
         .fill(t.field)
         .border(t.hairline(), t.border)
         .hover_border(t.border_strong)
@@ -663,8 +938,7 @@ pub fn single_line_input_submit(
         .h(36.0)
         .px(11.0)
         .center_y()
-        .radius(9.0)
-        .continuous_corners()
+        .radius(8.0)
         .fill(t.field)
         .border(t.hairline(), t.border)
         .hover_border(t.border_strong)
@@ -725,15 +999,14 @@ fn modal_shell_inner(
     let mut header = row()
         .key(format!("{key}-header"))
         .w_full()
-        .h(54.0)
+        .pt(16.0)
         .px(20.0)
         .center_y()
         .justify_between()
-        .fill(t.rail)
         .child(
             text(title_str.clone())
                 .key(format!("{key}-title"))
-                .font(font(16.0, 650.0).tracking(-0.15).lh(22.0))
+                .font(font(18.0, 700.0).lh(30.0))
                 .color(t.text),
         );
     if let Some(close_fn) = on_close {
@@ -744,25 +1017,51 @@ fn modal_shell_inner(
         );
     }
 
+    let whole = col()
+        .w_full()
+        .h_full()
+        .child(header)
+        .child(body.grow(1.0).min_h(0.0).w_full());
+    let dismiss = on_close.filter(|_| click_outside_dismiss);
+    dialog_frame(t, key, title_str, size, dismiss, whole)
+}
+
+/// A window of its own over the app, without a title row: Escape or a click outside closes it.
+#[must_use]
+pub fn window_dialog(
+    t: &Theme,
+    key: &'static str,
+    title: impl Into<String>,
+    size: (f32, f32),
+    on_close: fn(&mut AppState, &mut Tx),
+    body: El,
+) -> El {
+    dialog_frame(t, key, title.into(), size, Some(on_close), body)
+}
+
+fn dialog_frame(
+    t: &Theme,
+    key: &'static str,
+    title: String,
+    size: (f32, f32),
+    dismiss: Option<fn(&mut AppState, &mut Tx)>,
+    body: El,
+) -> El {
     let mut dialog = col()
         .key(key)
         .role("dialog")
-        .label(title_str)
+        .label(title)
         .size(size.0, size.1)
-        .radius(16.0)
-        .continuous_corners()
-        .clip_rounded(16.0)
-        .fill(t.sunken)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(t.bg)
         .border(t.hairline(), t.border_strong)
         .shadow(20.0, 56.0, t.shadow)
-        .shadow(2.0, 8.0, t.card_shadow())
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .transition_motion(MOTION_POP, MOTION_SNAP)
-        .child(header)
-        .child(divider(t).key(format!("{key}-rule")))
-        .child(body.grow(1.0).min_h(0.0).w_full());
+        .child(body);
 
-    if click_outside_dismiss && let Some(close_fn) = on_close {
+    if let Some(close_fn) = dismiss {
         dialog = dialog.modal_tx(true, close_fn);
     } else {
         dialog = dialog.modal_trap();
@@ -773,13 +1072,12 @@ fn modal_shell_inner(
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .fill(Color::BLACK.alpha(if t.dark { 0.58 } else { 0.32 }))
-        .backdrop_blur(10.0)
         .transition(Transition::opacity())
         .transition_motion(MOTION_SNAP, MOTION_INSTANT)
         .child(dialog)
 }
 
-/// Solid-red primary destructive CTA button matching `useConfirm` in `c438e1d`.
+/// Solid red, for the button that confirms something that can't be undone.
 #[must_use]
 pub fn solid_danger_button(
     t: &Theme,
@@ -787,34 +1085,17 @@ pub fn solid_danger_button(
     label: impl Into<String>,
     mark: Option<&'static Icon>,
 ) -> El {
-    let label_str = label.into();
-    let mut btn = row()
-        .key(key.into())
-        .role("button")
-        .label(label_str.clone())
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(14.0)
-        .gap(6.0)
-        .center()
-        .radius(9.0)
-        .continuous_corners()
-        .fill(t.red)
-        .border(t.hairline(), t.red.mix(Color::BLACK, 0.14))
-        .hover_brightness(1.08)
-        .press_scale(0.96)
-        .focus_ring(2.0, 1.5, t.danger_focus_ring())
-        .motion(MOTION_SNAP);
-    if let Some(m) = mark {
-        btn = btn.child(icon(m, 14.0).color(Color::WHITE).a11y_hidden());
-    }
-    btn.child(
-        text(label_str)
-            .font(font(12.8, 620.0).lh(17.0))
-            .color(Color::WHITE)
-            .a11y_hidden(),
+    button_base(
+        t,
+        key.into(),
+        label.into(),
+        mark.map(|ic| (ic, Color::WHITE)),
+        Color::WHITE,
     )
+    .fill(t.red)
+    .hover_brightness(1.08)
+    .press_brightness(0.9)
+    .focus_ring(2.0, 1.5, t.danger_focus_ring())
 }
 
 #[must_use]
@@ -838,14 +1119,11 @@ pub fn empty_state(t: &Theme, mark: &'static Icon, title: &str, detail: &str) ->
         .gap(10.0)
         .child(
             el().size(48.0, 48.0)
-                .radius(14.0)
-                .continuous_corners()
+                .radius(24.0)
                 .center()
                 .fill(t.surface)
-                .border(t.hairline(), t.border)
-                .shadow(2.0, 8.0, t.card_shadow())
                 .child(
-                    icon(mark, 21.0)
+                    icon(mark, 22.0)
                         .color(icons::tint(t, mark, t.muted))
                         .a11y_hidden(),
                 ),

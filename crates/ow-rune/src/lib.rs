@@ -12,6 +12,7 @@ mod history_archive;
 pub mod icons;
 pub mod looks;
 pub mod media;
+mod menus;
 pub mod overlay;
 pub mod pages;
 pub mod shell;
@@ -35,7 +36,9 @@ use crate::app_models::{
 };
 use crate::bridge::BackendBridge;
 use crate::media::make_demo_screenshot;
-use crate::state::{AppState, OverlayPhase, Page, SettingsGroup};
+use crate::pages::history::ViewerPart;
+use crate::state::{AppState, OverlayPhase, Page, SettingsPage};
+use crate::state_remote::{HostActivityTone, HostViewMode};
 use crate::theme::theme_for_state;
 use ow_app::call_watch::CallCard;
 use ow_app::controller::WalkthroughReady;
@@ -61,16 +64,23 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     let zoom = f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
     cx.zoom(zoom);
-    cx.titlebar_height(44.0 * zoom);
+    cx.titlebar_height(shell::TITLEBAR_HEIGHT * zoom);
     let insets = cx.chrome_insets();
     shell::window(s, &t, cx.window_size().into(), insets)
 }
 
-const MIN_WINDOW_SIZE: (f32, f32) = (420.0, 520.0);
+/// The smallest window for `mode`; Compact Mode is made to be small.
+const fn min_window_size(mode: WindowMode) -> (f32, f32) {
+    match mode {
+        WindowMode::Compact => (420.0, 250.0),
+        WindowMode::Normal | WindowMode::Host => (420.0, 520.0),
+    }
+}
 
-fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+/// The main display's usable size in points.
+fn primary_work_area() -> Option<(f32, f32)> {
     let displays = rune::displays();
-    let work_area = displays
+    displays
         .iter()
         .find(|d| d.primary)
         .or(displays.first())
@@ -81,28 +91,50 @@ fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) 
                 (f64::from(width) / scale) as f32,
                 (f64::from(height) / scale) as f32,
             )
-        });
-    fit_window_size(mode, font_scale, work_area)
+        })
+}
+
+fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+    fit_window_size(mode, font_scale, primary_work_area())
 }
 
 fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f32)>) -> (f32, f32) {
     let scale = f32::from(font_scale.clamp(90, 130)) / 100.0;
     let (base_w, base_h) = match mode {
-        WindowMode::Normal => (1220.0_f32, 760.0_f32),
-        WindowMode::Compact => (440.0_f32, 620.0_f32),
+        WindowMode::Normal => (1167.0_f32, 710.0_f32),
+        WindowMode::Compact => (420.0_f32, 250.0_f32),
         WindowMode::Host => (1120.0_f32, 760.0_f32),
     };
+    let (min_w, min_h) = min_window_size(mode);
     let (width, height) = work_area.unwrap_or((f32::INFINITY, f32::INFINITY));
     (
-        (base_w * scale)
-            .round()
-            .min(width - 32.0)
-            .max(MIN_WINDOW_SIZE.0),
-        (base_h * scale)
-            .round()
-            .min(height - 32.0)
-            .max(MIN_WINDOW_SIZE.1),
+        (base_w * scale).round().min(width - 32.0).max(min_w),
+        (base_h * scale).round().min(height - 32.0).max(min_h),
     )
+}
+
+/// Opening the side panel makes the window wider by it, so the page keeps its size; closing it
+/// gives the width back. A maximized window, or a screen without the room, is left alone.
+fn widen_for_panel(s: &mut AppState, tx: &mut Tx) {
+    if s.window_mode != WindowMode::Normal {
+        s.widened_for_panel = false;
+        return;
+    }
+    if s.history_open == s.widened_for_panel || tx.window_maximized() {
+        return;
+    }
+    let Some((width, height)) = s.window_size else {
+        return;
+    };
+    s.widened_for_panel = s.history_open;
+    let panel = shell::HISTORY_WIDTH * f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
+    if s.history_open {
+        let room = primary_work_area().map_or(f32::INFINITY, |(w, _)| w - 32.0);
+        tx.resize_window(((width + panel).min(room).max(width), height));
+    } else {
+        let least = min_window_size(WindowMode::Normal).0;
+        tx.resize_window(((width - panel).max(least), height));
+    }
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
@@ -161,6 +193,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         let first = s.last_applied_window_mode.is_none();
         s.last_applied_window_mode = Some(s.window_mode);
         let size = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
+        tx.set_window_size_limits(Some(min_window_size(s.window_mode)), None);
         if first {
             tx.resize_window_instant(size);
             tx.center_window();
@@ -168,6 +201,8 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             tx.resize_window(size);
         }
     }
+
+    widen_for_panel(s, tx);
 
     let changed = s.step(dt);
     if !s.needs_archive() {
@@ -318,12 +353,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         return true;
                     }
                     'h' if !s.client_only => {
-                        let next = if s.window_mode == WindowMode::Host {
-                            WindowMode::Normal
-                        } else {
-                            WindowMode::Host
-                        };
-                        s.switch_window_mode(next);
+                        s.toggle_host_view();
                         return true;
                     }
                     _ => {}
@@ -351,6 +381,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         return true;
                     }
                     'f' if s.viewing_entry.is_some() => {
+                        s.viewer_part = ViewerPart::Reading;
                         s.viewer_find_open = true;
                         tx.focus_when_shown_and_reveal("viewer-find-input", true);
                         return true;
@@ -396,6 +427,10 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.menu.is_some() {
             s.menu = None;
+            return true;
+        }
+        if s.about_open {
+            s.about_open = false;
             return true;
         }
         if s.quit_confirm.is_some() {
@@ -477,6 +512,8 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if s.viewing_entry.is_some() {
             if s.viewer_find_open {
                 s.viewer_find_open = false;
+            } else if s.viewer_part != ViewerPart::Entry {
+                s.viewer_part = ViewerPart::Entry;
             } else {
                 s.viewing_entry = None;
             }
@@ -542,6 +579,45 @@ fn on_quit(s: &mut AppState, _tx: &mut Tx) {
     s.shutdown();
 }
 
+/// Host Mode with four paired computers, one of them away.
+fn sample_host(s: &mut AppState, look: HostViewMode) {
+    s.window_mode = WindowMode::Host;
+    s.rem_deep.host_view = look;
+    if let Some(remote) = &mut s.remote_status {
+        remote.active_pairing_code = None;
+        remote.connected_clients = [
+            ("dana", "Dana's MacBook Air", "100.64.0.12", true),
+            ("desk", "Front-desk PC", "192.168.1.41", true),
+            ("travel", "Travel ThinkPad", "100.64.0.31", true),
+            ("kitchen", "Kitchen iMac", "192.168.1.77", false),
+        ]
+        .map(
+            |(id, name, address, online)| ow_app::phase8_dtos::RemoteConnectedClient {
+                id: id.into(),
+                name: name.into(),
+                address: address.into(),
+                connected_since: "2026-12-04T18:20:00+00:00".into(),
+                online,
+            },
+        )
+        .into();
+    }
+    s.rem_deep.host_telemetry = Some(ow_app::controller_host::HostTelemetry {
+        session: ow_remote::host::HostSession {
+            busy_count: 1,
+            ..Default::default()
+        },
+        sharing_error: false,
+        paired_count: 4,
+        host_quota_bytes: 0,
+        usable_free_bytes: None,
+        storage: None,
+    });
+    s.rem_deep.link_pulse_phase = 0.6;
+    s.rem_deep
+        .push_host_event(HostActivityTone::Accent, "Travel ThinkPad connected");
+}
+
 fn scene_recording(s: &mut AppState, look: RecordingOverlayLook, phase: OverlayPhase) {
     s.look = look;
     s.overlay_phase = OverlayPhase::Recording;
@@ -577,7 +653,7 @@ pub fn verify_bundled_ui() -> bool {
 
 fn make_spec() -> AppSpec<AppState> {
     let mut spec = AppSpec::new("RustyWhisper", (1220.0, 760.0), default_offline_state, view);
-    spec.min_size = Some(MIN_WINDOW_SIZE);
+    spec.min_size = Some(min_window_size(WindowMode::Compact));
     spec.poll = Some(poll);
     spec.scenes = &[
         ("quick", |_| {}),
@@ -590,11 +666,52 @@ fn make_spec() -> AppSpec<AppState> {
         ("fish", |s| {
             scene_recording(s, RecordingOverlayLook::Fish, OverlayPhase::Recording);
         }),
+        ("overlay-transcribing", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Transcribing);
+        }),
+        ("overlay-done", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Done);
+        }),
+        ("overlay-error", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Error);
+            s.overlay_error_text = Some(
+                "The microphone stopped sending sound. Check that it is still plugged in.".into(),
+            );
+        }),
+        ("overlay-header", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
+            s.settings.preview_layout = "floating_card".into();
+            s.hands_free_active = true;
+        }),
+        ("overlay-hover", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
+            s.pill_hover = true;
+        }),
+        ("overlay-quiet", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
+            s.live_preview_text.clear();
+        }),
         ("cleaning", |s| {
             scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Cleaning);
         }),
         ("history", |s| {
             s.history_open = true;
+        }),
+        ("history-walkthroughs", |s| {
+            s.page = Page::Walkthrough;
+            s.history_open = true;
+        }),
+        ("history-meetings", |s| {
+            s.page = Page::Meeting;
+            s.history_open = true;
+        }),
+        ("history-entry-menu", |s| {
+            s.history_open = true;
+            s.open_entry_menu("sample-1".into(), [900.0, 200.0]);
+        }),
+        ("history-menu", |s| {
+            s.history_open = true;
+            s.open_menu(crate::state::DropdownMenu::History, "hist-menu-btn");
         }),
         ("result", |s| {
             if let Some(entry) = s.history.first().cloned() {
@@ -604,6 +721,18 @@ fn make_spec() -> AppSpec<AppState> {
         ("reader", |s| {
             if let Some(entry) = s.history.first().cloned() {
                 s.open_history_entry(entry);
+            }
+        }),
+        ("reader-reading", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.open_history_entry(entry);
+                s.viewer_part = ViewerPart::Reading;
+            }
+        }),
+        ("reader-notes", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.open_history_entry(entry);
+                s.viewer_part = ViewerPart::Notes;
             }
         }),
         ("export", |s| {
@@ -616,21 +745,154 @@ fn make_spec() -> AppSpec<AppState> {
         ("walkthrough", |s| {
             s.page = Page::Walkthrough;
         }),
+        ("walkthrough-empty", |s| {
+            s.page = Page::Walkthrough;
+            s.selected_walkthrough = None;
+        }),
+        ("walkthrough-recording", |s| {
+            s.page = Page::Walkthrough;
+            s.walkthrough_recording = true;
+            s.walkthrough_ui.elapsed_secs = 42.0;
+            s.active_walkthrough = s.selected_walkthrough.clone();
+        }),
+        ("meeting-live", |s| {
+            s.page = Page::Meeting;
+            s.meeting_recording = true;
+            s.meeting_elapsed_secs = 754;
+            if let Some(meeting) = &s.selected_meeting {
+                s.active_meeting_id = Some(meeting.id.clone());
+                s.mtg_deep.live_title_input = rune::TextEdit::new(&meeting.title);
+            }
+        }),
+        ("meeting-empty", |s| {
+            s.page = Page::Meeting;
+            s.selected_meeting = None;
+        }),
         ("settings", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = false;
-            s.settings_group = SettingsGroup::Appearance;
+            s.settings_page = SettingsPage::Appearance;
             s.step(0.05);
         }),
         ("settings-home", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = true;
+            s.settings_page = SettingsPage::Home;
             s.step(0.05);
+        }),
+        ("settings-recording", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Recording);
+        }),
+        ("settings-voice-model", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::VoiceModel);
+        }),
+        ("settings-cleanup", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Cleanup);
+        }),
+        ("settings-remote-engine", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::RemoteEngine);
+        }),
+        ("settings-walkthroughs", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Walkthroughs);
+        }),
+        ("settings-dictionary", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Dictionary);
+        }),
+        ("settings-snippets", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Snippets);
+        }),
+        ("settings-styles", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Styles);
+        }),
+        ("settings-rules", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Rules);
+        }),
+        ("settings-profiles", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Profiles);
+        }),
+        ("settings-commands", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Commands);
+        }),
+        ("settings-hooks", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Hooks);
+        }),
+        ("settings-plugins", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Plugins);
+        }),
+        ("settings-mcp", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Mcp);
+        }),
+        ("settings-meeting-voice", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingVoice);
+        }),
+        ("settings-meeting-calls", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingCalls);
+        }),
+        ("settings-meeting-insights", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingInsights);
+        }),
+        ("settings-meeting-judge", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingJudge);
+        }),
+        ("settings-meeting-after", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingAfter);
+        }),
+        ("settings-meeting-dashboard", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingDashboard);
+        }),
+        ("settings-models", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Models);
+        }),
+        ("settings-folders", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Folders);
+        }),
+        ("settings-host-mode", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::HostMode);
+        }),
+        ("settings-backup", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Backup);
+        }),
+        ("settings-general", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::General);
+        }),
+        ("settings-hotkeys", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Hotkeys);
+        }),
+        ("settings-api-keys", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::ApiKeys);
+        }),
+        ("settings-about", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::About);
         }),
         ("settings-developer", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = false;
-            s.settings_group = SettingsGroup::Developer;
+            s.settings_page = SettingsPage::Developer;
             s.settings.developer_mode = true;
             s.step(0.05);
         }),
@@ -806,22 +1068,70 @@ fn make_spec() -> AppSpec<AppState> {
         ("host", |s| {
             s.window_mode = WindowMode::Host;
         }),
+        ("host-flow", |s| sample_host(s, HostViewMode::Flow)),
+        ("host-deck", |s| sample_host(s, HostViewMode::Deck)),
+        ("host-map", |s| sample_host(s, HostViewMode::Map)),
         ("calendar", |s| {
             s.history_open = true;
             s.history_calendar = Some(HistoryCalendarState {
                 year: 2026,
                 month: 12,
                 selected_day: Some((2026, 12, 29)),
+                ..Default::default()
             });
             s.load_archive();
+        }),
+        ("consent", |s| {
+            s.push_consent(crate::state::ConsentDialogState {
+                request_id: "sample".into(),
+                kind: "meeting_insights".into(),
+                title: "Turn on AI insights for meetings?".into(),
+                destination: "OpenRouter (openrouter.ai)".into(),
+                detail: "AI insights keep the meeting's topic, key points, decisions, action items, and questions updated on the dashboard while you talk.\n\nThat destination is remote, so transcript text leaves this computer.".into(),
+                allow_label: "Turn on AI insights".into(),
+                deny_label: "Not now".into(),
+            });
+        }),
+        ("confirm", |s| {
+            s.confirm_dialog = Some(crate::state::ConfirmDialogState {
+                title: "Clear history?".into(),
+                message: "This removes every recording on this computer from History.".into(),
+                confirm_label: "Clear History".into(),
+                danger: true,
+                action: crate::state::ConfirmAction::ClearLocalHistory {
+                    delete_audio: false,
+                },
+            });
+        }),
+        ("quit", |s| {
+            s.quit_confirm = Some(crate::state::QuitConfirmState {
+                reasons: vec!["A meeting is recording".into()],
+            });
+        }),
+        ("update", |s| s.update_modal.open = true),
+        ("setup", |s| s.setup_wizard_open = true),
+        ("scratchpad", |s| s.scratchpad_open = true),
+        ("logs", |s| s.logs_open = true),
+        ("about", |s| s.about_open = true),
+        ("profile-editor", |s| {
+            if let Some(profile) = s.profiles.first() {
+                s.profile_editor = Some(pages::extra_modals::edit_profile_state(profile));
+            }
+        }),
+        ("hotkey-capture", |s| {
+            s.hotkey_capture = Some(crate::app_models::HotkeyCaptureState {
+                field_key: "dictation".into(),
+                field_label: "Start or stop recording".into(),
+                candidate: "Ctrl+Shift+R".into(),
+                conflict: None,
+            });
         }),
         ("log-review", |s| {
             s.log_review = Some(pages::extra_modals::sample_log_review());
         }),
         ("actions", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = false;
-            s.settings_group = SettingsGroup::Automation;
+            s.settings_page = SettingsPage::Actions;
         }),
     ];
     spec
@@ -843,9 +1153,17 @@ pub fn run(config: LaunchConfig) {
         }
     })
     .centered()
-    .titlebar(Titlebar::new(44.0))
+    .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT))
     .recover_panics(true)
     .on_key_capture(on_key_capture)
+    .on_window_geometry(|s, now, _| {
+        let (w, h) = now.physical_size;
+        if w > 0 && h > 0 {
+            let scale = now.scale_factor.max(0.5);
+            s.window_size = Some(((f64::from(w) / scale) as f32, (f64::from(h) / scale) as f32));
+        }
+        false
+    })
     .on_close_request(on_close_request)
     .on_quit_request(on_quit_request)
     .on_quit(on_quit);

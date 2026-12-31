@@ -4,6 +4,7 @@ use crate::state::AppState;
 use crate::widgets::local_day;
 use chrono::NaiveDate;
 use ow_app::controller::{AppController, UiHistoryEntry, UiHistoryQuery, UiMeetingSummary};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Archive {
@@ -11,6 +12,8 @@ pub(crate) struct Archive {
     pub days: Vec<Option<NaiveDate>>,
     pub meetings: Vec<UiMeetingSummary>,
     pub meeting_days: Vec<Option<NaiveDate>>,
+    /// The 1st, 10th, 50th and other round recordings ever made, by their id.
+    pub milestones: HashMap<String, usize>,
 }
 
 fn pages<T>(
@@ -30,7 +33,20 @@ fn pages<T>(
 
 impl Archive {
     fn new(entries: Vec<UiHistoryEntry>, meetings: Vec<UiMeetingSummary>) -> Self {
+        let mut all: Vec<_> = entries
+            .iter()
+            .map(|e| (&e.created_at, &e.id))
+            .chain(meetings.iter().map(|m| (&m.started_at, &m.id)))
+            .collect();
+        all.sort();
+        let milestones = all
+            .iter()
+            .zip(1..)
+            .filter(|(_, n)| matches!(n, 1 | 10 | 50 | 100 | 250 | 500) || n % 1000 == 0)
+            .map(|((_, id), n)| ((*id).clone(), n))
+            .collect();
         Self {
+            milestones,
             days: entries.iter().map(|e| local_day(&e.created_at)).collect(),
             meeting_days: meetings.iter().map(|m| local_day(&m.started_at)).collect(),
             entries,

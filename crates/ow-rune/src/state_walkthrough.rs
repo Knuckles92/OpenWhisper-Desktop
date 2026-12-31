@@ -35,8 +35,8 @@ pub enum ReviewViewMode {
 /// Sub-view inside AI Write-up mode: rendered Markdown preview, editable storyboard, or raw Markdown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum WriteupDisplayMode {
-    #[default]
     Preview,
+    #[default]
     Storyboard,
     Raw,
 }
@@ -306,9 +306,6 @@ pub struct WalkthroughDeepState {
     pub next_row_key: u64,
     pub saving: bool,
     pub copy_busy: bool,
-    pub copy_menu_open: bool,
-    pub export_menu_open: bool,
-    pub more_menu_open: bool,
     pub redo_style_picker_open: bool,
     pub delete_confirm_id: Option<String>,
     pub last_export: Option<WalkthroughExportOutcome>,
@@ -390,7 +387,7 @@ impl Default for WalkthroughDeepState {
         initial_styles.extend(starter_styles());
         Self {
             review_mode: ReviewViewMode::Spoken,
-            writeup_view_mode: WriteupDisplayMode::Preview,
+            writeup_view_mode: WriteupDisplayMode::Storyboard,
             writeup_raw_mode: false,
             synced_detail_id: None,
             synced_writeup_version: None,
@@ -402,9 +399,6 @@ impl Default for WalkthroughDeepState {
             next_row_key: 1,
             saving: false,
             copy_busy: false,
-            copy_menu_open: false,
-            export_menu_open: false,
-            more_menu_open: false,
             redo_style_picker_open: false,
             delete_confirm_id: None,
             last_export: None,
@@ -516,11 +510,8 @@ impl WalkthroughDeepState {
             } else {
                 ReviewViewMode::Spoken
             };
-            self.writeup_view_mode = WriteupDisplayMode::Preview;
+            self.writeup_view_mode = WriteupDisplayMode::Storyboard;
             self.writeup_raw_mode = false;
-            self.copy_menu_open = false;
-            self.export_menu_open = false;
-            self.more_menu_open = false;
             self.redo_style_picker_open = false;
             self.draft_error = None;
             self.draft_delete_confirm = false;

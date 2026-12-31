@@ -1706,7 +1706,20 @@ impl BackendBridge {
     pub fn refresh_walkthroughs(self: &Arc<Self>) {
         self.run_blocking(
             |ctrl| ctrl.list_walkthroughs(),
-            |s, _tx, list| s.walkthroughs = list,
+            |s, _tx, list| {
+                s.walkthroughs = list;
+                let Some(b) = s.backend.clone() else { return };
+                let shown = s
+                    .walkthroughs
+                    .iter()
+                    .take(crate::pages::history_panel::THUMBS_SHOWN);
+                for id in shown.map(|w| w.id.clone()) {
+                    let key = format!("wt-thumb-{id}");
+                    if !s.media.contains(&key) {
+                        b.get_walkthrough_preview(id, None, true, Some(key));
+                    }
+                }
+            },
         );
     }
 
@@ -1909,14 +1922,13 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| {
                 ctrl.upsert_snippet_entry(input)
-                    .and_then(|_| ctrl.list_snippets())
+                    .and_then(|saved| Ok((saved, ctrl.list_snippets()?)))
                     .map_err(|e| e.to_string())
             },
             |s, tx, res| match res {
-                Ok(list) => {
+                Ok((saved, list)) => {
                     s.snippets = list;
-                    s.snippet_trigger_input = rune::TextEdit::new("");
-                    s.snippet_expand_input = rune::TextEdit::new("");
+                    crate::pages::settings_editors::open_snippet(s, Some(&saved));
                     s.toast("Snippet saved", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -1981,7 +1993,6 @@ impl BackendBridge {
             |s, tx, res| match res {
                 Ok(list) => {
                     s.cleanup_rules = list;
-                    s.rule_name_input = rune::TextEdit::new("");
                     s.rule_inst_input = rune::TextEdit::new("");
                     s.toast("Cleanup rule saved", ToastTone::Success, tx);
                 }
@@ -2918,6 +2929,18 @@ impl BackendBridge {
         );
     }
 
+    /// Show a saved file in the system's file manager.
+    pub fn show_file(self: &Arc<Self>, path: std::path::PathBuf) {
+        self.run_blocking(
+            move |_| ow_app::logging::reveal(&path),
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
     pub fn open_recordings_folder(self: &Arc<Self>) {
         self.run_blocking(
             |ctrl| -> Result<(), String> {
@@ -3296,6 +3319,19 @@ impl BackendBridge {
             |ctrl| {
                 let f = ow_app::logging::log_file(ctrl.paths());
                 ow_app::logging::reveal(&f).map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn open_saved_folder(self: &Arc<Self>, path: String) {
+        self.run_blocking(
+            move |_| {
+                ow_app::logging::open_folder(std::path::Path::new(&path)).map_err(|e| e.to_string())
             },
             |s, tx, res| {
                 if let Err(err) = res {

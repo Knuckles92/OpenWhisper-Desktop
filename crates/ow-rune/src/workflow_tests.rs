@@ -73,7 +73,7 @@ fn startup_failure_never_offers_a_simulated_recording() {
 
 #[test]
 fn compact_recording_keeps_the_footer_in_view() {
-    let mut rt = desktop((440.0, 620.0));
+    let mut rt = desktop((420.0, 250.0));
     rt.update(|s, _| {
         s.window_mode = WindowMode::Compact;
         scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
@@ -86,7 +86,7 @@ fn compact_recording_keeps_the_footer_in_view() {
     ] {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         assert!(
-            (0.0..440.0).contains(&x) && (0.0..604.0).contains(&y),
+            (0.0..420.0).contains(&x) && (0.0..250.0).contains(&y),
             "{key} at {x}, {y}"
         );
     }
@@ -109,7 +109,7 @@ fn export_picker_retains_checked_rows_when_search_changes() {
     press(&mut rt, "exp-row-sample-2");
     let exp = rt.state.history_export.as_ref().unwrap();
     assert_eq!(exp.selected_ids.as_ref().unwrap().len(), 2);
-    press(&mut rt, "exp-choose");
+    press(&mut rt, "exp-all");
     assert!(
         rt.state
             .history_export
@@ -125,18 +125,21 @@ fn compact_picker_closes_and_host_actions_fit_the_window() {
     let mut rt = desktop((440.0, 680.0));
     shortcut(&mut rt, Key::Command('c'), true);
     press(&mut rt, "compact-mic-pick");
-    assert!(rt.find("dropdown-close").is_some());
+    assert!(rt.find("dropdown-sheet").is_some());
     press(&mut rt, "mic-default");
     assert!(rt.state.menu.is_none());
     assert_eq!(rt.state.window_mode, WindowMode::Compact);
     for width in [440.0, 980.0, 1220.0] {
         let mut rt = desktop((width, 760.0));
         shortcut(&mut rt, Key::Command('h'), true);
-        for key in ["host-toggle", "host-back-studio", "host-new-code"] {
+        // The button gives way to the code while one is open.
+        rt.update(|s, _| s.remote_status.as_mut().unwrap().active_pairing_code = None);
+        rt.frame(0.25);
+        for key in ["host-toggle", "hdr-host", "host-new-code"] {
             let (x, _) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
             assert!((0.0..width).contains(&x), "{key} at {x} in {width}");
         }
-        press(&mut rt, "host-back-studio");
+        press(&mut rt, "hdr-host");
         assert_eq!(rt.state.window_mode, WindowMode::Normal);
     }
 }
@@ -250,9 +253,10 @@ fn reader_never_saves_a_preview_or_offers_missing_audio() {
     entry.audio_path = None;
     rt.update(|s, _| s.open_history_entry(entry.clone()));
     rt.frame(0.25);
+    assert!(rt.find("viewer-retry-btn").is_none());
+    press(&mut rt, "viewer-notes-btn");
     assert!(rt.state.editing_notes.text.is_empty());
     assert!(rt.state.editing_summary.text.is_empty());
-    assert!(rt.find("viewer-retry-btn").is_none());
     assert!(rt.find("viewer-save-btn").is_some());
     rt.update(|s, _| s.viewer_notes_status = Some(Err("Read failed".to_owned())));
     rt.frame(0.25);
@@ -260,8 +264,7 @@ fn reader_never_saves_a_preview_or_offers_missing_audio() {
     entry.origin_device_id = Some("another-device".into());
     rt.update(|s, _| s.open_history_entry(entry));
     rt.frame(0.25);
-    assert!(rt.find("viewer-save-btn").is_none());
-    assert!(rt.find("viewer-title-edit").is_none());
+    assert!(rt.find("viewer-notes-btn").is_none());
 }
 
 #[test]
@@ -272,7 +275,7 @@ fn start_profile_buttons_leave_unprofiled_uploads_alone() {
     press(&mut rt, "profile-email");
     assert_eq!(rt.state.start_profile_id(), "email");
     assert!(!rt.state.settings.cleanup_enabled);
-    press(&mut rt, "profile-standard");
+    press(&mut rt, "profile-standard-cleanup");
     assert_eq!(rt.state.start_profile_id(), "standard-cleanup");
     assert!(rt.state.settings.cleanup_enabled);
     rt.update(|s, _| s.window_mode = WindowMode::Compact);
@@ -373,13 +376,13 @@ fn settings_search_is_available_at_both_widths_and_navigation_clears_it() {
             },
         );
         assert!(rt.state.settings_query.text.is_empty());
-        assert!(rt.state.set_deep.show_home);
+        assert_eq!(rt.state.settings_page, SettingsPage::Home);
         shortcut(&mut rt, Key::Escape, false);
         assert!(!rt.state.settings_open);
         if size.0 > 780.0 {
-            press(&mut rt, "hdr-status-pill");
-            assert!(!rt.state.set_deep.show_home);
-            assert_eq!(rt.state.settings_group, SettingsGroup::AudioSpeech);
+            press(&mut rt, "qr-model-change");
+            press(&mut rt, "model-more");
+            assert_eq!(rt.state.settings_page, SettingsPage::VoiceModel);
         }
     }
 }
@@ -406,6 +409,7 @@ fn clear_history_requires_separate_audio_opt_in_and_keeps_other_devices() {
         s.history_open = true;
         s.history[0].origin_device_id = Some("peer".into());
     });
+    press(&mut rt, "hist-menu-btn");
     press(&mut rt, "hist-clear-local-btn");
     assert!(matches!(
         rt.state.confirm_dialog.as_ref().unwrap().action,
@@ -420,6 +424,7 @@ fn clear_history_requires_separate_audio_opt_in_and_keeps_other_devices() {
     ));
     press(&mut rt, "confirm-cancel");
     assert!(rt.state.history.len() > 1);
+    press(&mut rt, "hist-menu-btn");
     press(&mut rt, "hist-clear-local-btn");
     press(&mut rt, "confirm-ok");
     assert_eq!(rt.state.history.len(), 1);
@@ -498,7 +503,7 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
     assert_eq!(fit_window_size(WindowMode::Normal, 130, area), size);
     assert_eq!(
         fit_window_size(WindowMode::Normal, 100, None),
-        (1220.0, 760.0)
+        (1167.0, 710.0)
     );
     let mut rt = desktop(size);
     assert_eq!(rt.state.last_applied_window_mode, None);
@@ -507,7 +512,7 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
         s.update_modal.rollback_error = Some("The startup check failed".into());
     });
     rt.frame(0.25);
-    for key in ["app-update-modal-close", "upd-check", "upd-close-btn"] {
+    for key in ["upd-check", "upd-close-btn"] {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         assert!(
             (0.0..size.0).contains(&x) && (0.0..size.1).contains(&y),
@@ -518,9 +523,10 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
 
 #[test]
 fn software_updates_are_reachable_without_an_offer() {
-    let mut rt = desktop((1220.0, 760.0));
+    let mut rt = desktop((1220.0, 2400.0));
     press(&mut rt, "rail-settings");
-    press(&mut rt, "set-nav-updates");
+    rt.update(|s, _| pages::settings::open_page(s, SettingsPage::General));
+    press(&mut rt, "set-open-upd-modal");
     assert!(rt.state.update_modal.open);
     assert!(rt.find("upd-pref-beta").is_some());
     assert!(rt.find("upd-install").is_none());
@@ -579,7 +585,7 @@ fn window_commands_expose_the_requested_workspace() {
 #[test]
 fn developer_options_reveal_self_capture_and_esc_then_leaves_live_ink_open() {
     let mut rt = desktop((1220.0, 760.0));
-    rt.update(|s, _| pages::settings::open_group(s, SettingsGroup::Developer));
+    rt.update(|s, _| pages::settings::open_page(s, SettingsPage::Developer));
     rt.frame(0.25);
     assert!(rt.find("set-dev-redecode-guard").is_some());
     assert!(rt.find("set-dev-capture-own").is_none());
