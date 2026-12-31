@@ -80,7 +80,7 @@ fn dictionary_crud_replacements_and_starred_priority() {
         },
         DictionaryEntry {
             id: "2".to_owned(),
-            term: "RustyWhisper Pro".to_owned(),
+            term: "OpenWhisper Pro".to_owned(),
             starred: false,
             heard: vec!["open whisper pro".to_owned()],
             learned: false,
@@ -90,7 +90,7 @@ fn dictionary_crud_replacements_and_starred_priority() {
     ];
     assert_eq!(
         apply_replacements("Try open whisper pro and open whisper.", &multi),
-        "Try RustyWhisper Pro and RustyWhisper."
+        "Try OpenWhisper Pro and OpenWhisper."
     );
 
     let block = prompt_block(&load_dictionary(&settings));
@@ -448,7 +448,7 @@ fn app_styles_cleanup_prompts_profiles_transforms_and_recognition() {
     assert_eq!(language_code(Some("AUTO")), "");
     let phrases = vec!["OpenWhisper".to_owned(), "Parakeet".to_owned()];
     assert_eq!(keywords(&phrases), phrases);
-    assert_eq!(vocabulary_prompt(&phrases, 600), "RustyWhisper, Parakeet.");
+    assert_eq!(vocabulary_prompt(&phrases, 600), "OpenWhisper, Parakeet.");
     let rc = RecognitionContext::from_settings(
         &settings_from(json!({
             "dictation_active_language": "en-US",

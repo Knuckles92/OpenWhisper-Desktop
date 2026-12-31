@@ -566,7 +566,7 @@ async fn mcp_tools_policy_gate_saved_history_meetings_personalize_and_live() {
     let found = call_tool(
         &full_server,
         "search_history",
-        json!({ "q": "OpenWhisper" }),
+        json!({ "q": "RustyWhisper" }),
     )
     .await;
     assert!(!found["items"].as_array().unwrap().is_empty());

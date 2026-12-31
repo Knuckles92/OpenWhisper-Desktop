@@ -985,7 +985,7 @@ fn corrections_fingerprint_simultaneous_terms_scoped_occurrence_and_vocabulary_p
                 ("whisper".into(), "Whisper".into()),
             ]
         ),
-        "RustyWhisper uses Whisper"
+        "OpenWhisper uses Whisper"
     );
     // Non-word symbols: c++ and (fast)
     assert_eq!(
@@ -3040,7 +3040,7 @@ fn meeting_voice_help_guide_and_wake_patterns_parity() {
 
     // Whole-word case-insensitive hyphen/space/concat matching
     let pat = compile_wake_pattern(&["open whisper".to_owned(), "note taker".to_owned()]);
-    assert!(mentions_assistant("RustyWhisper, mark that", pat.as_ref()));
+    assert!(mentions_assistant("OpenWhisper, mark that", pat.as_ref()));
     assert!(mentions_assistant(
         "Hey open-whisper please note",
         pat.as_ref()

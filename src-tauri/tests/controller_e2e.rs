@@ -149,7 +149,7 @@ fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_
     let entry = stopped.entry.expect("dictation produced history entry");
 
     assert_eq!(entry.raw_text, "open whisper supports my link");
-    assert_eq!(entry.text, "RustyWhisper supports https://openwhisper.app");
+    assert_eq!(entry.text, "OpenWhisper supports https://openwhisper.app");
     assert!(entry.cleaned_up);
 
     // Auto-paste drove synthetic Ctrl+V and delivered cleaned text to the clipboard.
@@ -164,7 +164,7 @@ fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_
             .read_text()
             .expect("read clipboard")
             .as_deref(),
-        Some("RustyWhisper supports https://openwhisper.app")
+        Some("OpenWhisper supports https://openwhisper.app")
     );
 
     // Copy-last-raw puts the raw uncleaned transcript on the clipboard.
@@ -234,7 +234,7 @@ fn dictation_pipeline_end_to_end_cleanup_paste_history_stats_and_delete_forgets_
         .controller
         .export_history("markdown", Some(vec![entry.id.clone()]))
         .expect("export markdown");
-    assert!(exported_md.contains("RustyWhisper supports https://openwhisper.app"));
+    assert!(exported_md.contains("OpenWhisper supports https://openwhisper.app"));
     let exported_json = harness
         .controller
         .export_history("json", Some(vec![entry.id.clone()]))

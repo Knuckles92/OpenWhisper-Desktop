@@ -1085,8 +1085,12 @@ fn import_unreadable_settings_and_legacy_history_warn_while_settings_folder_refu
 
     let completed = import_and_apply(&corrupt_src, &dst1, &ImportOptions::default()).unwrap();
     assert!(
-        completed.report.warnings.iter().any(|w| w
-            == "RustyWhisper's settings could not be read; the default settings were imported"),
+        completed
+            .report
+            .warnings
+            .iter()
+            .any(|w| w
+                == "OpenWhisper's settings could not be read; the default settings were imported"),
         "missing expected settings warning: {:?}",
         completed.report.warnings
     );

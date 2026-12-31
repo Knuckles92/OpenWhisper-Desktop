@@ -1161,7 +1161,7 @@ let mockWalkthroughs: WalkthroughDetail[] = [
 ];
 
 let mockDictionary: DictionaryEntry[] = [
-  { id: "dict-1", phrase: "open whisper", replacement: "RustyWhisper", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Product name" },
+  { id: "dict-1", phrase: "rusty whisper", replacement: "RustyWhisper", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Product name" },
   { id: "dict-2", phrase: "nemo speech", replacement: "NeMo-Speech.cpp", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Local ASR runtime" },
   { id: "dict-3", phrase: "parakeet", replacement: "Parakeet TDT", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Speech model family" },
   { id: "dict-4", phrase: "tauri", replacement: "Tauri v2", caseSensitive: false, starred: false, protected: false, learned: false, new: false, notes: "Desktop framework" },

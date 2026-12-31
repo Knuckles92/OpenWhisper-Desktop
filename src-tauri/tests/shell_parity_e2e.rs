@@ -1636,7 +1636,7 @@ fn walkthrough_gates_pause_compact_meta_and_upload_queue_work() {
     assert_eq!(jobs[0].status, "completed");
     assert_eq!(
         jobs[0].transcript.as_deref(),
-        Some("hello RustyWhisper upload")
+        Some("hello OpenWhisper upload")
     );
     let stats_after = ctrl.get_stats_summary().unwrap();
     assert!(

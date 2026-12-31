@@ -78,7 +78,7 @@ fn parity_dictation_pipeline_dictionary_snippets_stats_and_clipboard_restore() {
     let entry = res.entry.expect("saved history entry");
 
     assert_eq!(entry.raw_text, "open whisper sig");
-    assert_eq!(entry.text, "RustyWhisper Best regards, Team");
+    assert_eq!(entry.text, "OpenWhisper Best regards, Team");
     assert!(entry.cleaned_up);
     assert_eq!(entry.word_count, 4);
 

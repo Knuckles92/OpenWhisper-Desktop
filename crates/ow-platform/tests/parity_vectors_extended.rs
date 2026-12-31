@@ -976,7 +976,7 @@ fn snap_capture_settle_ms_and_support_matrix_parity() {
                             "darwin" => {
                                 assert_eq!(ok, macos_capture_granted);
                                 if !ok {
-                                    assert!(reason.contains("OpenWhisper"));
+                                    assert!(reason.contains("RustyWhisper"));
                                     assert!(reason.contains("Screen Recording"));
                                 }
                             }

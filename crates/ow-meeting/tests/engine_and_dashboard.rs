@@ -391,7 +391,7 @@ async fn dashboard_rest_routes_and_live_websocket_contract() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(html.contains("OpenWhisper"));
+    assert!(html.contains("RustyWhisper"));
 
     let (st, _, _) = send_req(
         app.clone(),
