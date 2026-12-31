@@ -9,15 +9,15 @@ const { chromium } = require("playwright");
 const bidi = [
   [{text:"مرحبا بالعالم"}],
   [{text:"שלום לכולם"}],
-  [{text:"التقرير عن OpenWhisper 2026 متاح الآن."}],
-  [{text:"דוח OpenWhisper 2026 מוכן עכשיו."}],
+  [{text:"التقرير عن RustyWhisper 2026 متاح الآن."}],
+  [{text:"דוח RustyWhisper 2026 מוכן עכשיו."}],
   [{text:"Server: التقرير 42 test and שלום עולם."}],
-  [{text:"[02:14] مريم: مراجعة ميزات OpenWhisper"}],
-  [{text:"[02:14] "}, {text:"مريم:", strong:true}, {text:" مرحبا بك في OpenWhisper!"}],
+  [{text:"[02:14] مريم: مراجعة ميزات RustyWhisper"}],
+  [{text:"[02:14] "}, {text:"مريم:", strong:true}, {text:" مرحبا بك في RustyWhisper!"}],
   [{text:"הערות עבור "}, {text:"Project 17", code:true}, {text:" מוכנות."}],
   [{text:"تغيير "}, {text:"old", strike:true}, {text:" إلى "}, {text:"new", emphasis:true}],
   [{text:"العَرَبِيَّةُ 12:30 اجتماع — نُسخة"}],
-  [{text:"مرحبا بكم في OpenWhisper 2026. ".repeat(8) + "نهاية"}],
+  [{text:"مرحبا بكم في RustyWhisper 2026. ".repeat(8) + "نهاية"}],
 ];
 
 // Read actual page placement as well as the text layer. A row image is padded

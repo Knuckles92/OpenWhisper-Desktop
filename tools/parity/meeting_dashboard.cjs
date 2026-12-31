@@ -201,7 +201,9 @@ async function main() {
       await page.locator('#transcriptSearch').selectText();
       await page.locator('#offerCorrection').click();
       assert.equal(await page.locator('#correctionSource').textContent(),'Final');
-      assert.equal(await page.locator('#correctionScope option[value="once"]').isDisabled(),true);
+      // isDisabled() follows the enclosing label to its select. Check the option itself.
+      assert.equal(await page.locator('#correctionScope option[value="once"]').evaluate(option => option.disabled),true);
+      assert.equal(await page.locator('#correctionScope').inputValue(),'');
       await page.locator('#correctionTarget').fill('Last');
       await page.locator('#saveCorrection').click();
       await page.locator('#correctionError').filter({hasText:'Choose the whole meeting'}).waitFor();

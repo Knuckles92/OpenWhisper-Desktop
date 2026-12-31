@@ -1,4 +1,4 @@
-"""Render the declared differences between OpenWhisper and FioriVoce."""
+"""Render the declared differences between OpenWhisper and the C++ port."""
 import argparse
 from itertools import groupby
 from pathlib import Path
@@ -14,8 +14,10 @@ def render(rows):
     for area, group in groupby(order, key=lambda r: r["area"]):
         lines += [f"## {area}", ""]
         for entry in group:
+            port = (f"OpenWhisper_CPP. {entry['openwhisper-cpp']}" if "openwhisper-cpp" in entry
+                    else f"FioriVoce. {entry['fiorivoce']}")
             lines += [f"### {entry['id']}", "", f"OpenWhisper. {entry['openwhisper']}", "",
-                      f"FioriVoce. {entry['fiorivoce']}", "", f"{entry['reason']} ({entry['source']})", ""]
+                      port, "", f"{entry['reason']} ({entry['source']})", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 

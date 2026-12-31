@@ -73,7 +73,9 @@ def audit(root: Path, areas: set[str] | None = None, final: bool = False) -> dic
             key = item["id"]
             if key in differences:
                 errors.append(f"{key}: duplicate difference")
-            for field in ("id", "openwhisper", "fiorivoce", "reason", "source"):
+            # The C++ project renamed its field after the original inventory was copied.
+            port = "openwhisper-cpp" if "openwhisper-cpp" in item else "fiorivoce"
+            for field in ("id", "openwhisper", port, "reason", "source"):
                 require_text(item, field, key)
             refs = item.get("features")
             if not isinstance(refs, list) or any(not isinstance(r, str) or r not in known for r in refs):
