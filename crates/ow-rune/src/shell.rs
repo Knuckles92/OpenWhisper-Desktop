@@ -568,7 +568,7 @@ fn header_toggle_button(
         key,
         label,
         mark,
-        if active { t.accent_soft } else { t.muted },
+        icons::tint(t, mark, if active { t.accent_soft } else { t.muted }),
         30.0,
     );
     if active {
@@ -935,7 +935,7 @@ fn nav_rail(s: &AppState, t: &Theme) -> El {
                 icon_size: f32,
                 badge_dot: Option<Color>,
                 on_press: fn(&mut AppState, &mut Tx)| {
-        let fg = if on { t.accent_soft } else { t.muted };
+        let fg = icons::tint(t, mark, if on { t.accent_soft } else { t.muted });
         let mut tile = col()
             .key(key)
             .role("button")
@@ -1160,7 +1160,11 @@ fn bottom_tabs(s: &AppState, t: &Theme) -> El {
             .child(
                 icon(mark, 18.0)
                     .key("icon")
-                    .color(if on { t.accent_soft } else { t.muted })
+                    .color(icons::tint(
+                        t,
+                        mark,
+                        if on { t.accent_soft } else { t.muted },
+                    ))
                     .a11y_hidden(),
             )
             .child(
@@ -1284,7 +1288,7 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
     let (title, title_icon) = match menu {
         DropdownMenu::Mic | DropdownMenu::MeetingMic => ("Select Microphone", &icons::MIC),
         DropdownMenu::Lang => ("Dictation Language", &icons::GLOBE),
-        DropdownMenu::Look => ("Recording Overlay Look", &icons::SPARKLES),
+        DropdownMenu::Look => ("Recording Overlay Look", &icons::PALETTE),
     };
 
     let mut items = col()
@@ -1407,7 +1411,11 @@ fn dropdown_overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
                         .key("dropdown-title-row")
                         .gap(7.0)
                         .center_y()
-                        .child(icon(title_icon, 14.0).color(t.accent_soft).a11y_hidden())
+                        .child(
+                            icon(title_icon, 14.0)
+                                .color(icons::tint(t, title_icon, t.accent_soft))
+                                .a11y_hidden(),
+                        )
                         .child(text(title).font(font(12.5, 620.0).lh(16.0)).color(t.text)),
                 )
                 .child(

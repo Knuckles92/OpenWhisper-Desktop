@@ -60,6 +60,11 @@ pub struct Theme {
     pub purple: Color,
     pub purple_text: Color,
     pub purple_wash: Color,
+    /// Icon tones shared by every accent preset (see `icons::tint`).
+    pub icon_blue: Color,
+    pub icon_green: Color,
+    pub icon_amber: Color,
+    pub icon_purple: Color,
     pub off: Color,
     pub pill: Color,
     pub pill_border: Color,
@@ -206,6 +211,10 @@ pub fn theme(dark: bool) -> Theme {
             purple: c(0xbf5af2),
             purple_text: c(0xd49ff7),
             purple_wash: c(0x311e3e),
+            icon_blue: c(0x72baff),
+            icon_green: c(0x42df91),
+            icon_amber: c(0xe0a052),
+            icon_purple: c(0x8078ff),
             off: c(0x46464f),
             pill: c(0x18181c).alpha(0.93),
             pill_border: c(0x5a5a66).alpha(0.65),
@@ -241,6 +250,10 @@ pub fn theme(dark: bool) -> Theme {
             purple: c(0xaf52de),
             purple_text: c(0x8838bf),
             purple_wash: c(0xf3e8fa),
+            icon_blue: c(0x0068d6),
+            icon_green: c(0x1b8739),
+            icon_amber: c(0xab5a00),
+            icon_purple: c(0x5b50d6),
             off: c(0xcacad2),
             pill: c(0xfcfcfd).alpha(0.96),
             pill_border: Color::BLACK.alpha(0.14),
@@ -387,6 +400,7 @@ pub fn resolve_theme(
             let col = parse_hex_color(hex, t.green);
             t.green = col;
             t.green_text = col;
+            t.icon_green = col;
             t.green_wash = bg.mix(col, 0.18);
         }
         if let Some(hex) = pal.colors.get("danger") {
@@ -399,12 +413,14 @@ pub fn resolve_theme(
             let col = parse_hex_color(hex, t.amber);
             t.amber = col;
             t.amber_text = col;
+            t.icon_amber = col;
             t.amber_wash = bg.mix(col, 0.18);
         }
         if let Some(hex) = pal.colors.get("purple") {
             let col = parse_hex_color(hex, t.purple);
             t.purple = col;
             t.purple_text = col;
+            t.icon_purple = col;
             t.purple_wash = bg.mix(col, 0.18);
         }
     }

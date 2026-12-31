@@ -918,7 +918,11 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
                     }
                 }
             })
-            .child(icon(mark, 18.0).color(if on { t.accent_soft } else { t.muted }))
+            .child(icon(mark, 18.0).color(icons::tint(
+                t,
+                mark,
+                if on { t.accent_soft } else { t.muted },
+            )))
             .child(text(title).font(font(13.5, 620.0)).color(t.text))
             .child(
                 text(detail)

@@ -26,7 +26,7 @@ use ow_automation::hooks::models::{
 use ow_automation::mcp::setup::McpSetupKind;
 use ow_db::BackupFrequency;
 use ow_platform::hotkeys::ConflictKind;
-use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{El, TextEdit, Tx, col, el, icon, row, text, text_input};
 use std::collections::BTreeMap;
 
 // =============================================================================
@@ -307,7 +307,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(home_tile_header(t, &icons::MIC, t.accent_soft, "Dictation"))
+        .child(home_tile_header(t, &icons::MIC, "Dictation"))
         .child(home_kv_row(
             t,
             "Record shortcut",
@@ -402,12 +402,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(home_tile_header(
-            t,
-            &icons::HARD_DRIVE,
-            t.accent_soft,
-            "Storage & Backups",
-        ))
+        .child(home_tile_header(t, &icons::HARD_DRIVE, "Storage & Backups"))
         .child(
             col()
                 .gap(3.0)
@@ -449,12 +444,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(home_tile_header(
-            t,
-            &icons::BOOK,
-            t.purple_text,
-            "Personalize",
-        ))
+        .child(home_tile_header(t, &icons::BOOK, "Personalize"))
         .child(home_kv_row(
             t,
             "Dictionary",
@@ -494,12 +484,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(home_tile_header(
-            t,
-            &icons::ZAP,
-            t.green_text,
-            "Automation & MCP",
-        ))
+        .child(home_tile_header(t, &icons::ZAP, "Automation & MCP"))
         .child(home_kv_row(
             t,
             "Actions",
@@ -539,12 +524,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(10.0)
-        .child(home_tile_header(
-            t,
-            &icons::USERS,
-            t.amber_text,
-            "Meetings & Guide",
-        ))
+        .child(home_tile_header(t, &icons::USERS, "Meetings & Guide"))
         .child(
             row()
                 .w_full()
@@ -597,7 +577,6 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
         .child(home_tile_header(
             t,
             &icons::SLIDERS_HORIZONTAL,
-            t.muted,
             "App, Look & Remote",
         ))
         .child(home_kv_row(t, "Theme", &st.theme_mode))
@@ -677,11 +656,11 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
     )
 }
 
-fn home_tile_header(t: &Theme, ic: &'static rune::Icon, tone: Color, title: &'static str) -> El {
+fn home_tile_header(t: &Theme, ic: &'static rune::Icon, title: &'static str) -> El {
     row()
         .gap(8.0)
         .center_y()
-        .child(icon(ic, 16.0).color(tone))
+        .child(icon(ic, 16.0).color(icons::tint(t, ic, t.muted)))
         .child(text(title).font(font(14.5, 650.0)).color(t.text))
 }
 

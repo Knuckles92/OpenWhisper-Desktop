@@ -570,7 +570,7 @@ fn build_quick_switchers(s: &AppState, t: &Theme) -> El {
             .hover_fill(t.hover)
             .press_scale(0.98)
             .on_press(move |s: &mut AppState| s.menu = Some(menu))
-            .child(icon(mark, 13.0).color(t.muted))
+            .child(icon(mark, 13.0).color(icons::tint(t, mark, t.muted)))
             .child(
                 text(value)
                     .font(font(12.0, 520.0))
@@ -605,7 +605,7 @@ fn build_quick_switchers(s: &AppState, t: &Theme) -> El {
             "compact-look-pick",
             "Overlay Look",
             look_label(s.look).to_string(),
-            &icons::SPARKLES,
+            &icons::PALETTE,
             DropdownMenu::Look,
             0.9,
         ))

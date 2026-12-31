@@ -150,11 +150,7 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
     items = items
         .child(
             home_btn
-                .child(icon(&icons::HOUSE, 15.0).color(if home_on {
-                    t.accent_soft
-                } else {
-                    t.muted
-                }))
+                .child(icon(&icons::HOUSE, 15.0).color(t.icon_blue))
                 .child(
                     text("Home")
                         .font(font(12.5, if home_on { 620.0 } else { 480.0 }))
@@ -303,13 +299,17 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
                     btn = btn.border(1.0, t.accent.alpha(0.55));
                 }
                 items = items.child(
-                    btn.child(icon(mark, 15.0).color(if on { t.accent_soft } else { t.muted }))
-                        .child(
-                            text(group.label())
-                                .font(font(12.4, if on { 600.0 } else { 470.0 }))
-                                .color(if on { t.text } else { t.muted })
-                                .truncate(),
-                        ),
+                    btn.child(icon(mark, 15.0).color(icons::tint(
+                        t,
+                        mark,
+                        if on { t.accent_soft } else { t.muted },
+                    )))
+                    .child(
+                        text(group.label())
+                            .font(font(12.4, if on { 600.0 } else { 470.0 }))
+                            .color(if on { t.text } else { t.muted })
+                            .truncate(),
+                    ),
                 );
             }
         }
@@ -437,11 +437,11 @@ fn group_icon(g: SettingsGroup) -> &'static Icon {
         SettingsGroup::General => &icons::SLIDERS_HORIZONTAL,
         SettingsGroup::AudioSpeech => &icons::MIC,
         SettingsGroup::AiCleanup => &icons::WAND_SPARKLES,
-        SettingsGroup::Appearance => &icons::SPARKLES,
+        SettingsGroup::Appearance => &icons::PALETTE,
         SettingsGroup::Personalize => &icons::BOOK,
         SettingsGroup::MeetingsWalkthrough => &icons::USERS,
         SettingsGroup::Automation => &icons::ZAP,
-        SettingsGroup::Remote => &icons::WIFI,
+        SettingsGroup::Remote => &icons::SERVER,
         SettingsGroup::StorageUpdates => &icons::HARD_DRIVE,
         SettingsGroup::Developer => &icons::BUG,
     }
@@ -532,7 +532,7 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
             subtitle: "All 11 GPU voice visualizations and live overlay labels",
             keywords: "overlay look bars ribbon wave aurora pulse dots fish glow fizz preview appearance",
             group: SettingsGroup::Appearance,
-            icon: &icons::SPARKLES,
+            icon: &icons::PALETTE,
             on_jump: |s| {
                 s.set_deep.show_home = false;
                 s.settings_group = SettingsGroup::Appearance;
@@ -558,7 +558,7 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
             subtitle: "Voice-triggered text expansions",
             keywords: "personalize snippet expand trigger template",
             group: SettingsGroup::Personalize,
-            icon: &icons::BOOK,
+            icon: &icons::TEXT_PLUS,
             on_jump: |s| {
                 s.set_deep.show_home = false;
                 s.set_deep.personalize_transforms_tab = false;
@@ -572,7 +572,7 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
             subtitle: "Per-app tone overrides and learned cleanup rules",
             keywords: "personalize app style tone cleanup rule learned",
             group: SettingsGroup::Personalize,
-            icon: &icons::BOOK,
+            icon: &icons::PALETTE,
             on_jump: |s| {
                 s.set_deep.show_home = false;
                 s.set_deep.personalize_transforms_tab = false;
@@ -625,7 +625,7 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
             subtitle: "Install from GitHub or local .py file, inspect code & options, disable all",
             keywords: "automation plugin python github local file trust options",
             group: SettingsGroup::Automation,
-            icon: &icons::PLUG,
+            icon: &icons::LAYOUT_GRID,
             on_jump: |s| {
                 s.set_deep.show_home = false;
                 s.settings_group = SettingsGroup::Automation;
@@ -663,7 +663,7 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
             subtitle: "Host sharing, LAN / Tailscale pairing, peer clients, routes",
             keywords: "remote host engine pair tailscale lan client sharing invite",
             group: SettingsGroup::Remote,
-            icon: &icons::WIFI,
+            icon: &icons::SERVER,
             on_jump: |s| {
                 s.set_deep.show_home = false;
                 s.settings_group = SettingsGroup::Remote;
@@ -754,7 +754,11 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
                             .min_w(0.0)
                             .gap(10.0)
                             .center_y()
-                            .child(icon(entry.icon, 16.0).color(t.accent_soft))
+                            .child(icon(entry.icon, 16.0).color(icons::tint(
+                                t,
+                                entry.icon,
+                                t.accent_soft,
+                            )))
                             .child(
                                 col()
                                     .grow(1.0)
@@ -1370,7 +1374,7 @@ fn binding_shortcut_row(
                         saving: false,
                     });
                 })
-                .child(icon(&icons::KEYBOARD, 12.0).color(t.muted))
+                .child(icon(&icons::KEYBOARD, 12.0).color(t.icon_green))
                 .child(
                     text(if hotkey.is_empty() { "Unbound" } else { hotkey })
                         .font(font(11.5, 580.0))
@@ -1411,7 +1415,7 @@ fn shortcut_line(t: &Theme, field_key: &'static str, label: &'static str, key: &
                         conflict: None,
                     });
                 })
-                .child(icon(&icons::KEYBOARD, 12.0).color(t.muted))
+                .child(icon(&icons::KEYBOARD, 12.0).color(t.icon_green))
                 .child(
                     text(if key.is_empty() { "Not set" } else { key })
                         .font(font(12.0, 600.0))
@@ -1943,7 +1947,7 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                                 .on_press(move |s: &mut AppState| {
                                     s.api_key_provider = prov_select.clone();
                                 })
-                                .child(icon(&icons::KEY, 14.0).color(t.muted))
+                                .child(icon(&icons::KEY, 14.0).color(t.icon_blue))
                                 .child(
                                     text(status.provider.clone())
                                         .font(font(13.0, 580.0))
