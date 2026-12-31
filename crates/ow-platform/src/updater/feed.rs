@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 
 pub(super) fn package_names(edition: Edition, version: &str) -> [String; 3] {
     let prefix = if edition == Edition::Client {
-        "OpenWhisper-Client"
+        "RustyWhisper-Client"
     } else {
-        "OpenWhisper"
+        "RustyWhisper"
     };
     [
         format!("{prefix}-Setup-{version}.exe"),
@@ -184,7 +184,7 @@ mod tests {
                     body: self.tag.clone(),
                 });
             }
-            assert!(url.starts_with(&format!("{BASE}/download/v9.1.5/OpenWhisper-Client")));
+            assert!(url.starts_with(&format!("{BASE}/download/v9.1.5/RustyWhisper-Client")));
             Ok(FeedHttpResponse {
                 status: 200,
                 headers: BTreeMap::from([("content-length".into(), "4321".into())]),
@@ -301,8 +301,8 @@ mod tests {
         let row = |version: &str, prerelease: bool| {
             let tag = format!("v{version}");
             json!({"tag_name": tag, "prerelease": prerelease, "assets": [
-                asset(&tag, &format!("OpenWhisper-Client-Setup-{version}.exe")),
-                asset(&tag, &format!("OpenWhisper-Client-{version}-win64.zip")),
+                asset(&tag, &format!("RustyWhisper-Client-Setup-{version}.exe")),
+                asset(&tag, &format!("RustyWhisper-Client-{version}-win64.zip")),
             ]})
         };
         struct Feed(Value);
@@ -338,8 +338,8 @@ mod tests {
         assert_eq!(
             offers("0.1.0-alpha.2", ReleaseTrack::Beta),
             [
-                "OpenWhisper-Client-0.1.0-alpha.10-win64.zip",
-                "OpenWhisper-Client-Setup-0.1.0-alpha.10.exe"
+                "RustyWhisper-Client-0.1.0-alpha.10-win64.zip",
+                "RustyWhisper-Client-Setup-0.1.0-alpha.10.exe"
             ]
         );
         assert!(offers("0.1.0-alpha.2", ReleaseTrack::Stable).is_empty());

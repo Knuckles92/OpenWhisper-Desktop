@@ -16,7 +16,7 @@ function settingsPage(destination: string, host: string | null, clientOnly = tru
   </ThemeProvider>);
 }
 
-describe("OpenWhisper Client", () => {
+describe("RustyWhisper Client", () => {
   it("offers every meeting language independently of dictation in both editions", async () => {
     for (const client of [true, false]) {
       const markup = settingsPage("meeting_voice", "Studio", client);
@@ -49,7 +49,7 @@ describe("OpenWhisper Client", () => {
     for (const page of [paired, unpaired]) {
       expect(page).not.toContain("Add local model");
       expect(page).not.toContain("Hugging Face");
-      expect(page).toContain("Get Full OpenWhisper");
+      expect(page).toContain("Get Full RustyWhisper");
     }
   });
 

@@ -407,20 +407,20 @@ impl Worker {
                     launch(&paths, &journal).map_err(PlatformError::Updater)?
                 } else {
                     launch_prepared_helper(&paths, &req.id)?;
-                    "Quit OpenWhisper within 30 seconds to finish the update.".into()
+                    "Quit RustyWhisper within 30 seconds to finish the update.".into()
                 };
                 return Ok(("applying", message));
             }
             let message = match req.package.kind {
                 PackageKind::Setup if cfg!(windows) => {
                     std::process::Command::new(&file).spawn()?;
-                    "Verified setup opened. Quit OpenWhisper and continue in the installer."
+                    "Verified setup opened. Quit RustyWhisper and continue in the installer."
                 }
                 PackageKind::DiskImage if cfg!(target_os = "macos") => {
                     std::process::Command::new("/usr/bin/open")
                         .arg(&file)
                         .spawn()?;
-                    "Verified disk image opened. Quit OpenWhisper and drag the app to Applications."
+                    "Verified disk image opened. Quit RustyWhisper and drag the app to Applications."
                 }
                 _ => {
                     return Err(PlatformError::Updater(

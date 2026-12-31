@@ -51,7 +51,7 @@ The [area review](RUST_PARITY_AUDIT.md#windows-source-review-against-python-2925
 | Use Auto Mode on macOS or drag a saved file outside Windows | Exercise the macOS observer with permission denied, granted and revoked. Verify native copy drops in Finder, Explorer and an X11 file manager. Check Retina capture and mixed-scale monitors. | [Walkthrough checks](WORKFLOW_CHECKS.md#walkthrough-review-documents-and-clipboard) |
 | Quit with unsaved edits | Preview tests cover a dirty review and the combined busy prompt, including keyboard cancellation. Check native tray, close and restart behavior on each platform. | [Quit checks](WORKFLOW_CHECKS.md#quitting-while-work-is-running) |
 | Reuse a third-party Whisper model | Rust can register a compatible local GGUF or download a selected file from a public repository with verifiable metadata. Python CTranslate2 and other incompatible model directories require a compatible release or conversion. | [Custom models](audit/dictation.md) |
-| Receive release updates | Release builds check the OpenWhisper-Desktop releases at launch and periodically, with retry timing. The Windows update test covers an installed upgrade and a rollback. | [Schedule](../crates/ow-platform/src/updater/schedule.rs) and [feed rationale](port/differences.md#a32-no-update-source) |
+| Receive release updates | Release builds check the RustyWhisper releases at launch and periodically, with retry timing. The Windows update test covers an installed upgrade and a rollback. | [Schedule](../crates/ow-platform/src/updater/schedule.rs) and [feed rationale](port/differences.md#a32-no-update-source) |
 
 ## What still needs evidence
 

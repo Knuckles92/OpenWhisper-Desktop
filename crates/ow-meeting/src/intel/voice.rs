@@ -38,11 +38,13 @@ async fn classify(
         .await
 }
 
-/// Default OpenWhisper wake names preserving OpenWhisper product identity.
+/// Default wake names. People already say the earlier name, OpenWhisper, so it still works.
 pub const DEFAULT_WAKE_NAMES: &[&str] = &[
     "note taker",
     "notetaker",
     "assistant",
+    "rustywhisper",
+    "rusty whisper",
     "openwhisper",
     "open whisper",
 ];
@@ -201,16 +203,19 @@ pub fn voice_command_guide(names: &[String]) -> Value {
         names.to_vec()
     };
     let mut display_names = Vec::new();
-    let mut seen_ow = false;
     for n in &effective {
         let lower = n.trim().to_ascii_lowercase();
         if lower.is_empty() {
             continue;
         }
-        if lower == "openwhisper" || lower == "open whisper" {
-            if !seen_ow {
-                seen_ow = true;
-                display_names.push("OpenWhisper".to_owned());
+        let product = match lower.as_str() {
+            "rustywhisper" | "rusty whisper" => Some("RustyWhisper"),
+            "openwhisper" | "open whisper" => Some("OpenWhisper"),
+            _ => None,
+        };
+        if let Some(product) = product {
+            if !display_names.iter().any(|d| d == product) {
+                display_names.push(product.to_owned());
             }
         } else if !display_names.iter().any(|d| d.eq_ignore_ascii_case(&lower)) {
             display_names.push(n.trim().to_owned());
@@ -226,7 +231,11 @@ pub fn voice_command_guide(names: &[String]) -> Value {
         {
             continue;
         }
-        let label = if name == "OpenWhisper" {
+        // The earlier name still works, so the guide only lists it when it is the one configured.
+        if name == "OpenWhisper" && display_names.iter().any(|n| n == "RustyWhisper") {
+            continue;
+        }
+        let label = if name == "RustyWhisper" || name == "OpenWhisper" {
             name.clone()
         } else {
             let mut chars = lower.chars();

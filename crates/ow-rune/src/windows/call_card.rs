@@ -43,13 +43,18 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     }
 
     let handle = tx.open_shared_window(
-        SharedWindowSpec::new("call-card", "OpenWhisper Call", CALL_CARD_SIZE, window_view)
-            .options(options)
-            .poll(crate::poll)
-            .on_close(|s, _| {
-                s.call_card_window = None;
-            })
-            .open_inactive(),
+        SharedWindowSpec::new(
+            "call-card",
+            "RustyWhisper Call",
+            CALL_CARD_SIZE,
+            window_view,
+        )
+        .options(options)
+        .poll(crate::poll)
+        .on_close(|s, _| {
+            s.call_card_window = None;
+        })
+        .open_inactive(),
     );
     s.call_card_window = Some(handle);
 }

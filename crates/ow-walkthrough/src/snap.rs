@@ -2350,8 +2350,8 @@ pub const SNAP_MIN_REFRESH_HZ: f64 = 24.0;
 
 /// User-facing refusal reason on macOS when Screen Recording permission is not granted.
 pub const SNAP_MAC_REASON: &str = "Screen Recording permission is required to capture screenshots. \
-Open System Settings -> Privacy & Security -> Screen & System Audio Recording and allow OpenWhisper, \
-then reopen OpenWhisper.";
+Open System Settings -> Privacy & Security -> Screen & System Audio Recording and allow RustyWhisper, \
+then reopen RustyWhisper.";
 /// User-facing refusal reason on Hyprland when `grim` is missing from `PATH`.
 pub const SNAP_GRIM_REASON: &str = "Install grim to take screenshots on Hyprland.";
 /// User-facing refusal reason on non-Hyprland Wayland sessions.

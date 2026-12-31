@@ -1063,12 +1063,12 @@ fn personalize_dictionary_snippets_rules_and_app_styles() {
         .update(
             &d1.id,
             DictionaryTermUpdate {
-                replacement: Some("OpenWhisper RS".to_owned()),
+                replacement: Some("RustyWhisper RS".to_owned()),
                 ..Default::default()
             },
         )
         .expect("update dict");
-    assert_eq!(updated_d1.replacement, "OpenWhisper RS");
+    assert_eq!(updated_d1.replacement, "RustyWhisper RS");
     assert!(dict.delete(&d3.id).expect("delete dict"));
 
     // --- Snippets ---

@@ -156,7 +156,7 @@ pub trait AppControlPort: Send + Sync {
         _args: &serde_json::Map<String, Value>,
     ) -> Result<Value, AppControlError> {
         Err(AppControlError::Unavailable(format!(
-            "{name} needs the OpenWhisper desktop app."
+            "{name} needs the RustyWhisper desktop app."
         )))
     }
 
@@ -270,7 +270,7 @@ impl AppControlPort for FakeAppControl {
         let guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         Ok(guard.live_state.clone())
@@ -280,7 +280,7 @@ impl AppControlPort for FakeAppControl {
         let guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         if let Some(ref custom) = guard.custom_actions {
@@ -302,7 +302,7 @@ impl AppControlPort for FakeAppControl {
         let mut guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         if let Some(ref err) = guard.fail_with {
@@ -324,7 +324,7 @@ impl AppControlPort for FakeAppControl {
         let mut guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         if let Some(ref err) = guard.fail_with {
@@ -344,7 +344,7 @@ impl AppControlPort for FakeAppControl {
         let mut guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         if let Some(ref err) = guard.fail_with {
@@ -359,7 +359,7 @@ impl AppControlPort for FakeAppControl {
         let mut guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         if let Some(ref err) = guard.fail_with {
@@ -375,7 +375,7 @@ impl AppControlPort for FakeAppControl {
         let mut guard = self.inner.lock().expect("fake control lock");
         if !guard.available {
             return Err(AppControlError::Unavailable(
-                "OpenWhisper is not ready right now.".to_owned(),
+                "RustyWhisper is not ready right now.".to_owned(),
             ));
         }
         if let Some(ref err) = guard.fail_with {

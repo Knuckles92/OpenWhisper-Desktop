@@ -34,7 +34,7 @@ impl ComponentStore {
             return Err(reason);
         }
         if self.unmanaged(id) {
-            return Err("This runtime folder is managed outside OpenWhisper.");
+            return Err("This runtime folder is managed outside RustyWhisper.");
         }
         Ok(())
     }

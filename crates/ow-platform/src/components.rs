@@ -1139,8 +1139,8 @@ pub struct ComponentManifest {
 pub fn describe_staged_change(staged: StagedChange) -> Option<&'static str> {
     match staged {
         StagedChange::None => None,
-        StagedChange::Install => Some("Restart OpenWhisper to finish installing the component."),
-        StagedChange::Removal => Some("Restart OpenWhisper to finish removing the component."),
+        StagedChange::Install => Some("Restart RustyWhisper to finish installing the component."),
+        StagedChange::Removal => Some("Restart RustyWhisper to finish removing the component."),
     }
 }
 
@@ -2479,7 +2479,7 @@ mod tests {
         assert_eq!(store.staged_change("asr-nvidia-cpu"), StagedChange::Install);
         assert_eq!(
             describe_staged_change(StagedChange::Install),
-            Some("Restart OpenWhisper to finish installing the component.")
+            Some("Restart RustyWhisper to finish installing the component.")
         );
         // Active runtime stays v1 until restart.
         assert_eq!(
@@ -2514,7 +2514,7 @@ mod tests {
         assert_eq!(store.staged_change("asr-nvidia-cpu"), StagedChange::Removal);
         assert_eq!(
             describe_staged_change(StagedChange::Removal),
-            Some("Restart OpenWhisper to finish removing the component.")
+            Some("Restart RustyWhisper to finish removing the component.")
         );
         assert!(store.is_installed("asr-nvidia-cpu"));
 

@@ -598,7 +598,7 @@ async fn installed_agents_discovery_acp_and_explicit_cleanup_consent() {
 
     // ACP protocol helpers: OpenWhisper identity, deny-all capabilities, model choices, refusals
     let info = acp_client_info();
-    assert_eq!(info["title"], "OpenWhisper");
+    assert_eq!(info["title"], "RustyWhisper");
     assert_eq!(info["name"], "openwhisper");
     let caps = acp_client_capabilities();
     assert_eq!(caps["terminal"], json!(false));
@@ -620,7 +620,7 @@ async fn installed_agents_discovery_acp_and_explicit_cleanup_consent() {
             .unwrap(),
         AcpIncoming::AgentRequest(_)
     ));
-    assert!(acp_refusal_response(9, "fs/readTextFile").contains("OpenWhisper refuses"));
+    assert!(acp_refusal_response(9, "fs/readTextFile").contains("RustyWhisper refuses"));
 
     let models = acp_model_choices(&json!({
         "configOptions": [{
@@ -842,7 +842,7 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
         "dictation_snippets": [{
             "id": "s1",
             "trigger": "my company",
-            "text": "OpenWhisper Labs",
+            "text": "RustyWhisper Labs",
             "formatted": false
         }]
     }));
@@ -868,7 +868,7 @@ async fn command_mode_caret_deadline_selection_guards_and_agent_cleanup_scope() 
         .await;
 
     // Verify dictionary applied AFTER agent returned, and snippet expanded!
-    assert_eq!(outcome.text, "Hello Ksenia from OpenWhisper Labs.");
+    assert_eq!(outcome.text, "Hello Ksenia from RustyWhisper Labs.");
     assert!(outcome.failure.is_none());
 
     // Verify NOTHING private leaked into the installed agent request!

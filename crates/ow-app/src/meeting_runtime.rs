@@ -462,7 +462,7 @@ impl AppController {
                 kind: "remote_meeting_audio".into(),
                 title: format!("Send live meeting audio to {name}?"),
                 destination: format!("{name} · {model}"),
-                detail: format!("OpenWhisper will send {audio} to {name} for transcription during this meeting. Saved recordings stay here."),
+                detail: format!("RustyWhisper will send {audio} to {name} for transcription during this meeting. Saved recordings stay here."),
                 allow_label: "Allow for this meeting".into(),
                 deny_label: "Cancel".into(),
             }).await.map_err(ControllerError::Busy)?;

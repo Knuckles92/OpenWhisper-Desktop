@@ -67,8 +67,8 @@ export function AppUpdateModal({
       : result && !result.sourceConfigured
         ? "No update source configured"
         : result?.updateAvailable
-          ? `OpenWhisper ${result.latestVersion} is available`
-          : "OpenWhisper is up to date";
+          ? `RustyWhisper ${result.latestVersion} is available`
+          : "RustyWhisper is up to date";
 
   const subtitleText = checking
     ? "Contacting release channel…"

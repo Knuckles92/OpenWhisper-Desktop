@@ -955,6 +955,20 @@ fn meeting_voice_help_and_wake_pattern_golden_vectors_parity() {
     );
     assert!(names.contains(&"scribe"));
 
+    // The app answers to its current name and the one it had before.
+    let defaults: Vec<String> = ow_meeting::intel::DEFAULT_WAKE_NAMES
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    let pat = compile_wake_pattern(&defaults);
+    for said in [
+        "RustyWhisper, recap",
+        "Rusty Whisper, recap",
+        "OpenWhisper, recap",
+    ] {
+        assert!(mentions_assistant(said, pat.as_ref()), "{said}");
+    }
+
     // Wake pattern matching (`compile_wake_pattern` + `mentions_assistant`).
     let pat = compile_wake_pattern(&["open whisper".to_owned(), "note taker".to_owned()]);
     assert!(mentions_assistant(

@@ -42,7 +42,7 @@ try {
         if ($edition -eq 'client') { $arguments.Edition = $edition }
         & $stageScript @arguments
         & $stageScript @arguments -CreateArchive -RefreshManifest
-        $prefix = if ($edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
+        $prefix = if ($edition -eq 'client') { 'RustyWhisper-Client' } else { 'RustyWhisper' }
         if (-not (Test-Path -LiteralPath (Join-Path $archive "$prefix-1.0.0-win64.zip"))) {
             throw 'The expected edition archive is absent'
         }

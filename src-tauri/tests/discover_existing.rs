@@ -3,7 +3,7 @@ mod common;
 /// Runs only the desktop's ordinary OpenWhisper search. No pairing, credentials,
 /// microphone, remote jobs, deep search, or machine identifiers in test output.
 #[tokio::test]
-#[ignore = "requires a network with an existing OpenWhisper engine"]
+#[ignore = "requires a network with an existing RustyWhisper engine"]
 async fn discover_existing_openwhisper_engines() {
     let h = common::build_harness(vec![]);
     // The shared test harness deliberately reports Tailscale as uninstalled.
@@ -25,7 +25,7 @@ async fn discover_existing_openwhisper_engines() {
     let compatible = hosts.iter().filter(|h| h.compatible).count();
     let via_tailnet = hosts.iter().filter(|h| h.via_tailscale).count();
     eprintln!(
-        "OpenWhisper hosts found {}, compatible {compatible}, via Tailscale {via_tailnet}",
+        "RustyWhisper hosts found {}, compatible {compatible}, via Tailscale {via_tailnet}",
         hosts.len()
     );
     assert!(compatible > 0, "No compatible host announced itself");

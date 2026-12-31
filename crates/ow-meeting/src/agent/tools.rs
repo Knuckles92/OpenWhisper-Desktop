@@ -133,7 +133,7 @@ pub fn meeting_function_tools() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "search_past_meetings",
-                "description": "Search earlier OpenWhisper meetings for names, decisions, or phrasing. Read-only. Never copy past:... refs into evidence.",
+                "description": "Search earlier RustyWhisper meetings for names, decisions, or phrasing. Read-only. Never copy past:... refs into evidence.",
                 "parameters": {
                     "type": "object",
                     "properties": {

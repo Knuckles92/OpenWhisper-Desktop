@@ -424,7 +424,7 @@ export function CustomTitleBar({
       >
         {!compactMode && (
           <span className="ow-titlebar__title" data-tauri-drag-region>
-            {hostMode ? "OpenWhisper Host" : "OpenWhisper"}
+            {hostMode ? "RustyWhisper Host" : "RustyWhisper"}
           </span>
         )}
       </div>

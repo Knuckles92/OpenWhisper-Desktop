@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "OpenWhisper desktop application runtime and AppController (UI-framework agnostic)"
+description = "RustyWhisper desktop application runtime and AppController (UI-framework agnostic)"
 
 [features]
 bindings = [

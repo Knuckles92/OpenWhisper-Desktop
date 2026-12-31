@@ -577,7 +577,7 @@ impl AppController {
                             outcome.recovered_segments
                         )
                     } else {
-                        "Recovered the recording and existing transcript. Transcribing saved audio requires the full edition of OpenWhisper.".into()
+                        "Recovered the recording and existing transcript. Transcribing saved audio requires the full edition of RustyWhisper.".into()
                     },
                     detail,
                 })

@@ -107,7 +107,7 @@ impl StartupWaveform {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
                 w!("STATIC"),
-                w!("OpenWhisper recording"),
+                w!("RustyWhisper recording"),
                 WS_POPUP,
                 rect.left,
                 rect.top,

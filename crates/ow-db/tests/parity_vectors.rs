@@ -500,7 +500,7 @@ fn backup_member_paths_and_settings_sanitizer_golden_vectors() {
     ] {
         assert!(
             safe_member(rejected, &ow).is_err(),
-            "safe_member should reject {rejected:?} under OpenWhisper names"
+            "safe_member should reject {rejected:?} under RustyWhisper names"
         );
     }
 

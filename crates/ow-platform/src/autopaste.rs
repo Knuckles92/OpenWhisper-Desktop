@@ -822,7 +822,7 @@ fn select_linux_keys_backend(runner: &dyn CommandRunner) -> PlatformResult<Linux
                 return Ok(LinuxKeysBackend::Xdotool);
             }
             Err(PlatformError::Unavailable(
-                "This Wayland desktop requires wtype or ydotool for OpenWhisper auto-paste."
+                "This Wayland desktop requires wtype or ydotool for RustyWhisper auto-paste."
                     .to_owned(),
             ))
         }

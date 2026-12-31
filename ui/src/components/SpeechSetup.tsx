@@ -16,7 +16,7 @@ import { formatBytes } from "../lib/format";
 function setupPlan(settings: AppSettings, catalog: ComponentInfo[]) {
   const model = catalog.find(c => c.id === settings.selectedModelId);
   if (!model || model.status === "unavailable") throw new Error("Unavailable on this platform — " + settings.selectedModelId);
-  if (model.restartRequired) throw new Error("Restart OpenWhisper to finish installing " + model.name);
+  if (model.restartRequired) throw new Error("Restart RustyWhisper to finish installing " + model.name);
   const plan = speechDownloadPlan(model, catalog, settings);
   if (plan.problem) throw new Error(plan.problem);
   return plan;

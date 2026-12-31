@@ -187,7 +187,7 @@ impl AppController {
                 .rewrite(&words, &transform.instruction, "", "", &cancel)
                 .await
         })
-        .ok_or_else(|| ControllerError::Busy("OpenWhisper is shutting down.".to_owned()))?
+        .ok_or_else(|| ControllerError::Busy("RustyWhisper is shutting down.".to_owned()))?
         .map_err(ControllerError::InvalidInput)
     }
 }

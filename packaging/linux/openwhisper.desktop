@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=OpenWhisper
+Name=RustyWhisper
 GenericName=Speech-to-Text
 Comment=Private, local-first speech-to-text desktop application
 Exec=openwhisper %u
@@ -11,4 +11,4 @@ Categories=AudioVideo;Audio;
 Keywords=audio;dictation;microphone;speech;transcription;whisper;
 MimeType=x-scheme-handler/openwhisper;application/x-openwhisper-invite;
 StartupNotify=true
-StartupWMClass=OpenWhisper
+StartupWMClass=RustyWhisper

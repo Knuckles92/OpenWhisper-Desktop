@@ -1281,7 +1281,7 @@ export function QuickRecordTab({
               </div>
               {activity?.waitingForRoom && <div className="ow-muted" role="status">
                 {isRecording ? "The host is busy. Recording continues on this computer." :
-                  "The host is busy. OpenWhisper will try again automatically."}
+                  "The host is busy. RustyWhisper will try again automatically."}
               </div>}
               {isRecording && <AudioLevelMeter level={audioLevel} active height={44} bars={36}
                 label={formatDurationSec(elapsedSec)} />}
@@ -1850,7 +1850,7 @@ export function QuickRecordTab({
                   {!hostDecode && queue.some(q => q.probeMissing) && (
                     <p role="status" className="ow-muted" style={{fontSize:"0.82rem", overflowWrap:"anywhere"}}>
                       You can transcribe without a duration preview. To show durations, install FFprobe alongside FFmpeg
-                      or set OPENWHISPER_FFPROBE to its full executable path and restart OpenWhisper.
+                      or set OPENWHISPER_FFPROBE to its full executable path and restart RustyWhisper.
                     </p>
                   )}
                   {queue.filter(q => q.previewError && !hostDecode).map(q => (

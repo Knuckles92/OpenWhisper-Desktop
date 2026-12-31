@@ -205,7 +205,7 @@ impl ModelRequest {
         match caps.get("model_management") {
             None => {
                 return Err(problem(
-                    "Update OpenWhisper on the host to manage its models remotely.",
+                    "Update RustyWhisper on the host to manage its models remotely.",
                 ));
             }
             Some(Value::Bool(true)) => {}
@@ -217,7 +217,7 @@ impl ModelRequest {
         }
         if fields.get("device").is_some() && caps["runtime_installation"] != true {
             return Err(problem(
-                "Update OpenWhisper on the host to install runtimes and choose a model's device remotely.",
+                "Update RustyWhisper on the host to install runtimes and choose a model's device remotely.",
             ));
         }
         let timeout = if op == "select_model" { 250 } else { 30 };
@@ -240,7 +240,7 @@ impl ModelCatalog {
     ) -> Result<Self, RemoteError> {
         let Some(items) = result["models"].as_array() else {
             return Err(problem(
-                "Update OpenWhisper on the host to read its speech model catalog.",
+                "Update RustyWhisper on the host to read its speech model catalog.",
             ));
         };
         let can_select = result["can_select"] == true;
@@ -267,7 +267,7 @@ impl ModelCatalog {
                     choice.ready = false;
                     choice.installable = false;
                     choice.update_required = true;
-                    choice.reason = "Check transcribe.cpp in Models & engines on the host. Update OpenWhisper there to manage engine updates from here.".into();
+                    choice.reason = "Check transcribe.cpp in Models & engines on the host. Update RustyWhisper there to manage engine updates from here.".into();
                 }
             }
             models.push(item);

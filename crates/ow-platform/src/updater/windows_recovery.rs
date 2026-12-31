@@ -68,7 +68,7 @@ fn recovery_command(
         })
     {
         return Err(PlatformError::Updater(
-            "The recovery helper could not be verified. Run OpenWhisper Setup to repair the installation.".into(),
+            "The recovery helper could not be verified. Run RustyWhisper Setup to repair the installation.".into(),
         ));
     }
     let pid = std::process::id();

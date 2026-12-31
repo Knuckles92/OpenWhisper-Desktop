@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for OpenWhisper desktop windows",
+  "description": "Default capability for RustyWhisper desktop windows",
   "windows": ["main", "overlay", "scratchpad", "reader-*", "stats", "snap", "snap-*", "ink-*", "walkthrough", "walkthrough-ready", "call-card"],
   "permissions": [
     "core:default",

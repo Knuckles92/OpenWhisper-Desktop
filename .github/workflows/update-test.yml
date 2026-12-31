@@ -80,7 +80,7 @@ jobs:
       - name: Update the installed copy
         shell: pwsh
         run: |
-          node packaging/tests/windows-update.mjs "out/update/OpenWhisper-Setup-$env:OLD.exe" $env:OLD "out/update/OpenWhisper-$env:GOOD-win64.zip" $env:GOOD "out/update/OpenWhisper-$env:BROKEN-win64.zip" $env:BROKEN
+          node packaging/tests/windows-update.mjs "out/update/RustyWhisper-Setup-$env:OLD.exe" $env:OLD "out/update/RustyWhisper-$env:GOOD-win64.zip" $env:GOOD "out/update/RustyWhisper-$env:BROKEN-win64.zip" $env:BROKEN
           if ($LASTEXITCODE -ne 0) { throw 'The update test failed' }
 
       - uses: actions/upload-artifact@v4

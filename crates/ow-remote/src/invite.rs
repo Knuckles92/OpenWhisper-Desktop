@@ -156,7 +156,7 @@ impl InviteLink {
 
     fn from_link(text: &str) -> Result<Self, RemoteError> {
         let not_one =
-            || bad("That is not an OpenWhisper invite. It starts with openwhisper://pair.");
+            || bad("That is not a RustyWhisper invite. It starts with openwhisper://pair.");
         if text.chars().any(char::is_control) {
             return Err(not_one());
         }
@@ -197,7 +197,7 @@ impl InviteLink {
     }
 
     fn from_file(text: &str) -> Result<Self, RemoteError> {
-        let not_one = || bad("That is not an OpenWhisper invite file.");
+        let not_one = || bad("That is not a RustyWhisper invite file.");
         if text.len() > MAX_FILE_BYTES {
             return Err(not_one());
         }

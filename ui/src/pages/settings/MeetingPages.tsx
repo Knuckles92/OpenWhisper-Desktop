@@ -279,7 +279,7 @@ export function MeetingVoicePage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Shield size={17} className="ow-ic-green" />}
           title="Dictating during a meeting"
-          description="Mute yourself in the call separately; OpenWhisper only controls its own recording."
+          description="Mute yourself in the call separately; RustyWhisper only controls its own recording."
         >
           <SegmentedControl
             compact
@@ -528,7 +528,7 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
             chooseTaker(next === "off" ? "none" : next === "cli" ? first : "pi");
           }}
           options={[
-            { value: "api", label: "OpenWhisper", detail: settings.meetingLlmProvider },
+            { value: "api", label: "RustyWhisper", detail: settings.meetingLlmProvider },
             { value: "cli", label: "A coding agent", detail: "Claude Code, Codex or OpenCode" },
             { value: "off", label: "My own assistant", detail: "Connects over MCP" },
             ...(notesMode === "host"
@@ -600,7 +600,7 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
           }
         >
           <MeetingTextModel ctx={ctx} />
-          <small className="ow-muted">OpenWhisper uses Medium effort when the model supports reasoning.</small>
+          <small className="ow-muted">RustyWhisper uses Medium effort when the model supports reasoning.</small>
         </SettingTile>
       )}
 
@@ -608,7 +608,7 @@ export function MeetingIntelligencePage({ ctx }: { ctx: SettingsSharedContext })
         <SettingTile
           icon={<Shield size={17} className="ow-ic-green" />}
           title="If notes stop"
-          description="If the note taker cannot start or fails repeatedly, OpenWhisper asks before switching. Recording continues either way."
+          description="If the note taker cannot start or fails repeatedly, RustyWhisper asks before switching. Recording continues either way."
         >
           <div className="ow-sd-grid-2">
             <label className="ow-field">

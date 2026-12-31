@@ -2987,7 +2987,7 @@ fn meeting_voice_help_guide_and_wake_patterns_parity() {
     assert_eq!(default_guide["primary"], "Assistant");
     assert_eq!(
         default_guide["names"],
-        json!(["Assistant", "Note taker", "OpenWhisper"])
+        json!(["Assistant", "Note taker", "RustyWhisper"])
     );
     let custom = voice_command_guide(&["cleo".into()]);
     assert_eq!(custom["primary"], "Cleo");

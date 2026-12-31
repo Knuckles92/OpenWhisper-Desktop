@@ -50,7 +50,7 @@ fn windows_program(argv: &[String]) -> Result<&str, String> {
         }
         _ => {
             return Err(format!(
-                "{name} isn't a program OpenWhisper can open in a terminal."
+                "{name} isn't a program RustyWhisper can open in a terminal."
             ));
         }
     }

@@ -35,7 +35,7 @@ Usage: openwhisper-cli transcribe <audio_path> [options]
 
 Supported inputs: WAV natively; MP3, M4A, FLAC, OGG, OPUS, AAC, MP4, MKV, WebM via ffmpeg.
 Set OPENWHISPER_FFMPEG to the full executable path to use a specific FFmpeg installation.
-OpenWhisper Client requires an explicit --cloud request. Local models require the full edition.
+RustyWhisper Client requires an explicit --cloud request. Local models require the full edition.
 
 Options:
   --format txt|json|srt|vtt   Output format (default: txt).

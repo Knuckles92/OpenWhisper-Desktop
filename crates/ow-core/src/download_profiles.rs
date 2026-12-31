@@ -262,7 +262,7 @@ fn custom_profile(m: custom_speech::CustomSpeechModel) -> DownloadProfile {
         tags: format!("{engine} · Local file"),
         usage: "",
         description: "A GGUF model you added on this computer.".into(),
-        notice: "OpenWhisper has not reviewed this file. Only load models from publishers you trust.",
+        notice: "RustyWhisper has not reviewed this file. Only load models from publishers you trust.",
         facts: vec![
             ("Origin", m.path),
             ("Engine", engine.into()),
@@ -400,7 +400,7 @@ fn runtime_profile(c: &ComponentPlatformEntry) -> DownloadProfile {
         } else {
             "Speech models download separately."
         }],
-        source_note: "OpenWhisper checks archive sizes and SHA-256 before extraction. These libraries run third-party code. Keep them up to date.",
+        source_note: "RustyWhisper checks archive sizes and SHA-256 before extraction. These libraries run third-party code. Keep them up to date.",
         links,
     }
 }

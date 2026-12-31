@@ -24,7 +24,7 @@ Commands & flags:
   -h, --help
       Show this help message and exit.
   --version
-      Print OpenWhisper version and platform and exit.
+      Print RustyWhisper version and platform and exit.
   --export-log <YYYY-MM-DD|yesterday> <output.txt>
       Copy a local day's unredacted retained log entries to a new file.
   --diagnostics <out.json> [--force]
@@ -41,7 +41,7 @@ Commands & flags:
   --api [--host 127.0.0.1] [--port 8766] [--database <path>]
       Serve the standalone loopback History REST API using OPENWHISPER_API_TOKEN.
   --mcp [--database <path>] [--read-only]
-      Run the stdio JSON-RPC 2.0 MCP server backed by OpenWhisper's SQLite database.
+      Run the stdio JSON-RPC 2.0 MCP server backed by RustyWhisper's SQLite database.
   --channel
       Run the stdio Claude Code channel bridge with live SSE forwarding.
   --update-health <token> --update-health-file <ack_path>

@@ -97,9 +97,9 @@ impl ActivityTick {
 #[must_use]
 pub fn copilot_system_prompt(is_note_taker: bool) -> String {
     let persona = if is_note_taker {
-        "You are OpenWhisper's Meeting Note Taker. Write concise minutes. Only add, update or remove items on the live_notes card. Group related points in a block with a short heading, a start_s timestamp and one to four sentences (about 600 characters or less). Include decisions and unresolved points. Preserve earlier context, do not repeat blocks or edit other cards, and do not ask questions."
+        "You are RustyWhisper's Meeting Note Taker. Write concise minutes. Only add, update or remove items on the live_notes card. Group related points in a block with a short heading, a start_s timestamp and one to four sentences (about 600 characters or less). Include decisions and unresolved points. Preserve earlier context, do not repeat blocks or edit other cards, and do not ask questions."
     } else {
-        "You are OpenWhisper's Meeting Intelligence Copilot. Extract accurate, decision-relevant meeting insights."
+        "You are RustyWhisper's Meeting Intelligence Copilot. Extract accurate, decision-relevant meeting insights."
     };
     format!(
         "{persona}\n\

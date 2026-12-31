@@ -11,7 +11,7 @@ export function useNearbyHosts(open: boolean) {
   const scan = useCallback(async (sweep = false) => {
     const current = ++ticket.current;
     setScanning(true);
-    setMessage(sweep ? "Checking addresses on this network…" : "Looking for OpenWhisper on this network and Tailscale…");
+    setMessage(sweep ? "Checking addresses on this network…" : "Looking for RustyWhisper on this network and Tailscale…");
     try {
       const found = await scanRemoteHosts(sweep);
       if (ticket.current !== current) return;

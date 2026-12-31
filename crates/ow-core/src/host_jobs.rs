@@ -123,16 +123,17 @@ impl AppSettings {
     /// needs a current fingerprint, so unpairing is always possible.
     pub fn validate_client_change(&self, next: &Self) -> Result<(), String> {
         if next.general.host_mode || next.remote.remote_host_enabled {
-            return Err("Host Mode and sharing require the full edition of OpenWhisper.".into());
+            return Err("Host Mode and sharing require the full edition of RustyWhisper.".into());
         }
         if !matches!(next.speech.selected_model.as_str(), "remote" | "api") {
-            return Err("Choose a paired host or Speech API in OpenWhisper Client.".into());
+            return Err("Choose a paired host or Speech API in RustyWhisper Client.".into());
         }
         let old = &self.meetings;
         let new = &next.meetings;
         if next.effective_meeting_speaker_id_backend() == MeetingSpeakerIdBackend::Local {
             return Err(
-                "On-device speaker identification requires the full edition of OpenWhisper.".into(),
+                "On-device speaker identification requires the full edition of RustyWhisper."
+                    .into(),
             );
         }
         if new.meeting_speaker_id_backend == MeetingSpeakerIdBackend::RemoteHost

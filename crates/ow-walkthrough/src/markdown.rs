@@ -14,7 +14,7 @@ use crate::storage::{
 };
 
 /// Standard attribution line included when `DocumentFormat::about` is enabled.
-pub const ABOUT_LINE: &str = "Spoken notes with screenshots, transcribed by OpenWhisper.";
+pub const ABOUT_LINE: &str = "Spoken notes with screenshots, transcribed by RustyWhisper.";
 /// Explanation of section order appended to `ABOUT_LINE` when screenshots are present.
 pub const ORDER_LINE: &str = "Each screenshot comes right after the words that describe it.";
 

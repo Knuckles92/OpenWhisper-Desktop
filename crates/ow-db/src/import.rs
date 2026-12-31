@@ -104,7 +104,7 @@ impl DataLease {
         if is_symlink_or_reparse(&root) {
             return Err(BackupError::Message(format!(
                 "The {} data folder is a symbolic link or junction",
-                identity.product
+                AppIdentity::DISPLAY_NAME
             )));
         }
         fs::create_dir_all(&root)?;
@@ -135,7 +135,7 @@ impl DataLease {
             }),
             Err(TryLockError::WouldBlock) => Err(BackupError::SourceRunning(format!(
                 "{0} is running. Close {0}, then import again.",
-                identity.product
+                AppIdentity::DISPLAY_NAME
             ))),
             Err(TryLockError::Error(err)) => Err(BackupError::Io(err)),
         }
@@ -662,7 +662,7 @@ fn prepare_python_recovery(
             && (!local || u32::try_from(pid).ok().and_then(options.pid_is_alive) != Some(false))
         {
             return Err(BackupError::SourceRunning(
-                "A meeting may still be recording. Close OpenWhisper and try the import again."
+                "A meeting may still be recording. Close RustyWhisper and try the import again."
                     .into(),
             ));
         }

@@ -38,10 +38,10 @@ use tracing::{info, warn};
 /// Errors raised during desktop startup bootstrap.
 #[derive(Debug, Error)]
 pub enum BootstrapError {
-    #[error("Another OpenWhisper instance is already running ({0}).")]
+    #[error("Another RustyWhisper instance is already running ({0}).")]
     AlreadyRunning(String),
 
-    #[error("The other OpenWhisper window is still starting. Open the invite again.")]
+    #[error("The other RustyWhisper window is still starting. Open the invite again.")]
     InviteDeliveryTimeout,
 
     #[error("Platform initialization failed: {0}")]
@@ -334,7 +334,7 @@ pub fn run_bootstrap_with_invite(
                 info!(
                     instance = %name,
                     woke,
-                    "Notified existing OpenWhisper instance from secondary launch"
+                    "Notified existing RustyWhisper instance from secondary launch"
                 );
                 return Err(BootstrapError::AlreadyRunning(name));
             }

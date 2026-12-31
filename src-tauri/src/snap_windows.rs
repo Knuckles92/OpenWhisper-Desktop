@@ -305,7 +305,7 @@ pub(crate) fn window_list(app: &AppHandle, ctrl: &AppController) -> Vec<WindowIn
         #[cfg(windows)]
         let ours = own.contains(&win.handle);
         #[cfg(not(windows))]
-        let ours = win.title == "OpenWhisper" || win.title.starts_with("OpenWhisper ");
+        let ours = win.title == "RustyWhisper" || win.title.starts_with("RustyWhisper ");
         windows.push(WindowInfo {
             id: win.handle as u64,
             title: win.title,
@@ -428,7 +428,7 @@ fn capture(app: &AppHandle, token: u64, req: &Request) -> Result<(), String> {
     for (name, rect) in layout {
         let win =
             WebviewWindowBuilder::new(app, &name, WebviewUrl::App("index.html?window=snap".into()))
-                .title("OpenWhisper Snap")
+                .title("RustyWhisper Snap")
                 .skip_taskbar(true)
                 .always_on_top(true)
                 .visible(false)

@@ -88,7 +88,7 @@ impl Destination {
 
     fn check(&self) -> Result<(), &'static str> {
         if self.paste.closed.load(Ordering::Acquire) {
-            return Err("OpenWhisper is closing");
+            return Err("RustyWhisper is closing");
         }
         if !same_target(self.paste.identity().as_ref(), self.target.as_ref()) {
             return Err("focus changed or the destination is unavailable");

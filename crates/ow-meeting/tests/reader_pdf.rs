@@ -25,10 +25,10 @@ fn import_reader_exports_as_meeting_knowledge() {
     }
     let rtl = read("rtl");
     for phrase in [
-        "التقرير عن OpenWhisper 2026 متاح الآن.",
-        "דוח OpenWhisper 2026 מוכן עכשיו.",
+        "التقرير عن RustyWhisper 2026 متاح الآن.",
+        "דוח RustyWhisper 2026 מוכן עכשיו.",
         "Server: التقرير 42 test and שלום עולם.",
-        "[02:14] مريم: مرحبا بك في OpenWhisper!",
+        "[02:14] مريم: مرحبا بك في RustyWhisper!",
         "הערות עבור Project 17 מוכנות.",
         "تغيير old إلى new",
         "العَرَبِيَّةُ 12:30 اجتماع — نُسخة",

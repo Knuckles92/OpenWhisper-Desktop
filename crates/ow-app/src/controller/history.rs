@@ -741,7 +741,7 @@ impl AppController {
             engine: None,
             model: Some("scratchpad".to_owned()),
             language: None,
-            app_name: Some("OpenWhisper Scratchpad".to_owned()),
+            app_name: Some("RustyWhisper Scratchpad".to_owned()),
             window_title: None,
             audio_path: None,
             tags: vec!["scratchpad".to_owned()],

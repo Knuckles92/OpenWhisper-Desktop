@@ -48,7 +48,7 @@ impl AppController {
         self.stage_restore(path)?;
         Ok(StageBackupRestoreResponse {
             staged: true,
-            message: "Restart OpenWhisper to restore this backup.".to_owned(),
+            message: "Restart RustyWhisper to restore this backup.".to_owned(),
         })
     }
 

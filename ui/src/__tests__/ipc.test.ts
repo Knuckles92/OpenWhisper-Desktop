@@ -159,7 +159,7 @@ describe("ipc.ts browser/mock round-trips", () => {
   it("detects non-Tauri test runtime and returns app info", async () => {
     expect(isTauriRuntime()).toBe(false);
     const info = await getAppInfo();
-    expect(info.name).toBe("OpenWhisper");
+    expect(info.name).toBe("RustyWhisper");
     expect(info.version).toBeTruthy();
   });
 
@@ -227,7 +227,7 @@ describe("ipc.ts browser/mock round-trips", () => {
 
   it("supports history CRUD, annotations, scratchpad save, and all 6 export formats", async () => {
     const saved = await saveScratchpadToHistory(
-      "Drafting OpenWhisper unit tests for CSV, SRT, and VTT export.",
+      "Drafting RustyWhisper unit tests for CSV, SRT, and VTT export.",
       "Scratchpad Test Note"
     );
     const updated = await updateHistoryEntry(saved.id, {
@@ -253,7 +253,7 @@ describe("ipc.ts browser/mock round-trips", () => {
     expect(JSON.parse(json.content).id).toBe(saved.id);
     const csv = serializeHistoryEntries([entry], "csv");
     expect(csv.content.split("\n")[0]).toContain("annotations");
-    expect(csv.content).toContain('"Drafting OpenWhisper unit tests for CSV, SRT, and VTT export."');
+    expect(csv.content).toContain('"Drafting RustyWhisper unit tests for CSV, SRT, and VTT export."');
     const srt = serializeHistoryEntries([entry], "srt");
     expect(srt.content).toContain("00:00:00,000 -->");
     const vtt = serializeHistoryEntries([entry], "vtt");

@@ -111,14 +111,14 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<Layers size={17} className="ow-ic-blue" />}
             title="Minimize to the system tray on close"
-            description="Keep OpenWhisper running quietly in the background so global hotkeys stay active."
+            description="Keep RustyWhisper running quietly in the background so global hotkeys stay active."
             checked={settings.minimizeToTray}
             onCheckedChange={(v) => void onUpdateSettings({ minimizeToTray: v })}
           />
           <SettingTile
             icon={<Sliders size={17} className="ow-ic-slate" />}
             title="Launch at login"
-            description="Start OpenWhisper automatically when you sign in to your computer."
+            description="Start RustyWhisper automatically when you sign in to your computer."
             checked={settings.launchAtLogin}
             onCheckedChange={(v) => void onUpdateSettings({ launchAtLogin: v })}
           />
@@ -145,7 +145,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<RotateCcw size={17} className="ow-ic-slate" />}
             title="Ask me to restart after an update"
-            description="When OpenWhisper changes on disk, offer to restart once your work is finished."
+            description="When RustyWhisper changes on disk, offer to restart once your work is finished."
             checked={settings.updateRestartPromptEnabled}
             onCheckedChange={value => void onUpdateSettings({ updateRestartPromptEnabled: value })}
           />
@@ -164,7 +164,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
           description={
             updateInfo
               ? `${updateInfo.releaseNotes} (Current: v${updateInfo.currentVersion} · ${updateInfo.channel})`
-              : "Check for verified OpenWhisper releases."
+              : "Check for verified RustyWhisper releases."
           }
           badge={
             !updateInfo?.sourceConfigured ? null : updateInfo.updateAvailable ? (
@@ -194,7 +194,7 @@ export function GeneralPage({ ctx }: { ctx: SettingsSharedContext }) {
                         ? res.releaseNotes
                         : res.updateAvailable
                           ? `Update v${res.latestVersion} available`
-                          : "OpenWhisper is up to date"
+                          : "RustyWhisper is up to date"
                     );
                   } catch (err) {
                     onNotify("error", `Update check failed: ${String(err)}`);
@@ -300,7 +300,7 @@ export function AppearancePage({ ctx }: { ctx: SettingsSharedContext }) {
         <SettingTile
           icon={<Palette size={17} className="ow-ic-blue" />}
           title="Accent color"
-          description={desktopAccent ? "Using your desktop accent. Choose a color below to keep it across theme changes." : "Highlight active controls, switches, and focus indicators across OpenWhisper."}
+          description={desktopAccent ? "Using your desktop accent. Choose a color below to keep it across theme changes." : "Highlight active controls, switches, and focus indicators across RustyWhisper."}
         >
           <div className="ow-swatches">
             {ACCENT_PRESETS.map((preset) => {
@@ -655,7 +655,7 @@ export function HotkeysPage({ ctx }: { ctx: SettingsSharedContext }) {
       <SettingTile
         icon={<Keyboard size={17} className="ow-ic-green" />}
         title="Enable global hotkeys"
-        description="Listen for OpenWhisper shortcuts while other apps are focused."
+        description="Listen for RustyWhisper shortcuts while other apps are focused."
         checked={globalEnabled}
         onCheckedChange={setGlobalEnabled}
       />
@@ -865,13 +865,13 @@ export function HotkeysPage({ ctx }: { ctx: SettingsSharedContext }) {
         })}
       </div>
 
-      {/* Group: OpenWhisper */}
+      {/* Group: RustyWhisper */}
       <div className="ow-sd-group">
-        <h3 className="ow-sd-group__title">OpenWhisper</h3>
+        <h3 className="ow-sd-group__title">RustyWhisper</h3>
         {renderShortcutCard({
           bindingId: "toggleHotkey",
           label: "Enable or disable hotkeys",
-          description: "Temporarily enable or disable every OpenWhisper hotkey.",
+          description: "Temporarily enable or disable every RustyWhisper hotkey.",
           value: settings.toggleHotkey,
           defaultValue: DEFAULT_SETTINGS.toggleHotkey,
           onChange: (next) => void onUpdateSettings({ toggleHotkey: next }),
@@ -909,7 +909,7 @@ export function HotkeysPage({ ctx }: { ctx: SettingsSharedContext }) {
           <button type="button" className="ow-btn ow-btn--danger"
             disabled={resetting} onClick={() => void reset()}>Reset hotkeys</button>
         </>}>
-        <p>Put OpenWhisper’s own shortcuts back to the platform defaults?
+        <p>Put RustyWhisper’s own shortcuts back to the platform defaults?
           Profile, transform and action shortcuts stay as they are.</p>
         {resetError && <p role="alert" className="ow-hotkey-conflict">{resetError}</p>}
       </Modal>, document.body)}

@@ -1204,7 +1204,7 @@ fn waveform_animates_without_activating_while_minimized_and_hidden() {
     let mut startup = ow_platform::diagnostics::StartupProfiler::default();
     let mut context = tauri::generate_context!();
     let window = &mut context.config_mut().app.windows[0];
-    window.title = "OpenWhisper waveform test".into();
+    window.title = "RustyWhisper waveform test".into();
     window.focus = false;
     let (tx, rx) = mpsc::channel::<Frame>();
     let test = common::build_harness(vec![]);

@@ -1,4 +1,4 @@
-# Contributing to OpenWhisper
+# Contributing to RustyWhisper
 
 The Rust port changes frequently. Check existing issues and pull requests before starting a large change. For a bug, include the commit, OS, steps to reproduce, expected result and actual result. Use made-up examples and redact logs and screenshots. Keep recordings, history databases, profile backups and credentials out of issues and commits. [Report vulnerabilities privately](SECURITY.md).
 

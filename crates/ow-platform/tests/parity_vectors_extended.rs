@@ -290,10 +290,10 @@ fn update_contract_semver_manifest_and_code_identity_parity() {
     assert!(is_newer_version("2.5.3-rc.1", "2.5.2"));
     assert!(is_newer_version("2.5.3", "2.5.2-rc.1"));
 
-    assert_eq!(setup_asset_name("v2.6.01"), "OpenWhisper-Setup-2.6.01.exe");
+    assert_eq!(setup_asset_name("v2.6.01"), "RustyWhisper-Setup-2.6.01.exe");
     assert_eq!(
         archive_asset_name("v2.6.01"),
-        "OpenWhisper-2.6.01-win64.zip"
+        "RustyWhisper-2.6.01-win64.zip"
     );
 
     // UpdateManifest build / validate / pack / verify_archive + tamper & topology checks
@@ -976,7 +976,7 @@ fn snap_capture_settle_ms_and_support_matrix_parity() {
                             "darwin" => {
                                 assert_eq!(ok, macos_capture_granted);
                                 if !ok {
-                                    assert!(reason.contains("OpenWhisper"));
+                                    assert!(reason.contains("RustyWhisper"));
                                     assert!(reason.contains("Screen Recording"));
                                 }
                             }
@@ -1148,7 +1148,7 @@ fn app_update_free_space_speaker_errors_and_os_transaction_hooks_parity() {
     assert_eq!(digest_to_sha256(&format!("sha512:{digest}")), None);
     assert_eq!(digest_to_sha256("sha256:short"), None);
     let checksums = parse_release_checksums(&format!(
-        "{digest}  OpenWhisper-Setup-2.1.1.exe\n{digest} *OpenWhisper-2.1.1-win64.zip\n"
+        "{digest}  RustyWhisper-Setup-2.1.1.exe\n{digest} *RustyWhisper-2.1.1-win64.zip\n"
     ))
     .expect("checksums");
     assert_eq!(checksums.len(), 2);
@@ -1167,15 +1167,15 @@ fn app_update_free_space_speaker_errors_and_os_transaction_hooks_parity() {
     );
     assert!(asset_url_allowed(
         &feed,
-        "https://github.com/Knuckles92/OpenWhisper/releases/download/v2.1.1/OpenWhisper-Setup-2.1.1.exe",
+        "https://github.com/Knuckles92/OpenWhisper/releases/download/v2.1.1/RustyWhisper-Setup-2.1.1.exe",
         "v2.1.1",
-        "OpenWhisper-Setup-2.1.1.exe",
+        "RustyWhisper-Setup-2.1.1.exe",
     ));
     assert!(!asset_url_allowed(
         &feed,
-        "https://evil.example/OpenWhisper-Setup-2.1.1.exe",
+        "https://evil.example/RustyWhisper-Setup-2.1.1.exe",
         "v2.1.1",
-        "OpenWhisper-Setup-2.1.1.exe",
+        "RustyWhisper-Setup-2.1.1.exe",
     ));
 
     // probe_unix_install

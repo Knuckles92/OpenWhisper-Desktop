@@ -102,7 +102,7 @@ fn assert_valid_pdf_structure(bytes: &[u8], expected_pages: usize, expected_imag
         image_objs, expected_images,
         "expected {expected_images} embedded PDF image XObjects"
     );
-    assert!(text.contains("/Creator (OpenWhisper)"));
+    assert!(text.contains("/Creator (RustyWhisper)"));
 }
 
 /// Structurally verify a generated `.docx` ZIP archive:
@@ -147,7 +147,7 @@ fn assert_valid_docx_archive(bytes: &[u8], expected_images: usize) -> String {
         .unwrap()
         .read_to_string(&mut core_xml)
         .unwrap();
-    assert!(core_xml.contains("Made by OpenWhisper"));
+    assert!(core_xml.contains("Made by RustyWhisper"));
 
     let mut doc_xml = String::new();
     archive

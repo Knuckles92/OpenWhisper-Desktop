@@ -100,7 +100,7 @@ fn block<T: Send + 'static>(
     fut: impl std::future::Future<Output = T> + Send + 'static,
 ) -> Result<T, AppControlError> {
     run_future_sync(fut)
-        .ok_or_else(|| AppControlError::Unavailable("OpenWhisper is shutting down.".to_owned()))
+        .ok_or_else(|| AppControlError::Unavailable("RustyWhisper is shutting down.".to_owned()))
 }
 
 /// Run one tool.
@@ -241,7 +241,7 @@ impl Tools<'_> {
             Ok(())
         } else {
             Err(refused(
-                "Allow agent notes and tags in OpenWhisper Settings > API & MCP.",
+                "Allow agent notes and tags in RustyWhisper Settings > API & MCP.",
             ))
         }
     }
@@ -423,13 +423,13 @@ impl Tools<'_> {
                 }
                 (false, "meeting") if !settings.mcp_retitle_meetings => {
                     return Err(refused(
-                        "Allow retitling meetings in OpenWhisper Settings > API & MCP.",
+                        "Allow retitling meetings in RustyWhisper Settings > API & MCP.",
                     )
                     .into());
                 }
                 (false, "transcription") if !settings.mcp_retitle_transcriptions => {
                     return Err(refused(
-                        "Allow retitling transcriptions in OpenWhisper Settings > API & MCP.",
+                        "Allow retitling transcriptions in RustyWhisper Settings > API & MCP.",
                     )
                     .into());
                 }
@@ -1174,7 +1174,7 @@ impl Tools<'_> {
         let policy = self.settings().speech.hf_access_policy;
         if policy != ow_core::settings::HfAccessPolicy::Always {
             return Err(refused(
-                "Allow model downloads in OpenWhisper Settings > Downloads & runtimes first.",
+                "Allow model downloads in RustyWhisper Settings > Downloads & runtimes first.",
             )
             .into());
         }

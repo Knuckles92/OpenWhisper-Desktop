@@ -462,7 +462,7 @@ pub fn action_presets() -> Vec<ActionPreset> {
             kind: ActionKind::ClaudeChannel,
             params: BTreeMap::new(),
             description:
-                "Send your words into the Claude Code session running the OpenWhisper channel."
+                "Send your words into the Claude Code session running the RustyWhisper channel."
                     .to_owned(),
             icon: "notes-blue.svg".to_owned(),
             shaping: ActionShaping::Cleanup,
@@ -504,7 +504,7 @@ pub fn action_presets() -> Vec<ActionPreset> {
             name: "Send to my scripts".to_owned(),
             kind: ActionKind::Scripts,
             params: BTreeMap::new(),
-            description: "Only tell programs listening to OpenWhisper's events.".to_owned(),
+            description: "Only tell programs listening to RustyWhisper's events.".to_owned(),
             icon: "bolt-green.svg".to_owned(),
             shaping: ActionShaping::Cleanup,
             note: String::new(),

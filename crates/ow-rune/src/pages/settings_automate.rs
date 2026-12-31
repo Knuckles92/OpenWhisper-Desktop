@@ -123,7 +123,7 @@ pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(
-                                    text("Get started with OpenWhisper")
+                                    text("Get started with RustyWhisper")
                                         .font(font(13.5, 640.0))
                                         .color(t.text),
                                 )
@@ -2244,7 +2244,7 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
                         )
                         .child(
                             text(if mcp_running {
-                                format!("{mcp_url} · Loopback only while OpenWhisper is open.")
+                                format!("{mcp_url} · Loopback only while RustyWhisper is open.")
                             } else {
                                 "Start a local MCP session to connect Claude Desktop, Cursor, Windsurf, or Claude Code.".to_string()
                             })
@@ -6230,7 +6230,7 @@ fn folder_move_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         return el();
     };
     let dest_label = if pending.path.is_empty() {
-        "the default OpenWhisper folder".to_string()
+        "the default RustyWhisper folder".to_string()
     } else {
         pending.path.clone()
     };

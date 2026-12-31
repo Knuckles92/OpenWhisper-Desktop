@@ -157,7 +157,7 @@ impl Database {
         Self::ensure_native(&conn)?;
         if current_schema_version(&conn)? != LATEST_SCHEMA_VERSION {
             return Err(DbError::Validation(
-                "Database schema is incompatible. Open it with this version of OpenWhisper first."
+                "Database schema is incompatible. Open it with this version of RustyWhisper first."
                     .into(),
             ));
         }

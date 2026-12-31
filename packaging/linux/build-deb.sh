@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the OpenWhisper Debian/Ubuntu (.deb) package and optional portable tarball.
+# Build the RustyWhisper Debian/Ubuntu (.deb) package and optional portable tarball.
 #
 # Installs the compiled Rust/Rune binaries under /usr/lib/openwhisper/ with
 # /usr/bin/openwhisper, /usr/bin/ow and /usr/bin/openwhisper-cli symlinks, XDG desktop entry,
@@ -30,7 +30,7 @@ Usage: ./packaging/linux/build-deb.sh [options]
   --output-dir <dir>       Output directory for packages (default: out/linux)
   --notices <path>         Path to THIRD-PARTY-NOTICES.txt (optional)
   --arch <dpkg-arch>       Debian architecture override (default: dpkg --print-architecture)
-  --tarball                Also emit OpenWhisper-<ver>-linux-<arch>.tar.gz
+  --tarball                Also emit RustyWhisper-<ver>-linux-<arch>.tar.gz
   --render-pkgbuild        Also render PKGBUILD next to the tarball in --output-dir
   --arch-package           Also emit a pacman .pkg.tar.zst with matching metadata
   -h, --help               Show this help text
@@ -182,7 +182,7 @@ mkdir -p \
     "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps" \
     "$OUTPUT_DIR"
 
-step "Staging OpenWhisper $VERSION for Linux ($ARCH)"
+step "Staging RustyWhisper $VERSION for Linux ($ARCH)"
 write_edition "$DEB_ROOT/usr/lib/openwhisper"
 install -m 0755 "$APP_BIN" "$DEB_ROOT/usr/lib/openwhisper/openwhisper"
 install -m 0755 "$CLI_BIN" "$DEB_ROOT/usr/lib/openwhisper/openwhisper-cli"
@@ -272,8 +272,8 @@ PROVIDES=""
 APP_DESCRIPTION="Private, local-first speech-to-text desktop application"
 if [[ "$EDITION" == client ]]; then
     PROVIDES=$'Provides: openwhisper\n'
-    APP_DESCRIPTION="Speech-to-text desktop client for paired OpenWhisper engines"
-    sed -i -e 's/^Name=OpenWhisper$/Name=OpenWhisper Client/' \
+    APP_DESCRIPTION="Speech-to-text desktop client for paired RustyWhisper engines"
+    sed -i -e 's/^Name=RustyWhisper$/Name=RustyWhisper Client/' \
         -e "s/^Comment=.*/Comment=$APP_DESCRIPTION/" "$DEB_ROOT/usr/share/applications/openwhisper.desktop"
 fi
 verify_edition "$DEB_ROOT/usr" "$DEB_ROOT/usr/lib/openwhisper/edition.json"
@@ -287,12 +287,12 @@ Section: sound
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Fiori Labs <support@fiorilabs.tech>
-Homepage: https://openwhisper.app
+Homepage: https://github.com/Knuckles92/RustyWhisper
 Depends: libc6 (>= 2.31), libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1, libasound2 | libasound2t64, libssl3 | libssl1.1
 Recommends: gnome-keyring, pulseaudio-utils, wl-clipboard, xclip, wtype | xdotool, grim | scrot, libsecret-tools, x11-utils, ffmpeg
 Installed-Size: ${INSTALLED_SIZE}
 Description: $APP_DESCRIPTION
- OpenWhisper includes audio capture, global hotkeys, auto-paste, Meeting
+ RustyWhisper includes audio capture, global hotkeys, auto-paste, Meeting
  Mode, Walkthroughs, history search, and a headless CLI.
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN"

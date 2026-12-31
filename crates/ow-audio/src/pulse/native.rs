@@ -134,7 +134,7 @@ impl Connection {
             if event_api.is_null() {
                 return Err("No PulseAudio event API.".into());
             }
-            connection.context = (api.pa_context_new)(event_api, c"OpenWhisper".as_ptr());
+            connection.context = (api.pa_context_new)(event_api, c"RustyWhisper".as_ptr());
             const NO_AUTOSPAWN: u32 = 1;
             if connection.context.is_null()
                 || (api.pa_context_connect)(

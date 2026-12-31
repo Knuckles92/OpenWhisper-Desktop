@@ -32,8 +32,8 @@ export function PairingRecovery({ pending, currentHost, disabled, onResolved }: 
     <strong>Finish pairing with {pending.hostName}</strong>
     <p>{pending.address} · {pending.fingerprint}</p>
     <p>The host approved this computer. {IS_MAC
-      ? "Retry Keychain access and allow OpenWhisper to save the connection key. If no prompt appears, unlock the login keychain and check Access Control for the OpenWhisper item in Keychain Access."
-      : "Unlock your credential store and allow access if prompted."} You can retry here until you quit OpenWhisper.</p>
+      ? "Retry Keychain access and allow RustyWhisper to save the connection key. If no prompt appears, unlock the login keychain and check Access Control for the OpenWhisper item in Keychain Access."
+      : "Unlock your credential store and allow access if prompted."} You can retry here until you quit RustyWhisper.</p>
     {currentHost && <p>Saving this key will replace your pairing with {currentHost}.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="ow-row ow-row--wrap">

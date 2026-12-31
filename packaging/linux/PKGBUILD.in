@@ -10,7 +10,7 @@ pkgver=@VERSION@
 pkgrel=@PKGREL@
 pkgdesc='@DESCRIPTION@ (Rust + Rune)'
 arch=('@ARCH@')
-url='https://openwhisper.app'
+url='https://github.com/Knuckles92/RustyWhisper'
 license=('MIT')
 depends=(
     'alsa-lib'
@@ -42,9 +42,9 @@ sha256sums=('@SHA256SUM@')
 
 package() {
     local stage_dir
-    stage_dir="$(find "$srcdir" -mindepth 1 -maxdepth 1 -type d -name 'OpenWhisper-*' | head -n 1)"
+    stage_dir="$(find "$srcdir" -mindepth 1 -maxdepth 1 -type d -name 'RustyWhisper-*' | head -n 1)"
     if [[ -z "$stage_dir" ]]; then
-        echo "error: staged OpenWhisper directory not found in $srcdir" >&2
+        echo "error: staged RustyWhisper directory not found in $srcdir" >&2
         return 1
     fi
 

@@ -73,7 +73,7 @@ impl Activity {
             Self::Ending => "Ending",
             Self::Finalizing => "Finalizing",
         };
-        let mut tip = String::from("OpenWhisper");
+        let mut tip = String::from("RustyWhisper");
         if !status.is_empty() {
             tip.push_str(" · ");
             tip.push_str(status);
@@ -121,9 +121,9 @@ mod tests {
         }
         assert_eq!(
             Activity::Paused.tooltip(Some("2.9.26")),
-            "OpenWhisper · Paused · Update 2.9.26 available"
+            "RustyWhisper · Paused · Update 2.9.26 available"
         );
-        assert_eq!(Activity::Idle.tooltip(None), "OpenWhisper");
+        assert_eq!(Activity::Idle.tooltip(None), "RustyWhisper");
     }
 
     #[test]

@@ -2,8 +2,8 @@
 # the install tree, independent of a user's profile or a restored backup.
 set_edition() {
     case "$1" in
-        full) OUTPUT_PREFIX=OpenWhisper; PKG_NAME=openwhisper; CONFLICT_PKG=openwhisper-client ;;
-        client) OUTPUT_PREFIX=OpenWhisper-Client; PKG_NAME=openwhisper-client; CONFLICT_PKG=openwhisper ;;
+        full) OUTPUT_PREFIX=RustyWhisper; PKG_NAME=openwhisper; CONFLICT_PKG=openwhisper-client ;;
+        client) OUTPUT_PREFIX=RustyWhisper-Client; PKG_NAME=openwhisper-client; CONFLICT_PKG=openwhisper ;;
         *) echo "Invalid edition '$1' (expected full or client)" >&2; return 1 ;;
     esac
     EDITION="$1"

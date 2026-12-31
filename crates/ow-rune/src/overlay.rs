@@ -126,7 +126,7 @@ pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
     let handle = tx.open_shared_window(
         SharedWindowSpec::new(
             "overlay",
-            "OpenWhisper overlay",
+            "RustyWhisper overlay",
             OVERLAY_SIZE,
             overlay_window_view,
         )
