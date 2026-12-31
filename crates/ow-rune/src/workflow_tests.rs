@@ -509,7 +509,7 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
         s.update_modal.rollback_error = Some("The startup check failed".into());
     });
     rt.frame(0.25);
-    for key in ["app-update-modal-close", "upd-check", "upd-close-btn"] {
+    for key in ["upd-check", "upd-close-btn"] {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         assert!(
             (0.0..size.0).contains(&x) && (0.0..size.1).contains(&y),

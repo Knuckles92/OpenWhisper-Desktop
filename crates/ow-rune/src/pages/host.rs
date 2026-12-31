@@ -1,355 +1,127 @@
-//! Remote Engine Host Mode Dashboard (`HostDashboard.tsx` parity):
-//! - Three switchable views: Signal Flow, Bento Deck, and Constellation Map (GPU canvas).
-//! - Live GPU/Engine banner with Host Beacon & `RemoteLinkWire` GPU pulse.
-//! - Active 6-digit pairing code + Invite link & scannable GPU QR generator.
-//! - Incoming SAS pairing approval actions + Paired & Connected Clients table (Rename, Revoke, MCP grant).
-//! - Host Stats (`get_host_stats`, `reset_host_stats`) with 7d/30d/All period switcher, GPU sparkline bars,
-//!   service breakdown, and recent activity timeline.
-//! - Host Storage & Save Folders (`get_host_folders`, `set_host_folder`, `get_host_storage`,
-//!   `delete_host_storage`, `recover_host_records`).
-//! - Local MCP quick toggle, Nearby LAN/Tailscale scanner, and one-click return to Normal Studio mode.
+//! Host Mode: what this computer serves to the computers paired with it. Three looks at the same
+//! things: Signal flow (audio in, engine, text back), Bento deck (tiles) and Constellation (a map).
 
-use crate::app_models::WindowMode;
 use crate::icons;
-use crate::pages::remote_panels::{
-    host_service_chip, invite_card_body, overlay_modal, pending_approval_banner, remote_link_wire,
-};
+use crate::pages::remote_panels::{overlay_modal, pending_approval_banner};
 use crate::pages::settings_kit::Kit;
-use crate::pages::settings_storage;
 use crate::state::{AppState, SettingsPage, ToastTone};
 use crate::state_remote::{
-    HostActivityTone, HostViewMode, PairModalTab, RenameModalState, format_bytes, format_hours,
-    format_remaining_iso, format_sas_spaced, host_service_label,
+    HostActivityTone, HostViewMode, PairModalTab, format_bytes, format_remaining_iso,
+    format_sas_spaced, host_service_label,
 };
+use crate::state_settings::StatsScope;
 use crate::theme::{Theme, font};
 use crate::widgets::{
-    badge, card, danger_button, divider, empty_state, fmt_thousands, heading, pill_button,
-    section_label, short_timestamp,
+    DialogButton, dialog_button, fmt_thousands, link_button, local_day, segment, short_timestamp,
 };
 use ow_app::controller::UiAppSettingsPatch;
 use ow_app::phase8_dtos::RemoteConnectedClient;
-use ow_db::host_stats::HostPeriodStats;
-use rune::{
-    Color, El, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas_with, col, el, icon, row, text,
-};
-use std::f32::consts::TAU;
+use ow_automation::mcp::setup::McpSetupKind;
+use rune::{Color, El, LineCap, ScrollSpec, Shape, Tx, canvas_with, col, el, icon, row, text};
+use std::f32::consts::{PI, TAU};
+
+const GAP: f32 = 12.0;
+const SIDE_PADDING: f32 = 20.0;
+/// Under this, every section is as wide as the window.
+const TWO_COLUMNS: f32 = 900.0;
+const CLIENT_HEIGHT: f32 = 71.0;
+const CLIENT_GAP: f32 = 10.0;
+const HEADING: f32 = 25.0;
+
+const fn about(view: HostViewMode) -> &'static str {
+    match view {
+        HostViewMode::Flow => {
+            "Audio comes in from paired computers on the left, this computer's engine decodes it in the middle, and text goes back on the right."
+        }
+        HostViewMode::Deck => {
+            "Everything in tiles: sharing, who is connected, this week's numbers, the engine, recent activity and pairing."
+        }
+        HostViewMode::Map => {
+            "This computer at the centre and paired computers around it, by how they reach it."
+        }
+    }
+}
+
+/// What every look shows, read once.
+struct Host<'a> {
+    s: &'a AppState,
+    t: &'a Theme,
+    sharing: bool,
+    port: u16,
+    clients: &'a [RemoteConnectedClient],
+    /// How many requests the engine is working on.
+    busy: usize,
+}
+
+impl Host<'_> {
+    fn online(&self) -> impl Iterator<Item = &RemoteConnectedClient> {
+        self.clients.iter().filter(|c| c.online)
+    }
+
+    /// The host only says how many requests run, so a name is certain with one computer connected.
+    fn is_busy(&self, client: &RemoteConnectedClient) -> bool {
+        self.busy > 0 && client.online && self.online().count() == 1
+    }
+
+    fn status(&self, client: &RemoteConnectedClient) -> String {
+        if self.is_busy(client) {
+            "Transcribing…".into()
+        } else if client.online {
+            "Connected".into()
+        } else {
+            local_day(&client.connected_since).map_or_else(
+                || "Not connected".into(),
+                |day| format!("Not connected · seen {}", day.format("%b %-d")),
+            )
+        }
+    }
+}
+
+fn on_tailscale(client: &RemoteConnectedClient) -> bool {
+    client.address == "tailscale" || client.address.starts_with("100.")
+}
+
+fn address(client: &RemoteConnectedClient) -> String {
+    match client.address.as_str() {
+        "tailscale" => "Tailscale".into(),
+        address if on_tailscale(client) => format!("Tailscale · {address}"),
+        address => address.into(),
+    }
+}
 
 #[must_use]
 pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     let rs = s.remote_status.as_ref();
-    let hosting = rs.is_some_and(|r| r.host_mode_enabled);
-    let port = rs.map_or(47821, |r| r.host_bind_port);
-    let clients = rs.map(|r| r.connected_clients.as_slice()).unwrap_or(&[]);
-    let online_clients: Vec<&RemoteConnectedClient> = clients.iter().filter(|c| c.online).collect();
-    let active_view = s.rem_deep.host_view;
-
-    let mut view_switcher = row().gap(4.0).center_y().flex_wrap();
-    for (mode, label) in HostViewMode::ALL {
-        let on = active_view == mode;
-        view_switcher = view_switcher.child(
-            pill_button(t, format!("host-view-{label}"), label, None, on).on_press(
-                move |s: &mut AppState| {
-                    s.rem_deep.host_view = mode;
-                },
-            ),
-        );
-    }
-
-    let header = row()
-        .key("host-header")
-        .w_full()
-        .flex_wrap()
-        .px(24.0)
-        .py(14.0)
-        .center_y()
-        .justify_between()
-        .gap(12.0)
-        .child(
-            row()
-                .gap(10.0)
-                .flex_wrap()
-                .center_y()
-                .child(heading(t, "Host"))
-                .child(badge(
-                    if hosting {
-                        format!("Listening on {port}")
-                    } else {
-                        "Host Stopped".into()
-                    },
-                    if hosting { t.green_text } else { t.amber_text },
-                    if hosting { t.green_wash } else { t.amber_wash },
-                ))
-                .child(if let Some(tel) = &s.rem_deep.host_telemetry {
-                    badge(
-                        format!(
-                            "Up {}m · {} job(s) · {} active",
-                            tel.session.uptime_seconds / 60,
-                            tel.session.session_transcriptions,
-                            tel.session.busy_count
-                        ),
-                        t.muted,
-                        t.field,
-                    )
-                } else {
-                    el()
-                }),
-        )
-        .child(view_switcher)
-        .child(
-            pill_button(
-                t,
-                "host-refresh-all",
-                "Refresh",
-                Some(&icons::REFRESH),
-                false,
-            )
-            .on_press(|s: &mut AppState| {
-                s.rem_deep.host_stats_loading = true;
-                s.rem_deep.host_storage_loading = true;
-                s.rem_deep.host_folders_loading = true;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_host_dashboard_bundle();
-                }
-            }),
-        )
-        .child(
-            pill_button(
-                t,
-                "host-clean-temp",
-                if s.rem_deep.host_clean_temp_busy {
-                    "Cleaning…"
-                } else {
-                    "Clean Temp Files"
-                },
-                Some(&icons::TRASH),
-                false,
-            )
-            .on_press(|s: &mut AppState| {
-                if let Some(b) = s.backend.clone() {
-                    s.rem_deep.host_clean_temp_busy = true;
-                    b.clean_host_temporary_files();
-                }
-            }),
-        )
-        .child(
-            pill_button(t, "host-open-pair", "Pairing…", Some(&icons::WIFI), false).on_press(
-                |s: &mut AppState| {
-                    s.remote_extra.pair_modal_open = true;
-                    s.rem_deep.pair_modal_tab = PairModalTab::Host;
-                    if let Some(b) = s.backend.clone() {
-                        b.get_remote_invite();
-                        b.take_startup_invite();
-                        b.get_remote_tailnet_status();
-                        b.scan_remote_hosts();
-                    }
-                },
-            ),
-        )
-        .child(
-            pill_button(
-                t,
-                "host-toggle",
-                if hosting {
-                    "Stop Sharing"
-                } else {
-                    "Start Sharing"
-                },
-                Some(&icons::ZAP),
-                !hosting,
-            )
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if let Some(b) = s.backend.clone() {
-                    b.set_remote_host_mode(!hosting);
-                } else {
-                    if let Some(r) = &mut s.remote_status {
-                        r.host_mode_enabled = !hosting;
-                    }
-                    s.toast("Toggled Host Mode", ToastTone::Info, tx);
-                }
-            }),
-        )
-        .child(
-            pill_button(
-                t,
-                "host-back-studio",
-                "Back to Studio",
-                Some(&icons::ARROW_LEFT),
-                false,
-            )
-            .on_press(|s: &mut AppState| s.switch_window_mode(WindowMode::Normal)),
-        );
-
-    let hero = hero_banner(
+    let host = Host {
         s,
         t,
-        hosting,
-        port,
-        clients.len(),
-        online_clients.len(),
-        size[0] < 720.0,
-    );
-    let stats = host_stats_card(s, t, clients.len(), online_clients.len());
-    let engine = shared_engine_card(s, t);
-    let pair = pair_and_invite_card(s, t, hosting);
-    let paired_clients = paired_clients_card(t, clients);
-    let mcp = mcp_quick_card(s, t);
-    let activity = activity_card(s, t);
-    let storage_folders = col()
-        .w_full()
-        .gap(12.0)
-        .children(settings_storage::host_records(&Kit {
-            s,
-            t,
-            wide: size[0] >= 900.0,
-        }));
-    let nearby = nearby_hosts_card(s, t);
-
-    let stage = match active_view {
-        HostViewMode::Flow if size[0] < 1140.0 => col()
-            .key("host-flow-narrow")
-            .w_full()
-            .gap(14.0)
-            .child(pair)
-            .child(paired_clients)
-            .child(engine)
-            .child(mcp)
-            .child(activity)
-            .child(stats)
-            .child(storage_folders)
-            .child(nearby),
-        HostViewMode::Flow => col()
-            .key("host-stage-flow")
-            .w_full()
-            .gap(16.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(12.0)
-                            .child(section_label(t, "Paired computers"))
-                            .child(pair)
-                            .child(paired_clients),
-                    )
-                    .child(
-                        col()
-                            .w(66.0)
-                            .pt(38.0)
-                            .items_center()
-                            .gap(6.0)
-                            .child(remote_link_wire(
-                                t,
-                                "host-flow-wire-l",
-                                hosting && !online_clients.is_empty(),
-                                hosting && online_clients.is_empty(),
-                                s.rem_deep.link_activity,
-                                rs.map_or(0, |r| r.link_beat),
-                                s.rem_deep.link_pulse_phase,
-                            ))
-                            .child(text("Audio in").font(font(10.0, 520.0)).color(t.faint)),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(12.0)
-                            .child(section_label(t, "This computer"))
-                            .child(engine)
-                            .child(mcp)
-                            .child(activity),
-                    )
-                    .child(
-                        col()
-                            .w(66.0)
-                            .pt(38.0)
-                            .items_center()
-                            .gap(6.0)
-                            .child(remote_link_wire(
-                                t,
-                                "host-flow-wire-r",
-                                hosting && !online_clients.is_empty(),
-                                false,
-                                s.rem_deep.link_activity,
-                                rs.map_or(0, |r| r.link_beat),
-                                (s.rem_deep.link_pulse_phase + 0.45) % 1.0,
-                            ))
-                            .child(text("Text out").font(font(10.0, 520.0)).color(t.faint)),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(12.0)
-                            .child(section_label(t, "Stats & storage"))
-                            .child(stats),
-                    ),
-            )
-            .child(storage_folders)
-            .child(nearby),
-        HostViewMode::Deck => col()
-            .key("host-stage-deck")
-            .w_full()
-            .gap(16.0)
-            .child(stats)
-            .child(
-                (if size[0] < 810.0 { col() } else { row() })
-                    .w_full()
-                    .gap(16.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(14.0)
-                            .child(paired_clients)
-                            .child(activity)
-                            .child(nearby),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(14.0)
-                            .child(engine)
-                            .child(pair)
-                            .child(mcp),
-                    ),
-            )
-            .child(storage_folders),
-        HostViewMode::Map => col()
-            .key("host-stage-map")
-            .w_full()
-            .gap(16.0)
-            .child(
-                (if size[0] < 810.0 { col() } else { row() })
-                    .w_full()
-                    .gap(16.0)
-                    .child(
-                        col()
-                            .grow(1.3)
-                            .min_w(0.0)
-                            .gap(14.0)
-                            .child(constellation_map_card(t, hosting, clients))
-                            .child(pair)
-                            .child(paired_clients),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(14.0)
-                            .child(engine)
-                            .child(stats)
-                            .child(activity)
-                            .child(mcp),
-                    ),
-            )
-            .child(storage_folders)
-            .child(nearby),
+        sharing: rs.is_some_and(|r| r.host_mode_enabled),
+        port: rs.map_or(47821, |r| r.host_bind_port),
+        clients: rs.map_or(&[], |r| r.connected_clients.as_slice()),
+        busy: s
+            .rem_deep
+            .host_telemetry
+            .as_ref()
+            .map_or(0, |tel| tel.session.busy_count),
     };
-
+    let width = size[0] - SIDE_PADDING * 2.0;
+    let look = s.rem_deep.host_view;
+    let stage = if width < TWO_COLUMNS {
+        stacked(&host, width)
+    } else {
+        // The page without the title bar, the picker row and the page's own padding.
+        let height = size[1] - 33.0 - 54.0 - 14.0;
+        match look {
+            HostViewMode::Flow => flow(&host, width, height),
+            HostViewMode::Deck => deck(&host, height),
+            HostViewMode::Map => map(&host, width, height),
+        }
+    };
+    let approval = s
+        .rem_deep
+        .live_pending_approval
+        .as_ref()
+        .or_else(|| rs.and_then(|r| r.pending_approval.as_ref()));
     let mut root = col()
         .key("host-dashboard-root")
         .w_full()
@@ -363,29 +135,1520 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(
-                    col().w_full().child(header).child(divider(t)).child(
-                        col()
-                            .w_full()
-                            .px(24.0)
-                            .py(18.0)
-                            .gap(16.0)
-                            .child(hero)
-                            .child(stage),
-                    ),
+                    col()
+                        .w_full()
+                        .px(SIDE_PADDING)
+                        .pb(14.0)
+                        .child(view_bar(t, look, width))
+                        .children(approval.map(|request| {
+                            pending_approval_banner(t, "host-dash", request, s.rem_deep.host_busy)
+                                .mb(GAP)
+                        }))
+                        .child(stage),
                 ),
         );
-
     // The shell adds shared confirmations and toasts above the remote dialogs.
     if let Some(modal) = overlay_modal(s, t, size) {
         root = root.child(modal);
     }
-
     root
 }
 
+/// What the look shows, and the three looks.
+fn view_bar(t: &Theme, look: HostViewMode, width: f32) -> El {
+    let picker = row()
+        .key("host-views")
+        .h(34.0)
+        .padding(3.0)
+        .gap(3.0)
+        .center_y()
+        .radius(9.0)
+        .border(1.0, t.border)
+        .children(HostViewMode::ALL.map(|(mode, label)| {
+            segment(t, format!("host-view-{label}"), label, look == mode)
+                .grow(0.0)
+                .h(27.0)
+                .px(14.0)
+                .on_press(move |s: &mut AppState| s.rem_deep.host_view = mode)
+        }));
+    row()
+        .w_full()
+        .h(54.0)
+        .center_y()
+        .gap(16.0)
+        .justify_between()
+        .children((width >= TWO_COLUMNS).then(|| {
+            text(about(look))
+                .font(font(12.0, 420.0).lh(16.0))
+                .color(t.faint)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+        }))
+        .child(picker)
+}
+
 // ---------------------------------------------------------------------------
-// Hero Banner + Live GPU Host Beacon
+// The three looks
 // ---------------------------------------------------------------------------
+
+fn stacked(host: &Host, width: f32) -> El {
+    let half = |a: El, b: El| {
+        row()
+            .w_full()
+            .gap(GAP)
+            .child(share(a, 1.0))
+            .child(share(b, 1.0))
+    };
+    let look = host.s.rem_deep.host_view;
+    let [transcriptions, speed, audio] = tiles(host);
+    col()
+        .key("host-stage-narrow")
+        .w_full()
+        .gap(GAP)
+        .child(hero(host, width < 620.0))
+        .child(half(connected_tile(host), transcriptions))
+        .child(half(audio, speed))
+        .children((look == HostViewMode::Map).then(|| constellation(host, width, 380.0)))
+        .child(engine_card(host, look == HostViewMode::Flow))
+        .child(paired_card(host))
+        .child(activity_card(host.s, host.t, 8))
+        .child(mcp_card(host.s, host.t))
+        .child(records_card(host.s, host.t))
+        .child(stats_strip(host.s, host.t))
+}
+
+fn share(el: El, part: f32) -> El {
+    el.flex_basis(0.0).grow(part).min_w(0.0)
+}
+
+fn flow(host: &Host, width: f32, height: f32) -> El {
+    let t = host.t;
+    let clients = host.clients.len();
+    let code = code_card(host);
+    let list = clients as f32 * (CLIENT_HEIGHT + CLIENT_GAP);
+    let left_needs = HEADING + list + if code.is_some() { 190.0 } else { 0.0 };
+    // The middle takes what the banner, the activity and the strip under it leave.
+    let middle = (height - 112.0 - 200.0 - 42.0 - 3.0 * GAP)
+        .max(HEADING + 377.0)
+        .max(left_needs);
+    let column = |name: String, links: Vec<El>, body: El| {
+        col()
+            .h_full()
+            .child(
+                row()
+                    .w_full()
+                    .h(HEADING)
+                    .gap(8.0)
+                    .items_start()
+                    .child(
+                        text(name)
+                            .font(font(12.0, 620.0).lh(18.0))
+                            .color(t.muted)
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .children(links),
+            )
+            .child(body.w_full().grow(1.0).min_h(0.0))
+    };
+    let online = host.online().count();
+    let left = column(
+        if clients == 0 {
+            "Paired computers".into()
+        } else {
+            format!("Paired computers · {online} of {clients} connected")
+        },
+        vec![
+            pair_link(t, "host-new-code", "Pair"),
+            manage_link(t, "Manage"),
+        ],
+        col()
+            .gap(CLIENT_GAP)
+            .children((clients == 0).then(|| quiet(t, "No computers are paired yet.")))
+            .children(host.clients.iter().map(|c| client_card(host, c)))
+            .children(code),
+    );
+    let [transcriptions, speed, audio] = tiles(host);
+    let side = 304.0;
+    let engine = (width * 0.333).clamp(300.0, 420.0);
+    let wires = 57.0;
+    let tone_in = |c: &RemoteConnectedClient| {
+        if host.is_busy(c) {
+            Wire::Live(t.cyan)
+        } else if c.online {
+            Wire::Ready
+        } else {
+            Wire::Off
+        }
+    };
+    let ins: Vec<Wire> = host.clients.iter().map(tone_in).collect();
+    let outs = vec![
+        if host.busy > 0 {
+            Wire::Live(t.green)
+        } else {
+            Wire::Ready
+        },
+        Wire::Ready,
+        Wire::Ready,
+    ];
+    col()
+        .key("host-stage-flow")
+        .w_full()
+        .gap(GAP + 2.0)
+        .child(hero(host, false))
+        .child(
+            row()
+                .w_full()
+                .h(middle)
+                .child(share(left, 1.0))
+                .child(wire_column(t, ins, true).w(wires).h_full())
+                .child(column("This computer".into(), vec![], engine_card(host, true)).w(engine))
+                .child(wire_column(t, outs, false).w(wires).h_full())
+                .child(
+                    column(
+                        "Sent back".into(),
+                        vec![],
+                        col()
+                            .gap(CLIENT_GAP)
+                            .child(share_tall(transcriptions))
+                            .child(share_tall(speed))
+                            .child(share_tall(audio)),
+                    )
+                    .w(side),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_h(200.0)
+                .gap(GAP + 2.0)
+                .child(share(activity_card(host.s, t, 5), 1.0))
+                .child(mcp_card(host.s, t).w(side)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(GAP + 2.0)
+                .child(share(stats_strip(host.s, t), 1.0))
+                .child(records_card(host.s, t).w(side)),
+        )
+}
+
+fn share_tall(el: El) -> El {
+    el.flex_basis(0.0).grow(1.0).min_h(0.0)
+}
+
+fn deck(host: &Host, height: f32) -> El {
+    let (s, t) = (host.s, host.t);
+    let [transcriptions, speed, audio] = tiles(host);
+    let rest = (height - 128.0 - 2.0 * GAP).max(600.0);
+    let line = || row().w_full().gap(GAP);
+    col()
+        .key("host-stage-deck")
+        .w_full()
+        .gap(GAP)
+        .child(
+            line()
+                .min_h(128.0)
+                .child(share(hero(host, false), 2.0))
+                .child(share(connected_tile(host), 1.0))
+                .child(share(speed, 1.0)),
+        )
+        .child(
+            line()
+                .min_h(rest * 0.44)
+                .child(share(connected_card(host), 5.0))
+                .child(share(
+                    col()
+                        .gap(GAP)
+                        .child(share_tall(transcriptions).grow(2.0))
+                        .child(share_tall(audio).min_h(96.0)),
+                    4.0,
+                ))
+                .child(share(engine_card(host, false), 3.0)),
+        )
+        .child(
+            line()
+                .min_h(rest * 0.56)
+                .child(share(activity_card(s, t, 8), 5.0))
+                .child(share(paired_card(host), 4.0))
+                .child(share(
+                    col()
+                        .gap(GAP)
+                        .child(mcp_card(s, t))
+                        .child(records_card(s, t))
+                        .child(stats_strip(s, t)),
+                    3.0,
+                )),
+        )
+}
+
+fn map(host: &Host, width: f32, height: f32) -> El {
+    let (s, t) = (host.s, host.t);
+    let side = 375.0;
+    let room = width - side - GAP - 2.0;
+    let code = code_card(host);
+    let pairing_height = if code.is_some() { 200.0 } else { 146.0 };
+    let map_height = (height - 112.0 - pairing_height - 42.0 - 3.0 * (GAP + 2.0)).max(380.0);
+    let [transcriptions, speed, audio] = tiles(host);
+    let pair = tile_card(t)
+        .key("host-pair-card")
+        .gap(10.0)
+        .items_start()
+        .child(match code {
+            Some(code) => code,
+            None => pair_button(t),
+        })
+        .child(manage_link(t, "Manage in Settings"))
+        .child(storage_link(t, "Storage & folders"));
+    let two = |a: El, b: El| {
+        row()
+            .w_full()
+            .h(90.0)
+            .gap(GAP)
+            .child(share(a, 1.0))
+            .child(share(b, 1.0))
+    };
+    col()
+        .key("host-stage-map")
+        .w_full()
+        .gap(GAP + 2.0)
+        .child(
+            row()
+                .w_full()
+                .gap(GAP + 2.0)
+                .child(
+                    col()
+                        .w(room)
+                        .gap(GAP + 2.0)
+                        .child(hero(host, false))
+                        .child(constellation(host, room, map_height))
+                        .child(
+                            row()
+                                .w_full()
+                                .min_h(pairing_height)
+                                .gap(GAP + 2.0)
+                                .child(share(pair, 2.0))
+                                .child(share(mcp_card(s, t), 3.0)),
+                        ),
+                )
+                .child(
+                    col()
+                        .w(side)
+                        .gap(GAP + 2.0)
+                        .child(engine_card(host, false))
+                        .child(
+                            col()
+                                .w_full()
+                                .gap(GAP)
+                                .child(two(connected_tile(host), transcriptions))
+                                .child(two(audio, speed)),
+                        )
+                        .child(activity_card(s, t, 8).grow(1.0)),
+                ),
+        )
+        .child(stats_strip(s, t))
+}
+
+// ---------------------------------------------------------------------------
+// Shared pieces
+// ---------------------------------------------------------------------------
+
+fn tile_card(t: &Theme) -> El {
+    col()
+        .w_full()
+        .px(18.0)
+        .py(14.0)
+        .radius(12.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+}
+
+fn title(t: &Theme, words: impl Into<String>) -> El {
+    text(words.into())
+        .font(font(15.0, 650.0).lh(20.0))
+        .color(t.text)
+}
+
+fn quiet(t: &Theme, words: impl Into<String>) -> El {
+    text(words.into())
+        .font(font(13.0, 420.0).lh(17.0))
+        .color(t.muted)
+        .wrap()
+        .w_full()
+}
+
+fn dot(color: Color) -> El {
+    el().size(8.0, 8.0).shrink_by(0.0).radius(4.0).fill(color)
+}
+
+fn open_pairing(s: &mut AppState) {
+    s.remote_extra.pair_modal_open = true;
+    s.rem_deep.pair_modal_tab = PairModalTab::Host;
+    if let Some(b) = s.backend.clone() {
+        b.get_remote_invite();
+        b.take_startup_invite();
+        b.get_remote_tailnet_status();
+        b.scan_remote_hosts();
+    }
+}
+
+fn pair_link(t: &Theme, key: &'static str, words: &str) -> El {
+    link_button(t, key, words)
+        .shrink_by(0.0)
+        .on_press(open_pairing)
+}
+
+fn pair_button(t: &Theme) -> El {
+    dialog_button(t, "host-new-code", "Pair a computer", DialogButton::Primary)
+        .on_press(open_pairing)
+}
+
+fn settings_link(t: &Theme, key: &'static str, words: &str, page: SettingsPage) -> El {
+    link_button(t, key, words)
+        .shrink_by(0.0)
+        .on_press(move |s: &mut AppState| crate::pages::settings::open_page(s, page))
+}
+
+fn manage_link(t: &Theme, words: &str) -> El {
+    settings_link(t, "host-manage", words, SettingsPage::RemoteEngine)
+}
+
+fn storage_link(t: &Theme, words: &str) -> El {
+    settings_link(t, "host-storage", words, SettingsPage::HostMode)
+}
+
+fn hero(host: &Host, narrow: bool) -> El {
+    let (s, t) = (host.s, host.t);
+    let on = host.sharing;
+    let heading = if on {
+        format!("Sharing {}", engine_name(s))
+    } else {
+        "Sharing is off".to_owned()
+    };
+    let mut lines = Vec::new();
+    if on {
+        let url = s
+            .server_statuses
+            .as_ref()
+            .map(|all| all.remote_host.url.replace("tls://", ""))
+            .filter(|url| !url.is_empty());
+        lines.push(match url {
+            Some(url) => format!("This computer at {url}"),
+            None => format!("This computer on port {}", host.port),
+        });
+        if let Some(net) = s.rem_deep.tailnet.as_ref().filter(|n| n.state == "running")
+            && let Some(address) = &net.address
+        {
+            lines.push(format!("Tailscale: {} at {address}", net.name));
+        }
+    } else {
+        lines.push(
+            "Start sharing so computers you pair can dictate and record meetings with this computer's engine."
+                .to_owned(),
+        );
+    }
+    let identity = s
+        .remote_status
+        .as_ref()
+        .and_then(|r| r.host_fingerprint.as_ref())
+        .filter(|_| on);
+    let toggle = dialog_button(
+        t,
+        "host-toggle",
+        if on { "Stop sharing" } else { "Start sharing" },
+        if on {
+            DialogButton::Close
+        } else {
+            DialogButton::Primary
+        },
+    )
+    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+        if let Some(b) = s.backend.clone() {
+            b.set_remote_host_mode(!on);
+        } else {
+            if let Some(r) = &mut s.remote_status {
+                r.host_mode_enabled = !on;
+            }
+            s.toast("Toggled Host Mode", ToastTone::Info, tx);
+        }
+    });
+    let body = row()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(18.0)
+        .center_y()
+        .child(host_beacon_canvas(t, on))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(heading)
+                        .font(font(20.0, 700.0).lh(27.0))
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
+                )
+                .children(lines.into_iter().map(|line| {
+                    text(line)
+                        .font(font(13.0, 440.0).lh(16.0))
+                        .color(t.body)
+                        .wrap()
+                        .w_full()
+                }))
+                .children(identity.map(|id| {
+                    text(format!("Identity {id}"))
+                        .font(font(12.0, 420.0).lh(20.0))
+                        .color(t.muted)
+                        .truncate()
+                        .w_full()
+                        .selectable(true)
+                        .help("A computer that pairs with this one shows the same identity.")
+                })),
+        );
+    (if narrow {
+        col().items_start()
+    } else {
+        row().center_y()
+    })
+    .key("host-hero-card")
+    .w_full()
+    .min_h(112.0)
+    .px(18.0)
+    .py(14.0)
+    .gap(14.0)
+    .radius(12.0)
+    .fill(if on { t.green.alpha(0.11) } else { t.surface })
+    .border(1.0, if on { t.green.alpha(0.55) } else { t.border })
+    .child(body)
+    .child(toggle)
+}
+
+fn engine_name(s: &AppState) -> String {
+    s.runtime_status
+        .loaded_model_name
+        .clone()
+        .unwrap_or_else(|| {
+            s.models
+                .iter()
+                .find(|m| m.id == s.settings.selected_model_id)
+                .map_or_else(|| s.settings.selected_model_id.clone(), |m| m.name.clone())
+        })
+}
+
+/// A client on the left of the flow. Rename, access and removal are behind Manage.
+fn client_card(host: &Host, client: &RemoteConnectedClient) -> El {
+    let t = host.t;
+    let busy = host.is_busy(client);
+    let ring = if busy { t.cyan } else { t.border_strong };
+    let card = row()
+        .key(format!("host-cl-{}", client.id))
+        .w_full()
+        .h(CLIENT_HEIGHT)
+        .shrink_by(0.0)
+        .px(18.0)
+        .gap(18.0)
+        .center_y()
+        .radius(12.0)
+        .child(
+            el().size(36.0, 36.0)
+                .shrink_by(0.0)
+                .center()
+                .radius(18.0)
+                .fill(t.hover)
+                .border(if busy { 2.0 } else { 1.0 }, ring)
+                .child(icon(&icons::LAPTOP, 17.0).color(if client.online {
+                    t.text
+                } else {
+                    t.faint
+                }))
+                .children((client.online && !busy).then(|| {
+                    dot(t.green)
+                        .size(7.0, 7.0)
+                        .pin(None, Some(0.0), Some(0.0), None)
+                })),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(client.name.clone())
+                        .font(font(14.0, 650.0).lh(18.0))
+                        .color(t.text)
+                        .truncate()
+                        .w_full(),
+                )
+                .child(
+                    text(host.status(client))
+                        .font(font(12.0, if busy { 650.0 } else { 440.0 }).lh(16.0))
+                        .color(if busy { t.cyan } else { t.muted })
+                        .truncate()
+                        .w_full(),
+                )
+                .child(
+                    text(address(client))
+                        .font(font(12.0, 420.0).lh(16.0))
+                        .color(t.faint)
+                        .truncate()
+                        .w_full(),
+                ),
+        );
+    if client.online {
+        card.fill(t.surface)
+            .border(1.0, if busy { t.cyan } else { t.border })
+    } else {
+        card.border(1.0, t.border_strong).border_dash(4.0, 3.0)
+    }
+}
+
+/// The six digits, while a pairing is open.
+fn code_card(host: &Host) -> Option<El> {
+    let t = host.t;
+    let rs = host.s.remote_status.as_ref()?;
+    let code = rs.active_pairing_code.clone().filter(|_| host.sharing)?;
+    let expires = rs
+        .active_pairing_code_expires_at
+        .as_ref()
+        .map(|at| format!(" {}.", format_remaining_iso(Some(at))))
+        .unwrap_or_default();
+    let copied = host
+        .s
+        .copied_key
+        .as_ref()
+        .is_some_and(|(k, _)| k == "host-code");
+    let shown = format_sas_spaced(&code);
+    Some(
+        col()
+            .key("host-code-card")
+            .w_full()
+            .shrink_by(0.0)
+            .padding(16.0)
+            .gap(10.0)
+            .radius(12.0)
+            .fill(t.accent.alpha(0.16))
+            .border(1.0, t.accent.alpha(0.45))
+            .child(
+                text(shown)
+                    .font(font(26.0, 700.0).lh(32.0).tracking(2.0))
+                    .color(t.text)
+                    .selectable(true),
+            )
+            .child(quiet(
+                t,
+                format!("Enter this code on the other computer.{expires}"),
+            ))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(
+                        dialog_button(
+                            t,
+                            "host-copy-code",
+                            if copied { "Copied" } else { "Copy" },
+                            DialogButton::Close,
+                        )
+                        .h(34.0)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.copy_text("host-code", code.clone(), tx);
+                        }),
+                    )
+                    .child(
+                        dialog_button(t, "host-cancel-code", "Cancel", DialogButton::Close)
+                            .h(34.0)
+                            .on_press(|s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.cancel_remote_pair_code();
+                                } else if let Some(r) = &mut s.remote_status {
+                                    r.active_pairing_code = None;
+                                }
+                            }),
+                    ),
+            ),
+    )
+}
+
+fn engine_card(host: &Host, scope: bool) -> El {
+    let (s, t) = (host.s, host.t);
+    let ready = s.runtime_status.ready;
+    let installed: Vec<_> = s
+        .models
+        .iter()
+        .filter(|m| m.installed)
+        .map(|m| (m.id.clone(), m.name.clone()))
+        .collect();
+    let kit = Kit { s, t, wide: false };
+    let serve = kit.choice_of(
+        "host-serve-models",
+        "Serve",
+        installed,
+        &s.settings.selected_model_id,
+        true,
+        |s, id| {
+            let backend = s
+                .models
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.backend.clone());
+            s.dispatch_patch_settings(UiAppSettingsPatch {
+                selected_model_id: Some(id.to_owned()),
+                selected_backend: backend,
+                ..Default::default()
+            });
+        },
+    );
+    tile_card(t)
+        .key("host-engine-card")
+        .gap(9.0)
+        .child(title(t, "Engine"))
+        .child(
+            row()
+                .w_full()
+                .gap(11.0)
+                .center_y()
+                .child(dot(if ready { t.green } else { t.amber }))
+                .child(
+                    text(engine_name(s))
+                        .font(font(17.0, 620.0).lh(22.0))
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        )
+        .child(quiet(
+            t,
+            format!(
+                "On {}{}",
+                s.runtime_status.device_active,
+                if s.settings.streaming_enabled {
+                    " · live preview supported"
+                } else {
+                    ""
+                }
+            ),
+        ))
+        .children(scope.then(|| engine_scope(host).grow(1.0).min_h(150.0)))
+        .child(
+            row()
+                .w_full()
+                .pt(6.0)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    text("Serve")
+                        .font(font(13.0, 620.0).lh(18.0))
+                        .color(t.muted),
+                )
+                .child(serve.grow(1.0).min_w(0.0)),
+        )
+        .children((!scope).then(|| {
+            quiet(
+                t,
+                "Paired computers use this model, and can switch to any of these themselves.",
+            )
+        }))
+}
+
+/// Audio going in and text coming out, moving while the engine works.
+fn engine_scope(host: &Host) -> El {
+    let (s, t) = (host.s, host.t);
+    let busy = host.busy > 0;
+    let phase = s.rem_deep.link_pulse_phase;
+    let words = match (host.sharing, busy) {
+        (false, _) => "Sharing is off",
+        (_, true) => "Decoding now",
+        _ => "Waiting for audio",
+    };
+    let who = host.online().find(|c| host.is_busy(c));
+    let (cyan, green, rest) = (t.cyan, t.green, t.border_strong);
+    let small = |words: &'static str| {
+        text(words)
+            .font(font(12.5, 420.0).lh(17.0))
+            .color(t.faint)
+            .w(60.0)
+    };
+    col()
+        .key("host-engine-scope")
+        .w_full()
+        .px(14.0)
+        .py(9.0)
+        .radius(9.0)
+        .fill(t.bg.alpha(0.55))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .gap(8.0)
+                .child(text(words).font(font(13.0, 650.0).lh(18.0)).color(if busy {
+                    t.cyan
+                } else {
+                    t.faint
+                }))
+                .children(who.map(|c| {
+                    text(c.name.clone())
+                        .font(font(13.0, 420.0).lh(18.0))
+                        .color(t.muted)
+                        .truncate()
+                })),
+        )
+        .child(
+            row()
+                .w_full()
+                .grow(1.6)
+                .center_y()
+                .child(small("audio in"))
+                .child(
+                    canvas_with(move |[w, h], _| {
+                        let mut shape = Shape::new();
+                        let count = (w / 7.0) as usize;
+                        for i in 0..count {
+                            let x = i as f32 * 7.0 + 2.0;
+                            let tall = if busy {
+                                let a = (i as f32 * 0.9 + phase * TAU).sin();
+                                let b = (i as f32 * 0.37 - phase * TAU).sin();
+                                (h * 0.8 * (0.15 + 0.85 * (a * b).abs())).max(4.0)
+                            } else {
+                                2.0
+                            };
+                            let bar = [x, (h - tall) / 2.0, if busy { 3.5 } else { 4.0 }, tall];
+                            shape = shape.rounded_rect(bar, 1.5, if busy { cyan } else { rest });
+                        }
+                        shape
+                    })
+                    .grow(1.0)
+                    .h_full()
+                    .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .center_y()
+                .child(small("text out"))
+                .child(
+                    canvas_with(move |[w, h], _| {
+                        let mut shape = Shape::new();
+                        for (i, part) in [0.93_f32, 0.79, 0.56].into_iter().enumerate() {
+                            let y = h / 2.0 + (i as f32 - 1.0) * 12.0 - 2.0;
+                            shape = shape.rounded_rect([0.0, y, w * part, 4.0], 2.0, rest);
+                            if busy {
+                                let done = ((phase * 3.0) - i as f32).clamp(0.0, 1.0);
+                                let line = [0.0, y, w * part * done, 4.0];
+                                shape = shape.rounded_rect(line, 2.0, green);
+                            }
+                        }
+                        shape
+                    })
+                    .grow(1.0)
+                    .h_full()
+                    .a11y_hidden(),
+                ),
+        )
+}
+
+fn stat_tile(t: &Theme, name: &str, tone: Color, value: String, note: String) -> El {
+    tile_card(t)
+        .px(14.0)
+        .py(10.0)
+        .child(
+            row()
+                .w_full()
+                .h(20.0)
+                .gap(7.0)
+                .center_y()
+                .child(dot(tone))
+                .child(
+                    text(name.to_owned())
+                        .font(font(12.0, 620.0).lh(17.0))
+                        .color(t.muted)
+                        .truncate(),
+                ),
+        )
+        .child(
+            text(value)
+                .font(font(27.0, 700.0).lh(36.0))
+                .color(t.text)
+                .truncate()
+                .w_full(),
+        )
+        .children((!note.is_empty()).then(|| {
+            text(note)
+                .font(font(12.0, 420.0).lh(17.0))
+                .color(t.muted)
+                .truncate()
+                .w_full()
+        }))
+}
+
+/// Transcriptions, speed and audio transcribed, over the last seven days.
+fn tiles(host: &Host) -> [El; 3] {
+    let t = host.t;
+    let week = host
+        .s
+        .rem_deep
+        .host_stats
+        .as_ref()
+        .and_then(|stats| stats.summary.periods.iter().find(|p| p.key == "week"));
+    let seconds = week.map_or(0.0, |p| p.decode_audio_seconds);
+    let speed = week
+        .filter(|p| p.decode_host_seconds > 0.0)
+        .map(|p| p.decode_audio_seconds / p.decode_host_seconds);
+    [
+        stat_tile(
+            t,
+            "Transcriptions",
+            t.accent,
+            fmt_thousands(week.map_or(0, |p| p.transcriptions) as i64),
+            "in the last 7 days".into(),
+        ),
+        stat_tile(
+            t,
+            "Speed",
+            t.amber,
+            speed.map_or_else(
+                || "—".into(),
+                |x| {
+                    if x < 10.0 {
+                        format!("{x:.1}×")
+                    } else {
+                        format!("{x:.0}×")
+                    }
+                },
+            ),
+            if speed.is_some() {
+                "faster than real time".into()
+            } else {
+                "no requests this week".into()
+            },
+        ),
+        stat_tile(
+            t,
+            "Audio transcribed",
+            t.purple,
+            span(seconds),
+            String::new(),
+        ),
+    ]
+}
+
+/// "0 s", "14 min" or "2 h 5 min".
+fn span(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round() as u64;
+    match minutes {
+        0 => format!("{} s", seconds.round() as u64),
+        1..60 => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
+fn connected_tile(host: &Host) -> El {
+    let names: Vec<_> = host.online().map(|c| c.name.as_str()).collect();
+    stat_tile(
+        host.t,
+        "Connected",
+        host.t.green,
+        names.len().to_string(),
+        if names.is_empty() {
+            format!("of {} paired", host.clients.len())
+        } else {
+            names.join(", ")
+        },
+    )
+}
+
+fn count_badge(t: &Theme, count: usize) -> El {
+    row().h(17.0).px(10.0).center().fill(t.hover).child(
+        text(count.to_string())
+            .font(font(11.0, 650.0).lh(15.0))
+            .color(t.muted),
+    )
+}
+
+/// A computer in one of the lists: its name, a line about it, and its state at the right.
+fn client_row(
+    t: &Theme,
+    client: &RemoteConnectedClient,
+    note: String,
+    state: (String, Color),
+) -> El {
+    row()
+        .w_full()
+        .min_h(50.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
+        .fill(t.bg.alpha(0.55))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(client.name.clone())
+                        .font(font(14.0, 620.0).lh(18.0))
+                        .color(t.text)
+                        .truncate()
+                        .w_full(),
+                )
+                .child(
+                    text(note)
+                        .font(font(12.0, 420.0).lh(16.0))
+                        .color(t.muted)
+                        .truncate()
+                        .w_full(),
+                ),
+        )
+        .child(
+            text(state.0)
+                .font(font(12.0, 620.0).lh(16.0))
+                .color(state.1)
+                .nowrap(),
+        )
+}
+
+fn connected_card(host: &Host) -> El {
+    let t = host.t;
+    let online: Vec<_> = host.online().collect();
+    tile_card(t)
+        .key("host-connected-card")
+        .gap(10.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(title(t, "Connected now"))
+                .child(count_badge(t, online.len())),
+        )
+        .children(online.is_empty().then(|| {
+            quiet(
+                t,
+                "No computers are connected. A paired computer connects by itself when it needs the engine.",
+            )
+        }))
+        .children(online.into_iter().map(|c| {
+            let busy = host.is_busy(c);
+            let state = if busy { ("Transcribing…", t.cyan) } else { ("Ready", t.muted) };
+            client_row(t, c, address(c), (state.0.into(), state.1))
+        }))
+}
+
+fn paired_card(host: &Host) -> El {
+    let t = host.t;
+    tile_card(t)
+        .key("host-clients-card")
+        .gap(9.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(title(t, "Paired computers"))
+                .child(count_badge(t, host.clients.len())),
+        )
+        .child(
+            row()
+                .w_full()
+                .child(code_card(host).unwrap_or_else(|| pair_button(t))),
+        )
+        .children(
+            host.clients
+                .is_empty()
+                .then(|| quiet(t, "No computers are paired yet.")),
+        )
+        .children(host.clients.iter().map(|c| {
+            let state = if c.online {
+                ("Connected".to_owned(), t.green_text)
+            } else {
+                (
+                    local_day(&c.connected_since).map_or_else(
+                        || "Not connected".into(),
+                        |day| format!("Seen {}", day.format("%b %-d")),
+                    ),
+                    t.muted,
+                )
+            };
+            client_row(t, c, address(c), state)
+        }))
+        .child(
+            row()
+                .gap(8.0)
+                .flex_wrap()
+                .child(manage_link(t, "Manage in Settings"))
+                .child(storage_link(t, "Storage & folders")),
+        )
+}
+
+/// How much paired computers keep on this one.
+fn records_card(s: &AppState, t: &Theme) -> El {
+    let deep = &s.rem_deep;
+    let bytes: Option<u64> = deep
+        .host_storage
+        .as_ref()
+        .map(|items| items.iter().map(|i| i.bytes).sum())
+        .or_else(|| {
+            let folders = deep.host_folders.as_ref()?;
+            Some(folders.computers.iter().map(|c| c.bytes).sum())
+        });
+    strip(t)
+        .key("host-records")
+        .child(settings_link(
+            t,
+            "host-records-link",
+            "Records kept here",
+            SettingsPage::HostMode,
+        ))
+        .child(el().grow(1.0))
+        .child(
+            text(bytes.map_or_else(|| "—".into(), format_bytes))
+                .font(font(12.0, 440.0).lh(16.0))
+                .color(t.muted)
+                .nowrap(),
+        )
+}
+
+fn strip(t: &Theme) -> El {
+    row()
+        .w_full()
+        .min_h(42.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .radius(12.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+}
+
+fn stats_strip(s: &AppState, t: &Theme) -> El {
+    let cleaning = s.rem_deep.host_clean_temp_busy;
+    strip(t)
+        .key("host-stats-strip")
+        .child(
+            text("Host totals stay saved across restarts.")
+                .font(font(12.0, 420.0).lh(16.0))
+                .color(t.muted)
+                .wrap()
+                .grow(1.0)
+                .min_w(150.0),
+        )
+        .child(
+            link_button(
+                t,
+                "host-clean-temp",
+                if cleaning {
+                    "Cleaning…"
+                } else {
+                    "Clean up temporary files"
+                },
+            )
+            .on_press(|s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    s.rem_deep.host_clean_temp_busy = true;
+                    b.clean_host_temporary_files();
+                }
+            }),
+        )
+        .child(
+            link_button(t, "host-stats-link", "View full host stats →").on_press(
+                |s: &mut AppState| {
+                    s.set_deep.stats_scope = StatsScope::Host;
+                    s.open_stats();
+                },
+            ),
+        )
+}
+
+fn mcp_card(s: &AppState, t: &Theme) -> El {
+    let status = s.server_statuses.as_ref().map(|all| &all.mcp_server);
+    let running = status.is_some_and(|mcp| mcp.running);
+    let url = status
+        .filter(|mcp| mcp.running)
+        .map(|mcp| format!("{}/mcp", mcp.url.trim_end_matches('/')));
+    let copy = |key: &'static str, words: &'static str, kind: McpSetupKind, url: &str| {
+        let url = url.to_owned();
+        dialog_button(t, key, words, DialogButton::Close)
+            .h(36.0)
+            .fill(t.hover)
+            .on_press(move |s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.copy_mcp_setup(kind, url.clone());
+                }
+            })
+    };
+    tile_card(t)
+        .key("host-mcp-card")
+        .gap(10.0)
+        .items_start()
+        .child(
+            row()
+                .w_full()
+                .gap(11.0)
+                .center_y()
+                .child(dot(if running { t.green } else { t.off }))
+                .child(title(t, "MCP"))
+                .child(
+                    text(if running { "Running" } else { "Off" })
+                        .font(font(14.0, 550.0).lh(19.0))
+                        .color(if running { t.text } else { t.muted })
+                        .grow(1.0),
+                )
+                .child(
+                    dialog_button(
+                        t,
+                        "host-mcp-toggle",
+                        if running { "Turn off" } else { "Turn on" },
+                        DialogButton::Close,
+                    )
+                    .h(36.0)
+                    .fill(t.hover)
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.set_server_enabled("mcp_server".into(), !running);
+                            let (tone, words) = if running {
+                                (HostActivityTone::Muted, "Stopped local MCP server")
+                            } else {
+                                (HostActivityTone::Success, "Started local MCP server")
+                            };
+                            s.rem_deep.push_host_event(tone, words);
+                        }
+                    }),
+                ),
+        )
+        .child(settings_link(
+            t,
+            "host-mcp-settings",
+            "Connect an agent in Settings",
+            SettingsPage::Mcp,
+        ))
+        .children(url.map(|url| {
+            row()
+                .w_full()
+                .gap(8.0)
+                .flex_wrap()
+                .child(copy(
+                    "host-mcp-token",
+                    "Copy access token",
+                    McpSetupKind::Token,
+                    &url,
+                ))
+                .child(copy(
+                    "host-mcp-prompt",
+                    "Copy agent install prompt",
+                    McpSetupKind::Prompt,
+                    &url,
+                ))
+        }))
+}
+
+fn activity_card(s: &AppState, t: &Theme, most: usize) -> El {
+    let mut rows: Vec<(String, String, Color, String)> = s
+        .rem_deep
+        .host_events
+        .iter()
+        .map(|event| {
+            let tone = match event.tone {
+                HostActivityTone::Success => t.green,
+                HostActivityTone::Danger => t.red,
+                HostActivityTone::Accent => t.accent,
+                HostActivityTone::Purple => t.purple,
+                HostActivityTone::Warning => t.amber,
+                HostActivityTone::Muted => t.muted,
+            };
+            (
+                event.id.clone(),
+                event.at_label.clone(),
+                tone,
+                event.text.clone(),
+            )
+        })
+        .take(6)
+        .collect();
+    for (i, work) in s
+        .rem_deep
+        .host_stats
+        .iter()
+        .flat_map(|stats| &stats.recent)
+        .enumerate()
+    {
+        let what = host_service_label(&work.kind);
+        let words = if !work.success {
+            format!("{} · {what} failed", work.client)
+        } else if work.audio_seconds > 0.0 {
+            format!(
+                "{} · {} of audio, back in {:.1} s",
+                work.client,
+                span(work.audio_seconds),
+                work.host_seconds
+            )
+        } else {
+            format!("{} · {what}", work.client)
+        };
+        rows.push((
+            format!("work-{i}-{}", work.at),
+            short_timestamp(&work.at),
+            if work.success { t.green } else { t.red },
+            words,
+        ));
+    }
+    rows.truncate(most);
+    let empty = rows.is_empty();
+    tile_card(t)
+        .key("host-activity-card")
+        .gap(8.0)
+        .child(title(t, "Recent activity"))
+        .children(empty.then(|| {
+            quiet(
+                t,
+                "Nothing yet. Each request from a paired computer shows up here as it happens.",
+            )
+        }))
+        .children(rows.into_iter().map(|(id, when, tone, words)| {
+            row()
+                .key(format!("host-act-{id}"))
+                .w_full()
+                .min_h(20.0)
+                .gap(10.0)
+                .center_y()
+                .child(
+                    text(when)
+                        .font(font(12.0, 420.0).lh(16.0))
+                        .color(t.faint)
+                        .truncate()
+                        .pl(8.0)
+                        .w(84.0)
+                        .shrink_by(0.0),
+                )
+                .child(dot(tone))
+                .child(
+                    text(words)
+                        .font(font(13.0, 440.0).lh(17.0))
+                        .color(t.body)
+                        .wrap()
+                        .max_lines(2)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+        }))
+}
+
+// ---------------------------------------------------------------------------
+// Drawings
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Wire {
+    Live(Color),
+    Ready,
+    Off,
+}
+
+/// Curves from each computer to the engine (`inward`), or from the engine to each number.
+fn wire_column(t: &Theme, wires: Vec<Wire>, inward: bool) -> El {
+    let rest = t.border_strong;
+    canvas_with(move |[w, h], _| {
+        let mut shape = Shape::new();
+        let count = wires.len() as f32;
+        let engine = h - HEADING;
+        for (i, wire) in wires.iter().enumerate() {
+            let at_engine = HEADING + engine * (i as f32 + 1.0) / (count + 1.0);
+            let outside = if inward {
+                HEADING + CLIENT_HEIGHT / 2.0 + i as f32 * (CLIENT_HEIGHT + CLIENT_GAP)
+            } else {
+                HEADING + engine * (i as f32 + 0.5) / count
+            };
+            let (from, to) = if inward {
+                (outside, at_engine)
+            } else {
+                (at_engine, outside)
+            };
+            let points: Vec<[f32; 2]> = (0..=24)
+                .map(|step| {
+                    let x = step as f32 / 24.0;
+                    let ease = (1.0 - (x * PI).cos()) / 2.0;
+                    [x * w, from + (to - from) * ease]
+                })
+                .collect();
+            let (color, width, dashed) = match wire {
+                Wire::Live(color) => (*color, 2.0, true),
+                Wire::Ready => (rest, 1.3, false),
+                Wire::Off => (rest, 1.0, true),
+            };
+            if dashed {
+                for pair in points.chunks(2) {
+                    if let [a, b] = pair {
+                        shape = shape.line(*a, *b, width, LineCap::Butt, color);
+                    }
+                }
+            } else {
+                shape = shape.stroke(points, width, color);
+            }
+        }
+        shape
+    })
+    .a11y_hidden()
+}
+
+/// This computer in the middle, and a ring for each way computers reach it.
+fn constellation(host: &Host, width: f32, height: f32) -> El {
+    let t = host.t;
+    let mut clients: Vec<_> = host.clients.iter().collect();
+    clients.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    clients.truncate(8);
+    let center = [width / 2.0, height / 2.0];
+    let outer = (height / 2.0 - 40.0).min(width / 2.0 - 160.0).max(90.0);
+    let inner = outer * 0.56;
+    let count = clients.len().max(1) as f32;
+    let nodes: Vec<([f32; 2], bool, bool)> = clients
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let angle = -PI / 4.0 + TAU * i as f32 / count;
+            let radius = if on_tailscale(c) { outer } else { inner };
+            let at = [
+                center[0] + angle.cos() * radius,
+                center[1] + angle.sin() * radius,
+            ];
+            (at, c.online, host.is_busy(c))
+        })
+        .collect();
+    let (rest, green, cyan) = (t.border_strong, t.green, t.cyan);
+    let sharing = host.sharing;
+    let lines = nodes.clone();
+    let drawing = canvas_with(move |_, _| {
+        let ring = |[x, y]: [f32; 2], radius: f32| -> Vec<[f32; 2]> {
+            (0..=72)
+                .map(|i| {
+                    let a = i as f32 / 72.0 * TAU;
+                    [x + radius * a.cos(), y + radius * a.sin()]
+                })
+                .collect()
+        };
+        let mut shape = Shape::new().stroke(ring(center, outer), 1.0, rest).stroke(
+            ring(center, inner),
+            1.0,
+            rest,
+        );
+        for (at, online, busy) in &lines {
+            let color = match (sharing && *online, busy) {
+                (true, true) => cyan,
+                (true, false) => green.alpha(0.7),
+                _ => rest,
+            };
+            shape = shape.line(
+                center,
+                *at,
+                if *online { 1.6 } else { 1.0 },
+                LineCap::Round,
+                color,
+            );
+        }
+        shape
+    })
+    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    .a11y_hidden();
+    let caption = |words: &'static str, radius: f32| {
+        row()
+            .absolute(center[0] - 60.0, center[1] - radius - 9.0)
+            .w(120.0)
+            .center()
+            .child(
+                text(words)
+                    .font(font(11.0, 650.0).lh(18.0).tracking(1.0))
+                    .color(t.faint)
+                    .px(8.0)
+                    .fill(t.bg.mix(t.surface, 0.45)),
+            )
+    };
+    let hub_color = if sharing { t.green } else { t.border_strong };
+    let hub = el()
+        .absolute(center[0] - 32.0, center[1] - 32.0)
+        .size(64.0, 64.0)
+        .center()
+        .radius(32.0)
+        .fill(t.bg.mix(hub_color, 0.3))
+        .border(2.0, hub_color)
+        .child(icon(&icons::SERVER, 30.0).color(t.text));
+    let mut stage = tile_card(t)
+        .key("host-constellation-card")
+        .padding(0.0)
+        .h(height)
+        .clip_rounded(12.0)
+        .fill(t.surface.alpha(0.45))
+        .child(drawing)
+        .child(caption("TAILSCALE", outer))
+        .child(caption("YOUR NETWORK", inner))
+        .child(hub);
+    for (client, (at, online, busy)) in clients.iter().zip(&nodes) {
+        let tone = if *busy { t.cyan } else { t.border_strong };
+        let right = at[0] >= center[0];
+        stage = stage
+            .child(
+                el().absolute(at[0] - 19.0, at[1] - 19.0)
+                    .size(38.0, 38.0)
+                    .center()
+                    .radius(19.0)
+                    .fill(t.surface)
+                    .border(if *busy { 2.0 } else { 1.0 }, tone)
+                    .child(icon(&icons::LAPTOP, 18.0).color(if *online { t.text } else { t.faint }))
+                    .children((*online && !*busy).then(|| {
+                        dot(t.green)
+                            .size(7.0, 7.0)
+                            .pin(None, Some(0.0), Some(0.0), None)
+                    })),
+            )
+            .child(
+                row()
+                    .key(format!("host-node-{}", client.id))
+                    .absolute(
+                        if right {
+                            at[0] + 28.0
+                        } else {
+                            at[0] - 28.0 - 190.0
+                        },
+                        at[1] - 23.0,
+                    )
+                    .w(190.0)
+                    .children((!right).then(|| el().grow(1.0)))
+                    .child(
+                        col()
+                            .max_w(190.0)
+                            .px(11.0)
+                            .py(5.0)
+                            .radius(8.0)
+                            .fill(t.surface)
+                            .border(1.0, tone)
+                            .child(
+                                text(client.name.clone())
+                                    .font(font(14.0, 620.0).lh(18.0))
+                                    .color(if *online { t.text } else { t.muted })
+                                    .truncate(),
+                            )
+                            .child(
+                                text(host.status(client))
+                                    .font(font(12.5, 420.0).lh(17.0))
+                                    .color(if *busy { t.cyan } else { t.muted })
+                                    .truncate(),
+                            ),
+                    ),
+            );
+    }
+    stage.child(
+        row()
+            .pin(None, None, Some(16.0), Some(12.0))
+            .gap(7.0)
+            .center_y()
+            .child(dot(t.cyan).size(6.0, 6.0))
+            .child(quiet(t, "audio in").w(56.0).nowrap())
+            .child(dot(t.green).size(6.0, 6.0))
+            .child(quiet(t, "text back").w(60.0).nowrap()),
+    )
+}
 
 fn host_beacon_canvas(t: &Theme, active: bool) -> El {
     let ring_col = if active {
@@ -449,1240 +1712,4 @@ fn host_beacon_canvas(t: &Theme, active: bool) -> El {
     .key("host-beacon-canvas")
     .size(56.0, 56.0)
     .a11y_hidden()
-}
-
-fn hero_banner(
-    s: &AppState,
-    t: &Theme,
-    hosting: bool,
-    port: u16,
-    total_clients: usize,
-    online_clients: usize,
-    narrow: bool,
-) -> El {
-    let rs = s.remote_status.as_ref();
-    let model_name = s
-        .runtime_status
-        .loaded_model_name
-        .clone()
-        .unwrap_or_else(|| s.settings.selected_model_id.clone());
-    let fp = rs.and_then(|r| r.host_fingerprint.clone());
-    let host_url = s
-        .server_statuses
-        .as_ref()
-        .map(|st| st.remote_host.url.replace("tls://", ""))
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| format!("Port {port}"));
-    let tailnet = s.rem_deep.tailnet.as_ref();
-    let on_ts = tailnet.is_some_and(|tn| tn.state == "running" && tn.address.is_some());
-
-    let mut chips = row().w_full().flex_wrap().gap(8.0).center_y().child(badge(
-        host_url,
-        t.accent_soft,
-        t.tint,
-    ));
-    if let Some(f) = fp.clone() {
-        chips = chips.child(badge(format!("TLS {f}"), t.muted, t.field));
-    }
-    if on_ts && let Some(tn) = tailnet {
-        chips = chips.child(badge(
-            format!(
-                "Tailscale {}",
-                tn.address.as_deref().unwrap_or(tn.name.as_str())
-            ),
-            t.green_text,
-            t.green_wash,
-        ));
-    }
-
-    card(t)
-        .key("host-hero-card")
-        .fill(if hosting {
-            t.green_wash.mix(t.surface, 0.72)
-        } else {
-            t.surface
-        })
-        .border(
-            1.0,
-            if hosting {
-                t.green.alpha(0.45)
-            } else {
-                t.border
-            },
-        )
-        .gap(12.0)
-        .child(
-            (if narrow { col() } else { row() })
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(14.0)
-                .child(
-                    (if narrow { row().w_full() } else { row().grow(1.0) })
-                        .gap(14.0)
-                        .center_y()
-                        .min_w(0.0)
-                        .child(host_beacon_canvas(t, hosting))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(4.0)
-                                .child(
-                                    text(if hosting {
-                                        format!("Sharing {model_name}")
-                                    } else {
-                                        "Not sharing this computer yet".into()
-                                    })
-                                    .font(font(17.5, 680.0))
-                                    .wrap().w_full().color(t.text),
-                                )
-                                .child(
-                                    text(if hosting {
-                                        format!(
-                                            "{online_clients} of {total_clients} paired computer{} connected · {} · VRAM {} MB",
-                                            if total_clients == 1 { "" } else { "s" },
-                                            s.runtime_status.device_active,
-                                            s.runtime_status.vram_mb.unwrap_or(0)
-                                        )
-                                    } else {
-                                        "Turn on Host sharing so your other computers can stream audio here for GPU transcription & AI cleanup.".into()
-                                    })
-                                    .font(font(12.5, 440.0))
-                                    .color(t.muted)
-                                    .wrap()
-                                    .w_full(),
-                                )
-                                .child(chips),
-                        ),
-                )
-                .child(
-                    (if narrow { col().w_full() } else { col().w(180.0) })
-                        .gap(4.0)
-                        .items_center()
-                        .child(
-                            text(if hosting {
-                                if online_clients > 0 {
-                                    "Link live"
-                                } else {
-                                    "Listening for peers"
-                                }
-                            } else {
-                                "Host offline"
-                            })
-                            .font(font(11.0, 560.0))
-                            .color(if hosting { t.green_text } else { t.muted }),
-                        )
-                        .child(remote_link_wire(
-                            t,
-                            "host-hero-wire",
-                            hosting && online_clients > 0,
-                            hosting && online_clients == 0,
-                            s.rem_deep.link_activity,
-                            rs.map_or(0, |r| r.link_beat),
-                            s.rem_deep.link_pulse_phase,
-                        )),
-                ),
-        )
-}
-
-// ---------------------------------------------------------------------------
-// Shared Engine Card (with model quick switcher)
-// ---------------------------------------------------------------------------
-
-fn shared_engine_card(s: &AppState, t: &Theme) -> El {
-    let rs = s.remote_status.as_ref();
-    let fp = rs
-        .and_then(|r| r.host_fingerprint.clone())
-        .unwrap_or_else(|| "Not initialized".into());
-
-    let mut model_pills = row().key("host-serve-models").w_full().gap(6.0).flex_wrap();
-    for m in s.models.iter().filter(|m| m.installed) {
-        let active = s.settings.selected_model_id == m.id;
-        let mid = m.id.clone();
-        let backend = m.backend.clone();
-        model_pills = model_pills.child(
-            pill_button(
-                t,
-                format!("host-mdl-{}", m.id),
-                m.name.clone(),
-                None,
-                active,
-            )
-            .on_press(move |s: &mut AppState| {
-                if active {
-                    return;
-                }
-                s.dispatch_patch_settings(UiAppSettingsPatch {
-                    selected_model_id: Some(mid.clone()),
-                    selected_backend: Some(backend.clone()),
-                    ..Default::default()
-                });
-            }),
-        );
-    }
-
-    card(t)
-        .key("host-engine-card")
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(section_label(t, "Shared speech engine"))
-                .child(badge(
-                    if s.runtime_status.ready {
-                        "Ready"
-                    } else {
-                        "Loading"
-                    },
-                    if s.runtime_status.ready {
-                        t.green_text
-                    } else {
-                        t.amber_text
-                    },
-                    if s.runtime_status.ready {
-                        t.green_wash
-                    } else {
-                        t.amber_wash
-                    },
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .center_y()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(
-                        s.runtime_status
-                            .loaded_model_name
-                            .clone()
-                            .unwrap_or_else(|| s.settings.selected_model_id.clone()),
-                    )
-                    .font(font(15.5, 650.0))
-                    .color(t.text)
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0),
-                )
-                .child(badge(
-                    s.runtime_status.device_active.clone(),
-                    t.green_text,
-                    t.green_wash,
-                )),
-        )
-        .child(
-            text(format!(
-                "Runtime: {} · VRAM: {} MB · {}",
-                s.runtime_status.runtime_name,
-                s.runtime_status.vram_mb.unwrap_or(0),
-                if s.settings.streaming_enabled {
-                    "Live preview"
-                } else {
-                    "Batch only"
-                }
-            ))
-            .font(font(12.0, 430.0))
-            .color(t.muted)
-            .wrap()
-            .w_full(),
-        )
-        .child(
-            col()
-                .gap(5.0)
-                .child(
-                    text("Serve installed model")
-                        .font(font(11.5, 560.0))
-                        .color(t.muted),
-                )
-                .child(model_pills),
-        )
-        .child(
-            text(format!("TLS Fingerprint: {fp}"))
-                .font(font(11.0, 480.0))
-                .color(t.faint)
-                .wrap()
-                .w_full()
-                .selectable(true),
-        )
-}
-
-// ---------------------------------------------------------------------------
-// Pair Code + Invite Link / QR Card
-// ---------------------------------------------------------------------------
-
-fn pair_and_invite_card(s: &AppState, t: &Theme, hosting: bool) -> El {
-    let rs = s.remote_status.as_ref();
-    let active_code = rs.and_then(|r| r.active_pairing_code.clone());
-    let pair_exp = rs.and_then(|r| r.active_pairing_code_expires_at.clone());
-    let approval = s
-        .rem_deep
-        .live_pending_approval
-        .as_ref()
-        .or_else(|| rs.and_then(|r| r.pending_approval.as_ref()));
-
-    let mut c = card(t).key("host-pair-card").gap(10.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "Pair new client"))
-            .child(if let Some(exp) = &pair_exp {
-                badge(format_remaining_iso(Some(exp)), t.amber_text, t.amber_wash)
-            } else {
-                el()
-            }),
-    );
-
-    if let Some(req) = approval {
-        c = c.child(pending_approval_banner(
-            t,
-            "host-dash",
-            req,
-            s.rem_deep.host_busy,
-        ));
-    }
-
-    let code_display = active_code
-        .as_deref()
-        .map(format_sas_spaced)
-        .unwrap_or_else(|| "— — —".into());
-    let copy_val = active_code.clone().unwrap_or_default();
-
-    let mut code_btns = row().w_full().gap(6.0).flex_wrap();
-    if active_code.is_some() {
-        code_btns = code_btns
-            .child(
-                pill_button(t, "host-copy-code", "Copy", Some(&icons::COPY), false).on_press(
-                    move |s: &mut AppState, tx: &mut Tx| {
-                        s.copy_text("host-code", copy_val.clone(), tx);
-                    },
-                ),
-            )
-            .child(
-                pill_button(t, "host-cancel-code", "Close", Some(&icons::X), false).on_press(
-                    |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.cancel_remote_pair_code();
-                        } else if let Some(r) = &mut s.remote_status {
-                            r.active_pairing_code = None;
-                        }
-                    },
-                ),
-            );
-    }
-    code_btns = code_btns.child(
-        pill_button(t, "host-new-code", "New Code", Some(&icons::KEY), hosting).on_press(
-            move |s: &mut AppState, tx: &mut Tx| {
-                if !hosting {
-                    s.toast("Start Host sharing first", ToastTone::Warning, tx);
-                    return;
-                }
-                if let Some(b) = s.backend.clone() {
-                    b.generate_remote_pair_code();
-                } else {
-                    if let Some(r) = &mut s.remote_status {
-                        r.active_pairing_code = Some("719304".into());
-                    }
-                    s.toast("Generated new pairing code", ToastTone::Success, tx);
-                }
-            },
-        ),
-    );
-
-    c.child(
-        col()
-            .w_full()
-            .gap(8.0)
-            .child(
-                text(code_display)
-                    .font(font(26.0, 750.0))
-                    .color(t.accent_soft)
-                    .selectable(true),
-            )
-            .child(code_btns),
-    )
-    .child(invite_card_body(s, t, "host-dash", hosting))
-}
-
-// ---------------------------------------------------------------------------
-// Paired Clients Card (with Rename, MCP Grant & Revoke)
-// ---------------------------------------------------------------------------
-
-fn paired_clients_card(t: &Theme, clients: &[RemoteConnectedClient]) -> El {
-    let mut c = card(t).key("host-clients-card").gap(10.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "Paired clients"))
-            .child(badge(
-                format!(
-                    "{} online / {}",
-                    clients.iter().filter(|cl| cl.online).count(),
-                    clients.len()
-                ),
-                t.muted,
-                t.field,
-            )),
-    );
-
-    if clients.is_empty() {
-        c = c.child(empty_state(
-            t,
-            &icons::WIFI,
-            "No paired clients connected",
-            "Generate a pairing code or invite link above to pair another RustyWhisper computer.",
-        ));
-    } else {
-        for cl in clients {
-            let cid_ren = cl.id.clone();
-            let cname_ren = cl.name.clone();
-            let cid_mcp = cl.id.clone();
-            let cid_rev = cl.id.clone();
-            let cname_rev = cl.name.clone();
-            c = c.child(
-                row()
-                    .key(format!("host-cl-{}", cl.id))
-                    .w_full()
-                    .padding(10.0)
-                    .center_y()
-                    .justify_between()
-                    .gap(8.0)
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .center_y()
-                                    .child(el().size(7.0, 7.0).radius(4.0).fill(if cl.online {
-                                        t.green
-                                    } else {
-                                        t.border_strong
-                                    }))
-                                    .child(
-                                        text(cl.name.clone())
-                                            .font(font(13.0, 620.0))
-                                            .color(t.text)
-                                            .truncate(),
-                                    )
-                                    .child(badge(
-                                        if cl.online { "Connected" } else { "Offline" },
-                                        if cl.online { t.green_text } else { t.muted },
-                                        if cl.online { t.green_wash } else { t.surface },
-                                    )),
-                            )
-                            .child(
-                                text(format!("{} · {}", cl.address, cl.connected_since))
-                                    .font(font(11.5, 420.0))
-                                    .color(t.faint)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap(4.0)
-                            .child(
-                                pill_button(
-                                    t,
-                                    format!("host-cl-mcp-{}", cl.id),
-                                    "MCP 15m",
-                                    Some(&icons::KEY),
-                                    false,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState| {
-                                        s.rem_deep.mcp_grant_modal_peer = Some(cid_mcp.clone());
-                                    },
-                                ),
-                            )
-                            .child(
-                                pill_button(
-                                    t,
-                                    format!("host-cl-ren-{}", cl.id),
-                                    "Rename",
-                                    Some(&icons::EDIT),
-                                    false,
-                                )
-                                .on_press(
-                                    move |s: &mut AppState| {
-                                        s.rem_deep.rename_input = TextEdit::new(&cname_ren);
-                                        s.rem_deep.rename_modal = Some(RenameModalState {
-                                            client_id: Some(cid_ren.clone()),
-                                            original_name: cname_ren.clone(),
-                                            busy: false,
-                                            error: None,
-                                        });
-                                    },
-                                ),
-                            )
-                            .child(
-                                danger_button(
-                                    t,
-                                    format!("host-cl-rev-{}", cl.id),
-                                    "Revoke",
-                                    Some(&icons::TRASH),
-                                )
-                                .on_press(
-                                    move |s: &mut AppState| {
-                                        if let Some(b) = s.backend.clone() {
-                                            b.revoke_remote_client(
-                                                cid_rev.clone(),
-                                                cname_rev.clone(),
-                                            );
-                                        }
-                                    },
-                                ),
-                            ),
-                    ),
-            );
-        }
-    }
-
-    c.child(
-        row().gap(8.0).child(
-            pill_button(
-                t,
-                "host-open-remote-settings",
-                "Open Remote Settings",
-                Some(&icons::SLIDERS_HORIZONTAL),
-                false,
-            )
-            .on_press(|s: &mut AppState| {
-                s.switch_window_mode(WindowMode::Normal);
-                crate::pages::settings::open_page(s, SettingsPage::HostMode);
-            }),
-        ),
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Host Stats Card (`get_host_stats`, `reset_host_stats`, GPU MiniBars sparkline)
-// ---------------------------------------------------------------------------
-
-fn mini_bars_canvas(t: &Theme, key: &str, values: Vec<u64>) -> El {
-    let accent = t.accent_soft;
-    let dim = t.border_strong;
-    canvas_with(move |[cw, ch], _| {
-        let mut sh = Shape::new();
-        if values.is_empty() {
-            return sh;
-        }
-        let max_v = values.iter().copied().max().unwrap_or(1).max(1) as f32;
-        let n = values.len() as f32;
-        let gap = 2.0_f32;
-        let bw = ((cw - gap * (n - 1.0)) / n).max(2.0);
-        for (i, &v) in values.iter().enumerate() {
-            let frac = (v as f32 / max_v).max(0.14);
-            let bh = (ch * frac).max(3.0);
-            let bx = i as f32 * (bw + gap);
-            let by = ch - bh;
-            sh = sh.rounded_rect([bx, by, bw, bh], 1.5, if v > 0 { accent } else { dim });
-        }
-        sh
-    })
-    .key(key.to_string())
-    .size(56.0, 22.0)
-    .a11y_hidden()
-}
-
-fn host_stats_card(s: &AppState, t: &Theme, total_clients: usize, online_clients: usize) -> El {
-    let period_key = s.rem_deep.host_stats_period.as_str();
-    let period: Option<&HostPeriodStats> = s.rem_deep.host_stats.as_ref().and_then(|st| {
-        st.summary
-            .periods
-            .iter()
-            .find(|p| p.key == period_key)
-            .or_else(|| st.summary.periods.first())
-    });
-    let speed = period
-        .filter(|p| p.decode_host_seconds > 0.0)
-        .map(|p| p.decode_audio_seconds / p.decode_host_seconds)
-        .unwrap_or(0.0);
-    let trend: Vec<u64> = period
-        .and_then(|p| p.services.iter().find(|sv| sv.key == "transcribe"))
-        .map(|sv| sv.trend.clone())
-        .unwrap_or_default();
-
-    let mut period_pills = row().gap(4.0);
-    for (pk, lbl) in [("week", "7d"), ("month", "30d"), ("all", "All")] {
-        let on = period_key == pk;
-        period_pills = period_pills.child(
-            pill_button(t, format!("hs-per-{pk}"), lbl, None, on).on_press(
-                move |s: &mut AppState| {
-                    s.rem_deep.host_stats_period = pk.into();
-                },
-            ),
-        );
-    }
-
-    let mut c = card(t).key("host-stats-card").gap(12.0).child(
-        col()
-            .w_full()
-            .gap(8.0)
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .center_y()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .center_y()
-                            .child(icon(&icons::CHART_COLUMN, 15.0).color(t.accent_soft))
-                            .child(section_label(t, "Host stats")),
-                    )
-                    .child(period_pills),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .center_y()
-                    .gap(6.0)
-                    .child(
-                        pill_button(
-                            t,
-                            "hs-refresh",
-                            if s.rem_deep.host_stats_loading {
-                                "…"
-                            } else {
-                                "Refresh"
-                            },
-                            Some(&icons::REFRESH),
-                            false,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            s.rem_deep.host_stats_loading = true;
-                            if let Some(b) = s.backend.clone() {
-                                b.get_host_stats();
-                            }
-                        }),
-                    )
-                    .child(
-                        danger_button(t, "hs-reset", "Reset", Some(&icons::TRASH)).on_press(
-                            |s: &mut AppState| {
-                                s.rem_deep.reset_host_stats_confirm =
-                                    !s.rem_deep.reset_host_stats_confirm;
-                            },
-                        ),
-                    ),
-            ),
-    );
-
-    if s.rem_deep.reset_host_stats_confirm {
-        c = c.child(
-            row()
-                .key("hs-reset-confirm")
-                .w_full()
-                .padding(10.0)
-                .radius(9.0)
-                .fill(t.red_wash)
-                .border(1.0, t.red.alpha(0.5))
-                .center_y()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text("Reset all host work statistics? Saved recordings are not affected.")
-                        .font(font(12.0, 520.0))
-                        .color(t.red_text)
-                        .wrap()
-                        .grow(1.0),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(
-                            pill_button(t, "hs-rst-cancel", "Cancel", None, false).on_press(
-                                |s: &mut AppState| s.rem_deep.reset_host_stats_confirm = false,
-                            ),
-                        )
-                        .child(
-                            danger_button(t, "hs-rst-go", "Confirm Reset", Some(&icons::TRASH))
-                                .on_press(|s: &mut AppState| {
-                                    if let Some(b) = s.backend.clone() {
-                                        b.reset_host_stats();
-                                    }
-                                }),
-                        ),
-                ),
-        );
-    }
-
-    // 4-tile summary strip (2x2 grid so it works nicely in both Flow column and Bento Deck)
-    let tile = |label: &'static str, val: String, sub: String, spark: Option<El>| {
-        let mut val_row = row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(text(val).font(font(20.0, 720.0)).color(t.text));
-        if let Some(sp) = spark {
-            val_row = val_row.child(sp);
-        }
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .padding(10.0)
-            .radius(10.0)
-            .fill(t.field)
-            .border(1.0, t.border)
-            .gap(3.0)
-            .child(text(label).font(font(11.0, 560.0)).color(t.muted))
-            .child(val_row)
-            .child(
-                text(sub)
-                    .font(font(11.0, 420.0))
-                    .color(t.faint)
-                    .wrap()
-                    .w_full(),
-            )
-    };
-
-    c = c
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(tile(
-                    "Connected",
-                    format!("{online_clients}"),
-                    format!("of {total_clients} paired"),
-                    None,
-                ))
-                .child(tile(
-                    "Transcriptions",
-                    fmt_thousands(period.map_or(0, |p| p.transcriptions) as i64),
-                    format!(
-                        "{} AI jobs",
-                        fmt_thousands(period.map_or(0, |p| p.ai_requests) as i64)
-                    ),
-                    (!trend.is_empty()).then(|| mini_bars_canvas(t, "hs-spark-bars", trend)),
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(tile(
-                    "Audio Decoded",
-                    format_hours(period.map_or(0.0, |p| p.decode_audio_seconds)),
-                    format!(
-                        "{} words served",
-                        fmt_thousands(period.map_or(0, |p| p.words) as i64)
-                    ),
-                    None,
-                ))
-                .child(tile(
-                    "Speed",
-                    if speed > 0.0 {
-                        if speed < 10.0 {
-                            format!("{speed:.1}×")
-                        } else {
-                            format!("{speed:.0}×")
-                        }
-                    } else {
-                        "—".into()
-                    },
-                    if speed > 0.0 {
-                        "faster than real time".into()
-                    } else {
-                        "known after first audio".into()
-                    },
-                    None,
-                )),
-        );
-
-    if let Some(p) = period
-        && !p.service_shares.is_empty()
-    {
-        let mut svcs = row().w_full().gap(6.0).scroll(ScrollSpec::default());
-        for (k, cnt) in &p.service_shares {
-            if *cnt > 0 {
-                svcs = svcs.child(host_service_chip(t, k, *cnt));
-            }
-        }
-        c = c.child(svcs);
-    }
-
-    if let Some(p) = period
-        && !p.top_clients.is_empty()
-    {
-        let mut top_box = col().w_full().gap(4.0).child(
-            text("Top Paired Clients")
-                .font(font(11.5, 580.0))
-                .color(t.muted),
-        );
-        for (idx, cl) in p.top_clients.iter().take(4).enumerate() {
-            top_box = top_box.child(
-                row()
-                    .key(format!("hs-top-{idx}-{}", cl.name))
-                    .w_full()
-                    .justify_between()
-                    .child(text(cl.name.clone()).font(font(12.0, 560.0)).color(t.body))
-                    .child(
-                        text(format!(
-                            "{} req · {} words",
-                            fmt_thousands(cl.requests as i64),
-                            fmt_thousands(cl.words as i64)
-                        ))
-                        .font(font(11.5, 440.0))
-                        .color(t.muted),
-                    ),
-            );
-        }
-        c = c.child(divider(t)).child(top_box);
-    }
-
-    // Stored bytes quick pill
-    let stored_bytes: u64 = s
-        .rem_deep
-        .host_storage
-        .as_ref()
-        .map(|items| items.iter().map(|i| i.bytes).sum())
-        .or_else(|| {
-            s.rem_deep
-                .host_folders
-                .as_ref()
-                .map(|f| f.computers.iter().map(|c| c.bytes).sum())
-        })
-        .unwrap_or(0);
-    c.child(
-        row()
-            .w_full()
-            .justify_between()
-            .center_y()
-            .child(
-                text("Records stored on this host")
-                    .font(font(11.5, 500.0))
-                    .color(t.muted),
-            )
-            .child(badge(format_bytes(stored_bytes), t.accent_soft, t.tint)),
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Constellation Radial Network Map (GPU Canvas)
-// ---------------------------------------------------------------------------
-
-fn constellation_map_card(t: &Theme, hosting: bool, clients: &[RemoteConnectedClient]) -> El {
-    let mut map_clients: Vec<RemoteConnectedClient> = clients.to_vec();
-    map_clients.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-    map_clients.truncate(6);
-    let has_tailnet = map_clients.iter().any(|c| c.address == "tailscale");
-
-    let border_col = t.border_strong;
-    let green = t.green;
-    let accent = t.accent_soft;
-    let surface = t.surface;
-    let field = t.field;
-    let nodes: Vec<(bool, bool)> = map_clients
-        .iter()
-        .map(|c| (c.online, c.address == "tailscale"))
-        .collect();
-
-    let map_canvas = canvas_with(move |_, _| {
-        let mut sh = Shape::new();
-        let cx = 230.0_f32;
-        let cy = 170.0_f32;
-        let local_r = if has_tailnet { 88.0_f32 } else { 118.0_f32 };
-        let ts_r = 142.0_f32;
-
-        let ring = |r: f32| -> Vec<[f32; 2]> {
-            (0..=48)
-                .map(|i| {
-                    let a = (i as f32 / 48.0) * TAU;
-                    [cx + r * a.cos(), cy + r * a.sin()]
-                })
-                .collect()
-        };
-
-        if has_tailnet {
-            sh = sh.stroke(ring(ts_r), 1.0, accent.alpha(0.35));
-        }
-        sh = sh.stroke(ring(local_r), 1.2, border_col.alpha(0.65));
-
-        let n = nodes.len();
-        for (idx, &(online, via_ts)) in nodes.iter().enumerate() {
-            let extra = if n == 4 {
-                std::f32::consts::FRAC_PI_4
-            } else {
-                0.0
-            };
-            let angle = (idx as f32 / n.max(1) as f32) * TAU + extra;
-            let r = if via_ts { ts_r } else { local_r };
-            let nx = cx + angle.cos() * r;
-            let ny = cy + angle.sin() * r;
-            let line_col = if online && hosting {
-                green
-            } else {
-                border_col.alpha(0.6)
-            };
-            sh = sh
-                .line(
-                    [cx, cy],
-                    [nx, ny],
-                    if online { 2.0 } else { 1.1 },
-                    LineCap::Round,
-                    line_col,
-                )
-                .rounded_rect([nx - 14.0, ny - 14.0, 28.0, 28.0], 14.0, surface)
-                .stroke(
-                    (0..=24)
-                        .map(|i| {
-                            let a = (i as f32 / 24.0) * TAU;
-                            [nx + 14.0 * a.cos(), ny + 14.0 * a.sin()]
-                        })
-                        .collect::<Vec<[f32; 2]>>(),
-                    1.6,
-                    if online { green } else { border_col },
-                )
-                .rounded_rect(
-                    [nx - 4.0, ny - 4.0, 8.0, 8.0],
-                    4.0,
-                    if online { green } else { border_col },
-                );
-        }
-
-        // Center host hub
-        let hub_col = if hosting { green } else { border_col };
-        sh = sh
-            .rounded_rect([cx - 28.0, cy - 28.0, 56.0, 56.0], 28.0, field)
-            .stroke(ring(28.0), 2.2, hub_col)
-            .rounded_rect([cx - 10.0, cy - 8.0, 20.0, 6.0], 2.0, hub_col)
-            .rounded_rect([cx - 10.0, cy + 2.0, 20.0, 6.0], 2.0, accent);
-
-        sh.view_box(460.0, 340.0)
-    })
-    .key("host-constellation-canvas")
-    .w_full()
-    .h(300.0)
-    .a11y_hidden();
-
-    let mut legend = row().w_full().gap(8.0).scroll(ScrollSpec::default());
-    for cl in &map_clients {
-        legend = legend.child(
-            badge(
-                format!(
-                    "{} · {}",
-                    cl.name,
-                    if cl.online { "Online" } else { "Offline" }
-                ),
-                if cl.online { t.green_text } else { t.muted },
-                if cl.online { t.green_wash } else { t.field },
-            )
-            .key(format!("const-leg-{}", cl.id)),
-        );
-    }
-
-    card(t)
-        .key("host-constellation-card")
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(section_label(t, "Network constellation"))
-                .child(badge(
-                    if has_tailnet {
-                        "LAN + Tailscale"
-                    } else {
-                        "Local Network"
-                    },
-                    t.accent_soft,
-                    t.tint,
-                )),
-        )
-        .child(map_canvas)
-        .child(legend)
-}
-
-// ---------------------------------------------------------------------------
-// Local MCP Quick Card & Recent Activity Timeline
-// ---------------------------------------------------------------------------
-
-fn mcp_quick_card(s: &AppState, t: &Theme) -> El {
-    let mcp_running = s
-        .server_statuses
-        .as_ref()
-        .is_some_and(|st| st.mcp_server.running);
-    let mcp_url = s
-        .server_statuses
-        .as_ref()
-        .filter(|st| st.mcp_server.running)
-        .map(|st| format!("{}/mcp", st.mcp_server.url))
-        .unwrap_or_default();
-
-    let mut c = card(t).key("host-mcp-card").gap(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(el().size(8.0, 8.0).radius(4.0).fill(if mcp_running {
-                        t.green
-                    } else {
-                        t.border_strong
-                    }))
-                    .child(section_label(t, "Local MCP server"))
-                    .child(badge(
-                        if mcp_running { "Running" } else { "Off" },
-                        if mcp_running { t.green_text } else { t.muted },
-                        if mcp_running { t.green_wash } else { t.field },
-                    )),
-            )
-            .child(
-                pill_button(
-                    t,
-                    "host-mcp-toggle",
-                    if mcp_running { "Turn off" } else { "Turn on" },
-                    Some(&icons::TERMINAL),
-                    !mcp_running,
-                )
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.set_server_enabled("mcp_server".into(), !mcp_running);
-                        s.rem_deep.push_host_event(
-                            if !mcp_running {
-                                HostActivityTone::Success
-                            } else {
-                                HostActivityTone::Muted
-                            },
-                            if !mcp_running {
-                                "Started local MCP server"
-                            } else {
-                                "Stopped local MCP server"
-                            },
-                        );
-                    }
-                }),
-            ),
-    );
-    if mcp_running && !mcp_url.is_empty() {
-        c = c.child(
-            text(mcp_url)
-                .font(font(11.5, 480.0))
-                .color(t.accent_soft)
-                .selectable(true),
-        );
-    }
-    c
-}
-
-fn activity_card(s: &AppState, t: &Theme) -> El {
-    let mut c = card(t)
-        .key("host-activity-card")
-        .gap(8.0)
-        .child(section_label(t, "Recent activity"));
-
-    let mut rows: Vec<(String, String, Color, String)> = Vec::new();
-    for ev in s.rem_deep.host_events.iter().take(6) {
-        let dot = match ev.tone {
-            HostActivityTone::Success => t.green,
-            HostActivityTone::Danger => t.red,
-            HostActivityTone::Accent => t.accent,
-            HostActivityTone::Purple => t.purple,
-            HostActivityTone::Warning => t.amber,
-            HostActivityTone::Muted => t.muted,
-        };
-        rows.push((ev.id.clone(), ev.at_label.clone(), dot, ev.text.clone()));
-    }
-    if let Some(st) = &s.rem_deep.host_stats {
-        for (idx, work) in st.recent.iter().take(8).enumerate() {
-            let dot = if work.success { t.accent } else { t.red };
-            let detail = if work.success {
-                if work.audio_seconds > 0.0 {
-                    format!(
-                        "{} for {} · {} s audio in {:.1} s",
-                        host_service_label(&work.kind),
-                        work.client,
-                        work.audio_seconds.round() as i64,
-                        work.host_seconds
-                    )
-                } else {
-                    format!("{} for {}", host_service_label(&work.kind), work.client)
-                }
-            } else {
-                format!(
-                    "{} for {} failed",
-                    host_service_label(&work.kind),
-                    work.client
-                )
-            };
-            rows.push((
-                format!("work-{idx}-{}", work.at),
-                short_timestamp(&work.at),
-                dot,
-                detail,
-            ));
-        }
-    }
-
-    if rows.is_empty() {
-        c = c.child(
-            text("No host activity yet. Incoming requests and pairing events appear here.")
-                .font(font(12.0, 420.0))
-                .color(t.muted)
-                .wrap()
-                .w_full(),
-        );
-    } else {
-        for (id, when, dot, label) in rows.into_iter().take(8) {
-            c = c.child(
-                row()
-                    .key(format!("host-act-{id}"))
-                    .w_full()
-                    .py(3.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text(when)
-                            .font(font(11.0, 480.0))
-                            .color(t.faint)
-                            .w(74.0)
-                            .truncate(),
-                    )
-                    .child(el().size(7.0, 7.0).radius(4.0).fill(dot))
-                    .child(
-                        text(label)
-                            .font(font(12.0, 460.0))
-                            .color(t.body)
-                            .truncate()
-                            .grow(1.0),
-                    ),
-            );
-        }
-    }
-    c
-}
-
-// ---------------------------------------------------------------------------
-// Nearby LAN & Tailscale Hosts Scanner Card
-// ---------------------------------------------------------------------------
-
-fn nearby_hosts_card(s: &AppState, t: &Theme) -> El {
-    let mut c = card(t).key("host-nearby-card").gap(10.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .child(section_label(t, "Nearby LAN & Tailscale hosts"))
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(
-                        pill_button(t, "host-scan-sweep", "Sweep Subnet", None, false).on_press(
-                            |s: &mut AppState| {
-                                s.remote_extra.scanning_hosts = true;
-                                if let Some(b) = s.backend.clone() {
-                                    b.scan_remote_hosts_sweep(true);
-                                } else {
-                                    s.remote_extra.scanning_hosts = false;
-                                }
-                            },
-                        ),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            "host-scan-nearby",
-                            if s.remote_extra.scanning_hosts {
-                                "Scanning…"
-                            } else {
-                                "Scan Network"
-                            },
-                            Some(&icons::SEARCH),
-                            false,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            s.remote_extra.scanning_hosts = true;
-                            if let Some(b) = s.backend.clone() {
-                                b.scan_remote_hosts_sweep(false);
-                            } else {
-                                s.remote_extra.scanning_hosts = false;
-                            }
-                        }),
-                    ),
-            ),
-    );
-    if s.remote_extra.nearby_hosts.is_empty() {
-        c = c.child(
-            text("Click Scan Network to discover RustyWhisper Remote Engine hosts on your LAN or Tailscale tailnet.")
-                .font(font(12.0, 420.0))
-                .color(t.muted)
-                .wrap()
-                .w_full(),
-        );
-    } else {
-        for h in &s.remote_extra.nearby_hosts {
-            let h_addr = h.address.clone();
-            c = c.child(
-                row()
-                    .key(format!("nearby-{}", h.id))
-                    .w_full()
-                    .padding(10.0)
-                    .center_y()
-                    .justify_between()
-                    .radius(9.0)
-                    .fill(t.field)
-                    .border(1.0, t.border)
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .center_y()
-                                    .child(
-                                        text(h.name.clone()).font(font(13.0, 600.0)).color(t.text),
-                                    )
-                                    .child(badge(
-                                        format!(
-                                            "{} · {}ms",
-                                            if h.via_tailscale { "Tailscale" } else { "LAN" },
-                                            h.latency_ms
-                                        ),
-                                        t.accent_soft,
-                                        t.tint,
-                                    )),
-                            )
-                            .child(
-                                text(format!("{} · {}", h.address, h.engine_label))
-                                    .font(font(11.5, 420.0))
-                                    .color(t.muted),
-                            ),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            format!("nearby-pair-{}", h.id),
-                            "Pair…",
-                            Some(&icons::PLUG),
-                            false,
-                        )
-                        .on_press(move |s: &mut AppState| {
-                            s.remote_pair_host_input = TextEdit::new(&h_addr);
-                            s.remote_extra.pair_modal_open = true;
-                            s.rem_deep.pair_modal_tab = PairModalTab::Client;
-                        }),
-                    ),
-            );
-        }
-    }
-    c
 }

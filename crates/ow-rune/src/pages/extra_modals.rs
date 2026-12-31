@@ -1014,74 +1014,59 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .unwrap_or_default();
     let sha = outcome.and_then(|u| u.sha256.clone()).unwrap_or_default();
 
+    let heading = if rollback.is_some() {
+        "Previous update failed and was rolled back".to_owned()
+    } else if s.update_checking {
+        "Checking for updates…".to_owned()
+    } else if available {
+        format!("RustyWhisper {latest} is available")
+    } else if checked {
+        "RustyWhisper is up to date".to_owned()
+    } else {
+        "Software Updates".to_owned()
+    };
     let mut body = col()
         .w_full()
-        .padding(20.0)
+        .padding(24.0)
         .gap(14.0)
         .child(
-            row()
+            col()
                 .w_full()
-                .center_y()
-                .justify_between()
+                .gap(4.0)
                 .child(
-                    col()
-                        .gap(3.0)
-                        .child(
-                            text(if rollback.is_some() {
-                                "Previous update failed and was rolled back".into()
-                            } else if s.update_checking {
-                                "Checking for updates…".into()
-                            } else if available {
-                                format!("RustyWhisper {latest} is available")
-                            } else if !checked {
-                                "RustyWhisper".into()
-                            } else {
-                                "RustyWhisper is up to date".into()
-                            })
-                            .font(font(16.0, 650.0))
-                            .color(t.text),
-                        )
-                        .child(
-                            text(format!("Installed version: v{current}"))
-                                .font(font(12.5, 430.0))
-                                .color(t.muted),
-                        ),
+                    text(heading)
+                        .font(font(20.0, 700.0).lh(26.0))
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
                 )
-                .child(badge(
-                    if available {
-                        "Update Ready"
-                    } else if checked {
-                        "Current"
-                    } else {
-                        "Installed"
-                    },
-                    if available {
-                        t.green_text
-                    } else {
-                        t.accent_soft
-                    },
-                    if available { t.green_wash } else { t.tint },
-                )),
-        )
-        .child(
-            card(t)
-                .gap(8.0)
-                .child(section_label(
-                    t,
-                    if rollback.is_some() {
-                        "Update error"
-                    } else {
-                        "Release notes"
-                    },
-                ))
                 .child(
-                    text(rollback.cloned().unwrap_or(notes))
-                        .font(font(13.0, 420.0).lh(19.5))
+                    text(format!("Installed version: v{current}"))
+                        .font(font(13.0, 420.0).lh(18.0))
+                        .color(t.muted),
+                ),
+        )
+        .child(if let Some(error) = rollback {
+            text(error.clone())
+                .font(font(13.0, 440.0).lh(18.0))
+                .color(t.red_text)
+                .wrap()
+                .w_full()
+        } else {
+            col()
+                .w_full()
+                .padding(14.0)
+                .radius(10.0)
+                .fill(t.surface)
+                .border(1.0, t.border)
+                .child(
+                    text(notes)
+                        .font(font(13.0, 420.0).lh(19.0))
                         .color(t.body)
                         .wrap()
                         .w_full(),
-                ),
-        );
+                )
+        });
 
     if s.update_modal.downloading {
         let frac = (f32::from(s.update_modal.progress_pct) / 100.0).clamp(0.0, 1.0);
@@ -1156,80 +1141,43 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let auto_check = s.settings.check_for_updates;
     let notify_upd = s.settings.notify_updates;
     let beta_chan = s.settings.beta_channel;
+    let patch = |patch: UiAppSettingsPatch| {
+        move |s: &mut AppState| s.dispatch_patch_settings(patch.clone())
+    };
     body = body.child(
-        card(t)
-            .gap(6.0)
-            .child(section_label(t, "Update preferences"))
+        col()
+            .gap(8.0)
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Check automatically on startup")
-                            .font(font(12.5, 520.0))
-                            .color(t.text),
-                    )
-                    .child(switch(
-                        t,
-                        "upd-pref-auto",
-                        "Check automatically",
-                        auto_check,
-                        move |s, _| {
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                check_for_updates: Some(!auto_check),
-                                ..Default::default()
-                            });
-                        },
-                    )),
+                check_row(
+                    t,
+                    "upd-pref-auto",
+                    "Check automatically on startup",
+                    auto_check,
+                )
+                .on_press(patch(UiAppSettingsPatch {
+                    check_for_updates: Some(!auto_check),
+                    ..Default::default()
+                })),
             )
-            .child(divider(t))
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Show update notifications")
-                            .font(font(12.5, 520.0))
-                            .color(t.text),
-                    )
-                    .child(switch(
-                        t,
-                        "upd-pref-notify",
-                        "Notify updates",
-                        notify_upd,
-                        move |s, _| {
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                notify_updates: Some(!notify_upd),
-                                ..Default::default()
-                            });
-                        },
-                    )),
+                check_row(
+                    t,
+                    "upd-pref-notify",
+                    "Show update notifications",
+                    notify_upd,
+                )
+                .on_press(patch(UiAppSettingsPatch {
+                    notify_updates: Some(!notify_upd),
+                    ..Default::default()
+                })),
             )
-            .child(divider(t))
             .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Include beta / pre-release builds")
-                            .font(font(12.5, 520.0))
-                            .color(t.text),
-                    )
-                    .child(switch(
-                        t,
-                        "upd-pref-beta",
-                        "Beta channel",
-                        beta_chan,
-                        move |s, _| {
-                            s.dispatch_patch_settings(UiAppSettingsPatch {
-                                beta_channel: Some(!beta_chan),
-                                ..Default::default()
-                            });
-                        },
-                    )),
+                check_row(t, "upd-pref-beta", "Beta channel", beta_chan).on_press(patch(
+                    UiAppSettingsPatch {
+                        beta_channel: Some(!beta_chan),
+                        ..Default::default()
+                    },
+                )),
             ),
     );
 
@@ -1237,90 +1185,93 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         body = body.child(text(msg.clone()).font(font(12.0, 500.0)).color(t.muted));
     }
 
-    body = body.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .flex_wrap()
-            .child(
-                pill_button(t, "upd-check", "Check Again", Some(&icons::REFRESH), false)
-                    .on_press(AppState::check_for_updates),
+    let actions = row()
+        .w_full()
+        .gap(8.0)
+        .flex_wrap()
+        .px(24.0)
+        .pt(14.0)
+        .pb(20.0)
+        .child(
+            dialog_button(t, "upd-check", "Check Again", DialogButton::Plain)
+                .on_press(AppState::check_for_updates),
+        )
+        .child(
+            dialog_button(
+                t,
+                "upd-release-page",
+                "Open releases page",
+                DialogButton::Plain,
             )
-            .child(
-                pill_button(
-                    t,
-                    "upd-release-page",
-                    "Release Page",
-                    Some(&icons::EXTERNAL_LINK),
-                    false,
-                )
-                .on_press(|s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.open_update_release_page();
-                    }
-                }),
-            )
-            .child(
-                if s.update_modal.downloading
-                    && let Some(tx_id) = s.update_modal.transaction_id.clone()
-                {
-                    danger_button(t, "upd-cancel-dl", "Cancel", Some(&icons::X)).on_press(
-                        move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                b.cancel_app_update(tx_id.clone());
-                            } else {
-                                s.update_modal.downloading = false;
-                            }
-                        },
-                    )
-                } else {
-                    el()
-                },
-            )
-            .child(el().grow(1.0))
-            .child(
-                if available
-                    && !s.update_checking
-                    && rollback.is_none()
-                    && !dl_url.is_empty()
-                    && !s.update_needs_restart
-                    && !s.update_modal.downloading
-                {
-                    let target_ver = latest.clone();
-                    pill_button(
-                        t,
-                        "upd-install",
-                        "Download & Install",
-                        Some(&icons::DOWNLOAD),
-                        true,
-                    )
-                    .on_press(move |s: &mut AppState| {
+            .on_press(|s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.open_update_release_page();
+                }
+            }),
+        )
+        .child(
+            if s.update_modal.downloading
+                && let Some(tx_id) = s.update_modal.transaction_id.clone()
+            {
+                dialog_button(t, "upd-cancel-dl", "Cancel", DialogButton::Delete).on_press(
+                    move |s: &mut AppState| {
                         if let Some(b) = s.backend.clone() {
-                            s.update_modal.transaction_id = None;
-                            s.update_modal.progress_pct = 0;
-                            s.update_modal.status_message = None;
-                            s.update_modal.downloading = true;
-                            b.download_and_apply_update(
-                                dl_url.clone(),
-                                sha.clone(),
-                                target_ver.clone(),
-                            );
+                            b.cancel_app_update(tx_id.clone());
+                        } else {
+                            s.update_modal.downloading = false;
                         }
-                    })
-                } else {
-                    pill_button(t, "upd-close-btn", "Done", Some(&icons::CHECK), true)
-                        .on_press(|s: &mut AppState| s.update_modal.open = false)
-                },
-            ),
-    );
+                    },
+                )
+            } else {
+                el()
+            },
+        )
+        .child(el().grow(1.0))
+        .child(
+            if available
+                && !s.update_checking
+                && rollback.is_none()
+                && !dl_url.is_empty()
+                && !s.update_needs_restart
+                && !s.update_modal.downloading
+            {
+                let target_ver = latest.clone();
+                dialog_button(
+                    t,
+                    "upd-install",
+                    "Download & Install",
+                    DialogButton::Primary,
+                )
+                .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        s.update_modal.transaction_id = None;
+                        s.update_modal.progress_pct = 0;
+                        s.update_modal.status_message = None;
+                        s.update_modal.downloading = true;
+                        b.download_and_apply_update(
+                            dl_url.clone(),
+                            sha.clone(),
+                            target_ver.clone(),
+                        );
+                    }
+                })
+            } else {
+                dialog_button(t, "upd-close-btn", "Close", DialogButton::Close)
+                    .on_press(|s: &mut AppState| s.update_modal.open = false)
+            },
+        );
 
-    modal_shell(
+    window_dialog(
         t,
         "app-update-modal",
         "Software Updates",
-        ((w - 56.0).min(600.0), (h - 56.0).min(560.0)),
+        ((w - 56.0).min(600.0), (h - 56.0).min(500.0)),
         |s, _| s.update_modal.open = false,
-        scroll_area("upd-scroll", body),
+        col()
+            .w_full()
+            .h_full()
+            .child(scroll_area("upd-scroll", body))
+            .child(actions),
     )
 }
 

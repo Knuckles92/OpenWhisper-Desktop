@@ -43,6 +43,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const OVERLAY_PILL_W: f32 = 300.0;
+/// The overlay's right end, which cancels a dictation being worked on.
+pub const CANCEL_STRIP: f32 = 44.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -2221,6 +2223,7 @@ impl AppState {
                     self.overlay_phase = OverlayPhase::Idle;
                     rebuild = true;
                 }
+                OverlayPhase::Error if self.overlay_age < self.error_reading_secs() => {}
                 OverlayPhase::Canceled | OverlayPhase::Error if self.overlay_age > 1.1 => {
                     self.overlay_phase = OverlayPhase::Idle;
                     rebuild = true;
@@ -2233,16 +2236,30 @@ impl AppState {
         rebuild
     }
 
+    /// How long a problem stays on the overlay: long enough to read it.
+    fn error_reading_secs(&self) -> f32 {
+        let letters = self
+            .overlay_error_text
+            .as_ref()
+            .map_or(0, |e| e.chars().count());
+        (letters as f32).mul_add(0.025, 2.5)
+    }
+
     pub fn repaint_live_shapes(&mut self, dark: bool) {
         let t = theme(dark);
         let look = self.look;
         let v = &self.voice;
         let age = self.overlay_age;
         let w = OVERLAY_PILL_W;
+        // The cancel strip slides in from the right when the work starts.
+        let content = match self.overlay_phase {
+            OverlayPhase::Transcribing => w - CANCEL_STRIP * smooth(age / 0.25),
+            _ => w - CANCEL_STRIP,
+        };
         self.band.update(|s| match self.overlay_phase {
             OverlayPhase::Recording => listen(s, look, v, w, smooth(age / 0.35), dark),
-            OverlayPhase::Transcribing => work(s, look, v, w, smooth(age / 0.5), age, dark),
-            OverlayPhase::Cleaning => tidy(s, w, age, t.text, t.purple),
+            OverlayPhase::Transcribing => work(s, look, v, content, smooth(age / 0.5), age, dark),
+            OverlayPhase::Cleaning => tidy(s, content, age, t.text, t.purple),
             OverlayPhase::Done => verdict(s, w, age, true, t.green, [t.accent, t.amber, t.purple]),
             OverlayPhase::Canceled | OverlayPhase::Error => {
                 verdict(s, w, age, false, t.red, [t.red; 3])

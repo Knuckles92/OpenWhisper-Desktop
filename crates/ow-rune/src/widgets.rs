@@ -999,15 +999,14 @@ fn modal_shell_inner(
     let mut header = row()
         .key(format!("{key}-header"))
         .w_full()
-        .h(48.0)
+        .pt(16.0)
         .px(20.0)
         .center_y()
         .justify_between()
-        .fill(t.surface)
         .child(
             text(title_str.clone())
                 .key(format!("{key}-title"))
-                .font(font(16.0, 700.0).lh(22.0))
+                .font(font(18.0, 700.0).lh(30.0))
                 .color(t.text),
         );
     if let Some(close_fn) = on_close {
@@ -1022,7 +1021,6 @@ fn modal_shell_inner(
         .w_full()
         .h_full()
         .child(header)
-        .child(divider(t).key(format!("{key}-rule")))
         .child(body.grow(1.0).min_h(0.0).w_full());
     let dismiss = on_close.filter(|_| click_outside_dismiss);
     dialog_frame(t, key, title_str, size, dismiss, whole)
