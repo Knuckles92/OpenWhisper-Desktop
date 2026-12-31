@@ -291,6 +291,73 @@ mod tests {
     }
 
     #[test]
+    fn only_the_beta_track_offers_alphas() {
+        let asset = |tag: &str, name: &str| {
+            json!({"name": name, "size": 10, "state": "uploaded",
+                "digest": format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url": format!("{BASE}/download/{tag}/{name}")})
+        };
+        // GitHub lists newest first, whatever the version. One box was left unticked.
+        let row = |version: &str, prerelease: bool| {
+            let tag = format!("v{version}");
+            json!({"tag_name": tag, "prerelease": prerelease, "assets": [
+                asset(&tag, &format!("OpenWhisper-Client-Setup-{version}.exe")),
+                asset(&tag, &format!("OpenWhisper-Client-{version}-win64.zip")),
+            ]})
+        };
+        struct Feed(Value);
+        impl FeedHttpClient for Feed {
+            fn get_text(&self, url: &str) -> PlatformResult<FeedHttpResponse> {
+                let latest = url.ends_with("/latest");
+                Ok(FeedHttpResponse {
+                    status: if latest { 404 } else { 200 },
+                    headers: BTreeMap::new(),
+                    body: self.0.to_string(),
+                })
+            }
+            fn head(&self, _: &str) -> PlatformResult<FeedHttpResponse> {
+                unreachable!()
+            }
+        }
+        let http = Feed(json!([
+            row("0.1.0-alpha.9", true),
+            row("0.1.0-alpha.10", false),
+            {"tag_name": "nightly", "prerelease": true, "assets": []},
+        ]));
+        let release = ReleaseFeedClient::new(&http, github())
+            .fetch_latest(ReleaseTrack::Beta, 1000)
+            .unwrap();
+        assert_eq!(release.version, "0.1.0-alpha.10");
+        assert!(release.prerelease);
+        let offers = |current, track| {
+            packages(&release, current, track, InstallTarget::NativeWindows)
+                .iter()
+                .map(|p| p.asset.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            offers("0.1.0-alpha.2", ReleaseTrack::Beta),
+            [
+                "OpenWhisper-Client-0.1.0-alpha.10-win64.zip",
+                "OpenWhisper-Client-Setup-0.1.0-alpha.10.exe"
+            ]
+        );
+        assert!(offers("0.1.0-alpha.2", ReleaseTrack::Stable).is_empty());
+        assert!(offers("0.1.0", ReleaseTrack::Beta).is_empty());
+
+        // While only alphas exist, the stable track is up to date rather than broken.
+        for (feed, track) in [
+            (http, ReleaseTrack::Stable),
+            (Feed(json!([])), ReleaseTrack::Beta),
+        ] {
+            assert!(matches!(
+                ReleaseFeedClient::new(&feed, github()).fetch_latest(track, 1000),
+                Err(PlatformError::NoPublishedRelease)
+            ));
+        }
+    }
+
+    #[test]
     fn fallback_refuses_mismatched_tags_and_ordinary_service_errors() {
         for tag in [
             format!("{BASE}/tag/v1.2.3-beta"),

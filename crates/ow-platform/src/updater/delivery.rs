@@ -43,7 +43,7 @@ pub fn installed_target(dir: &Path) -> InstallTarget {
                 && uninstall
                     .parent()
                     .is_some_and(|parent| paths_refer_to_same_dir(parent, dir))
-                && parse_strict_version(&reg.display_version).is_some()
+                && parse_release_version(&reg.display_version).is_some()
         })
     {
         InstallTarget::NativeWindows

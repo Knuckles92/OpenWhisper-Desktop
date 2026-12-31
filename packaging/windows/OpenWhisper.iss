@@ -15,6 +15,13 @@
   #define AppGuid "8F4E2D1A-5B3C-4E7A-9C1D-2E3F4A5B6C7D"
 #endif
 
+; File properties accept numbers only, so 0.1.0-alpha.2 becomes 0.1.0 there.
+#if Pos("-", AppVersion) > 0
+  #define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define NumericVersion AppVersion
+#endif
+
 #define AppName "OpenWhisper Rust"
 #ifndef OutputPrefix
   #define OutputPrefix "OpenWhisper"
@@ -53,7 +60,8 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/docs/
 AppUpdatesURL={#AppURL}/#download
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#AppVersion}
 ;
 ; Optional Authenticode signing: pass /DSignToolName=openwhisper and
 ; /Sopenwhisper=... from packaging\windows\sign-windows.ps1 -Action inno-args

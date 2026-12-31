@@ -200,7 +200,8 @@ done
 
 # Render Info.plist from Info.plist.in
 INFO_PLIST="$APP_BUNDLE/Contents/Info.plist"
-sed -e "s|@VERSION@|${VERSION}|g" "$SCRIPT_DIR/Info.plist.in" >"$INFO_PLIST"
+# macOS accepts numbers only here, so 0.1.0-alpha.2 becomes 0.1.0.
+sed -e "s|@VERSION@|${VERSION%%-*}|g" "$SCRIPT_DIR/Info.plist.in" >"$INFO_PLIST"
 plutil -lint "$INFO_PLIST" >/dev/null
 
 plist_get() {
@@ -211,7 +212,7 @@ plist_get() {
 [[ "$(plist_get CFBundleIdentifier)" == "$BUNDLE_ID" ]] || fail "Unexpected CFBundleIdentifier"
 [[ "$(plist_get CFBundleURLTypes:0:CFBundleURLName)" == "$BUNDLE_ID" ]] || fail "Wrong URL identity"
 [[ "$(plist_get CFBundleURLTypes:0:CFBundleURLSchemes:0)" == openwhisper ]] || fail "Missing openwhisper URL scheme"
-[[ "$(plist_get CFBundleShortVersionString)" == "$VERSION" ]] || fail "Unexpected CFBundleShortVersionString"
+[[ "$(plist_get CFBundleShortVersionString)" == "${VERSION%%-*}" ]] || fail "Unexpected CFBundleShortVersionString"
 [[ -n "$(plist_get NSMicrophoneUsageDescription)" ]] || fail "Missing NSMicrophoneUsageDescription"
 [[ -n "$(plist_get NSAudioCaptureUsageDescription)" ]] || fail "Missing NSAudioCaptureUsageDescription"
 [[ -n "$(plist_get NSAppleEventsUsageDescription)" ]] || fail "Missing NSAppleEventsUsageDescription"

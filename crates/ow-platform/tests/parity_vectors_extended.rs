@@ -286,8 +286,9 @@ fn update_contract_semver_manifest_and_code_identity_parity() {
     assert!(!is_newer_version("2.1.1", "2.2.0"));
     assert!(!is_newer_version("2.6.1", "2.6.01"));
     assert!(is_newer_version("1.0.0", "0.9.99"));
-    assert!(!is_newer_version("2.5.3-rc.1", "2.5.2"));
-    assert!(!is_newer_version("2.5.3", "2.5.2-rc.1"));
+    // Python refuses prerelease tags. This app publishes them, so they are compared.
+    assert!(is_newer_version("2.5.3-rc.1", "2.5.2"));
+    assert!(is_newer_version("2.5.3", "2.5.2-rc.1"));
 
     assert_eq!(setup_asset_name("v2.6.01"), "OpenWhisper-Setup-2.6.01.exe");
     assert_eq!(

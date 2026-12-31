@@ -1,0 +1,101 @@
+# Update a real Windows installation through its own window, from a local feed.
+# Read-only: never publishes, tags or contacts the release page.
+name: Update Test
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/update-test.yml
+      - packaging/windows/**
+      - packaging/tests/windows-update.mjs
+      - crates/ow-cli/src/updater.rs
+      - crates/ow-platform/src/updater.rs
+      - crates/ow-platform/src/updater/**
+      - src-tauri/src/bootstrap.rs
+      - src-tauri/src/controller/updates.rs
+      - ui/src/components/AppUpdateModal.tsx
+      - ui/src/components/UpdateInstaller.tsx
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Release behavior without the release optimizer.
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+  OLD: 0.9.0-alpha.1
+  GOOD: 0.9.0-alpha.10
+  BROKEN: 0.9.0-alpha.9
+
+jobs:
+  windows:
+    name: Update an installed copy
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm run ui:build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build an older installer, a newer update and a broken update
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Build([string]$Version) {
+            $toml = Get-Content Cargo.toml -Raw
+            [regex]::new('(?m)^version = "[^"]+"').Replace($toml, "version = `"$Version`"", 1) | Set-Content Cargo.toml -NoNewline
+            cargo build --release --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater
+            if ($LASTEXITCODE -ne 0) { throw "Build $Version failed" }
+          }
+          function Stage([string]$Version, [string]$From) {
+            .\packaging\windows\stage-windows.ps1 -Version $Version -TargetDir $From -StageDir "out\stage\$Version" -ArchiveOutDir out\update -SkipNotices -CreateArchive
+          }
+          Build $env:OLD
+          Stage $env:OLD target\release
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Q "/DAppVersion=$env:OLD" "/DSourceDir=$PWD\out\stage\$env:OLD" "/DOutputDir=$PWD\out\update" packaging\windows\OpenWhisper.iss
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+          Build $env:GOOD
+          Stage $env:GOOD target\release
+          # The broken release has valid checksums, but its app cannot start.
+          New-Item -ItemType Directory -Force out\broken | Out-Null
+          Copy-Item target\release\openwhisper-cli.exe, target\release\openwhisper-updater.exe out\broken
+          Copy-Item "$env:SystemRoot\System32\where.exe" out\broken\openwhisper.exe
+          Stage $env:BROKEN out\broken
+
+      - name: Update the installed copy
+        shell: pwsh
+        run: |
+          $env:PLAYWRIGHT_DIR = Join-Path $env:RUNNER_TEMP 'playwright'
+          New-Item -ItemType Directory -Force $env:PLAYWRIGHT_DIR | Out-Null
+          npm install --prefix $env:PLAYWRIGHT_DIR --no-audit --no-fund playwright-core@1.55.0
+          Set-Content (Join-Path $env:PLAYWRIGHT_DIR 'package.json') '{}'
+          node packaging/tests/windows-update.mjs "out/update/OpenWhisper-Setup-$env:OLD.exe" $env:OLD "out/update/OpenWhisper-$env:GOOD-win64.zip" $env:GOOD "out/update/OpenWhisper-$env:BROKEN-win64.zip" $env:BROKEN
+          if ($LASTEXITCODE -ne 0) { throw 'The update test failed' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-test
+          path: out/update-test/
+          retention-days: 7

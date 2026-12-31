@@ -72,6 +72,13 @@ jobs:
             echo "Invalid release version: '$version'" >&2
             exit 1
           }
+          # The app compares its built-in version with release tags. A mismatch would
+          # offer the same update forever.
+          built="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)"
+          [[ "$version" == "$built" ]] || {
+            echo "Release version '$version' differs from Cargo.toml '$built'. Update Cargo.toml first." >&2
+            exit 1
+          }
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
