@@ -730,6 +730,10 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
                 .press_scale(0.96)
                 .on_press(|s: &mut AppState| {
                     s.update_modal.open = true;
+                    if let Some(b) = s.backend.clone() {
+                        s.update_checking = true;
+                        b.check_for_updates();
+                    }
                 })
                 .child(icon(&icons::DOWNLOAD, 11.0).color(t.green_text))
                 .child(
@@ -804,8 +808,19 @@ fn header_bar(s: &AppState, t: &Theme, wide: bool, chrome: ChromeInsets) -> El {
             )
             .on_press(|s: &mut AppState| {
                 s.menu = None;
-                s.refresh_logs_from_disk();
                 s.logs_open = !s.logs_open;
+                if s.logs_open {
+                    if let Some(b) = s.backend.clone() {
+                        b.read_log_page(
+                            s.log_selected_day.clone(),
+                            String::new(),
+                            s.log_filter.text.clone(),
+                            s.log_crash_tab,
+                        );
+                    } else {
+                        s.refresh_logs_from_disk();
+                    }
+                }
             }),
         )
         .child(

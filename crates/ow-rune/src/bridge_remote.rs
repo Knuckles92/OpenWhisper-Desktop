@@ -1458,11 +1458,54 @@ impl BackendBridge {
         );
     }
 
+    pub fn refresh_host_telemetry(self: &Arc<Self>, include_storage: bool) {
+        self.run_blocking(
+            move |ctrl| ctrl.get_host_telemetry(include_storage),
+            |s, _, telemetry| {
+                s.rem_deep.host_telemetry = Some(telemetry);
+            },
+        );
+    }
+
+    pub fn clean_host_temporary_files(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| -> Result<ow_remote::records::RecordKindSummary, String> {
+                if ctrl.client_only() {
+                    return Err("Host cleanup is unavailable on Client Edition.".into());
+                }
+                let store = Arc::clone(ctrl.remote_host_record_store());
+                store.clean_temporary().map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.rem_deep.host_clean_temp_busy = false;
+                match res {
+                    Ok(summary) => {
+                        s.toast(
+                            format!(
+                                "Cleaned {} temporary host record(s) ({})",
+                                summary.count,
+                                crate::state_remote::format_bytes(summary.bytes)
+                            ),
+                            ToastTone::Success,
+                            tx,
+                        );
+                        if let Some(b) = s.backend.clone() {
+                            b.get_host_storage();
+                            b.refresh_host_telemetry(true);
+                        }
+                    }
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
     pub fn refresh_host_dashboard_bundle(self: &Arc<Self>) {
         self.refresh_remote_status_async();
         self.get_host_stats();
         self.get_host_storage();
         self.get_host_folders();
+        self.refresh_host_telemetry(false);
         self.get_remote_invite();
         self.take_startup_invite();
         self.get_remote_tailnet_status();

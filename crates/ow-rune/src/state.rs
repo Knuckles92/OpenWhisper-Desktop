@@ -401,6 +401,9 @@ pub struct AppState {
     pub scratchpad_transforms_open: bool,
     pub scratchpad_transform_busy: bool,
     pub log_lines: Vec<LogEntryRow>,
+    pub log_page: Option<ow_platform::logs::LogPage>,
+    pub log_selected_day: String,
+    pub log_crash_tab: bool,
     pub log_filter: TextEdit,
     pub log_level_filter: Option<String>,
 
@@ -620,6 +623,9 @@ impl AppState {
             scratchpad_transforms_open: false,
             scratchpad_transform_busy: false,
             log_lines: Vec::new(),
+            log_page: None,
+            log_selected_day: "latest".into(),
+            log_crash_tab: false,
             log_filter: TextEdit::new(""),
             log_level_filter: None,
             toast: None,
@@ -1591,6 +1597,16 @@ impl AppState {
             || self.call_card.is_some()
             || self.history_search_debounce_secs > 0.0
             || self.scratchpad_save_debounce > 0.0
+            || (self.rem_deep.host_models_open
+                && self.rem_deep.model_catalog.as_ref().is_some_and(|c| {
+                    matches!(
+                        c.download.state.as_str(),
+                        "running" | "downloading" | "starting"
+                    ) || matches!(
+                        c.installation.state.as_str(),
+                        "running" | "installing" | "starting"
+                    )
+                }))
             || self
                 .ink_session
                 .as_ref()
@@ -1709,6 +1725,38 @@ impl AppState {
                 }
                 rebuild = true;
             }
+        }
+
+        // Auto-poll Host Models catalog every 2s while a remote download/install job is active.
+        let host_model_scope = if self.rem_deep.host_models_open {
+            self.rem_deep
+                .model_catalog
+                .as_ref()
+                .filter(|c| {
+                    matches!(
+                        c.download.state.as_str(),
+                        "running" | "downloading" | "starting"
+                    ) || matches!(
+                        c.installation.state.as_str(),
+                        "running" | "installing" | "starting"
+                    )
+                })
+                .map(|c| c.scope.clone())
+        } else {
+            None
+        };
+        if let Some(scope) = host_model_scope {
+            self.rem_deep.host_models_poll_accum += dt;
+            if self.rem_deep.host_models_poll_accum >= 2.0 {
+                self.rem_deep.host_models_poll_accum = 0.0;
+                if let Some(b) = self.backend.clone() {
+                    b.remote_model_request(ow_remote::models::ModelRequest::ModelCatalog {
+                        scope: Some(scope),
+                    });
+                }
+            }
+        } else {
+            self.rem_deep.host_models_poll_accum = 0.0;
         }
 
         // Live Ink Auto Mode capture delay countdown.
@@ -1927,7 +1975,7 @@ impl AppState {
     }
 }
 
-fn default_ui_settings() -> UiAppSettings {
+pub(crate) fn default_ui_settings() -> UiAppSettings {
     UiAppSettings {
         auto_paste: true,
         copy_to_clipboard: true,

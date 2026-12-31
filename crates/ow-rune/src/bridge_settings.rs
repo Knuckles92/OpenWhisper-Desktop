@@ -1443,4 +1443,410 @@ impl BackendBridge {
             },
         );
     }
+
+    // -------------------------------------------------------------------------
+    // Phase 5: Custom Text Endpoints, Fast Judge, Custom Speech, Rule Dictation,
+    // Dictionary Corrections, Snippet Hints, MCP Connections & Hotkey Reset
+    // -------------------------------------------------------------------------
+
+    pub fn list_text_endpoints(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.list_text_endpoints(),
+            |s, _, list| s.set_deep.text_endpoints = list,
+        );
+    }
+
+    pub fn save_text_endpoint(self: &Arc<Self>, edit: ow_ai::llm::endpoints::TextEndpointEdit) {
+        self.run_blocking(
+            move |ctrl| ctrl.save_text_endpoint(edit).map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(ep) => {
+                    s.set_deep.text_ep_name = TextEdit::new("");
+                    s.set_deep.text_ep_url = TextEdit::new("");
+                    s.set_deep.text_ep_key_env = TextEdit::new("");
+                    s.toast(
+                        format!("Saved endpoint {}", ep.name),
+                        ToastTone::Success,
+                        tx,
+                    );
+                    if let Some(b) = s.backend.clone() {
+                        b.list_text_endpoints();
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn delete_text_endpoint(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.delete_text_endpoint(&id).map_err(|e| e.to_string()),
+            |s, tx, res| match res {
+                Ok(_) => {
+                    s.toast("Deleted text endpoint", ToastTone::Info, tx);
+                    if let Some(b) = s.backend.clone() {
+                        b.list_text_endpoints();
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn detect_local_text_servers(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move {
+                ctrl.detect_local_text_servers()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.set_deep.detecting_text_servers = false;
+                match res {
+                    Ok(map) => {
+                        let count = map.len();
+                        s.set_deep.detected_text_servers = map;
+                        s.toast(
+                            if count == 0 {
+                                "No local LLM servers detected (Ollama / LM Studio)".to_string()
+                            } else {
+                                format!("Detected {count} local LLM server(s)")
+                            },
+                            ToastTone::Info,
+                            tx,
+                        );
+                    }
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
+    pub fn refresh_fast_judge(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.fast_judge_options(),
+            |s, _, opts| s.set_deep.fast_judge_opts = Some(opts),
+        );
+    }
+
+    pub fn verify_fast_judge(self: &Arc<Self>, expected: ow_ai::judge::JudgeDestination) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move { ctrl.verify_fast_judge(expected).await },
+            |s, tx, res| {
+                s.set_deep.fast_judge_verifying = false;
+                match res {
+                    Ok(vr) => {
+                        let ok = vr.ok;
+                        let msg = vr.message.clone();
+                        s.set_deep.fast_judge_verify = Some(vr);
+                        s.toast(
+                            msg,
+                            if ok {
+                                ToastTone::Success
+                            } else {
+                                ToastTone::Warning
+                            },
+                            tx,
+                        );
+                    }
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
+    pub fn list_custom_speech_models(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                if ctrl.client_only() {
+                    Vec::new()
+                } else {
+                    ow_core::custom_speech::registered(&ctrl.core_settings_snapshot()).collect()
+                }
+            },
+            |s, _, list| s.set_deep.custom_speech_models = list,
+        );
+    }
+
+    pub fn pick_and_inspect_custom_speech_model(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| -> Result<Option<ow_engine::custom_speech::ModelInspection>, String> {
+                ctrl.require_local_models().map_err(|e| e.to_string())?;
+                let Some(path) = ow_app::adapters::pick_speech_model_file()? else {
+                    return Ok(None);
+                };
+                ow_engine::custom_speech::inspect(std::path::Path::new(&path), true).map(Some)
+            },
+            |s, tx, res| match res {
+                Ok(Some(insp)) => {
+                    s.toast(
+                        format!("Inspected {} ({})", insp.label, insp.architecture),
+                        ToastTone::Info,
+                        tx,
+                    );
+                    s.set_deep.custom_speech_inspect = Some(insp);
+                }
+                Ok(None) => {}
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn register_custom_speech_model(
+        self: &Arc<Self>,
+        model: ow_core::custom_speech::CustomSpeechModel,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.register_custom_speech_model(model)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(key) => {
+                    s.set_deep.custom_speech_inspect = None;
+                    s.toast(
+                        format!("Registered custom speech model ({key})"),
+                        ToastTone::Success,
+                        tx,
+                    );
+                    if let Some(b) = s.backend.clone() {
+                        b.list_custom_speech_models();
+                        b.refresh_models_and_runtime();
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn forget_custom_speech_model(self: &Arc<Self>, key: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.forget_custom_speech_model(&key)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(()) => {
+                    s.toast("Removed custom speech model", ToastTone::Info, tx);
+                    if let Some(b) = s.backend.clone() {
+                        b.list_custom_speech_models();
+                        b.refresh_models_and_runtime();
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn refresh_download_profiles(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.download_profiles(),
+            |s, _, list| s.set_deep.download_profiles = list,
+        );
+    }
+
+    pub fn dictate_cleanup_rule(self: &Arc<Self>, request_id: String) {
+        let req_id = request_id.clone();
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.dictate_cleanup_rule(req_id, |_progress| true)
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.set_deep.rule_dictating = false;
+                s.set_deep.rule_dictate_req_id = None;
+                match res {
+                    Ok(Some(text)) if !text.trim().is_empty() => {
+                        s.rule_inst_input = TextEdit::new(text.trim());
+                        s.toast("Dictated cleanup rule", ToastTone::Success, tx);
+                    }
+                    Ok(_) => {}
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
+    pub fn stop_cleanup_rule(self: &Arc<Self>, request_id: String, discard: bool) {
+        self.run_blocking(
+            move |ctrl| ctrl.stop_cleanup_rule(&request_id, discard),
+            |s, _, _| {
+                s.set_deep.rule_dictating = false;
+                s.set_deep.rule_dictate_req_id = None;
+            },
+        );
+    }
+
+    pub fn polish_cleanup_rule(
+        self: &Arc<Self>,
+        instruction: String,
+        provider: String,
+        model: String,
+    ) {
+        let ctrl = Arc::clone(self.controller());
+        self.run_async(
+            async move {
+                ctrl.polish_cleanup_rule(&instruction, &provider, &model)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |s, tx, res| {
+                s.set_deep.rule_polishing = false;
+                match res {
+                    Ok(Some(polished)) if !polished.trim().is_empty() => {
+                        s.rule_inst_input = TextEdit::new(polished.trim());
+                        s.toast("Polished rule instruction", ToastTone::Success, tx);
+                    }
+                    Ok(_) => s.toast("No polish changes returned", ToastTone::Info, tx),
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
+                }
+            },
+        );
+    }
+
+    pub fn keep_dictionary_corrections(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| {
+                let n = ctrl
+                    .keep_dictionary_corrections()
+                    .map_err(|e| e.to_string())?;
+                let list = ctrl.list_dictionary().map_err(|e| e.to_string())?;
+                Ok::<_, String>((n, list))
+            },
+            |s, tx, res| match res {
+                Ok((n, list)) => {
+                    s.dictionary = list;
+                    s.toast(
+                        format!("Kept {n} learned correction(s)"),
+                        ToastTone::Success,
+                        tx,
+                    );
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn undo_dictionary_correction(self: &Arc<Self>, id: String) {
+        self.run_blocking(
+            move |ctrl| {
+                ctrl.undo_dictionary_correction(&id)
+                    .map_err(|e| e.to_string())?;
+                ctrl.list_dictionary().map_err(|e| e.to_string())
+            },
+            |s, tx, res| match res {
+                Ok(list) => {
+                    s.dictionary = list;
+                    s.toast("Undid learned correction", ToastTone::Info, tx);
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn apply_dictionary_spelling_rules(self: &Arc<Self>, apply: bool) {
+        self.run_blocking(
+            move |ctrl| {
+                let n = ctrl
+                    .dictionary_spelling_rules(apply)
+                    .map_err(|e| e.to_string())?;
+                let list = ctrl.list_dictionary().map_err(|e| e.to_string())?;
+                Ok::<_, String>((n, list))
+            },
+            move |s, tx, res| match res {
+                Ok((n, list)) => {
+                    s.set_deep.spelling_rules_count = Some(n);
+                    s.dictionary = list;
+                    if apply {
+                        s.toast(
+                            format!("Applied {n} spelling rule(s) to dictionary"),
+                            ToastTone::Success,
+                            tx,
+                        );
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn refresh_snippet_hints(self: &Arc<Self>, trigger: String, expansion: String) {
+        self.run_blocking(
+            move |ctrl| {
+                let draft = ow_core::SnippetEntry {
+                    id: String::new(),
+                    trigger,
+                    text: expansion,
+                    formatted: false,
+                };
+                ctrl.snippet_hints(&draft).map_err(|e| e.to_string())
+            },
+            |s, _, res| {
+                if let Ok(hints) = res {
+                    let mut list = Vec::new();
+                    if !hints.note.trim().is_empty() {
+                        list.push(hints.note);
+                    }
+                    if hints.duplicate {
+                        list.push("Duplicate trigger".into());
+                    }
+                    if hints.characters > 0 {
+                        list.push(format!("{} chars", hints.characters));
+                    }
+                    s.set_deep.snippet_hints = list;
+                }
+            },
+        );
+    }
+
+    pub fn refresh_mcp_connections(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.mcp_connections(),
+            |s, _, res| {
+                if let Ok(conn) = res {
+                    s.set_deep.mcp_connections = Some(conn);
+                }
+            },
+        );
+    }
+
+    pub fn clear_mcp_subscriptions(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| ctrl.clear_mcp_subscriptions(),
+            |s, tx, res| match res {
+                Ok(n) => {
+                    s.toast(
+                        format!("Cleared {n} MCP event subscription(s)"),
+                        ToastTone::Info,
+                        tx,
+                    );
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_mcp_connections();
+                    }
+                }
+                Err(err) => s.toast(err, ToastTone::Danger, tx),
+            },
+        );
+    }
+
+    pub fn reset_hotkeys_to_defaults(self: &Arc<Self>) {
+        let def = crate::state::default_ui_settings();
+        self.update_settings(ow_app::controller::UiAppSettingsPatch {
+            record_toggle_hotkey: Some(def.record_toggle_hotkey),
+            cancel_hotkey: Some(def.cancel_hotkey),
+            minimize_tray_hotkey: Some(def.minimize_tray_hotkey),
+            command_mode_hotkey: Some(def.command_mode_hotkey),
+            route_by_voice_hotkey: Some(def.route_by_voice_hotkey),
+            paste_original_hotkey: Some(def.paste_original_hotkey),
+            switch_language_hotkey: Some(def.switch_language_hotkey),
+            meeting_toggle_hotkey: Some(def.meeting_toggle_hotkey),
+            walkthrough_hotkey: Some(def.walkthrough_hotkey),
+            screenshot_hotkey: Some(def.screenshot_hotkey),
+            paste_walkthrough_hotkey: Some(def.paste_walkthrough_hotkey),
+            scratchpad_hotkey: Some(def.scratchpad_hotkey),
+            ..Default::default()
+        });
+    }
 }

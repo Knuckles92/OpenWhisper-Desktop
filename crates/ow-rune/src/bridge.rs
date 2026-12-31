@@ -2687,6 +2687,124 @@ impl BackendBridge {
         );
     }
 
+    pub fn cancel_app_update(self: &Arc<Self>, transaction_id: String) {
+        self.run_blocking(
+            move |ctrl| ctrl.cancel_app_update(&transaction_id),
+            |s, tx, canceled| {
+                s.update_modal.downloading = false;
+                if canceled {
+                    s.toast("Canceled app update", ToastTone::Info, tx);
+                }
+            },
+        );
+    }
+
+    pub fn open_update_release_page(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| -> Result<(), String> {
+                let url = ctrl
+                    .update_release_page()
+                    .unwrap_or_else(|| "https://github.com/Knuckles92/OpenWhisper/releases".into());
+                ow_platform::launch::open_action_link(&url)
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn open_full_edition_download(self: &Arc<Self>) {
+        self.run_blocking(
+            |_ctrl| {
+                ow_platform::launch::open_action_link(
+                    "https://github.com/Knuckles92/OpenWhisper/releases",
+                )
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn cancel_component_download(self: &Arc<Self>, component_id: String) {
+        let cid = component_id.clone();
+        self.run_blocking(
+            move |ctrl| ctrl.cancel_component_download(&component_id),
+            move |s, tx, canceled| {
+                s.quick_extra.downloads.remove(&cid);
+                if canceled {
+                    s.toast("Canceled component download", ToastTone::Info, tx);
+                }
+            },
+        );
+    }
+
+    pub fn open_models_folder(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| -> Result<(), String> {
+                let dir = ctrl.paths().models_dir.clone();
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                ow_app::logging::open_folder(&dir)
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn open_recordings_folder(self: &Arc<Self>) {
+        self.run_blocking(
+            |ctrl| -> Result<(), String> {
+                let dir = ctrl.save_folders().recordings;
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                ow_app::logging::open_folder(&dir)
+            },
+            |s, tx, res| {
+                if let Err(err) = res {
+                    s.toast(err, ToastTone::Danger, tx);
+                }
+            },
+        );
+    }
+
+    pub fn read_log_page(
+        self: &Arc<Self>,
+        day: String,
+        level: String,
+        search: String,
+        crash: bool,
+    ) {
+        self.run_blocking(
+            move |ctrl| {
+                let filter = LogFilter {
+                    day,
+                    days: Vec::new(),
+                    level,
+                    search,
+                    crash,
+                };
+                ow_platform::logs::read_logs(&ow_app::logging::log_file(ctrl.paths()), &filter)
+            },
+            |s, _, page| {
+                s.log_lines = page
+                    .records
+                    .iter()
+                    .map(|r| LogEntryRow {
+                        level: r.level.clone(),
+                        line: r.raw.clone(),
+                    })
+                    .collect();
+                s.log_page = Some(page);
+            },
+        );
+    }
+
     pub fn download_and_apply_update(
         self: &Arc<Self>,
         url: String,
@@ -2766,9 +2884,16 @@ impl BackendBridge {
                     s.log_review = Some(LogReviewUiState {
                         review_id: p.id,
                         include_crash,
-                        redact_names: true,
-                        redact_paths: true,
-                        redact_secrets: true,
+                        hide_secret: p.options.hidden.contains(&PrivacyKind::Secret),
+                        hide_user: p.options.hidden.contains(&PrivacyKind::User),
+                        hide_file: p.options.hidden.contains(&PrivacyKind::File),
+                        hide_computer: p.options.hidden.contains(&PrivacyKind::Computer),
+                        hide_device: p.options.hidden.contains(&PrivacyKind::Device),
+                        hide_address: p.options.hidden.contains(&PrivacyKind::Address),
+                        hide_custom: p.options.hidden.contains(&PrivacyKind::Custom),
+                        marked_only: p.options.marked_only,
+                        custom_words: rune::TextEdit::new(p.options.words.join(", ")),
+                        counts: p.counts,
                         preview_text: p.text,
                         line_count: p.shown,
                         redacted_count: redactions,
@@ -2780,30 +2905,16 @@ impl BackendBridge {
         );
     }
 
-    pub fn update_log_review(
+    pub fn update_log_review_full(
         self: &Arc<Self>,
         id: u64,
-        redact_names: bool,
-        redact_paths: bool,
-        redact_secrets: bool,
+        hidden: Vec<PrivacyKind>,
+        words: Vec<String>,
+        marked_only: bool,
     ) {
         let bridge = Arc::clone(self);
         self.run_blocking(
             move |_ctrl| {
-                let mut hidden = Vec::new();
-                if redact_names {
-                    hidden.push(PrivacyKind::User);
-                    hidden.push(PrivacyKind::Computer);
-                    hidden.push(PrivacyKind::Device);
-                }
-                if redact_paths {
-                    hidden.push(PrivacyKind::File);
-                    hidden.push(PrivacyKind::Address);
-                }
-                if redact_secrets {
-                    hidden.push(PrivacyKind::Secret);
-                    hidden.push(PrivacyKind::Custom);
-                }
                 bridge
                     .log_reviews
                     .lock()
@@ -2812,8 +2923,8 @@ impl BackendBridge {
                         id,
                         ReviewOptions {
                             hidden,
-                            words: Vec::new(),
-                            marked_only: false,
+                            words,
+                            marked_only,
                         },
                     )
             },
@@ -2821,9 +2932,15 @@ impl BackendBridge {
                 Ok(p) => {
                     let redactions: usize = p.counts.values().copied().sum();
                     if let Some(lr) = &mut s.log_review {
-                        lr.redact_names = redact_names;
-                        lr.redact_paths = redact_paths;
-                        lr.redact_secrets = redact_secrets;
+                        lr.hide_secret = p.options.hidden.contains(&PrivacyKind::Secret);
+                        lr.hide_user = p.options.hidden.contains(&PrivacyKind::User);
+                        lr.hide_file = p.options.hidden.contains(&PrivacyKind::File);
+                        lr.hide_computer = p.options.hidden.contains(&PrivacyKind::Computer);
+                        lr.hide_device = p.options.hidden.contains(&PrivacyKind::Device);
+                        lr.hide_address = p.options.hidden.contains(&PrivacyKind::Address);
+                        lr.hide_custom = p.options.hidden.contains(&PrivacyKind::Custom);
+                        lr.marked_only = p.options.marked_only;
+                        lr.counts = p.counts;
                         lr.preview_text = p.text;
                         lr.line_count = p.shown;
                         lr.redacted_count = redactions;

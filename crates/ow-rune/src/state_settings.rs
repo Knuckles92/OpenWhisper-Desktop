@@ -643,6 +643,7 @@ pub struct SettingsDeepState {
     // Sync & top-level navigation
     pub initial_synced: bool,
     pub show_home: bool,
+    pub collapsed_chapters: std::collections::HashSet<&'static str>,
     pub whats_new_dismissed: bool,
     pub automate_tab: AutomateTab,
     pub personalize_transforms_tab: bool,
@@ -695,6 +696,34 @@ pub struct SettingsDeepState {
     pub cleanup_runner_consent: Option<CleanupRunnerConsent>,
     pub profile_trial: Option<ProfileTrialState>,
     pub binding_hotkey_modal: Option<BindingHotkeyModalState>,
+    pub api_key_masked: bool,
+    pub style_custom_inst_input: TextEdit,
+
+    // Custom Text/LLM endpoints & Fast Judge (`origin/main` parity)
+    pub text_endpoints: Vec<ow_ai::llm::endpoints::TextEndpoint>,
+    pub text_ep_name: TextEdit,
+    pub text_ep_url: TextEdit,
+    pub text_ep_key_env: TextEdit,
+    pub detected_text_servers: BTreeMap<String, String>,
+    pub detecting_text_servers: bool,
+    pub fast_judge_opts: Option<ow_ai::judge::JudgeOptions>,
+    pub fast_judge_verify: Option<ow_ai::judge::JudgeVerifyResult>,
+    pub fast_judge_verifying: bool,
+
+    // Custom Speech Models & Download Profiles (`origin/main` parity)
+    pub custom_speech_models: Vec<ow_core::custom_speech::CustomSpeechModel>,
+    pub custom_speech_inspect: Option<ow_engine::custom_speech::ModelInspection>,
+    pub download_profiles: Vec<ow_core::download_profiles::DownloadProfile>,
+
+    // Personalize rule dictation/polish, spelling rules & snippet hints
+    pub rule_dictating: bool,
+    pub rule_dictate_req_id: Option<String>,
+    pub rule_polishing: bool,
+    pub snippet_hints: Vec<String>,
+    pub spelling_rules_count: Option<usize>,
+
+    // Live MCP connections & subscriptions
+    pub mcp_connections: Option<ow_automation::mcp::setup::McpConnections>,
 
     // MCP setup preview, copy & confirmation
     pub mcp_format: McpClientFormat,
@@ -747,7 +776,8 @@ impl Default for SettingsDeepState {
         let today = Local::now().date_naive();
         Self {
             initial_synced: false,
-            show_home: false,
+            show_home: true,
+            collapsed_chapters: std::collections::HashSet::new(),
             whats_new_dismissed: false,
             automate_tab: AutomateTab::Actions,
             personalize_transforms_tab: false,
@@ -795,6 +825,26 @@ impl Default for SettingsDeepState {
             mcp_port_input: TextEdit::new("8767"),
             mcp_advanced_open: false,
             mcp_busy: false,
+            api_key_masked: true,
+            style_custom_inst_input: TextEdit::new(""),
+            text_endpoints: Vec::new(),
+            text_ep_name: TextEdit::new(""),
+            text_ep_url: TextEdit::new(""),
+            text_ep_key_env: TextEdit::new(""),
+            detected_text_servers: BTreeMap::new(),
+            detecting_text_servers: false,
+            fast_judge_opts: None,
+            fast_judge_verify: None,
+            fast_judge_verifying: false,
+            custom_speech_models: Vec::new(),
+            custom_speech_inspect: None,
+            download_profiles: Vec::new(),
+            rule_dictating: false,
+            rule_dictate_req_id: None,
+            rule_polishing: false,
+            snippet_hints: Vec::new(),
+            spelling_rules_count: None,
+            mcp_connections: None,
             backup_include_recordings: true,
             backup_include_audio: true,
             backup_custom_dest: TextEdit::new(""),

@@ -73,11 +73,11 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 }
 
 fn settings_nav(s: &AppState, t: &Theme) -> El {
-    let mut list = col().w(228.0).h_full().fill(t.rail).padding(12.0).gap(6.0);
+    let mut list = col().w(244.0).h_full().fill(t.rail).padding(12.0).gap(6.0);
     list = list.child(search_field(
         t,
         "settings-search",
-        "Search all settings…",
+        "Search settings, models, profiles… (Ctrl+K)",
         &s.settings_query,
         |s| &mut s.settings_query,
         Some(|s, _| s.settings_query = TextEdit::new("")),
@@ -101,7 +101,7 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         .a11y_selected(home_on)
         .focusable(true)
         .w_full()
-        .h(36.0)
+        .h(34.0)
         .px(10.0)
         .gap(10.0)
         .center_y()
@@ -134,41 +134,154 @@ fn settings_nav(s: &AppState, t: &Theme) -> El {
         )
         .child(el().w_full().h(1.0).my(3.0).fill(t.border));
 
-    for group in SettingsGroup::ALL {
-        let on = !s.set_deep.show_home && s.settings_group == group;
-        let mark = group_icon(group);
-        let mut btn = row()
-            .key(format!("set-nav-{}", group.label()))
-            .role("tab")
-            .label(group.label())
-            .a11y_selected(on)
-            .focusable(true)
-            .w_full()
-            .h(36.0)
-            .px(10.0)
-            .gap(10.0)
-            .center_y()
-            .radius(9.0)
-            .fill(if on { t.tint } else { t.rail })
-            .on_press(move |s: &mut AppState| {
-                s.set_deep.show_home = false;
-                s.settings_group = group;
-                refresh_on_group_enter(s, group);
-            });
-        if !on {
-            btn = btn.hover_fill(t.hover);
-        } else {
-            btn = btn.border(1.0, t.accent.alpha(0.55));
-        }
+    // 6 collapsible settings chapters with live summary captions
+    let chapters: [(&'static str, String, &'static [SettingsGroup]); 6] = [
+        (
+            "Dictation",
+            if s.settings.cleanup_enabled {
+                format!("Cleanup: {}", s.settings.cleanup_provider)
+            } else {
+                "Plain dictation".into()
+            },
+            &[
+                SettingsGroup::General,
+                SettingsGroup::AudioSpeech,
+                SettingsGroup::AiCleanup,
+            ],
+        ),
+        (
+            "Personalize",
+            format!(
+                "{} words · {} rules",
+                s.dictionary.len(),
+                s.cleanup_rules.len()
+            ),
+            &[SettingsGroup::Personalize],
+        ),
+        (
+            "Meeting Mode",
+            if s.settings.meeting_auto_notes {
+                "Auto notes on".into()
+            } else {
+                "Transcript only".into()
+            },
+            &[SettingsGroup::MeetingsWalkthrough],
+        ),
+        (
+            "Automate",
+            format!("{} actions", s.automation_actions.len()),
+            &[SettingsGroup::Automation],
+        ),
+        (
+            "Remote & Sharing",
+            if s.remote_status
+                .as_ref()
+                .is_some_and(|r| r.host_mode_enabled)
+            {
+                "Hosting active".into()
+            } else if let Some(h) = &s.settings.remote_paired_host {
+                format!("Paired: {h}")
+            } else {
+                "Local only".into()
+            },
+            &[SettingsGroup::Remote],
+        ),
+        (
+            "App & Storage",
+            format!("{} · {}%", s.settings.theme_mode, s.settings.font_scale),
+            &[SettingsGroup::Appearance, SettingsGroup::StorageUpdates],
+        ),
+    ];
+
+    for (chap_title, caption, groups) in chapters {
+        let collapsed = s.set_deep.collapsed_chapters.contains(chap_title);
         items = items.child(
-            btn.child(icon(mark, 15.0).color(if on { t.accent_soft } else { t.muted }))
+            row()
+                .key(format!("set-chap-{chap_title}"))
+                .role("button")
+                .label(format!("Toggle {chap_title} chapter"))
+                .focusable(true)
+                .w_full()
+                .px(8.0)
+                .py(5.0)
+                .mt(4.0)
+                .center_y()
+                .justify_between()
+                .radius(6.0)
+                .hover_fill(t.hover)
+                .on_press(move |s: &mut AppState| {
+                    if !s.set_deep.collapsed_chapters.remove(chap_title) {
+                        s.set_deep.collapsed_chapters.insert(chap_title);
+                    }
+                })
                 .child(
-                    text(group.label())
-                        .font(font(12.5, if on { 600.0 } else { 470.0 }))
-                        .color(if on { t.text } else { t.muted })
-                        .truncate(),
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(chap_title.to_ascii_uppercase())
+                                .font(font(10.0, 700.0))
+                                .color(t.faint),
+                        )
+                        .child(
+                            text(caption)
+                                .font(font(10.5, 440.0))
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    icon(
+                        if collapsed {
+                            &icons::CHEVRON_RIGHT
+                        } else {
+                            &icons::CHEVRON_DOWN
+                        },
+                        12.0,
+                    )
+                    .color(t.faint),
                 ),
         );
+
+        if !collapsed {
+            for &group in groups {
+                let on = !s.set_deep.show_home && s.settings_group == group;
+                let mark = group_icon(group);
+                let mut btn = row()
+                    .key(format!("set-nav-{}", group.label()))
+                    .role("tab")
+                    .label(group.label())
+                    .a11y_selected(on)
+                    .focusable(true)
+                    .w_full()
+                    .h(34.0)
+                    .px(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(9.0)
+                    .fill(if on { t.tint } else { t.rail })
+                    .on_press(move |s: &mut AppState| {
+                        s.set_deep.show_home = false;
+                        s.settings_group = group;
+                        refresh_on_group_enter(s, group);
+                    });
+                if !on {
+                    btn = btn.hover_fill(t.hover);
+                } else {
+                    btn = btn.border(1.0, t.accent.alpha(0.55));
+                }
+                items = items.child(
+                    btn.child(icon(mark, 15.0).color(if on { t.accent_soft } else { t.muted }))
+                        .child(
+                            text(group.label())
+                                .font(font(12.4, if on { 600.0 } else { 470.0 }))
+                                .color(if on { t.text } else { t.muted })
+                                .truncate(),
+                        ),
+                );
+            }
+        }
     }
 
     list.child(items)
@@ -223,13 +336,24 @@ fn refresh_on_group_enter(s: &mut AppState, group: SettingsGroup) {
             b.list_transforms();
             b.action_library();
         }
+        SettingsGroup::AudioSpeech => {
+            b.refresh_models_and_runtime();
+            b.list_custom_speech_models();
+            b.refresh_download_profiles();
+        }
         SettingsGroup::AiCleanup => {
             s.set_deep
                 .sync_runner_from_settings(&s.settings.cleanup_provider, &s.settings.cleanup_model);
+            b.list_text_endpoints();
+            b.refresh_fast_judge();
         }
         SettingsGroup::Personalize => {
             b.list_transforms();
             b.refresh_core_settings();
+            b.refresh_snippet_hints(
+                s.snippet_trigger_input.text.clone(),
+                s.snippet_expand_input.text.clone(),
+            );
         }
         SettingsGroup::Automation => {
             b.action_library();
@@ -237,6 +361,7 @@ fn refresh_on_group_enter(s: &mut AppState, group: SettingsGroup) {
             b.get_plugins();
             b.refresh_core_settings();
             b.preview_mcp_setup(s.set_deep.mcp_format.setup_kind());
+            b.refresh_mcp_connections();
         }
         SettingsGroup::Remote => {
             b.refresh_remote_settings_bundle(s.settings.remote_paired_host.is_some());
@@ -296,7 +421,7 @@ struct SearchJump {
     on_jump: fn(&mut AppState),
 }
 
-fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
+fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
     let entries: &[SearchJump] = &[
         SearchJump {
             id: "home",
@@ -579,6 +704,118 @@ fn search_results_view(_s: &AppState, t: &Theme, q: &str) -> El {
             );
         }
     }
+
+    // Dynamic fuzzy hits across Speech Models, Cleanup Profiles, and Automation Actions
+    for m in &s.models {
+        if m.name.to_ascii_lowercase().contains(q)
+            || m.id.to_ascii_lowercase().contains(q)
+            || m.family.to_ascii_lowercase().contains(q)
+        {
+            matched = true;
+            out = out.child(
+                row()
+                    .key(format!("sfind-mod-{}", m.id))
+                    .role("button")
+                    .label(m.name.clone())
+                    .focusable(true)
+                    .w_full()
+                    .padding(11.0)
+                    .radius(10.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border)
+                    .hover_fill(t.hover)
+                    .center_y()
+                    .justify_between()
+                    .on_press(|s: &mut AppState| {
+                        s.set_deep.show_home = false;
+                        s.settings_group = SettingsGroup::AudioSpeech;
+                        s.settings_query = TextEdit::new("");
+                        refresh_on_group_enter(s, SettingsGroup::AudioSpeech);
+                    })
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(badge("Model", t.accent_soft, t.tint))
+                            .child(text(m.name.clone()).font(font(13.0, 600.0)).color(t.text)),
+                    )
+                    .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(t.muted)),
+            );
+        }
+    }
+    for p in &s.profiles {
+        if p.name.to_ascii_lowercase().contains(q)
+            || p.instructions.to_ascii_lowercase().contains(q)
+        {
+            matched = true;
+            let ep = p.clone();
+            out = out.child(
+                row()
+                    .key(format!("sfind-prof-{}", p.id))
+                    .role("button")
+                    .label(p.name.clone())
+                    .focusable(true)
+                    .w_full()
+                    .padding(11.0)
+                    .radius(10.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border)
+                    .hover_fill(t.hover)
+                    .center_y()
+                    .justify_between()
+                    .on_press(move |s: &mut AppState| {
+                        s.settings_query = TextEdit::new("");
+                        s.profile_editor = Some(edit_profile_state(&ep));
+                    })
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(badge("Profile", t.purple_text, t.purple_wash))
+                            .child(text(p.name.clone()).font(font(13.0, 600.0)).color(t.text)),
+                    )
+                    .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(t.muted)),
+            );
+        }
+    }
+    for act in &s.automation_actions {
+        if act.name.to_ascii_lowercase().contains(q)
+            || act.voice_trigger.to_ascii_lowercase().contains(q)
+        {
+            matched = true;
+            out = out.child(
+                row()
+                    .key(format!("sfind-act-{}", act.id))
+                    .role("button")
+                    .label(act.name.clone())
+                    .focusable(true)
+                    .w_full()
+                    .padding(11.0)
+                    .radius(10.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border)
+                    .hover_fill(t.hover)
+                    .center_y()
+                    .justify_between()
+                    .on_press(|s: &mut AppState| {
+                        s.set_deep.show_home = false;
+                        s.settings_group = SettingsGroup::Automation;
+                        s.set_deep.automate_tab = AutomateTab::Actions;
+                        s.settings_query = TextEdit::new("");
+                        refresh_on_group_enter(s, SettingsGroup::Automation);
+                    })
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(badge("Action", t.amber_text, t.amber_wash))
+                            .child(text(act.name.clone()).font(font(13.0, 600.0)).color(t.text)),
+                    )
+                    .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(t.muted)),
+            );
+        }
+    }
+
     if !matched {
         out = out.child(
             text("No settings matched your filter.")
@@ -702,6 +939,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
     let min_tray = st.minimize_to_tray;
     let login = st.launch_at_login;
     let hotkeys_on = st.global_hotkeys_enabled;
+    let hands_free_latch = st.hands_free_latch;
 
     page_wrap(
         "General",
@@ -779,6 +1017,20 @@ fn general_page(s: &AppState, t: &Theme) -> El {
             .child(divider(t))
             .child(setting_switch(
                 t,
+                "set-hf-latch",
+                "Hands-free latch in Push-to-Talk",
+                "Double-tap or press Space while holding Push-to-Talk to lock recording hands-free.",
+                hands_free_latch,
+                move |s, _| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        hands_free_latch: Some(!hands_free_latch),
+                        ..Default::default()
+                    });
+                },
+            ))
+            .child(divider(t))
+            .child(setting_switch(
+                t,
                 "set-hotkeys",
                 "Global shortcuts enabled",
                 "Listen for recording, meeting, and walkthrough hotkeys across all apps.",
@@ -837,7 +1089,60 @@ fn general_page(s: &AppState, t: &Theme) -> El {
     .child(
         card(t)
             .gap(8.0)
-            .child(section_label(t, "GLOBAL SHORTCUTS (CLICK TO REBIND)"))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .gap(6.0)
+                    .child(section_label(t, "GLOBAL SHORTCUTS (CLICK TO REBIND)"))
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .child(
+                                pill_button(
+                                    t,
+                                    "set-hk-check",
+                                    "Check Record Key",
+                                    Some(&icons::ZAP),
+                                    false,
+                                )
+                                .h(26.0)
+                                .px(8.0)
+                                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                    if let Some(b) = s.backend.clone() {
+                                        b.check_record_shortcut();
+                                        s.toast(
+                                            "Press your record hotkey now (10s window)…",
+                                            ToastTone::Info,
+                                            tx,
+                                        );
+                                    }
+                                }),
+                            )
+                            .child(
+                                pill_button(
+                                    t,
+                                    "set-hk-reset",
+                                    "Reset Defaults",
+                                    Some(&icons::REFRESH),
+                                    false,
+                                )
+                                .h(26.0)
+                                .px(8.0)
+                                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                    if let Some(b) = s.backend.clone() {
+                                        b.reset_hotkeys_to_defaults();
+                                        s.toast(
+                                            "Reset global shortcuts to defaults",
+                                            ToastTone::Info,
+                                            tx,
+                                        );
+                                    }
+                                }),
+                            ),
+                    ),
+            )
             .child(shortcut_line(
                 t,
                 "recordToggleHotkey",
@@ -846,9 +1151,39 @@ fn general_page(s: &AppState, t: &Theme) -> El {
             ))
             .child(shortcut_line(
                 t,
+                "cancelHotkey",
+                "Cancel Recording",
+                &st.cancel_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
                 "commandModeHotkey",
                 "Command Mode",
                 &st.command_mode_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "routeByVoiceHotkey",
+                "Route by Voice",
+                &st.route_by_voice_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "pasteOriginalHotkey",
+                "Paste Original Raw Transcript",
+                &st.paste_original_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "switchLanguageHotkey",
+                "Switch Dictation Language",
+                &st.switch_language_hotkey,
+            ))
+            .child(shortcut_line(
+                t,
+                "minimizeTrayHotkey",
+                "Hide / Show Window",
+                &st.minimize_tray_hotkey,
             ))
             .child(shortcut_line(
                 t,
@@ -1154,6 +1489,44 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
             .child(divider(t))
             .child(segmented_row(
                 t,
+                "set-speech-backend",
+                "Speech backend",
+                "Run NeMo Parakeet locally, Whisper locally, or stream to a paired Remote Host.",
+                &[
+                    ("parakeet", "Parakeet"),
+                    ("whisper", "Whisper"),
+                    ("remote", "Remote Host"),
+                ],
+                &st.selected_backend,
+                |s, v| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        selected_backend: Some(v.to_string()),
+                        ..Default::default()
+                    });
+                },
+            ))
+            .child(divider(t))
+            .child(segmented_row(
+                t,
+                "set-hf-policy",
+                "Model download access",
+                "Control whether OpenWhisper prompts before downloading models from Hugging Face.",
+                &[
+                    ("ask", "Ask first"),
+                    ("always", "Allow"),
+                    ("offline", "Offline"),
+                ],
+                &st.hf_access_policy,
+                |s, v| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        hf_access_policy: Some(v.to_string()),
+                        ..Default::default()
+                    });
+                },
+            ))
+            .child(divider(t))
+            .child(segmented_row(
+                t,
                 "set-compute",
                 "Compute device",
                 "Use GPU (CUDA / Metal / Vulkan) when available or force CPU.",
@@ -1173,6 +1546,7 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
             )),
     )
     .child(models_card)
+    .child(custom_speech_models_card(s, t))
     .child(
         card(t)
             .gap(4.0)
@@ -1243,6 +1617,218 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
                 },
             )),
     )
+}
+
+fn custom_speech_models_card(s: &AppState, t: &Theme) -> El {
+    if s.client_only {
+        return card(t)
+            .gap(8.0)
+            .child(section_label(t, "CLIENT EDITION"))
+            .child(
+                text("You are running OpenWhisper Client Edition. Local model downloads are disabled — install Full Edition to run speech models directly on this computer.")
+                    .font(font(12.2, 430.0).lh(17.5))
+                    .color(t.muted)
+                    .wrap()
+                    .w_full(),
+            )
+            .child(
+                pill_button(
+                    t,
+                    "set-full-ed-dl",
+                    "Download Full Edition",
+                    Some(&icons::DOWNLOAD),
+                    true,
+                )
+                .on_press(|s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        b.open_full_edition_download();
+                    }
+                }),
+            );
+    }
+
+    let mut c = card(t).gap(8.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .flex_wrap()
+            .gap(6.0)
+            .child(section_label(t, "CUSTOM LOCAL SPEECH MODELS & FOLDERS"))
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        pill_button(
+                            t,
+                            "set-pick-custom-speech",
+                            "Add Local Model…",
+                            Some(&icons::PLUS),
+                            false,
+                        )
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.pick_and_inspect_custom_speech_model();
+                            }
+                        }),
+                    )
+                    .child(
+                        pill_button(
+                            t,
+                            "set-open-models-dir",
+                            "Models Folder",
+                            Some(&icons::FOLDER),
+                            false,
+                        )
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.open_models_folder();
+                            }
+                        }),
+                    )
+                    .child(
+                        pill_button(
+                            t,
+                            "set-open-recs-dir",
+                            "Recordings",
+                            Some(&icons::FOLDER),
+                            false,
+                        )
+                        .h(26.0)
+                        .px(8.0)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.open_recordings_folder();
+                            }
+                        }),
+                    ),
+            ),
+    );
+
+    if let Some(insp) = &s.set_deep.custom_speech_inspect {
+        let model_to_reg = ow_core::custom_speech::CustomSpeechModel {
+            key: format!(
+                "custom:{}",
+                insp.label.to_ascii_lowercase().replace(' ', "-")
+            ),
+            label: insp.label.clone(),
+            path: insp.path.clone(),
+            backend: insp
+                .backend
+                .clone()
+                .unwrap_or_else(|| "whisper".to_string()),
+            arch: insp.architecture.clone(),
+            streaming: None,
+            meeting: None,
+            multilingual: None,
+            vad_gate: None,
+        };
+        c = c.child(
+            row()
+                .key("set-custom-speech-insp")
+                .w_full()
+                .padding(10.0)
+                .gap(8.0)
+                .center_y()
+                .justify_between()
+                .radius(9.0)
+                .fill(t.tint)
+                .border(1.0, t.accent.alpha(0.5))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(format!("{} ({})", insp.label, insp.architecture))
+                                .font(font(12.5, 620.0))
+                                .color(t.text),
+                        )
+                        .child(
+                            text(insp.path.clone())
+                                .font(font(11.0, 420.0))
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "set-reg-custom-speech",
+                        "Register",
+                        Some(&icons::CHECK),
+                        true,
+                    )
+                    .h(26.0)
+                    .px(9.0)
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.register_custom_speech_model(model_to_reg.clone());
+                        }
+                    }),
+                ),
+        );
+    }
+
+    if s.set_deep.custom_speech_models.is_empty() {
+        c = c.child(
+            text("Register custom GGUF / ONNX / NeMo speech models from disk alongside built-in catalog models.")
+                .font(font(11.8, 420.0))
+                .color(t.muted),
+        );
+    } else {
+        for m in &s.set_deep.custom_speech_models {
+            let key_del = m.key.clone();
+            c = c.child(
+                row()
+                    .key(format!("set-csm-{}", m.key))
+                    .w_full()
+                    .padding(9.0)
+                    .center_y()
+                    .justify_between()
+                    .radius(8.0)
+                    .fill(t.field)
+                    .border(1.0, t.border)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(format!("{} · {}", m.label, m.backend))
+                                    .font(font(12.5, 600.0))
+                                    .color(t.text),
+                            )
+                            .child(
+                                text(m.path.clone())
+                                    .font(font(11.0, 420.0))
+                                    .color(t.muted)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        icon_button(
+                            t,
+                            format!("set-csm-rm-{}", m.key),
+                            "Forget custom model",
+                            &icons::TRASH,
+                            t.red_text,
+                            24.0,
+                        )
+                        .on_press(move |s: &mut AppState| {
+                            if let Some(b) = s.backend.clone() {
+                                b.forget_custom_speech_model(key_del.clone());
+                            }
+                        }),
+                    ),
+            );
+        }
+    }
+    c
 }
 
 fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
@@ -1445,11 +2031,35 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                         single_line_input(
                             t,
                             "set-apikey-input",
-                            "Paste API key for selected provider…",
+                            if s.set_deep.api_key_masked {
+                                "Paste API key (hidden when masked)…"
+                            } else {
+                                "Paste API key for selected provider…"
+                            },
                             &s.api_key_input,
                             |s| &mut s.api_key_input,
                         )
                         .grow(1.0),
+                    )
+                    .child(
+                        pill_button(
+                            t,
+                            "set-apikey-mask",
+                            if s.set_deep.api_key_masked {
+                                "Show"
+                            } else {
+                                "Hide"
+                            },
+                            Some(if s.set_deep.api_key_masked {
+                                &icons::EYE_OFF
+                            } else {
+                                &icons::CHECK
+                            }),
+                            false,
+                        )
+                        .on_press(|s: &mut AppState| {
+                            s.set_deep.api_key_masked = !s.set_deep.api_key_masked;
+                        }),
                     )
                     .child(
                         pill_button(t, "set-apikey-save", "Save Key", Some(&icons::SAVE), true)
@@ -1509,18 +2119,242 @@ fn ai_cleanup_page(s: &AppState, t: &Theme) -> El {
                 ),
             ),
     )
+    .child(text_endpoints_and_judge_card(s, t))
     .child(profiles_manager_card(s, t))
+}
+
+fn text_endpoints_and_judge_card(s: &AppState, t: &Theme) -> El {
+    let mut ep_card = card(t).gap(9.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(section_label(t, "CUSTOM LLM ENDPOINTS & LOCAL SERVERS"))
+            .child(
+                pill_button(
+                    t,
+                    "set-detect-llm",
+                    if s.set_deep.detecting_text_servers {
+                        "Scanning…"
+                    } else {
+                        "Detect Local Servers"
+                    },
+                    Some(&icons::SCAN),
+                    false,
+                )
+                .h(26.0)
+                .px(8.0)
+                .on_press(|s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        s.set_deep.detecting_text_servers = true;
+                        b.detect_local_text_servers();
+                    }
+                }),
+            ),
+    );
+
+    if !s.set_deep.detected_text_servers.is_empty() {
+        let mut srv_row = row().w_full().gap(6.0).flex_wrap();
+        for (name, url) in &s.set_deep.detected_text_servers {
+            let n = name.clone();
+            let u = url.clone();
+            srv_row = srv_row.child(
+                pill_button(
+                    t,
+                    format!("det-srv-{name}"),
+                    format!("Use {name}"),
+                    Some(&icons::ZAP),
+                    false,
+                )
+                .h(26.0)
+                .px(8.0)
+                .on_press(move |s: &mut AppState| {
+                    s.set_deep.text_ep_name = TextEdit::new(&n);
+                    s.set_deep.text_ep_url = TextEdit::new(&u);
+                }),
+            );
+        }
+        ep_card = ep_card.child(srv_row);
+    }
+
+    ep_card = ep_card.child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .child(
+                single_line_input(
+                    t,
+                    "set-tep-name",
+                    "Name (e.g. LM Studio)",
+                    &s.set_deep.text_ep_name,
+                    |s| &mut s.set_deep.text_ep_name,
+                )
+                .grow(0.9),
+            )
+            .child(
+                single_line_input(
+                    t,
+                    "set-tep-url",
+                    "Base URL (http://127.0.0.1:1234/v1)",
+                    &s.set_deep.text_ep_url,
+                    |s| &mut s.set_deep.text_ep_url,
+                )
+                .grow(1.5),
+            )
+            .child(
+                pill_button(t, "set-tep-add", "Save Endpoint", Some(&icons::PLUS), true).on_press(
+                    |s: &mut AppState| {
+                        let name = s.set_deep.text_ep_name.text.trim().to_string();
+                        let base_url = s.set_deep.text_ep_url.text.trim().to_string();
+                        let api_key_env = s.set_deep.text_ep_key_env.text.trim().to_string();
+                        if !name.is_empty()
+                            && !base_url.is_empty()
+                            && let Some(b) = s.backend.clone()
+                        {
+                            b.save_text_endpoint(ow_ai::llm::endpoints::TextEndpointEdit {
+                                id: None,
+                                name,
+                                base_url,
+                                api_key_env,
+                                protocol: ow_ai::llm::profiles::LlmProtocol::Chat,
+                            });
+                        }
+                    },
+                ),
+            ),
+    );
+
+    for ep in &s.set_deep.text_endpoints {
+        let ep_id = ep.id.clone();
+        ep_card = ep_card.child(
+            row()
+                .key(format!("set-tep-{}", ep.id))
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .center_y()
+                .justify_between()
+                .radius(8.0)
+                .fill(t.field)
+                .border(1.0, t.border)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(text(ep.name.clone()).font(font(12.5, 600.0)).color(t.text))
+                                .child(if ep.in_use {
+                                    badge("Active", t.green_text, t.green_wash)
+                                } else {
+                                    el()
+                                }),
+                        )
+                        .child(
+                            text(ep.base_url.clone())
+                                .font(font(11.0, 420.0))
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(if !ep.builtin {
+                    icon_button(
+                        t,
+                        format!("set-tep-del-{}", ep.id),
+                        "Delete endpoint",
+                        &icons::TRASH,
+                        t.red_text,
+                        24.0,
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.delete_text_endpoint(ep_id.clone());
+                        }
+                    })
+                } else {
+                    badge("Built-in", t.muted, t.surface)
+                }),
+        );
+    }
+
+    // Fast Judge status & Verify
+    let mut judge_card = card(t).gap(8.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(section_label(
+                t,
+                "FAST JUDGMENTS (ROUTING & MEETING TRIGGERS)",
+            ))
+            .child(if let Some(opts) = &s.set_deep.fast_judge_opts {
+                let dest = opts.selected.clone();
+                pill_button(
+                    t,
+                    "set-verify-judge",
+                    if s.set_deep.fast_judge_verifying {
+                        "Verifying…"
+                    } else {
+                        "Verify Fast Judge"
+                    },
+                    Some(&icons::CHECK),
+                    false,
+                )
+                .h(26.0)
+                .px(8.0)
+                .on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        s.set_deep.fast_judge_verifying = true;
+                        b.verify_fast_judge(dest.clone());
+                    }
+                })
+            } else {
+                el()
+            }),
+    );
+    if let Some(opts) = &s.set_deep.fast_judge_opts {
+        judge_card = judge_card.child(
+            text(format!(
+                "Active route: {} ({}) · {}",
+                opts.selected.name,
+                opts.selected.model,
+                if opts.selected.local {
+                    "Local"
+                } else {
+                    opts.selected.host.as_str()
+                }
+            ))
+            .font(font(12.2, 500.0))
+            .color(t.body),
+        );
+    }
+    if let Some(vr) = &s.set_deep.fast_judge_verify {
+        judge_card = judge_card.child(badge(
+            vr.message.clone(),
+            if vr.ok { t.green_text } else { t.red_text },
+            if vr.ok { t.green_wash } else { t.red_wash },
+        ));
+    }
+
+    col().w_full().gap(12.0).child(ep_card).child(judge_card)
 }
 
 fn cleanup_runner_card(s: &AppState, t: &Theme) -> El {
     let staged_prov = &s.set_deep.staged_cleanup_provider;
     let is_agent = staged_prov == "installed-agent";
 
-    let mut provider_row = row().w_full().gap(6.0);
+    let mut provider_row = row().w_full().gap(5.0).flex_wrap();
     for (val, lbl) in [
         ("openai", "OpenAI"),
         ("anthropic", "Anthropic"),
         ("gemini", "Gemini"),
+        ("openrouter", "OpenRouter"),
+        ("google", "Google"),
+        ("groq", "Groq"),
+        ("typesafe", "TypeSafe"),
         ("ollama", "Ollama"),
         ("local-llm", "Local LLM"),
         ("installed-agent", "CLI Agent"),
@@ -2257,6 +3091,19 @@ fn dictionary_tab_view(s: &AppState, t: &Theme) -> El {
                     row()
                         .gap(4.0)
                         .center_y()
+                        .child(if d.learned {
+                            let undo_id = d.id.clone();
+                            pill_button(t, format!("dict-undo-{}", d.id), "Undo", None, false)
+                                .h(24.0)
+                                .px(7.0)
+                                .on_press(move |s: &mut AppState| {
+                                    if let Some(b) = s.backend.clone() {
+                                        b.undo_dictionary_correction(undo_id.clone());
+                                    }
+                                })
+                        } else {
+                            el()
+                        })
                         .child(
                             icon_button(
                                 t,
@@ -2331,7 +3178,45 @@ fn dictionary_tab_view(s: &AppState, t: &Theme) -> El {
                             b.patch_core_bool("dictionary_learn_enabled", !learn);
                         }
                     },
-                )),
+                ))
+                .child(divider(t))
+                .child(
+                    row()
+                        .w_full()
+                        .pt(6.0)
+                        .gap(8.0)
+                        .flex_wrap()
+                        .child(
+                            pill_button(
+                                t,
+                                "dict-keep-learned",
+                                "Keep Learned Corrections",
+                                Some(&icons::CHECK),
+                                false,
+                            )
+                            .h(28.0)
+                            .on_press(|s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.keep_dictionary_corrections();
+                                }
+                            }),
+                        )
+                        .child(
+                            pill_button(
+                                t,
+                                "dict-apply-spelling",
+                                "Apply Spelling Rules",
+                                Some(&icons::WAND_SPARKLES),
+                                false,
+                            )
+                            .h(28.0)
+                            .on_press(|s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.apply_dictionary_spelling_rules(true);
+                                }
+                            }),
+                        ),
+                ),
         )
 }
 
@@ -2398,6 +3283,19 @@ fn snippets_tab_view(s: &AppState, t: &Theme) -> El {
                     ),
                 ),
         );
+    if !s.set_deep.snippet_hints.is_empty() {
+        let mut hints = row()
+            .w_full()
+            .gap(5.0)
+            .flex_wrap()
+            .center_y()
+            .child(text("Hints:").font(font(11.0, 600.0)).color(t.muted));
+        for (idx, h) in s.set_deep.snippet_hints.iter().take(6).enumerate() {
+            hints = hints
+                .child(badge(h.clone(), t.accent_soft, t.tint).key(format!("snip-hint-{idx}")));
+        }
+        c = c.child(hints);
+    }
     for sn in &s.snippets {
         let id = sn.id.clone();
         c = c.child(
@@ -2473,6 +3371,45 @@ fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
         .child(
             row()
                 .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .center_y()
+                .child(
+                    text("Quick category:")
+                        .font(font(11.5, 540.0))
+                        .color(t.muted),
+                )
+                .child(
+                    pill_button(t, "style-cat-email", "Email · Formal", None, false)
+                        .h(24.0)
+                        .px(8.0)
+                        .on_press(|s: &mut AppState| {
+                            s.style_app_input = TextEdit::new("Outlook");
+                            s.style_tone_input = TextEdit::new("professional, concise");
+                        }),
+                )
+                .child(
+                    pill_button(t, "style-cat-chat", "Chat · Casual", None, false)
+                        .h(24.0)
+                        .px(8.0)
+                        .on_press(|s: &mut AppState| {
+                            s.style_app_input = TextEdit::new("Slack");
+                            s.style_tone_input = TextEdit::new("casual, friendly");
+                        }),
+                )
+                .child(
+                    pill_button(t, "style-cat-code", "IDE · Technical", None, false)
+                        .h(24.0)
+                        .px(8.0)
+                        .on_press(|s: &mut AppState| {
+                            s.style_app_input = TextEdit::new("VS Code");
+                            s.style_tone_input = TextEdit::new("technical, precise");
+                        }),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
                 .gap(8.0)
                 .child(
                     single_line_input(
@@ -2495,10 +3432,22 @@ fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
                     .grow(1.0),
                 )
                 .child(
+                    single_line_input(
+                        t,
+                        "style-custom-inst",
+                        "Optional extra prompt…",
+                        &s.set_deep.style_custom_inst_input,
+                        |s| &mut s.set_deep.style_custom_inst_input,
+                    )
+                    .grow(1.2),
+                )
+                .child(
                     pill_button(t, "style-add", "Add", Some(&icons::PLUS), true).on_press(
                         |s: &mut AppState| {
                             let app_name = s.style_app_input.text.trim().to_string();
                             let tone = s.style_tone_input.text.trim().to_string();
+                            let custom_instruction =
+                                s.set_deep.style_custom_inst_input.text.trim().to_string();
                             if !app_name.is_empty()
                                 && let Some(b) = s.backend.clone()
                             {
@@ -2507,9 +3456,10 @@ fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
                                     app_name,
                                     category: "custom".into(),
                                     tone,
-                                    custom_instruction: String::new(),
+                                    custom_instruction,
                                     enabled: true,
                                 });
+                                s.set_deep.style_custom_inst_input = TextEdit::new("");
                             }
                         },
                     ),
@@ -2554,54 +3504,131 @@ fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
 }
 
 fn cleanup_rules_tab_view(s: &AppState, t: &Theme) -> El {
-    let mut c = card(t).gap(10.0).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(
-                single_line_input(t, "rule-name", "Rule name…", &s.rule_name_input, |s| {
-                    &mut s.rule_name_input
-                })
-                .grow(1.0),
-            )
-            .child(
-                single_line_input(
-                    t,
-                    "rule-inst",
-                    "Cleanup instruction…",
-                    &s.rule_inst_input,
-                    |s| &mut s.rule_inst_input,
+    let dictating = s.set_deep.rule_dictating;
+    let polishing = s.set_deep.rule_polishing;
+    let mut c = card(t)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    single_line_input(t, "rule-name", "Rule name…", &s.rule_name_input, |s| {
+                        &mut s.rule_name_input
+                    })
+                    .grow(1.0),
                 )
-                .grow(1.5),
-            )
-            .child(
-                pill_button(t, "rule-add", "Add", Some(&icons::PLUS), true).on_press(
-                    |s: &mut AppState| {
-                        let name = s.rule_name_input.text.trim().to_string();
-                        let instruction = s.rule_inst_input.text.trim().to_string();
-                        if !name.is_empty()
+                .child(
+                    single_line_input(
+                        t,
+                        "rule-inst",
+                        "Cleanup instruction…",
+                        &s.rule_inst_input,
+                        |s| &mut s.rule_inst_input,
+                    )
+                    .grow(1.5),
+                )
+                .child(
+                    pill_button(t, "rule-add", "Add", Some(&icons::PLUS), true).on_press(
+                        |s: &mut AppState| {
+                            let name = s.rule_name_input.text.trim().to_string();
+                            let instruction = s.rule_inst_input.text.trim().to_string();
+                            if !name.is_empty()
+                                && let Some(b) = s.backend.clone()
+                            {
+                                b.upsert_cleanup_rule(UiCleanupRuleInput {
+                                    id: None,
+                                    name,
+                                    instruction,
+                                    source: "user".into(),
+                                    enabled: true,
+                                });
+                            }
+                        },
+                    ),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    pill_button(
+                        t,
+                        "rule-dictate-btn",
+                        if dictating {
+                            "Stop Dictating Rule"
+                        } else {
+                            "Dictate Rule"
+                        },
+                        Some(if dictating {
+                            &icons::SQUARE
+                        } else {
+                            &icons::MIC
+                        }),
+                        dictating,
+                    )
+                    .h(28.0)
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            if dictating {
+                                if let Some(req) = s.set_deep.rule_dictate_req_id.clone() {
+                                    b.stop_cleanup_rule(req, false);
+                                }
+                            } else {
+                                let req = format!(
+                                    "rule-{}",
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map_or(0, |d| d.as_millis())
+                                );
+                                s.set_deep.rule_dictating = true;
+                                s.set_deep.rule_dictate_req_id = Some(req.clone());
+                                b.dictate_cleanup_rule(req);
+                            }
+                        }
+                    }),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "rule-polish-btn",
+                        if polishing {
+                            "Polishing…"
+                        } else {
+                            "Polish with AI"
+                        },
+                        Some(&icons::WAND_SPARKLES),
+                        false,
+                    )
+                    .h(28.0)
+                    .on_press(|s: &mut AppState| {
+                        let inst = s.rule_inst_input.text.trim().to_string();
+                        if !inst.is_empty()
+                            && !s.set_deep.rule_polishing
                             && let Some(b) = s.backend.clone()
                         {
-                            b.upsert_cleanup_rule(UiCleanupRuleInput {
-                                id: None,
-                                name,
-                                instruction,
-                                source: "user".into(),
-                                enabled: true,
-                            });
+                            s.set_deep.rule_polishing = true;
+                            b.polish_cleanup_rule(
+                                inst,
+                                s.settings.cleanup_provider.clone(),
+                                s.settings.cleanup_model.clone(),
+                            );
                         }
-                    },
+                    }),
                 ),
-            ),
-    );
+        );
     for r in &s.cleanup_rules {
         let id = r.id.clone();
+        let toggle_rule = r.clone();
         c = c.child(
             row()
                 .key(format!("rule-{}", r.id))
                 .w_full()
                 .px(10.0)
                 .py(8.0)
+                .gap(8.0)
                 .radius(9.0)
                 .fill(t.field)
                 .border(1.0, t.border)
@@ -2610,24 +3637,46 @@ fn cleanup_rules_tab_view(s: &AppState, t: &Theme) -> El {
                 .child(
                     text(format!("{}: {}", r.name, r.instruction))
                         .font(font(13.0, 500.0))
-                        .color(t.text)
+                        .color(if r.enabled { t.text } else { t.faint })
                         .truncate()
                         .grow(1.0),
                 )
                 .child(
-                    icon_button(
-                        t,
-                        format!("rule-del-{id}"),
-                        "Delete",
-                        &icons::TRASH,
-                        t.red_text,
-                        26.0,
-                    )
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(b) = s.backend.clone() {
-                            b.delete_cleanup_rule(id.clone());
-                        }
-                    }),
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(switch(
+                            t,
+                            format!("rule-en-{}", r.id),
+                            format!("Enable {}", r.name),
+                            r.enabled,
+                            move |s, _| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.upsert_cleanup_rule(UiCleanupRuleInput {
+                                        id: Some(toggle_rule.id.clone()),
+                                        name: toggle_rule.name.clone(),
+                                        instruction: toggle_rule.instruction.clone(),
+                                        source: toggle_rule.source.clone(),
+                                        enabled: !toggle_rule.enabled,
+                                    });
+                                }
+                            },
+                        ))
+                        .child(
+                            icon_button(
+                                t,
+                                format!("rule-del-{id}"),
+                                "Delete",
+                                &icons::TRASH,
+                                t.red_text,
+                                26.0,
+                            )
+                            .on_press(move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.delete_cleanup_rule(id.clone());
+                                }
+                            }),
+                        ),
                 ),
         );
     }
@@ -2693,6 +3742,7 @@ fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
                 },
             ))
             .child(divider(t))
+            .child(divider(t))
             .child(setting_switch(
                 t,
                 "set-mtg-sep",
@@ -2702,6 +3752,21 @@ fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
                 move |s, _| {
                     s.dispatch_patch_settings(UiAppSettingsPatch {
                         meeting_separate_engine: Some(!sep_eng),
+                        ..Default::default()
+                    });
+                },
+            ))
+            .child(divider(t))
+            .child(segmented_row(
+                t,
+                "set-mtg-dash-bind",
+                "Meeting dashboard network access",
+                "Keep the live web dashboard local to this machine or allow LAN viewers.",
+                &[("loopback", "This computer"), ("lan", "Local network")],
+                &st.meeting_dashboard_bind,
+                |s, v| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        meeting_dashboard_bind: Some(v.to_string()),
                         ..Default::default()
                     });
                 },
@@ -2744,12 +3809,27 @@ fn meetings_walkthrough_page(s: &AppState, t: &Theme) -> El {
 }
 
 fn call_rules_card(s: &AppState, t: &Theme) -> El {
+    let call_detect = s.set_deep.core_bool("call_watch_enabled", true);
     let mut c = card(t)
         .gap(8.0)
-        .child(section_label(t, "CALL DETECTION APP RULES"));
+        .child(section_label(t, "CALL DETECTION & APP RULES"))
+        .child(setting_switch(
+            t,
+            "set-call-watch-en",
+            "Detect video & voice calls automatically",
+            "Show a non-intrusive card when Teams, Zoom, Meet, Discord, or Slack calls begin.",
+            call_detect,
+            move |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    b.patch_core_bool("call_watch_enabled", !call_detect);
+                }
+            },
+        ))
+        .child(divider(t));
     for rule in &s.call_app_rules {
         let mut pills = row().gap(4.0);
         for (pol, lbl) in [
+            ("default", "Default"),
             ("ask", "Ask"),
             ("always_record", "Always"),
             ("dont_offer", "Never"),
@@ -2804,10 +3884,103 @@ fn remote_page(s: &AppState, t: &Theme) -> El {
         .as_ref()
         .map_or(0, |r| r.connected_clients.len());
 
+    let role_client = !host_enabled || s.settings.remote_paired_host.is_some();
     let mut page = page_wrap(
         "Remote Engine",
         "Offload heavy GPU speech & AI inference to a trusted desktop host over LAN or Tailscale.",
         t,
+    )
+    .child(
+        row()
+            .key("set-remote-role-switcher")
+            .w_full()
+            .gap(10.0)
+            .child(
+                col()
+                    .key("set-role-use-host")
+                    .role("radio")
+                    .label("Use another computer")
+                    .checked(role_client && !host_enabled)
+                    .focusable(true)
+                    .grow(1.0)
+                    .padding(12.0)
+                    .gap(4.0)
+                    .radius(12.0)
+                    .fill(if !host_enabled { t.tint } else { t.surface })
+                    .border(
+                        if !host_enabled { 2.0 } else { 1.0 },
+                        if !host_enabled { t.accent } else { t.border },
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.remote_extra.pair_modal_open = true;
+                        s.rem_deep.pair_modal_tab = crate::state_remote::PairModalTab::Client;
+                        if let Some(b) = s.backend.clone() {
+                            b.scan_remote_hosts();
+                        }
+                    })
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(icon(&icons::WIFI, 15.0).color(t.accent_soft))
+                            .child(
+                                text("Use another computer")
+                                    .font(font(13.5, 620.0))
+                                    .color(t.text),
+                            ),
+                    )
+                    .child(
+                        text("Connect this device to a GPU desktop running OpenWhisper Host.")
+                            .font(font(11.5, 420.0))
+                            .color(t.muted)
+                            .wrap(),
+                    ),
+            )
+            .child(if s.client_only {
+                el()
+            } else {
+                col()
+                    .key("set-role-share-host")
+                    .role("radio")
+                    .label("Share this computer")
+                    .checked(host_enabled)
+                    .focusable(true)
+                    .grow(1.0)
+                    .padding(12.0)
+                    .gap(4.0)
+                    .radius(12.0)
+                    .fill(if host_enabled {
+                        t.purple_wash
+                    } else {
+                        t.surface
+                    })
+                    .border(
+                        if host_enabled { 2.0 } else { 1.0 },
+                        if host_enabled { t.purple } else { t.border },
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.set_remote_host_mode(!host_enabled);
+                        }
+                    })
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(icon(&icons::SERVER, 15.0).color(t.purple_text))
+                            .child(
+                                text("Share this computer")
+                                    .font(font(13.5, 620.0))
+                                    .color(t.text),
+                            ),
+                    )
+                    .child(
+                        text("Serve speech recognition & cleanup from this GPU to paired devices.")
+                            .font(font(11.5, 420.0))
+                            .color(t.muted)
+                            .wrap(),
+                    )
+            }),
     )
     .child(
         card(t)
@@ -2868,25 +4041,71 @@ fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
 
     match s.set_deep.storage_tab {
         StorageTab::StorageBackups => {
-            page = page
-                .child(card(t).gap(6.0).child(segmented_row(
+            let mut ret_card = card(t).gap(6.0).child(segmented_row(
+                t,
+                "set-retention",
+                "Audio retention policy",
+                "Control how long recorded WAV files are kept alongside transcripts.",
+                &[
+                    ("unlimited", "Keep All"),
+                    ("count", "Max Count"),
+                    ("size", "Max Size"),
+                ],
+                &st.retention_mode,
+                |s, v| {
+                    s.dispatch_patch_settings(UiAppSettingsPatch {
+                        retention_mode: Some(v.to_string()),
+                        ..Default::default()
+                    });
+                },
+            ));
+            if st.retention_mode == "count" {
+                ret_card = ret_card.child(segmented_row(
                     t,
-                    "set-retention",
-                    "Audio retention policy",
-                    "Control how long recorded WAV files are kept alongside transcripts.",
+                    "set-ret-count",
+                    "Maximum saved audio recordings",
+                    "Oldest audio files are pruned automatically while transcripts stay.",
                     &[
-                        ("unlimited", "Keep All"),
-                        ("count", "Max Count"),
-                        ("size", "Max Size"),
+                        ("50", "50"),
+                        ("200", "200"),
+                        ("500", "500"),
+                        ("1000", "1,000"),
                     ],
-                    &st.retention_mode,
+                    &st.retention_max_count.to_string(),
                     |s, v| {
-                        s.dispatch_patch_settings(UiAppSettingsPatch {
-                            retention_mode: Some(v.to_string()),
-                            ..Default::default()
-                        });
+                        if let Ok(n) = v.parse::<u32>() {
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                retention_max_count: Some(n),
+                                ..Default::default()
+                            });
+                        }
                     },
-                )))
+                ));
+            } else if st.retention_mode == "size" {
+                ret_card = ret_card.child(segmented_row(
+                    t,
+                    "set-ret-mb",
+                    "Maximum audio storage cap",
+                    "Oldest audio recordings are pruned once total audio exceeds this cap.",
+                    &[
+                        ("250", "250 MB"),
+                        ("1024", "1 GB"),
+                        ("5120", "5 GB"),
+                        ("10240", "10 GB"),
+                    ],
+                    &st.retention_max_mb.to_string(),
+                    |s, v| {
+                        if let Ok(mb) = v.parse::<u32>() {
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                retention_max_mb: Some(mb),
+                                ..Default::default()
+                            });
+                        }
+                    },
+                ));
+            }
+            page = page
+                .child(ret_card)
                 .child(settings_automate::storage_backups_deep_page(s, t, wide));
         }
         StorageTab::UpdatesRuntime => {
@@ -3279,6 +4498,27 @@ fn components_manager_card(s: &AppState, t: &Theme) -> El {
                             b.remove_component(cid.clone());
                         }
                     })
+                } else if let Some(dl) = s.quick_extra.downloads.get(&comp.id) {
+                    let cancel_cid = comp.id.clone();
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(badge(format!("{}%", dl.percent), t.accent_soft, t.tint))
+                        .child(
+                            danger_button(
+                                t,
+                                format!("comp-cancel-{}", comp.id),
+                                "Cancel",
+                                Some(&icons::X),
+                            )
+                            .h(28.0)
+                            .px(9.0)
+                            .on_press(move |s: &mut AppState| {
+                                if let Some(b) = s.backend.clone() {
+                                    b.cancel_component_download(cancel_cid.clone());
+                                }
+                            }),
+                        )
                 } else {
                     pill_button(
                         t,

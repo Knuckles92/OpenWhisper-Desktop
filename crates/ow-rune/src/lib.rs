@@ -326,6 +326,11 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         s.viewer_find_open = !s.viewer_find_open;
                         return true;
                     }
+                    'k' if s.window_mode == WindowMode::Normal => {
+                        s.settings_open = true;
+                        s.set_deep.show_home = false;
+                        return true;
+                    }
                     _ => {}
                 }
             }
@@ -534,7 +539,13 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("settings", |s| {
             s.settings_open = true;
+            s.set_deep.show_home = false;
             s.settings_group = SettingsGroup::Appearance;
+            s.step(0.05);
+        }),
+        ("settings-home", |s| {
+            s.settings_open = true;
+            s.set_deep.show_home = true;
             s.step(0.05);
         }),
         ("stats", |s| {
@@ -722,6 +733,7 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("actions", |s| {
             s.settings_open = true;
+            s.set_deep.show_home = false;
             s.settings_group = SettingsGroup::Automation;
         }),
     ];

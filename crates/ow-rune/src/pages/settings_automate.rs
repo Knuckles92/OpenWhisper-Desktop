@@ -1452,6 +1452,11 @@ fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
                                     .child(
                                         text(wh.name.clone()).font(font(13.0, 620.0)).color(t.text),
                                     )
+                                    .child(if wh.url.trim_start().starts_with("http://") {
+                                        badge("Unencrypted HTTP", t.amber_text, t.amber_wash)
+                                    } else {
+                                        el()
+                                    })
                                     .child(if let Some(r) = last {
                                         badge(
                                             r.message.clone(),
@@ -2286,6 +2291,80 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
             },
         ));
 
+    // 1.5 Active MCP Connections & Event Subscriptions (`mcp_connections` / `clear_mcp_subscriptions`)
+    let conn_info = s.set_deep.mcp_connections.as_ref();
+    let mcp_conn_bar = row()
+        .key("mcp-connections-bar")
+        .w_full()
+        .padding(11.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .radius(11.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .flex_wrap()
+                .child(section_label(t, "CONNECTED CLIENTS"))
+                .child(badge(
+                    format!("{} program(s)", conn_info.map_or(0, |c| c.programs)),
+                    t.muted,
+                    t.field,
+                ))
+                .child(badge(
+                    format!("{} channel(s)", conn_info.map_or(0, |c| c.channels)),
+                    t.accent_soft,
+                    t.tint,
+                ))
+                .child(badge(
+                    format!(
+                        "{} subscription(s)",
+                        conn_info.map_or(0, |c| c.subscriptions)
+                    ),
+                    t.purple_text,
+                    t.purple_wash,
+                )),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .child(
+                    pill_button(
+                        t,
+                        "mcp-conn-refresh",
+                        "Refresh",
+                        Some(&icons::REFRESH),
+                        false,
+                    )
+                    .h(26.0)
+                    .px(8.0)
+                    .on_press(|s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_mcp_connections();
+                        }
+                    }),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "mcp-conn-clear-subs",
+                        "Clear Subscriptions",
+                        Some(&icons::TRASH),
+                        false,
+                    )
+                    .h(26.0)
+                    .px(8.0)
+                    .on_press(|s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.clear_mcp_subscriptions();
+                        }
+                    }),
+                ),
+        );
+
     // 2. Connection & Setup Preview Card
     let mut fmt_row = row().w_full().gap(6.0);
     for fmt in McpClientFormat::ALL {
@@ -2661,6 +2740,7 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
         .w_full()
         .gap(12.0)
         .child(status_bar)
+        .child(mcp_conn_bar)
         .child(main_grid)
         .child(api_card)
 }

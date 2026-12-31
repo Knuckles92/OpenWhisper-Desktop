@@ -700,13 +700,60 @@ pub struct HotkeyCaptureState {
 pub struct LogReviewUiState {
     pub review_id: u64,
     pub include_crash: bool,
-    pub redact_names: bool,
-    pub redact_paths: bool,
-    pub redact_secrets: bool,
+    pub hide_secret: bool,
+    pub hide_user: bool,
+    pub hide_file: bool,
+    pub hide_computer: bool,
+    pub hide_device: bool,
+    pub hide_address: bool,
+    pub hide_custom: bool,
+    pub marked_only: bool,
+    pub custom_words: TextEdit,
+    pub counts: std::collections::BTreeMap<ow_platform::logs::Kind, usize>,
     pub preview_text: String,
     pub line_count: usize,
     pub redacted_count: usize,
     pub saved_filename: Option<String>,
+}
+
+impl LogReviewUiState {
+    #[must_use]
+    pub fn hidden_kinds(&self) -> Vec<ow_platform::logs::Kind> {
+        use ow_platform::logs::Kind;
+        let mut out = Vec::new();
+        if self.hide_secret {
+            out.push(Kind::Secret);
+        }
+        if self.hide_user {
+            out.push(Kind::User);
+        }
+        if self.hide_file {
+            out.push(Kind::File);
+        }
+        if self.hide_computer {
+            out.push(Kind::Computer);
+        }
+        if self.hide_device {
+            out.push(Kind::Device);
+        }
+        if self.hide_address {
+            out.push(Kind::Address);
+        }
+        if self.hide_custom {
+            out.push(Kind::Custom);
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn parsed_custom_words(&self) -> Vec<String> {
+        self.custom_words
+            .text
+            .split([',', '\n'])
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
 }
 
 /// History Calendar monthly filter modal state.
@@ -752,6 +799,8 @@ pub struct AppUpdateModalState {
     pub downloading: bool,
     pub progress_pct: u8,
     pub status_message: Option<String>,
+    pub transaction_id: Option<String>,
+    pub release_url: Option<String>,
 }
 
 /// Meeting Setup modal & Meeting Notes editing state.

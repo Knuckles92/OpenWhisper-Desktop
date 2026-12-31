@@ -76,7 +76,21 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                     },
                     if hosting { t.green_text } else { t.amber_text },
                     if hosting { t.green_wash } else { t.amber_wash },
-                )),
+                ))
+                .child(if let Some(tel) = &s.rem_deep.host_telemetry {
+                    badge(
+                        format!(
+                            "Up {}m · {} job(s) · {} active",
+                            tel.session.uptime_seconds / 60,
+                            tel.session.session_transcriptions,
+                            tel.session.busy_count
+                        ),
+                        t.muted,
+                        t.field,
+                    )
+                } else {
+                    el()
+                }),
         )
         .child(
             row()
@@ -101,6 +115,25 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                     }),
                 )
                 .child(
+                    pill_button(
+                        t,
+                        "host-clean-temp",
+                        if s.rem_deep.host_clean_temp_busy {
+                            "Cleaning…"
+                        } else {
+                            "Clean Temp Files"
+                        },
+                        Some(&icons::TRASH),
+                        false,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            s.rem_deep.host_clean_temp_busy = true;
+                            b.clean_host_temporary_files();
+                        }
+                    }),
+                )
+                .child(
                     pill_button(t, "host-open-pair", "Pairing…", Some(&icons::WIFI), false)
                         .on_press(|s: &mut AppState| {
                             s.remote_extra.pair_modal_open = true;
@@ -109,6 +142,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                                 b.get_remote_invite();
                                 b.take_startup_invite();
                                 b.get_remote_tailnet_status();
+                                b.scan_remote_hosts();
                             }
                         }),
                 )

@@ -36,35 +36,115 @@ pub fn scratchpad_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 #[must_use]
 pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let q = s.log_filter.text.trim().to_ascii_lowercase();
-    let mut controls = row().w_full().px(18.0).py(12.0).gap(8.0).center_y().child(
-        search_field(
-            t,
-            "logs-search",
-            "Filter log lines…",
-            &s.log_filter,
-            |s| &mut s.log_filter,
-            Some(|s, _| s.log_filter = TextEdit::new("")),
-        )
-        .grow(1.0),
-    );
+    let page = s.log_page.as_ref();
+    let crash_tab = s.log_crash_tab;
+    let selected_day = s.log_selected_day.clone();
 
-    for (label, lvl) in [
-        ("All", None),
-        ("WARN", Some("WARN")),
-        ("ERROR", Some("ERROR")),
+    let mut controls = row()
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            search_field(
+                t,
+                "logs-search",
+                "Filter log lines…",
+                &s.log_filter,
+                |s| &mut s.log_filter,
+                Some(|s, _| {
+                    s.log_filter = TextEdit::new("");
+                    if let Some(b) = s.backend.clone() {
+                        b.read_log_page(
+                            s.log_selected_day.clone(),
+                            s.log_level_filter.clone().unwrap_or_default(),
+                            String::new(),
+                            s.log_crash_tab,
+                        );
+                    }
+                }),
+            )
+            .grow(1.0)
+            .min_w(180.0),
+        );
+
+    for (label, lvl, api_lvl) in [
+        ("All", None, ""),
+        ("WARN+", Some("WARN"), "warnings"),
+        ("ERROR", Some("ERROR"), "errors"),
     ] {
-        let on = s.log_level_filter.as_deref() == lvl;
+        let on = !crash_tab && s.log_level_filter.as_deref() == lvl;
         let owned = lvl.map(str::to_string);
         controls = controls.child(
             pill_button(t, format!("log-lvl-{label}"), label, None, on)
-                .on_press(move |s: &mut AppState| s.log_level_filter = owned.clone()),
+                .h(28.0)
+                .px(9.0)
+                .on_press(move |s: &mut AppState| {
+                    s.log_crash_tab = false;
+                    s.log_level_filter = owned.clone();
+                    if let Some(b) = s.backend.clone() {
+                        b.read_log_page(
+                            s.log_selected_day.clone(),
+                            api_lvl.to_string(),
+                            s.log_filter.text.clone(),
+                            false,
+                        );
+                    }
+                }),
         );
     }
 
+    let crash_count = page.map_or(0, |p| p.crash_count);
     controls = controls
         .child(
+            pill_button(
+                t,
+                "logs-crash-tab",
+                if crash_count > 0 {
+                    format!("Crash Log ({crash_count})")
+                } else {
+                    "Crash Log".to_string()
+                },
+                Some(&icons::WARNING),
+                crash_tab,
+            )
+            .h(28.0)
+            .px(9.0)
+            .on_press(|s: &mut AppState| {
+                s.log_crash_tab = !s.log_crash_tab;
+                if let Some(b) = s.backend.clone() {
+                    b.read_log_page(
+                        s.log_selected_day.clone(),
+                        s.log_level_filter.clone().unwrap_or_default(),
+                        s.log_filter.text.clone(),
+                        s.log_crash_tab,
+                    );
+                }
+            }),
+        )
+        .child(
             pill_button(t, "logs-refresh", "Refresh", Some(&icons::REFRESH), false)
-                .on_press(|s: &mut AppState| s.refresh_logs_from_disk()),
+                .h(28.0)
+                .px(9.0)
+                .on_press(|s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        let api_lvl = match s.log_level_filter.as_deref() {
+                            Some("WARN") => "warnings",
+                            Some("ERROR") => "errors",
+                            _ => "",
+                        };
+                        b.read_log_page(
+                            s.log_selected_day.clone(),
+                            api_lvl.to_string(),
+                            s.log_filter.text.clone(),
+                            s.log_crash_tab,
+                        );
+                    } else {
+                        s.refresh_logs_from_disk();
+                    }
+                }),
         )
         .child(
             pill_button(
@@ -74,6 +154,8 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 Some(&icons::SHIELD),
                 true,
             )
+            .h(28.0)
+            .px(10.0)
             .on_press(|s: &mut AppState| {
                 if let Some(b) = s.backend.clone() {
                     b.begin_log_review(true);
@@ -84,66 +166,173 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             }),
         )
         .child(
-            pill_button(t, "logs-reveal", "Open File", Some(&icons::FOLDER), false).on_press(
-                |s: &mut AppState| {
+            pill_button(t, "logs-reveal", "Open File", Some(&icons::FOLDER), false)
+                .h(28.0)
+                .px(9.0)
+                .on_press(|s: &mut AppState| {
                     if let Some(b) = s.backend.clone() {
                         b.open_log_file();
                     }
-                },
-            ),
+                }),
         );
 
-    let mut rows = col().w_full().padding(16.0).gap(4.0);
-    let filtered: Vec<_> = s
-        .log_lines
-        .iter()
-        .filter(|row| {
-            if let Some(lvl) = &s.log_level_filter
-                && &row.level != lvl
-            {
-                return false;
-            }
-            if !q.is_empty() && !row.line.to_ascii_lowercase().contains(&q) {
-                return false;
-            }
-            true
-        })
-        .take(150)
-        .collect();
-
-    if filtered.is_empty() {
-        rows = rows.child(empty_state(
-            t,
-            &icons::TERMINAL,
-            "No log entries",
-            "Diagnostic log entries will appear here once OpenWhisper runs.",
-        ));
-    } else {
-        for (i, entry) in filtered.iter().enumerate() {
-            let fg = match entry.level.as_str() {
-                "ERROR" => t.red_text,
-                "WARN" => t.amber_text,
-                _ => t.body,
-            };
-            rows = rows.child(
-                row()
-                    .key(format!("log-row-{i}"))
+    // Multi-day rail when `LogPage` has day buckets
+    let mut day_rail = col()
+        .key("logs-day-rail")
+        .w(158.0)
+        .h_full()
+        .padding(10.0)
+        .gap(5.0)
+        .fill(t.rail)
+        .child(section_label(t, "LOG DAYS"));
+    if let Some(p) = page
+        && !p.days.is_empty()
+    {
+        for day in &p.days {
+            let d_str = day.day.clone();
+            let active = !crash_tab
+                && (selected_day == day.day
+                    || selected_day == "latest"
+                        && p.days.first().is_some_and(|f| f.day == day.day));
+            day_rail = day_rail.child(
+                col()
+                    .key(format!("log-day-{}", day.day))
+                    .role("tab")
+                    .label(day.day.clone())
+                    .focusable(true)
                     .w_full()
-                    .px(10.0)
-                    .py(6.0)
-                    .gap(8.0)
-                    .radius(7.0)
-                    .fill(t.field)
-                    .child(badge(entry.level.clone(), fg, t.surface))
+                    .px(9.0)
+                    .py(7.0)
+                    .gap(3.0)
+                    .radius(8.0)
+                    .fill(if active { t.tint } else { t.surface })
+                    .border(
+                        1.0,
+                        if active {
+                            t.accent.alpha(0.55)
+                        } else {
+                            t.border
+                        },
+                    )
+                    .on_press(move |s: &mut AppState| {
+                        s.log_crash_tab = false;
+                        s.log_selected_day = d_str.clone();
+                        if let Some(b) = s.backend.clone() {
+                            let api_lvl = match s.log_level_filter.as_deref() {
+                                Some("WARN") => "warnings",
+                                Some("ERROR") => "errors",
+                                _ => "",
+                            };
+                            b.read_log_page(
+                                d_str.clone(),
+                                api_lvl.to_string(),
+                                s.log_filter.text.clone(),
+                                false,
+                            );
+                        }
+                    })
                     .child(
-                        text(entry.line.clone())
-                            .font(font(11.5, 420.0).lh(16.0))
-                            .color(fg)
-                            .wrap()
-                            .grow(1.0)
-                            .selectable(true),
+                        text(day.day.clone())
+                            .font(font(12.0, if active { 650.0 } else { 520.0 }))
+                            .color(if active { t.accent_soft } else { t.text }),
+                    )
+                    .child(
+                        row()
+                            .gap(4.0)
+                            .child(badge(format!("{} rec", day.records), t.muted, t.field))
+                            .child(if day.errors > 0 {
+                                badge(format!("{}E", day.errors), t.red_text, t.red_wash)
+                            } else if day.warnings > 0 {
+                                badge(format!("{}W", day.warnings), t.amber_text, t.amber_wash)
+                            } else {
+                                el()
+                            }),
                     ),
             );
+        }
+    } else {
+        day_rail = day_rail.child(
+            text("Click Refresh to load multi-day log index.")
+                .font(font(11.5, 420.0))
+                .color(t.muted)
+                .wrap(),
+        );
+    }
+
+    let mut rows = col().w_full().padding(14.0).gap(4.0);
+    if crash_tab {
+        let crash_body = page
+            .and_then(|p| p.crash_text.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("No crash reports recorded.");
+        rows = rows.child(
+            text(crash_body.to_string())
+                .font(font(11.5, 420.0).lh(17.0))
+                .color(t.body)
+                .wrap()
+                .w_full()
+                .selectable(true),
+        );
+    } else {
+        let filtered: Vec<_> = s
+            .log_lines
+            .iter()
+            .filter(|row| {
+                if let Some(lvl) = &s.log_level_filter {
+                    if lvl == "WARN" {
+                        if row.level != "WARN"
+                            && row.level != "WARNING"
+                            && row.level != "ERROR"
+                            && row.level != "CRITICAL"
+                        {
+                            return false;
+                        }
+                    } else if &row.level != lvl {
+                        return false;
+                    }
+                }
+                if !q.is_empty() && !row.line.to_ascii_lowercase().contains(&q) {
+                    return false;
+                }
+                true
+            })
+            .take(250)
+            .collect();
+
+        if filtered.is_empty() {
+            rows = rows.child(empty_state(
+                t,
+                &icons::TERMINAL,
+                "No log entries",
+                "Diagnostic log entries will appear here once OpenWhisper runs.",
+            ));
+        } else {
+            for (i, entry) in filtered.iter().enumerate() {
+                let fg = match entry.level.as_str() {
+                    "ERROR" | "CRITICAL" => t.red_text,
+                    "WARN" | "WARNING" => t.amber_text,
+                    _ => t.body,
+                };
+                rows = rows.child(
+                    row()
+                        .key(format!("log-row-{i}"))
+                        .w_full()
+                        .px(10.0)
+                        .py(6.0)
+                        .gap(8.0)
+                        .radius(7.0)
+                        .fill(t.field)
+                        .child(badge(entry.level.clone(), fg, t.surface))
+                        .child(
+                            text(entry.line.clone())
+                                .font(font(11.5, 420.0).lh(16.0))
+                                .color(fg)
+                                .wrap()
+                                .grow(1.0)
+                                .selectable(true),
+                        ),
+                );
+            }
         }
     }
 
@@ -151,13 +340,22 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         t,
         "logs-modal",
         "Diagnostic Logs",
-        ((w - 56.0).min(880.0), (h - 56.0).min(600.0)),
+        ((w - 48.0).min(960.0), (h - 48.0).min(640.0)),
         |s, _| s.logs_open = false,
         col()
             .w_full()
             .h_full()
             .child(controls)
-            .child(scroll_area("logs-scroll", rows)),
+            .child(divider(t))
+            .child(
+                row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(scroll_area("logs-days-scroll", day_rail).w(158.0))
+                    .child(el().w(1.0).h_full().fill(t.border))
+                    .child(scroll_area("logs-scroll", rows).grow(1.0).min_w(0.0)),
+            ),
     )
 }
 

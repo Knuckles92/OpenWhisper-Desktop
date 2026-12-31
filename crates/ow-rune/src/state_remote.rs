@@ -332,6 +332,9 @@ pub struct RemoteDeepState {
     pub paired_host_stats_error: Option<String>,
     pub paired_host_stats_open: bool,
     pub host_stats_period: String,
+    pub host_telemetry: Option<ow_app::controller_host::HostTelemetry>,
+    pub host_clean_temp_busy: bool,
+    pub host_models_poll_accum: f32,
 }
 
 impl Default for RemoteDeepState {
@@ -422,6 +425,9 @@ impl Default for RemoteDeepState {
             paired_host_stats_error: None,
             paired_host_stats_open: false,
             host_stats_period: "week".into(),
+            host_telemetry: None,
+            host_clean_temp_busy: false,
+            host_models_poll_accum: 0.0,
         }
     }
 }

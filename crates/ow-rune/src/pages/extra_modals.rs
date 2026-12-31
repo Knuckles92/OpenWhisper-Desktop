@@ -1076,53 +1076,71 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
 #[must_use]
 pub fn log_review_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
+    use ow_platform::logs::Kind as PK;
     let Some(lr) = &s.log_review else {
         return el();
     };
     let id = lr.review_id;
-    let rn = lr.redact_names;
-    let rp = lr.redact_paths;
-    let rs = lr.redact_secrets;
+    let apply_review = |s: &mut AppState| {
+        if let Some(l) = &s.log_review {
+            let hidden = l.hidden_kinds();
+            let words = l.parsed_custom_words();
+            let marked = l.marked_only;
+            let rid = l.review_id;
+            if let Some(b) = s.backend.clone() {
+                b.update_log_review_full(rid, hidden, words, marked);
+            }
+        }
+    };
+
+    let cat_chip = |key: &'static str, label: &'static str, kind: PK, active: bool| {
+        let count = lr.counts.get(&kind).copied().unwrap_or(0);
+        let caption = if count > 0 {
+            format!("{label} ({count})")
+        } else {
+            label.to_string()
+        };
+        pill_button(t, key, caption, None, active)
+            .h(26.0)
+            .px(8.0)
+            .on_press(move |s: &mut AppState| {
+                if let Some(l) = &mut s.log_review {
+                    match kind {
+                        PK::Secret => l.hide_secret = !l.hide_secret,
+                        PK::User => l.hide_user = !l.hide_user,
+                        PK::File => l.hide_file = !l.hide_file,
+                        PK::Computer => l.hide_computer = !l.hide_computer,
+                        PK::Device => l.hide_device = !l.hide_device,
+                        PK::Address => l.hide_address = !l.hide_address,
+                        PK::Custom => l.hide_custom = !l.hide_custom,
+                    }
+                }
+                apply_review(s);
+            })
+    };
 
     let toggles = row()
         .w_full()
-        .gap(10.0)
-        .child(
-            pill_button(t, "lr-names", "Redact Names", Some(&icons::SHIELD), rn).on_press(
-                move |s: &mut AppState| {
-                    let next = !rn;
-                    if let Some(b) = s.backend.clone() {
-                        b.update_log_review(id, next, rp, rs);
-                    } else if let Some(l) = &mut s.log_review {
-                        l.redact_names = next;
-                    }
-                },
-            ),
-        )
-        .child(
-            pill_button(t, "lr-paths", "Redact Paths", Some(&icons::FOLDER), rp).on_press(
-                move |s: &mut AppState| {
-                    let next = !rp;
-                    if let Some(b) = s.backend.clone() {
-                        b.update_log_review(id, rn, next, rs);
-                    } else if let Some(l) = &mut s.log_review {
-                        l.redact_paths = next;
-                    }
-                },
-            ),
-        )
-        .child(
-            pill_button(t, "lr-secrets", "Redact Secrets", Some(&icons::KEY), rs).on_press(
-                move |s: &mut AppState| {
-                    let next = !rs;
-                    if let Some(b) = s.backend.clone() {
-                        b.update_log_review(id, rn, rp, next);
-                    } else if let Some(l) = &mut s.log_review {
-                        l.redact_secrets = next;
-                    }
-                },
-            ),
-        )
+        .gap(5.0)
+        .flex_wrap()
+        .center_y()
+        .child(cat_chip("lr-secret", "Secrets", PK::Secret, lr.hide_secret))
+        .child(cat_chip("lr-user", "Usernames", PK::User, lr.hide_user))
+        .child(cat_chip("lr-file", "Files", PK::File, lr.hide_file))
+        .child(cat_chip(
+            "lr-comp",
+            "Computers",
+            PK::Computer,
+            lr.hide_computer,
+        ))
+        .child(cat_chip("lr-dev", "Devices", PK::Device, lr.hide_device))
+        .child(cat_chip(
+            "lr-addr",
+            "Addresses",
+            PK::Address,
+            lr.hide_address,
+        ))
+        .child(cat_chip("lr-cust", "Custom", PK::Custom, lr.hide_custom))
         .child(el().grow(1.0))
         .child(badge(
             format!("{} lines · {} redacted", lr.line_count, lr.redacted_count),
@@ -1130,19 +1148,60 @@ pub fn log_review_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             t.green_wash,
         ));
 
+    let custom_words_row = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            single_line_input(
+                t,
+                "lr-custom-words",
+                "Extra words to hide (comma-separated)…",
+                &lr.custom_words,
+                |s| &mut s.log_review.as_mut().expect("log review").custom_words,
+            )
+            .grow(1.0),
+        )
+        .child(
+            pill_button(t, "lr-apply-words", "Apply", Some(&icons::CHECK), false)
+                .h(32.0)
+                .on_press(move |s: &mut AppState| apply_review(s)),
+        )
+        .child(
+            pill_button(
+                t,
+                "lr-marked-toggle",
+                if lr.marked_only {
+                    "Marked lines"
+                } else {
+                    "Whole log"
+                },
+                None,
+                lr.marked_only,
+            )
+            .h(32.0)
+            .on_press(move |s: &mut AppState| {
+                if let Some(l) = &mut s.log_review {
+                    l.marked_only = !l.marked_only;
+                }
+                apply_review(s);
+            }),
+        );
+
     let body = col()
         .w_full()
         .h_full()
         .padding(18.0)
-        .gap(12.0)
+        .gap(10.0)
         .child(
-            text("Review exactly what will be shared. Personal names, local directories, and API tokens are scrubbed before copying or saving.")
-                .font(font(12.5, 430.0).lh(18.0))
+            text("Review every redaction category before sharing logs. Secrets, personal names, file paths, hostnames, devices, and IP addresses are scrubbed locally.")
+                .font(font(12.2, 430.0).lh(17.5))
                 .color(t.muted)
                 .wrap()
                 .w_full(),
         )
         .child(toggles)
+        .child(custom_words_row)
         .child(
             scroll_area(
                 "lr-preview-scroll",
@@ -1335,6 +1394,117 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
     }
 
+    if s.update_needs_restart {
+        body = body.child(
+            row()
+                .key("upd-restart-banner")
+                .w_full()
+                .padding(12.0)
+                .gap(10.0)
+                .center_y()
+                .justify_between()
+                .radius(10.0)
+                .fill(t.green_wash)
+                .border(1.0, t.green.alpha(0.5))
+                .child(
+                    text("An update has been staged on disk. Restart OpenWhisper to run the new version.")
+                        .font(font(12.5, 560.0))
+                        .color(t.green_text)
+                        .wrap()
+                        .grow(1.0),
+                )
+                .child(
+                    pill_button(t, "upd-restart-now", "Quit to Restart", Some(&icons::REFRESH), true)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            if let Some(b) = s.backend.clone() {
+                                b.shutdown();
+                            }
+                            tx.quit();
+                        }),
+                ),
+        );
+    }
+
+    let auto_check = s.settings.check_for_updates;
+    let notify_upd = s.settings.notify_updates;
+    let beta_chan = s.settings.beta_channel;
+    body = body.child(
+        card(t)
+            .gap(6.0)
+            .child(section_label(t, "UPDATE PREFERENCES"))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text("Check automatically on startup")
+                            .font(font(12.5, 520.0))
+                            .color(t.text),
+                    )
+                    .child(switch(
+                        t,
+                        "upd-pref-auto",
+                        "Check automatically",
+                        auto_check,
+                        move |s, _| {
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                check_for_updates: Some(!auto_check),
+                                ..Default::default()
+                            });
+                        },
+                    )),
+            )
+            .child(divider(t))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text("Show update notifications")
+                            .font(font(12.5, 520.0))
+                            .color(t.text),
+                    )
+                    .child(switch(
+                        t,
+                        "upd-pref-notify",
+                        "Notify updates",
+                        notify_upd,
+                        move |s, _| {
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                notify_updates: Some(!notify_upd),
+                                ..Default::default()
+                            });
+                        },
+                    )),
+            )
+            .child(divider(t))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text("Include beta / pre-release builds")
+                            .font(font(12.5, 520.0))
+                            .color(t.text),
+                    )
+                    .child(switch(
+                        t,
+                        "upd-pref-beta",
+                        "Beta channel",
+                        beta_chan,
+                        move |s, _| {
+                            s.dispatch_patch_settings(UiAppSettingsPatch {
+                                beta_channel: Some(!beta_chan),
+                                ..Default::default()
+                            });
+                        },
+                    )),
+            ),
+    );
+
     if let Some(msg) = &s.update_modal.status_message {
         body = body.child(text(msg.clone()).font(font(12.0, 500.0)).color(t.muted));
     }
@@ -1343,6 +1513,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         row()
             .w_full()
             .gap(8.0)
+            .flex_wrap()
             .child(
                 pill_button(t, "upd-check", "Check Again", Some(&icons::REFRESH), false).on_press(
                     |s: &mut AppState| {
@@ -1353,6 +1524,34 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     },
                 ),
             )
+            .child(
+                pill_button(
+                    t,
+                    "upd-release-page",
+                    "Release Page",
+                    Some(&icons::EXTERNAL_LINK),
+                    false,
+                )
+                .on_press(|s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        b.open_update_release_page();
+                    }
+                }),
+            )
+            .child(if s.update_modal.downloading {
+                let tx_id = s.update_modal.transaction_id.clone().unwrap_or_default();
+                danger_button(t, "upd-cancel-dl", "Cancel", Some(&icons::X)).on_press(
+                    move |s: &mut AppState| {
+                        if let Some(b) = s.backend.clone() {
+                            b.cancel_app_update(tx_id.clone());
+                        } else {
+                            s.update_modal.downloading = false;
+                        }
+                    },
+                )
+            } else {
+                el()
+            })
             .child(el().grow(1.0))
             .child(if available && !dl_url.is_empty() {
                 let target_ver = latest.clone();
@@ -1387,7 +1586,7 @@ pub fn app_update_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         t,
         "app-update-modal",
         "Software Updates",
-        ((w - 64.0).min(560.0), (h - 64.0).min(460.0)),
+        ((w - 56.0).min(600.0), (h - 56.0).min(560.0)),
         |s, _| s.update_modal.open = false,
         scroll_area("upd-scroll", body),
     )
@@ -2057,9 +2256,29 @@ fn apply_captured_hotkey(s: &mut AppState, field_key: &str, value: String) {
             s.settings.record_toggle_hotkey = value.clone();
             patch.record_toggle_hotkey = Some(value);
         }
+        "cancelHotkey" => {
+            s.settings.cancel_hotkey = value.clone();
+            patch.cancel_hotkey = Some(value);
+        }
+        "minimizeTrayHotkey" => {
+            s.settings.minimize_tray_hotkey = value.clone();
+            patch.minimize_tray_hotkey = Some(value);
+        }
         "commandModeHotkey" => {
             s.settings.command_mode_hotkey = value.clone();
             patch.command_mode_hotkey = Some(value);
+        }
+        "routeByVoiceHotkey" => {
+            s.settings.route_by_voice_hotkey = value.clone();
+            patch.route_by_voice_hotkey = Some(value);
+        }
+        "pasteOriginalHotkey" => {
+            s.settings.paste_original_hotkey = value.clone();
+            patch.paste_original_hotkey = Some(value);
+        }
+        "switchLanguageHotkey" => {
+            s.settings.switch_language_hotkey = value.clone();
+            patch.switch_language_hotkey = Some(value);
         }
         "meetingToggleHotkey" => {
             s.settings.meeting_toggle_hotkey = value.clone();
@@ -2127,12 +2346,24 @@ pub fn edit_action_state(a: &ow_app::controller::AutomationActionItem) -> Action
 /// Default sample Log Review state for offline `--demo` / `--snap` inspection.
 #[must_use]
 pub fn sample_log_review() -> LogReviewUiState {
+    use ow_platform::logs::Kind as PK;
+    let mut counts = std::collections::BTreeMap::new();
+    counts.insert(PK::Secret, 1);
+    counts.insert(PK::User, 1);
+    counts.insert(PK::File, 1);
     LogReviewUiState {
         review_id: 1,
         include_crash: true,
-        redact_names: true,
-        redact_paths: true,
-        redact_secrets: true,
+        hide_secret: true,
+        hide_user: true,
+        hide_file: true,
+        hide_computer: true,
+        hide_device: true,
+        hide_address: true,
+        hide_custom: true,
+        marked_only: false,
+        custom_words: TextEdit::new(""),
+        counts,
         preview_text: "2026-12-29 14:02:11 INFO  ow_app::bootstrap - OpenWhisper Rune ready\n\
 2026-12-29 14:02:11 INFO  ow_engine::nemo - Loaded Parakeet TDT 0.6B v3 on GPU (RTX 2060)\n\
 2026-12-29 14:05:18 INFO  ow_app::dictation - Recording saved in <DATA_DIR>/audio/rec_042.wav\n\
