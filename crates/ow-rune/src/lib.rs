@@ -1,0 +1,879 @@
+//! OpenWhisper desktop UI built with Rune (native GPU renderer + direct `ow-app` backend).
+
+#![forbid(unsafe_code)]
+
+pub mod app_models;
+pub mod bridge;
+pub mod bridge_meeting;
+pub mod bridge_remote;
+pub mod bridge_settings;
+pub mod bridge_walkthrough;
+mod history_archive;
+pub mod icons;
+pub mod looks;
+pub mod media;
+pub mod overlay;
+pub mod pages;
+pub mod shell;
+pub mod state;
+pub mod state_meeting;
+pub mod state_remote;
+pub mod state_settings;
+pub mod state_walkthrough;
+pub mod theme;
+pub mod tray;
+pub mod voice;
+pub mod widgets;
+pub mod windows;
+
+#[cfg(test)]
+mod workflow_tests;
+
+use crate::app_models::{
+    CallCardUiState, HistoryCalendarState, InkSessionState, SnapDestination, SnapMark,
+    SnapSessionState, SnapTool, WalkthroughReadyUiState, WindowMode,
+};
+use crate::bridge::BackendBridge;
+use crate::media::make_demo_screenshot;
+use crate::state::{AppState, OverlayPhase, Page, SettingsGroup};
+use crate::theme::theme_for_state;
+use ow_app::call_watch::CallCard;
+use ow_app::controller::WalkthroughReady;
+use ow_core::RecordingOverlayLook;
+use rune::{
+    App, AppSpec, CloseResponse, Color, ColorScheme, Cx, El, Key, KeyEvent, QuitResponse, Titlebar,
+    Tx,
+};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tracing::{error, info};
+
+#[derive(Clone, Debug, Default)]
+pub struct LaunchConfig {
+    pub data_dir: Option<PathBuf>,
+    pub demo_mode: bool,
+    pub headless_snap: bool,
+}
+
+fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let t = theme_for_state(s, cx.system_dark());
+    s.painted_dark.set(t.dark);
+    cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
+    let zoom = f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
+    cx.zoom(zoom);
+    cx.titlebar_height(44.0 * zoom);
+    let insets = cx.chrome_insets();
+    shell::window(s, &t, cx.window_size().into(), insets)
+}
+
+fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+    let scale = f32::from(font_scale.clamp(90, 130)) / 100.0;
+    let (base_w, base_h) = match mode {
+        WindowMode::Normal => (1220.0_f32, 760.0_f32),
+        WindowMode::Compact => (440.0_f32, 620.0_f32),
+        WindowMode::Host => (1120.0_f32, 760.0_f32),
+    };
+    let mut w = (base_w * scale).round();
+    let mut h = (base_h * scale).round();
+    let displays = rune::displays();
+    if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
+        let (_, work_size) = d.work_area();
+        let max_w = ((f64::from(work_size.0) / d.scale.max(0.5)) as f32 - 32.0).max(400.0);
+        let max_h = ((f64::from(work_size.1) / d.scale.max(0.5)) as f32 - 32.0).max(480.0);
+        w = w.min(max_w);
+        h = h.min(max_h);
+    }
+    (w, h)
+}
+
+pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let dt = if rune::is_headless() {
+        let delta = if s.clock == 0.0 {
+            1.0 / 60.0
+        } else {
+            ((now - s.clock) as f32).clamp(0.0, 0.1)
+        };
+        s.clock = now;
+        delta
+    } else {
+        let instant = Instant::now();
+        let delta = match s.last_poll_instant {
+            Some(prev) => {
+                let elapsed = instant.duration_since(prev).as_secs_f32();
+                if elapsed < 0.008 {
+                    if let Some(interval) = s.next_wake_interval() {
+                        tx.wake_after(interval);
+                    }
+                    return false;
+                }
+                elapsed
+            }
+            None => 1.0 / 60.0,
+        };
+        s.last_poll_instant = Some(instant);
+        delta
+    };
+
+    // Debounce live FTS5 history search (200 ms quiet window).
+    if s.history_query.text != s.history_pending_query {
+        s.history_pending_query = s.history_query.text.clone();
+        s.history_search_debounce_secs = 0.20;
+    }
+
+    // Sync native OS color scheme (dark/light titlebar & menus) whenever theme preference changes.
+    let scheme_code = match s.settings.theme_mode.as_str() {
+        "dark" => 1u8,
+        "light" => 2u8,
+        _ => 0u8,
+    };
+    if s.last_color_scheme_applied != Some(scheme_code) {
+        s.last_color_scheme_applied = Some(scheme_code);
+        tx.set_color_scheme(match scheme_code {
+            1 => ColorScheme::Dark,
+            2 => ColorScheme::Light,
+            _ => ColorScheme::System,
+        });
+    }
+
+    // Resize main window cleanly when switching between Normal, Compact, and Host Dashboard modes.
+    if !rune::is_headless() && s.window_mode != s.last_applied_window_mode {
+        s.last_applied_window_mode = s.window_mode;
+        let sz = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
+        tx.resize_window(sz);
+    }
+
+    let changed = s.step(dt);
+    if !s.needs_archive() {
+        s.archive = None;
+    }
+    let dirty_wt = s.has_unsaved_walkthrough_edits();
+    if dirty_wt != s.wt_deep.last_dirty_synced {
+        s.wt_deep.last_dirty_synced = dirty_wt;
+        if let Some(b) = s.backend.clone() {
+            b.set_walkthrough_review_dirty(dirty_wt);
+        }
+    }
+    overlay::close_overlay_when_idle(s);
+    windows::sync_secondary_windows(s);
+    windows::ink::sync_click_through(s);
+    tray::sync_tray(s);
+    if let Some(interval) = s.next_wake_interval() {
+        tx.wake_after(interval);
+    } else {
+        s.last_poll_instant = None;
+    }
+    changed
+}
+
+fn format_captured_key(ev: &KeyEvent) -> Option<String> {
+    let base = match &ev.key {
+        Key::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                "Space".to_string()
+            } else {
+                trimmed.to_uppercase()
+            }
+        }
+        Key::Command(' ') => "Space".into(),
+        Key::Command(c) => c.to_ascii_uppercase().to_string(),
+        Key::Function(number) => format!("F{number}"),
+        Key::Enter => "Enter".into(),
+        Key::Tab => "Tab".into(),
+        Key::Backspace => "Backspace".into(),
+        Key::Delete => "Delete".into(),
+        Key::Up => "Up".into(),
+        Key::Down => "Down".into(),
+        Key::Left => "Left".into(),
+        Key::Right => "Right".into(),
+        Key::Home => "Home".into(),
+        Key::End => "End".into(),
+        Key::PageUp => "PageUp".into(),
+        Key::PageDown => "PageDown".into(),
+        Key::Escape => return None,
+        other => format!("{other:?}"),
+    };
+    let mut parts = Vec::new();
+    if ev.mods.ctrl || ev.mods.cmd {
+        parts.push(if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        });
+    }
+    if ev.mods.alt {
+        parts.push("Alt");
+    }
+    if ev.mods.shift {
+        parts.push("Shift");
+    }
+    parts.push(&base);
+    Some(parts.join("+"))
+}
+
+fn collect_quit_reasons(s: &AppState) -> Vec<String> {
+    let mut reasons: Vec<String> = s
+        .backend
+        .as_ref()
+        .map(|b| {
+            b.controller()
+                .busy_reasons()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if s.retry_batch.is_some() {
+        reasons.push("Retrying saved recordings".into());
+    }
+    if s.has_unsaved_walkthrough_edits() {
+        reasons.push("Unsaved Walkthrough review edits".into());
+    }
+    reasons
+}
+
+fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(hk) = &mut s.hotkey_capture {
+        if ev.key == Key::Escape {
+            if (ev.mods.ctrl || ev.mods.cmd) && ev.mods.alt {
+                let chord = if cfg!(target_os = "macos") {
+                    "Cmd+Alt+Escape".to_string()
+                } else {
+                    "Ctrl+Alt+Escape".to_string()
+                };
+                hk.candidate = chord.clone();
+                let fk = hk.field_key.clone();
+                if let Some(b) = s.backend.as_ref() {
+                    hk.conflict = Some(b.controller().detect_hotkey_conflicts(&chord, Some(&fk)));
+                }
+                return true;
+            }
+            s.close_hotkey_capture();
+            return true;
+        }
+        if let Some(chord) = format_captured_key(ev) {
+            hk.candidate = chord.clone();
+            let fk = hk.field_key.clone();
+            if let Some(b) = s.backend.as_ref() {
+                hk.conflict = Some(b.controller().detect_hotkey_conflicts(&chord, Some(&fk)));
+            }
+            return true;
+        }
+    }
+
+    if s.set_deep.binding_hotkey_modal.is_some() && ev.key == Key::Escape {
+        s.close_hotkey_capture();
+        return true;
+    }
+
+    // Standard desktop window-local shortcuts (`Ctrl`/`Cmd` chords).
+    let primary_mod = ev.mods.ctrl || ev.mods.cmd;
+    if primary_mod && !ev.mods.alt {
+        let key_ch = match &ev.key {
+            Key::Command(c) => Some(c.to_ascii_lowercase()),
+            Key::Text(t) if t.len() == 1 => t.chars().next().map(|c| c.to_ascii_lowercase()),
+            _ => None,
+        };
+        if let Some(ch) = key_ch {
+            if ev.mods.shift {
+                match ch {
+                    'd' => {
+                        s.open_history_calendar();
+                        return true;
+                    }
+                    'c' => {
+                        let next = if s.window_mode == WindowMode::Compact {
+                            WindowMode::Normal
+                        } else {
+                            WindowMode::Compact
+                        };
+                        s.switch_window_mode(next);
+                        return true;
+                    }
+                    'h' if !s.client_only => {
+                        let next = if s.window_mode == WindowMode::Host {
+                            WindowMode::Normal
+                        } else {
+                            WindowMode::Host
+                        };
+                        s.switch_window_mode(next);
+                        return true;
+                    }
+                    _ => {}
+                }
+            } else {
+                match ch {
+                    ',' => {
+                        s.switch_window_mode(WindowMode::Normal);
+                        s.settings_open = !s.settings_open;
+                        if s.settings_open
+                            && let Some(b) = s.backend.clone()
+                        {
+                            b.refresh_models_and_runtime();
+                        } else {
+                            s.close_hotkey_capture();
+                        }
+                        return true;
+                    }
+                    'q' => {
+                        request_quit(s, tx);
+                        return true;
+                    }
+                    'h' if !tx.text_focused() && s.window_mode == WindowMode::Normal => {
+                        s.history_open = !s.history_open;
+                        return true;
+                    }
+                    'f' if s.viewing_entry.is_some() => {
+                        s.viewer_find_open = true;
+                        tx.focus_when_shown_and_reveal("viewer-find-input", true);
+                        return true;
+                    }
+                    'k' if s.window_mode == WindowMode::Normal => {
+                        s.settings_open = true;
+                        s.menu = None;
+                        tx.focus_when_shown_and_reveal("settings-search", true);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if ev.key == Key::Escape {
+        if s.snap_session.is_some() {
+            if let Some(sn) = &mut s.snap_session
+                && sn.editing_markup
+            {
+                sn.editing_markup = false;
+                return true;
+            }
+            s.snap_session = None;
+            windows::snap::close(s);
+            return true;
+        }
+        if s.ink_session.is_some() {
+            if let Some(ink) = &mut s.ink_session
+                && ink.tool.is_some()
+            {
+                ink.tool = None;
+                windows::ink::sync_click_through(s);
+                return true;
+            }
+            s.ink_session = None;
+            windows::ink::close(s);
+            return true;
+        }
+        if s.menu.is_some() {
+            s.menu = None;
+            return true;
+        }
+        if s.quit_confirm.is_some() {
+            s.quit_confirm = None;
+            return true;
+        }
+        if let Some(front) = s.consent_queue.front().cloned() {
+            if let Some(b) = s.backend.clone() {
+                b.respond_consent(front.request_id, false);
+            } else {
+                s.consent_queue.pop_front();
+            }
+            return true;
+        }
+        if s.confirm_dialog.is_some() {
+            s.confirm_dialog = None;
+            return true;
+        }
+        // Close nested overlay modals in strict top-down z-order BEFORE Settings underneath!
+        if pages::remote_panels::dismiss_top_overlay(s) {
+            return true;
+        }
+        if pages::settings_automate::dismiss_top_overlay(s) {
+            return true;
+        }
+        if pages::meeting_setup::dismiss_top_overlay(s) {
+            return true;
+        }
+        if pages::walkthrough::dismiss_top_overlay(s) {
+            return true;
+        }
+        if s.setup_wizard_open {
+            s.setup_wizard_open = false;
+            return true;
+        }
+        if s.profile_editor.is_some() {
+            s.profile_editor = None;
+            return true;
+        }
+        if let Some(lr) = s.log_review.take() {
+            if let Some(b) = s.backend.clone() {
+                b.close_log_review(lr.review_id);
+            }
+            return true;
+        }
+        if s.update_modal.open {
+            s.update_modal.open = false;
+            return true;
+        }
+        if s.logs_open {
+            s.logs_open = false;
+            return true;
+        }
+        if s.scratchpad_open {
+            s.scratchpad_open = false;
+            return true;
+        }
+        if s.settings_open {
+            if !s.settings_query.text.is_empty() {
+                s.settings_query = rune::TextEdit::new("");
+            } else {
+                s.settings_open = false;
+                s.close_hotkey_capture();
+            }
+            return true;
+        }
+        if s.stats_open {
+            s.stats_open = false;
+            return true;
+        }
+        if s.history_calendar.is_some() {
+            s.history_calendar = None;
+            return true;
+        }
+        if s.history_export.is_some() {
+            s.history_export = None;
+            return true;
+        }
+        if s.viewing_entry.is_some() {
+            if s.viewer_find_open {
+                s.viewer_find_open = false;
+            } else {
+                s.viewing_entry = None;
+            }
+            return true;
+        }
+        if s.history_open {
+            s.history_open = false;
+            return true;
+        }
+        if s.is_busy_dictating() {
+            s.dispatch_cancel_dictation(tx);
+            return true;
+        }
+    }
+    false
+}
+
+fn request_quit(s: &mut AppState, tx: &mut Tx) {
+    let reasons = collect_quit_reasons(s);
+    if reasons.is_empty() {
+        s.shutdown();
+        tx.quit();
+    } else {
+        s.quit_confirm = Some(state::QuitConfirmState { reasons });
+        tx.focus_when_shown("quit-keep-open", true);
+        tx.wake_after(Duration::ZERO);
+    }
+}
+
+fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
+    if s.tray_available
+        && s.settings.minimize_to_tray
+        && let Some(bridge) = &s.backend
+        && !bridge.controller().is_shutting_down()
+    {
+        return CloseResponse::Close;
+    }
+    let reasons = collect_quit_reasons(s);
+    if !reasons.is_empty() {
+        s.quit_confirm = Some(state::QuitConfirmState { reasons });
+        tx.wake_after(Duration::ZERO);
+        return CloseResponse::Defer;
+    }
+    s.shutdown();
+    // Always terminate the process when not minimizing to tray; otherwise `keep_running()`
+    // would leave a dead background tray zombie with a shut-down backend.
+    tx.quit();
+    CloseResponse::Close
+}
+
+fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
+    let reasons = collect_quit_reasons(s);
+    if !reasons.is_empty() {
+        s.quit_confirm = Some(state::QuitConfirmState { reasons });
+        tx.wake_after(Duration::ZERO);
+        return QuitResponse::Defer;
+    }
+    s.shutdown();
+    QuitResponse::Quit
+}
+
+fn on_quit(s: &mut AppState, _tx: &mut Tx) {
+    s.shutdown();
+}
+
+fn scene_recording(s: &mut AppState, look: RecordingOverlayLook, phase: OverlayPhase) {
+    s.look = look;
+    s.overlay_phase = OverlayPhase::Recording;
+    s.live_preview_text =
+        "Please send the updated walkthrough to the team before our review on Thursday.".into();
+    for _ in 0..180 {
+        s.step(1.0 / 60.0);
+    }
+    if phase != OverlayPhase::Recording {
+        s.overlay_phase = phase;
+        s.overlay_age = 0.65;
+    }
+    s.repaint_live_shapes(s.painted_dark.get());
+}
+
+fn default_offline_state() -> AppState {
+    AppState::new_with_backend(None, true)
+}
+
+/// Verify that the packaged desktop can lay out Quick Record without a
+/// display, a running app, or access to the user's settings and devices.
+pub fn verify_bundled_ui() -> bool {
+    let mut rt = rune::Runtime::new(
+        default_offline_state(),
+        view,
+        (1220.0, 760.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.find("qr-record-btn")
+        .is_some_and(|(x, y)| (0.0..1220.0).contains(&x) && (0.0..760.0).contains(&y))
+}
+
+fn make_spec() -> AppSpec<AppState> {
+    let mut spec = AppSpec::new("OpenWhisper", (1220.0, 760.0), default_offline_state, view);
+    spec.min_size = Some((420.0, 520.0));
+    spec.poll = Some(poll);
+    spec.scenes = &[
+        ("quick", |_| {}),
+        ("recording", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
+        }),
+        ("aurora", |s| {
+            scene_recording(s, RecordingOverlayLook::Aurora, OverlayPhase::Recording);
+        }),
+        ("fish", |s| {
+            scene_recording(s, RecordingOverlayLook::Fish, OverlayPhase::Recording);
+        }),
+        ("cleaning", |s| {
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Cleaning);
+        }),
+        ("history", |s| {
+            s.history_open = true;
+        }),
+        ("result", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.show_dictation_result(entry);
+            }
+        }),
+        ("reader", |s| {
+            if let Some(entry) = s.history.first().cloned() {
+                s.open_history_entry(entry);
+            }
+        }),
+        ("export", |s| {
+            s.history_export = Some(pages::extra_modals::default_export_state());
+            s.load_archive();
+        }),
+        ("meeting", |s| {
+            s.page = Page::Meeting;
+        }),
+        ("walkthrough", |s| {
+            s.page = Page::Walkthrough;
+        }),
+        ("settings", |s| {
+            s.settings_open = true;
+            s.set_deep.show_home = false;
+            s.settings_group = SettingsGroup::Appearance;
+            s.step(0.05);
+        }),
+        ("settings-home", |s| {
+            s.settings_open = true;
+            s.set_deep.show_home = true;
+            s.step(0.05);
+        }),
+        ("stats", |s| {
+            s.stats_open = true;
+        }),
+        ("light", |s| {
+            s.dark_override = Some(false);
+            s.painted_dark.set(false);
+        }),
+        ("walkthrough-column", |s| {
+            s.page = Page::Walkthrough;
+            s.walkthrough_recording = true;
+            s.walkthrough_ui.elapsed_secs = 42.0;
+            s.walkthrough_ui.writing_label = Some("Streaming live narration…".into());
+            s.headless_surface_preview = Some("walkthrough-column");
+            for _ in 0..40 {
+                s.step(1.0 / 60.0);
+            }
+        }),
+        ("walkthrough-ready", |s| {
+            s.page = Page::Walkthrough;
+            s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(
+                WalkthroughReady::preview_sample(
+                    "wt-sample-1".into(),
+                    "Configure Parakeet GPU Acceleration".into(),
+                    Some("W-007".into()),
+                    3,
+                    95,
+                ),
+            ));
+            s.headless_surface_preview = Some("walkthrough-ready");
+        }),
+        ("snap", |s| {
+            let mut sn = SnapSessionState::new(
+                SnapDestination::Standalone,
+                make_demo_screenshot(0, 1280, 800),
+                false,
+            );
+            sn.has_selection = true;
+            sn.selection = [0.14, 0.14, 0.72, 0.68];
+            s.snap_session = Some(sn);
+            s.headless_surface_preview = Some("snap");
+        }),
+        ("snap-markup", |s| {
+            let mut sn = SnapSessionState::new(
+                SnapDestination::WalkthroughShot {
+                    walkthrough_id: "wt-sample-1".into(),
+                    shot_id: Some("shot-1".into()),
+                },
+                make_demo_screenshot(0, 1280, 800),
+                true,
+            );
+            sn.marks = vec![
+                SnapMark {
+                    id: 1,
+                    tool: SnapTool::Box,
+                    color_idx: 1,
+                    stroke_width: 3.5,
+                    start: [0.34, 0.21],
+                    end: [0.85, 0.43],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: true,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 2,
+                    tool: SnapTool::Arrow,
+                    color_idx: 0,
+                    stroke_width: 4.0,
+                    start: [0.58, 0.56],
+                    end: [0.76, 0.34],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 3,
+                    tool: SnapTool::Step,
+                    color_idx: 3,
+                    stroke_width: 3.5,
+                    start: [0.34, 0.21],
+                    end: [0.34, 0.21],
+                    points: Vec::new(),
+                    step_num: 1,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 4,
+                    tool: SnapTool::Redact,
+                    color_idx: 7,
+                    stroke_width: 3.5,
+                    start: [0.37, 0.55],
+                    end: [0.62, 0.62],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "pixelate".into(),
+                },
+            ];
+            s.snap_session = Some(sn);
+            s.headless_surface_preview = Some("snap");
+        }),
+        ("ink", |s| {
+            let mut ink = InkSessionState::new("wt-sample-1".into(), true, 3);
+            ink.region_rect = Some([0.11, 0.12, 0.78, 0.74]);
+            ink.marks = vec![
+                SnapMark {
+                    id: 1,
+                    tool: SnapTool::Arrow,
+                    color_idx: 0,
+                    stroke_width: 4.5,
+                    start: [0.46, 0.64],
+                    end: [0.74, 0.30],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 2,
+                    tool: SnapTool::Ellipse,
+                    color_idx: 2,
+                    stroke_width: 3.5,
+                    start: [0.72, 0.22],
+                    end: [0.85, 0.35],
+                    points: Vec::new(),
+                    step_num: 0,
+                    text: String::new(),
+                    infill: true,
+                    redact_style: "blackout".into(),
+                },
+                SnapMark {
+                    id: 3,
+                    tool: SnapTool::Step,
+                    color_idx: 3,
+                    stroke_width: 3.5,
+                    start: [0.44, 0.65],
+                    end: [0.44, 0.65],
+                    points: Vec::new(),
+                    step_num: 1,
+                    text: String::new(),
+                    infill: false,
+                    redact_style: "blackout".into(),
+                },
+            ];
+            s.ink_session = Some(ink);
+            s.headless_surface_preview = Some("ink");
+        }),
+        ("call-card", |s| {
+            s.call_card = Some(CallCardUiState::new(CallCard::Offer {
+                id: 1,
+                headline: "Zoom call detected".into(),
+                meeting: Some("Weekly Architecture Sync — Start Meeting Mode?".into()),
+                app: "Zoom".into(),
+                can_always_record: true,
+                seconds: 15,
+            }));
+            s.headless_surface_preview = Some("call-card");
+        }),
+        ("compact", |s| {
+            s.window_mode = WindowMode::Compact;
+            scene_recording(s, RecordingOverlayLook::Bars, OverlayPhase::Recording);
+        }),
+        ("host", |s| {
+            s.window_mode = WindowMode::Host;
+        }),
+        ("calendar", |s| {
+            s.history_open = true;
+            s.history_calendar = Some(HistoryCalendarState {
+                year: 2026,
+                month: 12,
+                selected_day: Some((2026, 12, 29)),
+            });
+            s.load_archive();
+        }),
+        ("log-review", |s| {
+            s.log_review = Some(pages::extra_modals::sample_log_review());
+        }),
+        ("actions", |s| {
+            s.settings_open = true;
+            s.set_deep.show_home = false;
+            s.settings_group = SettingsGroup::Automation;
+        }),
+    ];
+    spec
+}
+
+/// Launch the OpenWhisper Rune desktop application.
+pub fn run(config: LaunchConfig) {
+    let offline = config.demo_mode || config.headless_snap;
+    let spec = make_spec();
+    let mut app = App::new_with(spec, move || {
+        if offline {
+            AppState::new_with_backend(None, true)
+        } else {
+            AppState::new_booting()
+        }
+    })
+    .titlebar(Titlebar::new(44.0))
+    .recover_panics(true)
+    .on_key_capture(on_key_capture)
+    .on_close_request(on_close_request)
+    .on_quit_request(on_quit_request)
+    .on_quit(on_quit);
+
+    let handle = app.handle();
+    let main_handle_for_state = handle.clone();
+    handle.update(move |s, _| s.main_handle = Some(main_handle_for_state));
+    let _tray_guard = if !offline {
+        let tray = tray::install_tray(handle.clone());
+        if let Some(tray_arc) = &tray {
+            app = app.keep_running();
+            let tray_state = std::sync::Arc::clone(tray_arc);
+            handle.update(move |s, _| {
+                s.tray_available = true;
+                s.tray = Some(tray_state);
+            });
+        }
+        tray
+    } else {
+        None
+    };
+
+    if !offline {
+        let data_dir = config.data_dir;
+        let boot_handle = handle.clone();
+        let mut started = false;
+        app = app.on_ready(move |_| {
+            if started {
+                return;
+            }
+            started = true;
+            let data_dir = data_dir.clone();
+            let boot_handle = boot_handle.clone();
+            let error_handle = boot_handle.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("ow-rune-boot".into())
+                .spawn(move || match BackendBridge::boot(data_dir) {
+                    Ok(bridge) => {
+                        let snap = bridge.collect_initial_snapshot();
+                        bridge.attach(boot_handle.clone());
+                        let ready = bridge.clone();
+                        boot_handle.update(move |s, tx| {
+                            s.apply_initial_snapshot(ready, snap, tx);
+                        });
+                        bridge.start_services(boot_handle);
+                        info!("OpenWhisper Rune desktop UI ready");
+                    }
+                    Err(err) => {
+                        error!("{err}");
+                        if err.to_ascii_lowercase().contains("already running") {
+                            boot_handle.quit();
+                        } else {
+                            let msg = err.clone();
+                            boot_handle.update(move |s, tx| {
+                                s.booting = false;
+                                s.boot_error = Some(msg.clone());
+                                s.toast(msg, state::ToastTone::Danger, tx);
+                            });
+                        }
+                    }
+                })
+            {
+                error!("failed to spawn OpenWhisper boot thread: {err}");
+                error_handle.update(move |s, _| {
+                    s.booting = false;
+                    s.boot_error = Some(format!("Could not start OpenWhisper: {err}"));
+                });
+            }
+        });
+    }
+
+    app.run();
+}

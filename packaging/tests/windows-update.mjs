@@ -1,18 +1,17 @@
 // Install an older build, then update it through its own window from a local feed.
 // First a broken release, which must roll back, then a good one. CI runners only:
 // this installs the app and changes the user's profile and registry.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, createReadStream, cpSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, createReadStream, cpSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
+import { promisify } from "node:util";
 import { basename, join, resolve } from "node:path";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted")
   throw new Error("Run this only on a disposable GitHub-hosted runner.");
 
 const [setup, oldVersion, goodZip, goodVersion, brokenZip, brokenVersion] = process.argv.slice(2);
-const { chromium } = createRequire(join(process.env.PLAYWRIGHT_DIR, "package.json"))("playwright-core");
 const out = resolve("out/update-test");
 mkdirSync(out, { recursive: true });
 const app = join(process.env.LOCALAPPDATA, "Programs", "OpenWhisper-Rust");
@@ -62,50 +61,36 @@ const displayVersion = () =>
 const pids = () => [...spawnSync("tasklist", ["/fi", "imagename eq openwhisper.exe", "/fo", "csv", "/nh"], { encoding: "utf8" })
   .stdout.matchAll(/"openwhisper\.exe","(\d+)"/gi)].map(m => m[1]);
 
-let browser;
-async function connect() {
-  return until("the app window", 120, async () => {
-    await browser?.close().catch(() => {});
-    browser = await chromium.connectOverCDP("http://127.0.0.1:9333", { timeout: 5000 });
-    for (const page of browser.contexts().flatMap(c => c.pages())) {
-      if (await page.locator(".ow-titlebar__right").count().catch(() => 0)) return page;
-    }
-  });
-}
-const invoke = (page, command, args = {}) =>
-  page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
-const runningVersion = async page => (await invoke(page, "check_for_updates")).currentVersion;
-
-// The automatic check after launch puts a notice in the title bar.
-async function openNotice(page) {
-  const notice = page.locator("#updateNoticeButton");
-  await notice.waitFor({ timeout: 60_000 });
-  check(`the title bar offers ${offered.version}`, (await notice.innerText()).includes(offered.version));
-  await notice.click();
-}
-// The next automatic check is hours away, so ask for one.
-async function openMenu(page) {
-  await page.getByRole("button", { name: "Help", exact: true }).or(page.getByRole("menuitem", { name: "Help", exact: true })).click();
-  await page.getByRole("menuitem", { name: "Check for Updates..." }).click();
+// Keep the local HTTP feed responsive while UI Automation waits for Rune.
+const run = promisify(execFile);
+const profile = join(data, "openwhisper_settings.json");
+async function ui(name, action = "Wait", capture) {
+  const args = ["-NoProfile", "-File", resolve("packaging/tests/windows-update-ui.ps1"),
+    "-Name", name, "-Action", action];
+  if (capture) args.push("-Capture", join(out, `${capture}.png`));
+  try {
+    console.log((await run("powershell.exe", args, { timeout: 100_000 })).stdout.trim());
+  } catch (err) {
+    console.log(err.stdout, err.stderr);
+    throw err;
+  }
 }
 
-async function applyOffer(page, label, open) {
+async function openUpdates() {
+  await ui("Settings", "Press");
+  await ui("Software Updates", "Press");
+}
+
+async function applyOffer(label) {
   const before = pids();
-  await open(page);
-  await page.getByText(`OpenWhisper ${offered.version} is available`).waitFor({ timeout: 60_000 });
-  check(`${label}: the update window offers ${offered.version}`, true);
-  await page.screenshot({ path: join(out, `${label}-offer.png`) });
-  await page.getByRole("button", { name: "Download and install" }).click();
+  await ui(`OpenWhisper ${offered.version} is available`, "Wait", `${label}-offer`);
+  await ui("Download & Install", "Press");
+  await ui("Quit to Restart", "Press");
   await until("the app to quit and start again", 240, () => {
     const now = pids();
     return now.length && now.every(pid => !before.includes(pid));
   });
-  // The health check is a short-lived process of the same name. Wait for the real window.
-  return until("the restarted window", 240, async () => {
-    const next = await connect();
-    await invoke(next, "check_for_updates");
-    return next;
-  });
+  // UI Automation will wait for a real window, ignoring the DB health probe.
 }
 
 try {
@@ -113,10 +98,8 @@ try {
   check("the older version installs", install.status === 0, String(install.error ?? install.status));
   check("Windows lists the older version", displayVersion() === oldVersion, displayVersion());
 
-  // Runners are elevated, where WebView2 takes extra arguments only from machine policy.
-  const policy = spawnSync("reg", ["add", "HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments",
-    "/v", "openwhisper.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9333", "/f"], { encoding: "utf8" });
-  check("the test can watch the window", policy.status === 0, policy.stderr);
+  mkdirSync(data, { recursive: true });
+  writeFileSync(profile, JSON.stringify({ guided_setup_state: "completed", update_beta_track_enabled: false }));
 
   offered = { zip: resolve(brokenZip), version: brokenVersion };
   spawn(join(app, "openwhisper.exe"), [], {
@@ -126,45 +109,40 @@ try {
       OPENWHISPER_UPDATE_FEED_URL: `${origin}/releases/latest`,
     },
   }).unref();
-  let page = await connect();
-  const stable = await invoke(page, "check_for_updates");
-  check("the older version is running", stable.currentVersion === oldVersion, stable.currentVersion);
-  check("beta updates off: no alpha is offered", !stable.updateAvailable && stable.channel === "stable", JSON.stringify(stable));
-
-  await invoke(page, "update_settings", { patch: { guidedSetupState: "completed", betaChannel: true } });
-  await page.reload();
-  page = await connect();
-
-  page = await applyOffer(page, "broken", openNotice);
-  check("broken: the previous version is running again", await runningVersion(page) === oldVersion);
+  await openUpdates();
+  await ui(`Installed version: v${oldVersion}`);
+  await ui("No stable release has been published yet. Turn on Get beta updates to receive test releases.");
+  await ui("Beta channel", "Toggle");
+  await until("beta preference saved", 15, () => JSON.parse(readFileSync(profile, "utf8")).update_beta_track_enabled);
+  await ui("Done", "Press");
+  await ui("Close", "Press");
+  await ui(`Update ${brokenVersion} available`, "Press");
+  await applyOffer("broken");
+  await ui("Previous update failed and was rolled back", "Wait", "broken-rolled-back");
+  await ui(`Installed version: v${oldVersion}`);
   check("broken: Windows still lists the previous version", displayVersion() === oldVersion, displayVersion());
-  await page.getByText("Previous update failed and was rolled back").waitFor({ timeout: 30_000 });
-  await page.screenshot({ path: join(out, "broken-rolled-back.png") });
 
   offered = { zip: resolve(goodZip), version: goodVersion };
-  await page.reload();
-  page = await connect();
-  page = await applyOffer(page, "good", openMenu);
-  check("good: the new version is running", await runningVersion(page) === goodVersion);
+  await ui("Check Again", "Press");
+  await applyOffer("good");
+  await openUpdates();
+  await ui(`Installed version: v${goodVersion}`);
+  await ui("OpenWhisper is up to date", "Wait", "good-updated");
   check("good: Windows lists the new version", displayVersion() === goodVersion, displayVersion());
-  const settled = await invoke(page, "check_for_updates");
-  check("good: settings are kept and nothing newer is offered", settled.channel === "beta" && !settled.updateAvailable, JSON.stringify(settled));
+  check("good: beta preference kept", JSON.parse(readFileSync(profile, "utf8")).update_beta_track_enabled);
   check("good: the uninstaller is kept", existsSync(join(app, "unins000.exe")));
-  await page.screenshot({ path: join(out, "good-updated.png") });
 } catch (err) {
   // Artifacts are awkward to read from a failed run, so leave the evidence in the log.
   console.log(spawnSync("powershell", ["-NoProfile", "-Command",
-    "Get-CimInstance Win32_Process | Where-Object Name -match 'openwhisper|msedgewebview2' | Format-List Name,ProcessId,CommandLine | Out-String -Width 2000"],
+    "Get-CimInstance Win32_Process | Where-Object Name -match 'openwhisper' | Format-List Name,ProcessId,CommandLine | Out-String -Width 2000"],
     { encoding: "utf8" }).stdout);
   for (const dir of [join(data, "logs"), join(data, "updates")])
     for (const name of existsSync(dir) ? readdirSync(dir) : [])
       if (/\.(log|txt|json)$/.test(name)) console.log(`--- ${name}\n${readFileSync(join(dir, name), "utf8").slice(-4000)}`);
   throw err;
 } finally {
-  await browser?.contexts().flatMap(c => c.pages())[0]?.screenshot({ path: join(out, "last.png"), timeout: 5000 }).catch(() => {});
   if (existsSync(join(data, "logs"))) cpSync(join(data, "logs"), join(out, "logs"), { recursive: true });
   spawnSync("taskkill", ["/f", "/im", "openwhisper.exe"]);
-  await browser?.close().catch(() => {});
   server.close();
 }
 process.exit(0);

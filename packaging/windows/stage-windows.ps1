@@ -4,7 +4,6 @@
 
 .DESCRIPTION
     Copies built openwhisper.exe, openwhisper-cli.exe, openwhisper-updater.exe,
-    WebView2Loader.dll (when present in the Cargo target tree or specified explicitly),
     and generates THIRD-PARTY-NOTICES.txt plus the .openwhisper-update.json manifest
     with SHA-256 digests for every staged file.
 
@@ -20,10 +19,6 @@
 
 .PARAMETER StageDir
     Destination staging folder (default: out\stage\win64).
-
-.PARAMETER WebView2Loader
-    Optional explicit path to WebView2Loader.dll. When omitted, the script searches
-    TargetDir and Cargo build outputs under target\release\build\webview2-com-sys-*.
 
 .PARAMETER NoticesPath
     Optional pre-generated THIRD-PARTY-NOTICES.txt path. When omitted and -SkipNotices
@@ -57,7 +52,6 @@ param(
     [string]$Version,
     [string]$TargetDir,
     [string]$StageDir,
-    [string]$WebView2Loader,
     [string]$NoticesPath,
     [switch]$SkipNotices,
     [switch]$CreateArchive,
@@ -118,39 +112,6 @@ function Write-Utf8NoBom {
     [IO.File]::WriteAllText($Path, $normalized, $encoding)
 }
 
-function Find-WebView2Loader {
-    param(
-        [string]$ExplicitPath,
-        [Parameter(Mandatory)][string]$CargoTargetDir
-    )
-    if ($ExplicitPath) {
-        if (-not (Test-Path -LiteralPath $ExplicitPath -PathType Leaf)) {
-            throw "WebView2Loader.dll not found at explicit path: $ExplicitPath"
-        }
-        return (Resolve-Path -LiteralPath $ExplicitPath).Path
-    }
-    $direct = Join-Path $CargoTargetDir 'WebView2Loader.dll'
-    if (Test-Path -LiteralPath $direct -PathType Leaf) {
-        return $direct
-    }
-    $buildDir = Join-Path $CargoTargetDir 'build'
-    if (Test-Path -LiteralPath $buildDir -PathType Container) {
-        $found = Get-ChildItem -LiteralPath $buildDir -Recurse -File -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'x64' } |
-            Sort-Object LastWriteTimeUtc -Descending |
-            Select-Object -First 1
-        if (-not $found) {
-            $found = Get-ChildItem -LiteralPath $buildDir -Recurse -File -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTimeUtc -Descending |
-                Select-Object -First 1
-        }
-        if ($found) {
-            return $found.FullName
-        }
-    }
-    return $null
-}
-
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $OutRoot = Join-Path $RepoRoot 'out'
 
@@ -200,7 +161,7 @@ if ($RefreshManifest) {
     foreach ($bin in $RequiredBins) {
         $binPath = Join-Path $TargetDir $bin
         if (-not (Test-Path -LiteralPath $binPath -PathType Leaf)) {
-            throw "Required binary '$bin' not found in $TargetDir. Build release binaries first (cargo build --release --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater)."
+            throw "Required binary '$bin' not found in $TargetDir. Build release binaries first (cargo build --release --locked -p openwhisper-rune -p ow-cli --bins)."
         }
     }
 
@@ -213,14 +174,6 @@ if ($RefreshManifest) {
     foreach ($bin in $RequiredBins) {
         Copy-Item -LiteralPath (Join-Path $TargetDir $bin) -Destination (Join-Path $StageDir $bin)
         Write-Host "    staged $bin"
-    }
-
-    $LoaderPath = Find-WebView2Loader -ExplicitPath $WebView2Loader -CargoTargetDir $TargetDir
-    if ($LoaderPath) {
-        Copy-Item -LiteralPath $LoaderPath -Destination (Join-Path $StageDir 'WebView2Loader.dll')
-        Write-Host "    staged WebView2Loader.dll ($LoaderPath)"
-    } else {
-        Write-Host "    WebView2Loader.dll not present as a loose DLL (statically embedded by Tauri or using system Edge WebView2)." -ForegroundColor Yellow
     }
 
     $NoticeDest = Join-Path $StageDir 'THIRD-PARTY-NOTICES.txt'
@@ -256,7 +209,7 @@ if ($RefreshManifest) {
 if ($Edition -eq 'client') {
     # The speech catalog is compiled into ow-core. Client bundles contain no
     # additional native engines, downloadable data or Python libraries.
-    $allowed = $RequiredBins + @('WebView2Loader.dll', 'THIRD-PARTY-NOTICES.txt', 'edition.json', '.openwhisper-update.json')
+    $allowed = $RequiredBins + @('THIRD-PARTY-NOTICES.txt', 'edition.json', '.openwhisper-update.json')
     foreach ($item in Get-ChildItem -LiteralPath $StageDir -Force) {
         if ($item.PSIsContainer -or $item.Name -notin $allowed -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Unexpected client payload: $($item.Name)"

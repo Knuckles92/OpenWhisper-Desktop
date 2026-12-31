@@ -232,7 +232,7 @@ def compare(source: Path) -> list[str]:
     flags = re.findall(r"^  (?:-h, )?(--[\w-]+)", usage, re.M)
     if not flags:
         failures.append("Could not find public CLI options")
-    for command in ("src-tauri/src/main.rs", "crates/ow-cli/src/lib.rs"):
+    for command in ("crates/ow-rune/src/main.rs", "src-tauri/src/main.rs", "crates/ow-cli/src/lib.rs"):
         dispatcher = read(ROOT / command)
         for flag in flags:
             if f'"{flag}"' not in dispatcher:

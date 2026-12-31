@@ -24,14 +24,13 @@ The [intentional differences](port/differences.md#rust-decisions) explain change
 
 ## Run the app
 
-Build the frontend before compiling the desktop host so Tauri embeds the current assets.
+Build the native desktop, CLI and updater together. The [Rune review](audit/rune.md) lists the current desktop checks. Historical WebView and browser checks below apply to the optional Tauri shell.
 
 ```powershell
-npm run ui:build
-cargo build --release --locked --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater
+cargo build --release --locked -p openwhisper-rune -p ow-cli --bins
 ```
 
-The resulting executable is `target\release\openwhisper.exe`. It requires WebView2 on Windows. Speech engines and models install separately. In Guided Setup, choose local speech, review the package list and choose **Download and install**. Quick Record also offers setup if the engine is missing. The Windows default recording shortcut is **Num \*** on the numeric keypad. **Num -** cancels. Shortcuts can be changed in Settings.
+The resulting executable is `target\release\openwhisper.exe`. Speech engines and models install separately. In Guided Setup, choose local speech, review the package list and choose **Download and install**. Quick Record also offers setup if the engine is missing. The Windows default recording shortcut is **Num \*** on the numeric keypad. **Num -** cancels. Shortcuts can be changed in Settings.
 
 The default Windows profile is `%LOCALAPPDATA%\OpenWhisper-Rust`. An explicit `OPENWHISPER_DATA_DIR` overrides the data location. Keep this separate from the Python installation. Restore a backup into the Rust profile to bring over existing history. The import checks below use temporary profiles.
 

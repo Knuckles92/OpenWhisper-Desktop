@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Generate THIRD-PARTY-NOTICES.txt from Cargo metadata and ui/package-lock.json.
+    Generate THIRD-PARTY-NOTICES.txt from Cargo metadata for Rune and the CLI.
 
 .DESCRIPTION
     Aggregates third-party Rust crate licenses via `cargo metadata --format-version 1`
-    and third-party frontend npm package licenses from `ui/package-lock.json` into a
+    for the desktop, CLI and updater binaries into a
     deterministic UTF-8 (LF, no BOM) THIRD-PARTY-NOTICES.txt file suitable for
     bundling into Windows, Linux, and macOS installers.
 
@@ -12,12 +12,11 @@
     Destination path for THIRD-PARTY-NOTICES.txt (default: out\THIRD-PARTY-NOTICES.txt).
 
 .PARAMETER RepoRoot
-    Repository root containing Cargo.toml and ui\package-lock.json (default: two levels
+    Repository root containing Cargo.toml (default: two levels
     above this script).
 
 .PARAMETER IncludeDevNpm
-    Include devDependencies from ui/package-lock.json (marked as [dev]). Default: false
-    (runtime dependencies only).
+    Also include legacy frontend dependencies, including devDependencies.
 
 .PARAMETER TargetTriple
     Restrict Cargo to the packaged platform. This allows offline generation
@@ -81,7 +80,7 @@ function Get-RustCrateNotices {
     $lockPath = Join-Path $Root 'Cargo.lock'
     $targetArgs = @()
     if ($TargetTriple) {
-        $targetArgs = @('--filter-platform', $TargetTriple, '--features', 'tauri/custom-protocol')
+        $targetArgs = @('--filter-platform', $TargetTriple)
     }
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -115,9 +114,31 @@ function Get-RustCrateNotices {
         [void]$workspaceIds.Add([string]$id)
     }
 
+    # Cargo metadata includes every workspace member. Walk only normal
+    # dependencies reachable from the binaries in the release archive.
+    $nodes = @{}
+    foreach ($node in $meta.resolve.nodes) { $nodes[$node.id] = $node }
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $included = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($pkg in $meta.packages) {
+        if ($workspaceIds.Contains($pkg.id) -and $pkg.name -in @('openwhisper-rune', 'ow-cli')) {
+            $pending.Push($pkg.id)
+        }
+    }
+    if ($pending.Count -ne 2) { throw 'Could not resolve the native release binaries.' }
+    while ($pending.Count) {
+        $id = $pending.Pop()
+        if (-not $included.Add($id)) { continue }
+        foreach ($dep in $nodes[$id].deps) {
+            foreach ($kind in $dep.dep_kinds) {
+                if ($null -eq $kind.kind) { $pending.Push($dep.pkg); break }
+            }
+        }
+    }
+
     $byKey = @{}
     foreach ($pkg in $meta.packages) {
-        if ($workspaceIds.Contains([string]$pkg.id)) {
+        if (-not $included.Contains($pkg.id) -or $workspaceIds.Contains([string]$pkg.id)) {
             continue
         }
         $key = "$($pkg.name)@$($pkg.version)"
@@ -237,7 +258,10 @@ function Get-NpmPackageNotices {
 
 $RustCrates = if ($SkipCargo) { @() } else { @(Get-RustCrateNotices -Root $RepoRoot) }
 $UiLockPath = Join-Path (Join-Path $RepoRoot 'ui') 'package-lock.json'
-$NpmPackages = @(Get-NpmPackageNotices -LockfilePath $UiLockPath -IncludeDev:$IncludeDevNpm)
+$NpmPackages = @()
+if ($IncludeDevNpm -or $SkipCargo) {
+    $NpmPackages = @(Get-NpmPackageNotices -LockfilePath $UiLockPath -IncludeDev:$IncludeDevNpm)
+}
 
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add('===============================================================================')
@@ -245,7 +269,7 @@ $lines.Add('OpenWhisper — Third-Party Software Notices')
 $lines.Add('===============================================================================')
 $lines.Add('')
 $lines.Add('OpenWhisper itself is licensed under the MIT License.')
-$lines.Add('This file lists third-party Rust crates and frontend npm packages included in')
+$lines.Add('This file lists third-party dependencies included in')
 $lines.Add('OpenWhisper builds. Each component remains under its respective license.')
 $lines.Add('')
 $lines.Add('Optional dynamically loaded runtimes (NeMo-Speech.cpp, transcribe.cpp,')
@@ -270,17 +294,14 @@ if ($RustCrates.Count -eq 0) {
 $lines.Add('')
 
 $lines.Add('-------------------------------------------------------------------------------')
-$lines.Add("2. Frontend npm Packages ($($NpmPackages.Count))")
-$lines.Add('-------------------------------------------------------------------------------')
-if ($NpmPackages.Count -eq 0) {
-    $lines.Add('(none collected)')
-} else {
+if ($NpmPackages.Count -gt 0) {
+    $lines.Add("2. Legacy frontend npm packages ($($NpmPackages.Count))")
     foreach ($pkg in $NpmPackages) {
         $tag = if ($pkg.IsDev) { ' [dev]' } else { '' }
         $lines.Add("- $($pkg.Name) $($pkg.Version) | $($pkg.License)$tag")
     }
+    $lines.Add('')
 }
-$lines.Add('')
 
 $outputText = ($lines -join "`n") + "`n"
 Write-Utf8NoBom -Path $OutPath -Content $outputText

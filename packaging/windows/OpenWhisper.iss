@@ -1,4 +1,4 @@
-; Inno Setup script for OpenWhisper (Rust + Tauri v2)
+; Inno Setup script for OpenWhisper (Rust + Rune)
 ;
 ; Per-user installation into %LOCALAPPDATA%\Programs\OpenWhisper-Rust with no UAC
 ; prompt or administrator privileges required. Users can still elevate via the
@@ -126,10 +126,6 @@ Source: "{#SourceDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\{#CliExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\{#UpdaterExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\edition.json"; DestDir: "{app}"; Flags: ignoreversion
-#if FileExists(AddBackslash(SourceDir) + "WebView2Loader.dll")
-  #define IncludeLoader
-Source: "{#SourceDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
-#endif
 #if FileExists(AddBackslash(SourceDir) + "THIRD-PARTY-NOTICES.txt")
   #define IncludeNotices
 Source: "{#SourceDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion

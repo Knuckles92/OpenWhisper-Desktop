@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the OpenWhisper Debian/Ubuntu (.deb) package and optional portable tarball.
 #
-# Installs the compiled Rust/Tauri binaries under /usr/lib/openwhisper/ with
+# Installs the compiled Rust/Rune binaries under /usr/lib/openwhisper/ with
 # /usr/bin/openwhisper, /usr/bin/ow and /usr/bin/openwhisper-cli symlinks, XDG desktop entry,
 # hicolor icons, and third-party notices.
 set -Eeuo pipefail
@@ -288,7 +288,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: Fiori Labs <support@fiorilabs.tech>
 Homepage: https://openwhisper.app
-Depends: libc6 (>= 2.31), libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libayatana-appindicator3-1 | libappindicator3-1, libasound2 | libasound2t64, libssl3 | libssl1.1
+Depends: libc6 (>= 2.31), libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1, libasound2 | libasound2t64, libssl3 | libssl1.1
 Recommends: gnome-keyring, pulseaudio-utils, wl-clipboard, xclip, wtype | xdotool, grim | scrot, libsecret-tools, x11-utils, ffmpeg
 Installed-Size: ${INSTALLED_SIZE}
 Description: $APP_DESCRIPTION

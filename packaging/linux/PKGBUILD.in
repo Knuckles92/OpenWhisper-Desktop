@@ -8,17 +8,19 @@ replaces=('@CONFLICT@')
 if [[ "$pkgname" == openwhisper-client ]]; then provides=('openwhisper'); fi
 pkgver=@VERSION@
 pkgrel=@PKGREL@
-pkgdesc='@DESCRIPTION@ (Rust + Tauri v2)'
+pkgdesc='@DESCRIPTION@ (Rust + Rune)'
 arch=('@ARCH@')
 url='https://openwhisper.app'
 license=('MIT')
 depends=(
     'alsa-lib'
-    'gtk3'
     'hicolor-icon-theme'
-    'libayatana-appindicator'
+    'libxcb'
+    'libxkbcommon'
+    'libxkbcommon-x11'
     'openssl'
-    'webkit2gtk-4.1'
+    'vulkan-icd-loader'
+    'wayland'
 )
 optdepends=(
     'gnome-keyring: Secret Service credential storage for API keys'

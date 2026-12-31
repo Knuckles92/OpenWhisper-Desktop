@@ -12,10 +12,10 @@ on:
       - crates/ow-cli/src/updater.rs
       - crates/ow-platform/src/updater.rs
       - crates/ow-platform/src/updater/**
-      - src-tauri/src/bootstrap.rs
-      - src-tauri/src/controller/updates.rs
-      - ui/src/components/AppUpdateModal.tsx
-      - ui/src/components/UpdateInstaller.tsx
+      - crates/ow-app/src/bootstrap.rs
+      - crates/ow-app/src/controller/updates.rs
+      - crates/ow-rune/src/**
+      - packaging/tests/windows-update-ui.ps1
 
 permissions:
   contents: read
@@ -44,12 +44,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - name: Build UI
-        run: |
-          npm --prefix ui ci
-          npm run ui:build
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -60,7 +54,7 @@ jobs:
           function Build([string]$Version) {
             $toml = Get-Content Cargo.toml -Raw
             [regex]::new('(?m)^version = "[^"]+"').Replace($toml, "version = `"$Version`"", 1) | Set-Content Cargo.toml -NoNewline
-            cargo build --release --features tauri/custom-protocol --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater
+            cargo build --release -p openwhisper-rune -p ow-cli --bin openwhisper --bin openwhisper-cli --bin openwhisper-updater
             if ($LASTEXITCODE -ne 0) { throw "Build $Version failed" }
           }
           function Stage([string]$Version, [string]$From) {
@@ -86,10 +80,6 @@ jobs:
       - name: Update the installed copy
         shell: pwsh
         run: |
-          $env:PLAYWRIGHT_DIR = Join-Path $env:RUNNER_TEMP 'playwright'
-          New-Item -ItemType Directory -Force $env:PLAYWRIGHT_DIR | Out-Null
-          npm install --prefix $env:PLAYWRIGHT_DIR --no-audit --no-fund playwright-core@1.55.0
-          Set-Content (Join-Path $env:PLAYWRIGHT_DIR 'package.json') '{}'
           node packaging/tests/windows-update.mjs "out/update/OpenWhisper-Setup-$env:OLD.exe" $env:OLD "out/update/OpenWhisper-$env:GOOD-win64.zip" $env:GOOD "out/update/OpenWhisper-$env:BROKEN-win64.zip" $env:BROKEN
           if ($LASTEXITCODE -ne 0) { throw 'The update test failed' }
 

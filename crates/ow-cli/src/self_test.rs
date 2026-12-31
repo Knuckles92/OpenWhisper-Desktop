@@ -508,7 +508,7 @@ fn find_system_ca_bundle() -> Option<PathBuf> {
     None
 }
 
-/// Only the installed CLI may ask its own sibling to verify Tauri assets.
+/// Only the installed CLI may ask its own sibling to verify the desktop UI.
 /// Never execute programs in an arbitrary directory supplied to --install-dir.
 fn installed_desktop(dir: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -528,7 +528,7 @@ fn installed_desktop(dir: &Path) -> Option<PathBuf> {
 
 /// Verify bundled UI/runtime asset layout (`a01` A01-15 / A01-79).
 ///
-/// Installed copies check the embedded Tauri UI. Older external webui trees
+/// Installed copies check the native desktop UI. Older external webui trees
 /// can also be verified without executing anything in the supplied folder.
 /// In non-installed (source/dev) runs, verifies `AppPaths` resolution and reports any
 /// discovered bundled or source UI layout.
@@ -556,7 +556,7 @@ pub fn check_bundled_assets(install_dir: &Path, require_installed: bool) -> Resu
                 .status()
                 .map_err(|e| format!("Could not check the desktop UI: {e}"))?;
             if status.success() {
-                return Ok("Tauri verified the embedded UI and referenced assets".into());
+                return Ok("Desktop verified the bundled UI".into());
             }
             return Err("Embedded UI is missing or incomplete".into());
         }

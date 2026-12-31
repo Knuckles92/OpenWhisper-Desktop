@@ -81,7 +81,7 @@ pub fn with_runtime(
     };
     let backend = unloaded.then(|| {
         Arc::new(ow_engine::backend::ParakeetBackend::isolated(
-            env!("CARGO_BIN_EXE_openwhisper").into(),
+            env!("CARGO_BIN_EXE_openwhisper-tauri").into(),
         )) as Arc<dyn ow_engine::backend::SpeechBackend>
     });
     with_input(consent_decisions, persist_settings, source, backend)

@@ -1,0 +1,58 @@
+# Rune desktop comparison
+
+The reference was the clean Python 2.9.25 checkout at `59407954ab36bdc632de3250a27a9a54a12a5565` in `D:\coding\whisper_local`. The Rust comparison used the working tree based on `e4911d54ea0c56f23905e212fa65c7cb5de6ed25`. Builds and renders ran in an isolated source directory on the Windows VM `windev`, with `CARGO_PROFILE_DEV_DEBUG=0`.
+
+## Scope
+
+| Workflow | Reference in the Python checkout | Rune behavior checked |
+| --- | --- | --- |
+| Start the desktop | `ui_qt/main_window.py`, `ui_qt/ui_controller.py` | The native worker and CLI run before desktop startup. A startup error hides recording controls. Keyboard shortcuts open Calendar and focus Settings search. |
+| Choose a recording format | `ui_qt/widgets/quick_record_tab.py`, `ui_qt/widgets/compact_record_controller.py`, `docs/design/quick-record/after.png` | Plain dictation clears the named profile. Standard cleanup enables the default. Selecting a named format preserves the unprofiled upload setting. Compact uses the same selection and menus. |
+| Finish a take | `ui_qt/ui_controller.py` | A device notice preserves the active recording. Cleanup, delivery and completion events update the overlay and the last result independently of the current History search. |
+| Use Scratchpad | `ui_qt/widgets/scratchpad.py` | Tests cover replacing selected text and appending a reply as a separate paragraph. Draft revisions are staged before asynchronous saving. |
+| Find and export recordings | `ui_qt/dialogs/history_calendar_dialog.py`, `ui_qt/dialogs/history_export_dialog.py`, `ui_qt/dialogs/export_dialog_base.py`, `services/storage/history_export.py` | The archive reads beyond the sidebar limit. Date bounds are inclusive local days. A failed page prevents a partial export. Search in the export picker preserves selections across pages. Saving and copying use the same selected rows. The reader keeps the summary and notes separate from abbreviated previews. |
+| Retry or delete a recording | `ui_qt/widgets/history_sidebar.py` | Retry targets failed entries. Transcribe again creates a new entry. The controller receives the destination shown for review. Canceling Retry all leaves remaining entries in the queue. Deleting saved audio requires a separate choice for local history. |
+| Follow a meeting or update | `ui_qt/ui_controller.py`, [meeting UI inventory](../port/map/a31-meeting-qt-ui.md), [updater inventory](../port/map/a16-updater-setup-packaging.md) | Simulated events exercise microphone fallback, the paused clock and transaction-specific download progress. |
+
+## Windows evidence
+
+Formatting, workspace Clippy and Rune Clippy across all targets passed. Cargo reported an existing unused `shlex` dependency in the Windows `ow-platform` manifest. Both the default and screenshot-enabled builds passed the same 44 library tests and seven integration tests, with zero ignored tests. The runtime tests cover the recording footer at 440 × 620, Host Dashboard controls at 440, 980 and 1220 pixels, and selecting recordings across searches.
+
+The original debug executable crashed at the start of recording with Windows exception `0xc00000fd` on the main thread. A stack probe requested about 430 KiB with about 626 KiB already used, exceeding the executable's 1 MiB reserve. The Windows linker now reserves 16 MiB and retains the default initial commit. A regression test checks the actual executable header. Two other tests check F1 through F24 against the Windows hook names and confirm an isolated data directory keeps the per-user Rust model and runtime folders.
+
+Reviewed 18 headless views in the Windows renderer, including both Quick Record themes, the narrow window, Compact, the recording and result views, History, Calendar, the reader, both export states, Meeting, Walkthrough, Settings home, Appearance, Stats and two Host Dashboard widths. The input script below selected one of two sample recordings. The Python visual reference came from the checkout's Quick Record design screenshot. This was a source comparison and Rune rendering pass, without a live Python session.
+
+The Rune executable passed all seven `--self-test` checks, including settings, SQLite search, WAV resampling, scheduler exclusion and backup restoration. Ten `--workflow-smoke` cycles passed with simulated audio, speech, clipboard and keys. They covered recording recovery, cancel and restart, paste restoration, database reopen and backup restore. Those timings exclude real decoding and desktop delivery.
+
+A scripted tap on `qr-record-btn` exposed Stop Recording at 0.38 s. A second tap returned the button to Start Recording at 0.98 s. This headless check skips the native overlay. The VM's SSH session could not open an interactive demo window. Confirm that starting and stopping a live recording with the native overlay works on the desktop.
+
+## Repeat the Windows checks
+
+Run from the repository root. The [workflow tests](../../crates/ow-rune/src/workflow_tests.rs) use a Rune runtime with sample data and simulated controller events. [Process tests](../../crates/ow-rune/tests/rune_ui_unit.rs) use temporary profiles and closed input pipes.
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+cargo fmt --all -- --check
+cargo clippy --workspace --locked -- -D warnings
+cargo clippy -p openwhisper-rune --all-targets --locked --no-deps -- -D warnings
+cargo test --locked -p openwhisper-rune
+cargo test --locked -p openwhisper-rune --features snap-tooling
+cargo build --locked -p openwhisper-rune --features snap-tooling
+New-Item -ItemType Directory -Force target/review | Out-Null
+& .\target\debug\openwhisper.exe --self-test
+& .\target\debug\openwhisper.exe --workflow-smoke 10 --out target/review/workflow-smoke.json
+foreach ($scene in 'quick','light','recording','result','history','calendar','reader','export','meeting','walkthrough','settings','settings-home','stats','host') {
+    & .\target\debug\openwhisper.exe --scene $scene --snap "target/review/$scene.png" --scale 1 --size 1220x760
+}
+& .\target\debug\openwhisper.exe --scene host --snap target/review/host-narrow.png --size 440x760
+& .\target\debug\openwhisper.exe --scene quick --snap target/review/narrow.png --size 420x570
+& .\target\debug\openwhisper.exe --scene compact --snap target/review/compact.png --size 440x620
+'[{"t":0.10,"type":"tap","key":"exp-choose"},{"t":0.45,"type":"tap","key":"exp-row-sample-1"}]' | Set-Content -Encoding ASCII target/review/select.json
+& .\target\debug\openwhisper.exe --scene export --script target/review/select.json --at 0.8 --snap target/review/selected.png --scale 1 --size 1220x800
+```
+
+## Coverage limits
+
+These checks exercise selected flows with sample data. The broad [parity criteria](../PARITY.md#completion-criteria) remain open. In particular, test a packaged desktop with a real speech runtime, keyboard hooks, microphone and loopback changes, playback, focus and paste, multiple display scales, tray wake and shutdown. Check live pairing with a Python peer, capture and export a walkthrough, exercise external providers with consent, and restart through a signed update. Confirm the same behaviors on macOS and Linux.
+
+The calendar and export currently collect paged results in memory while in use. Measure latency and memory on a large real profile. Compare each output format against Python on the same recordings before claiming export fidelity.

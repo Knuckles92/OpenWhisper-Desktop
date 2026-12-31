@@ -46,6 +46,7 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $archive "$prefix-1.0.0-win64.zip"))) {
             throw 'The expected edition archive is absent'
         }
+        if (Test-Path -LiteralPath (Join-Path $stage 'WebView2Loader.dll')) { throw "Legacy WebView loader in $stage" }
         if (Test-Path -LiteralPath (Join-Path $stage 'example.gguf')) { throw "Unexpected model in $stage" }
         & $qualifyScript -OutputDir $archive -StageDir $stage -Version '1.0.0' -Edition $edition -SourceQualification passed
         if ($edition -eq 'client') {

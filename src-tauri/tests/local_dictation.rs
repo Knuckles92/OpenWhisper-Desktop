@@ -23,7 +23,7 @@ use std::{
 };
 
 fn desktop_backend() -> ParakeetBackend {
-    ParakeetBackend::isolated(env!("CARGO_BIN_EXE_openwhisper").into())
+    ParakeetBackend::isolated(env!("CARGO_BIN_EXE_openwhisper-tauri").into())
 }
 
 #[test]

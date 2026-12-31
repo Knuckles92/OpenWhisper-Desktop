@@ -3,8 +3,10 @@
   "private": true,
   "scripts": {
     "tauri": "tauri",
-    "dev": "tauri dev",
-    "build": "tauri build",
+    "dev": "cargo run --locked -p openwhisper-rune --",
+    "build": "cargo build --release --locked -p openwhisper-rune -p ow-cli --bins",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
     "ui:dev": "npm --prefix ui run dev",
     "ui:build": "npm --prefix ui run build",
     "ui:typecheck": "npm --prefix ui run typecheck",

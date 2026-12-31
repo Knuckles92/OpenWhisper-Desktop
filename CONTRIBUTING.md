@@ -6,7 +6,7 @@ The Rust port changes frequently. Check existing issues and pull requests before
 
 Follow the [quick start](README.md#quick-start). The Python checkout is only needed for comparisons and Python-dependent tools. For those, set `OW_QT_SOURCE` and `OW_QT_PYTHON` to your own paths as described in the [parity guide](docs/PARITY.md).
 
-Keep feature logic in the relevant Rust crate. Use the Tauri shell for wiring and keep frontend commands and events typed in `ui/src/lib/ipc.ts`. See [AGENTS.md](AGENTS.md) for crate boundaries.
+Keep feature logic in the relevant Rust crate. Build the desktop interface in `crates/ow-rune` and connect it to shared services in `crates/ow-app`. For legacy Tauri changes, keep frontend commands and events typed in `ui/src/lib/ipc.ts`. See [AGENTS.md](AGENTS.md) for crate boundaries.
 
 ## Pull requests
 

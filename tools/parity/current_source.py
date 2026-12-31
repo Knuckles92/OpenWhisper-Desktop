@@ -32,19 +32,19 @@ COMMAND_ALIASES = {
 def setting_contract_issues(settings):
     """Check the evidence for keys whose use is confined to the schema or replaced."""
     schema = "crates/ow-core/src/settings.rs"
-    host = "src-tauri/src/controller_host.rs"
+    host = "crates/ow-app/src/controller_host.rs"
     reviewed = {
         "custom_whisper_models": ("crates/ow-core/src/custom_speech.rs", ".custom_speech_models"),
-        "meeting_cloud_consent_given": ("src-tauri/src/consent.rs", "async fn request_insights_consent("),
-        "meeting_audio_upload_consent_given": ("src-tauri/src/consent.rs", "async fn request_openai_speaker_pass_consent("),
+        "meeting_cloud_consent_given": ("crates/ow-app/src/consent.rs", "async fn request_insights_consent("),
+        "meeting_audio_upload_consent_given": ("crates/ow-app/src/consent.rs", "async fn request_openai_speaker_pass_consent("),
         "hf_hub_offline": (schema, 'all.remove("hf_hub_offline")'),
         "meeting_builtin_agent_last": (schema, "self.meeting_builtin_agent_last.as_str()"),
         "meeting_linux_preview_ack_version": (schema, "meeting_linux_preview_ack_version != LINUX_PREVIEW_VERSION"),
         "meeting_unsupported_platform_ack": (schema, "!self.meetings.meeting_unsupported_platform_ack"),
         "remote_host_invite_enabled": (host, ".generate_remote_pair_code(INVITE_TTL)"),
         "remote_host_invite_cache": (host, ".generate_remote_pair_code(INVITE_TTL)"),
-        "remote_client_history": ("src-tauri/src/controller_phase8.rs", "self.peer_history_store.active_session()"),
-        "remote_host_manage_mcp": ("src-tauri/src/controller_phase8.rs", "self.peer_mcp_manager.active_grant()"),
+        "remote_client_history": ("crates/ow-app/src/controller/remote.rs", "self.peers.history.active_session()"),
+        "remote_host_manage_mcp": ("crates/ow-app/src/controller/remote.rs", "self.peers.mcp.active_grant()"),
         "whisper_device": ("crates/ow-engine/src/runtime.rs", "GpuBackendKind::Vulkan"),
         "whisper_compute_type": ("crates/ow-core/src/speech_models.rs", 'backend: "local_whisper"'),
         "whisper_gpu_offer_declined": ("crates/ow-core/src/speech_models.rs", 'backend: "local_whisper"'),
@@ -66,7 +66,7 @@ def setting_contract_issues(settings):
     # of previously disconnected workflows in the repeat audit.
     for name, paths in {
         "meeting_language": ("ui/src/pages/settings/MeetingPages.tsx", "crates/ow-meeting/src/asr.rs",
-                             "src-tauri/src/controller.rs"),
+                             "crates/ow-app/src/controller/meetings.rs"),
         "meeting_redecode_coverage_guard": ("ui/src/pages/settings/MeetingPages.tsx",
                                              "ui/src/pages/settings/AppSystemPages.tsx"),
         "typesafe_text_model": ("ui/src/pages/settings/MeetingPages.tsx", "crates/ow-ai/src/judge/mod.rs"),
@@ -79,7 +79,7 @@ def setting_contract_issues(settings):
 
 def command_contract_issues(commands, missing):
     shell = (ROOT / "src-tauri/src/ipc.rs").read_text(encoding="utf-8")
-    controller = (ROOT / "src-tauri/src/controller.rs").read_text(encoding="utf-8")
+    controller = (ROOT / "crates/ow-app/src/controller/uploads.rs").read_text(encoding="utf-8")
     issues = []
 
     def inspect(name):
@@ -182,8 +182,12 @@ def collect_rust():
             refs[word].add(name)
     shell = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
     bridge = (ROOT / "ui/src/lib/ipc.ts").read_text(encoding="utf-8")
-    registered = shell.split("tauri::generate_handler![", 1)[1].split("])", 1)[0]
-    commands = sorted(set(re.findall(r"::([a-z_0-9]+)\s*,", registered)))
+    if "with_commands!(tauri::generate_handler)" not in shell:
+        raise ValueError("Review how the legacy desktop registers its command list")
+    registered = (ROOT / "src-tauri/src/commands.rs").read_text(encoding="utf-8")
+    commands = sorted(set(re.findall(r"\$crate::\w+::([a-z_0-9]+)\s*,", registered)))
+    if not commands:
+        raise ValueError("No registered desktop commands found")
     return refs, commands, [name for name in commands if f'"{name}"' not in bridge]
 
 

@@ -2,6 +2,8 @@
 
 Use the current Python checkout at `D:\coding\whisper_local` as the behavioral reference. Follow the user's path from a control or shortcut through the saved result. Match what the user can do, what happens on failure, and what other clients receive. Keep the Rust design where it works. A Qt widget, worker thread or Python library can have a different Rust implementation.
 
+Use [Rune](audit/rune.md) for current desktop behavior. The browser harness and TypeScript command inventory cover the legacy Tauri shell. Run `cargo test --locked -p openwhisper-rune` for the native controls and event handling.
+
 ## Completion criteria
 
 The goal is full feature parity with OpenWhisper while preserving the current desktop design wherever possible. Prefer idiomatic Rust for implementation details specific to Python or Qt. When behavior is ambiguous, follow the Python app.
@@ -39,6 +41,7 @@ The [area review](RUST_PARITY_AUDIT.md#windows-source-review-against-python-2925
 
 | User action | What remains | Where to check |
 | --- | --- | --- |
+| Use the native Rune desktop | Windows headless checks cover selected controls and controller events. Verify desktop integration, real recording and external destinations separately. The Tauri results below cover a different shell. | [Rune comparison and checks](audit/rune.md) |
 | Use global shortcuts on Linux | Check physical keyboards, layout changes, side buttons and compositor restarts on X11 and Hyprland. Virtual X11 and private bus tests pass. Other Wayland sessions still rely on focused shortcuts. | [Keyboard checks](WORKFLOW_CHECKS.md#keyboard-shortcuts-and-actions) |
 | Recover an interrupted Python recording | Recovery passes after a Python crash with a sample rate change in both default and approved external folders. An extended spool with two hours of silence, final speech and a torn last sample also passed. The [disconnected media test](audit/recovery-media.md) removed and restored a temporary directory between scans and after a restart. Verify physical drive unplug and reconnection. Recordings left outside the profile before Rust tracked individual folders may need the original location selected again. | [Recovery checks](WORKFLOW_CHECKS.md#interrupted-and-paused-meetings) and [Rust importer](../crates/ow-meeting/src/recovery/python.rs) |
 | Edit profiles and shortcuts in two windows | Two-window edits and deletions pass with fake bindings. Verify physical keys during a recording while minimized and after resume. | Python `ui_qt/widgets/cleanup_profiles_panel.py` and [Rust Profiles](../ui/src/pages/settings/PersonalizePages.tsx) |

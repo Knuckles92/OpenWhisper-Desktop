@@ -1566,18 +1566,11 @@ pub fn get_mode_recordings(ctrl: State<'_, Arc<AppController>>) -> ModeRecording
         })
     });
     let walkthrough = ctrl
-        .walkthroughs
-        .library
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find_map(|item| {
-            let recorder = item.recorder.as_ref()?;
-            Some(ModeRecording {
-                id: item.detail.id.clone(),
-                paused: recorder.is_paused(),
-                elapsed_sec: recorder.elapsed_seconds() as i64,
-            })
+        .active_walkthrough_recording()
+        .map(|(id, paused, elapsed_sec)| ModeRecording {
+            id,
+            paused,
+            elapsed_sec,
         });
     ModeRecordings {
         meeting,

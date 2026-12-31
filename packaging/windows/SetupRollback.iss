@@ -45,9 +45,7 @@ begin
     1: Result := '{#GetSHA256OfFile(AddBackslash(SourceDir) + CliExeName)}';
     2: Result := '{#GetSHA256OfFile(AddBackslash(SourceDir) + UpdaterExeName)}';
     3: Result := '{#GetSHA256OfFile(AddBackslash(SourceDir) + "edition.json")}';
-#ifdef IncludeLoader
-    4: Result := '{#GetSHA256OfFile(AddBackslash(SourceDir) + "WebView2Loader.dll")}';
-#endif
+    { Index 4 stays absent in new builds. Restore the loader on rollback to Tauri. }
 #ifdef IncludeNotices
     5: Result := '{#GetSHA256OfFile(AddBackslash(SourceDir) + "THIRD-PARTY-NOTICES.txt")}';
 #endif
