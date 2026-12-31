@@ -323,6 +323,120 @@ fn recovery_survives_a_failed_commit_and_keeps_the_original_stop_time() {
 }
 
 #[test]
+fn recovery_rebuilds_a_short_pcm_from_registered_chunks_without_losing_the_gap() {
+    use ow_meeting::capture::read_wav_pcm16;
+    use ow_meeting::recovery::recover_with_optional_speech;
+
+    let root = tempdir().unwrap();
+    let spool = MeetingSpool::open(root.path(), "m_short", "Interrupted", false).unwrap();
+    let dir = spool.dir().to_owned();
+    // Absorb 50 ms of callback jitter, but preserve the actual 2 s outage.
+    for (start_s, level, count) in [
+        (2.5, 0.25, 8_000),
+        (3.05, 0.25, 8_000),
+        (5.5, -0.25, 16_000),
+    ] {
+        spool
+            .write_chunk(&AudioFrame {
+                channel: AudioChannel::Me,
+                samples_16k: vec![level; count],
+                start_s,
+                end_s: start_s + count as f64 / f64::from(TARGET_SAMPLE_RATE),
+            })
+            .unwrap();
+    }
+    let other = spool
+        .write_chunk(&AudioFrame {
+            channel: AudioChannel::Others,
+            samples_16k: vec![0.5; 16_000],
+            start_s: 2.5,
+            end_s: 3.5,
+        })
+        .unwrap();
+    let pcm = dir.join("session_mic.pcm");
+    // The backup chunks reached disk, but the last half second of the
+    // continuous recording did not. Normal finalization already rejects it.
+    std::fs::File::options()
+        .write(true)
+        .open(&pcm)
+        .unwrap()
+        .set_len(56_000 * 2)
+        .unwrap();
+    assert!(spool.finalize().is_err());
+    drop(spool);
+
+    // The loopback PCM is intact, so its redundant chunk isn't needed.
+    std::fs::remove_file(dir.join(other.path)).unwrap();
+    let repo = Arc::new(MeetingsRepository::new(Database::in_memory().unwrap()));
+    let recover = || {
+        let item = scan_interrupted_meetings(root.path()).unwrap().remove(0);
+        recover_with_optional_speech(&item, repo.clone(), None, &CancellationToken::none())
+    };
+    let last = dir.join("chunks/mic_000003.wav");
+    let offline = root.path().join("offline.wav");
+    std::fs::rename(&last, &offline).unwrap();
+    assert!(
+        recover().is_err(),
+        "must not retire a recording with missing audio"
+    );
+    assert!(!dir.join("session_mic.wav").exists());
+    // Even a well-formed replacement WAV cannot prove coverage if the
+    // manifest says the chunk had more samples.
+    write_wav_pcm16(&last, &[0.25; 128], TARGET_SAMPLE_RATE).unwrap();
+    assert!(recover().is_err());
+    assert!(!dir.join("session_mic.wav").exists());
+    std::fs::remove_file(&last).unwrap();
+    std::fs::rename(&offline, &last).unwrap();
+
+    let recovered = recover().unwrap();
+    let (other, _) = read_wav_pcm16(&recovered.salvaged_loopback_wav.unwrap()).unwrap();
+    assert_eq!(other.len(), 16_000);
+    assert!(other.iter().all(|s| *s > 0.49));
+    let (audio, rate) = read_wav_pcm16(&recovered.salvaged_mic_wav.unwrap()).unwrap();
+    assert_eq!((audio.len(), rate), (64_000, 16_000));
+    assert!(audio[..16_000].iter().all(|s| *s > 0.24));
+    assert!(audio[16_000..48_000].iter().all(|s| *s == 0.0));
+    assert!(audio[48_000..].iter().all(|s| *s < -0.24));
+    assert_eq!(pcm.metadata().unwrap().len(), 56_000 * 2);
+    assert!(scan_interrupted_meetings(root.path()).unwrap().is_empty());
+}
+
+#[test]
+fn recovery_does_not_replace_a_complete_wav_with_a_shorter_pcm() {
+    use ow_meeting::recovery::salvage_pcm_tails;
+
+    let root = tempdir().unwrap();
+    let dir = root.path();
+    let wav = dir.join("session_loopback.wav");
+    write_wav_pcm16(&wav, &[0.5; 320], TARGET_SAMPLE_RATE).unwrap();
+    let before = std::fs::read(&wav).unwrap();
+    std::fs::write(dir.join("session_loopback.pcm"), [0; 128]).unwrap();
+    let (_, saved) = salvage_pcm_tails(dir, TARGET_SAMPLE_RATE).unwrap();
+    assert_eq!(saved.as_deref(), Some(wav.as_path()));
+    assert_eq!(std::fs::read(wav).unwrap(), before);
+}
+
+#[test]
+fn recovery_keeps_an_unreadable_wav_pending_when_no_other_audio_survived() {
+    let root = tempdir().unwrap();
+    let spool = MeetingSpool::open(root.path(), "m_bad", "Interrupted", false).unwrap();
+    let wav = spool.session_wav_path(AudioChannel::Me);
+    drop(spool);
+    std::fs::write(&wav, b"broken").unwrap();
+    let item = scan_interrupted_meetings(root.path()).unwrap().remove(0);
+    let repo = Arc::new(MeetingsRepository::new(Database::in_memory().unwrap()));
+    let result = ow_meeting::recovery::recover_with_optional_speech(
+        &item,
+        repo,
+        None,
+        &CancellationToken::none(),
+    );
+    assert!(result.is_err());
+    assert_eq!(scan_interrupted_meetings(root.path()).unwrap().len(), 1);
+    assert_eq!(std::fs::read(wav).unwrap(), b"broken");
+}
+
+#[test]
 fn crash_recovery_salvages_pcm_tails_and_keeps_remote_audio_local() {
     let tmp = tempdir().expect("tmp");
     let spool =
