@@ -494,7 +494,7 @@ export function App() {
   const handleQuit = useCallback(() => {
     if (isTauriRuntime()) {
       void Promise.all([flushTab(), layoutWrite.current]).then(() => windowClose(true)).catch((err) => {
-        notify("error", `Could not quit OpenWhisper. ${String(err)}`);
+        notify("error", `Could not quit RustyWhisper. ${String(err)}`);
       });
     } else {
       notify("info", "Quit requested (Ctrl+Q)");
@@ -1191,7 +1191,7 @@ export function App() {
           <LogsModal focusExport={logsOpen === "export"} onClose={() => setLogsOpen(null)} onNotify={notify} />
         </Suspense>}
 
-        <Modal open={newsOpen} title="What's New in OpenWhisper" onClose={() => setNewsOpen(false)}
+        <Modal open={newsOpen} title="What's New in RustyWhisper" onClose={() => setNewsOpen(false)}
           footer={<button type="button" className="ow-btn ow-btn--primary" onClick={() => setNewsOpen(false)}>Close</button>}>
           <p>{WHATS_NEW.text}</p>
         </Modal>
@@ -1203,7 +1203,7 @@ export function App() {
         {/* Help -> About modal */}
         <Modal
           open={aboutOpen}
-          title="About OpenWhisper"
+          title="About RustyWhisper"
           onClose={() => setAboutOpen(false)}
           footer={
             <button type="button" className="ow-btn ow-btn--primary" onClick={() => setAboutOpen(false)}>
@@ -1216,7 +1216,7 @@ export function App() {
               <div className="ow-about-box__badge">OW</div>
               <div>
                 <strong style={{ fontSize: "16px", color: "var(--ow-text-heading)" }}>
-                  {appInfo?.name ?? "OpenWhisper"}
+                  {appInfo?.name ?? "RustyWhisper"}
                 </strong>
                 <div className="ow-muted">
                   Version {appInfo?.version ?? "0.2.0"} &middot; {appInfo?.platform ?? "Desktop"}

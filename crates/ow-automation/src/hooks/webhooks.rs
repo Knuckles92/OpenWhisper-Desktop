@@ -891,7 +891,7 @@ impl WebhookDispatcher {
             time: now_iso_ms(),
             v: crate::hooks::event_bus::EVENT_SCHEMA_VERSION,
             data: json!({
-                "message": "This is a test delivery from OpenWhisper.",
+                "message": "This is a test delivery from RustyWhisper.",
                 "webhook_id": hook.id,
             }),
             app_event: None,

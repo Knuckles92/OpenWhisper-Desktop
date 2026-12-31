@@ -15,7 +15,7 @@ pub struct AudioIssue {
 }
 
 const DIAGNOSTICS: &str = "pactl info\npactl get-default-sink\npactl list short sources";
-const GUIDE: &str = "Choose an output device in Sound settings, play a short clip and check for a monitor source for that output. OpenWhisper uses pactl to find the output and libpulse to record its monitor. If either is missing, install your distribution’s PulseAudio utilities and client library. On PipeWire, enable the PulseAudio compatibility service in the same desktop session. Leave an existing PulseAudio server in place. Then retry detection.";
+const GUIDE: &str = "Choose an output device in Sound settings, play a short clip and check for a monitor source for that output. RustyWhisper uses pactl to find the output and libpulse to record its monitor. If either is missing, install your distribution’s PulseAudio utilities and client library. On PipeWire, enable the PulseAudio compatibility service in the same desktop session. Leave an existing PulseAudio server in place. Then retry detection.";
 
 pub fn linux_issue(capability: &LinuxAudioCapability, has_libpulse: bool) -> Option<AudioIssue> {
     let reason = capability.reason;
@@ -24,7 +24,7 @@ pub fn linux_issue(capability: &LinuxAudioCapability, has_libpulse: bool) -> Opt
         Reason::Ready if !has_libpulse => {
             "The output is available, but the PulseAudio client library (libpulse.so.0) could not be loaded."
         }
-        Reason::PactlMissing => "OpenWhisper needs pactl to find the system output.",
+        Reason::PactlMissing => "RustyWhisper needs pactl to find the system output.",
         Reason::PipeWirePulseMissing => {
             "PipeWire’s PulseAudio compatibility service is unavailable."
         }
@@ -35,9 +35,9 @@ pub fn linux_issue(capability: &LinuxAudioCapability, has_libpulse: bool) -> Opt
         Reason::MonitorSourceMissing => {
             "The selected sound output has no available monitor source."
         }
-        Reason::MonitorOpenFailed => "OpenWhisper could not open the output monitor.",
+        Reason::MonitorOpenFailed => "RustyWhisper could not open the output monitor.",
         _ => {
-            "OpenWhisper could not verify system audio. Check the audio server and selected output."
+            "RustyWhisper could not verify system audio. Check the audio server and selected output."
         }
     };
     Some(AudioIssue {
@@ -57,10 +57,10 @@ pub fn linux_issue(capability: &LinuxAudioCapability, has_libpulse: bool) -> Opt
 pub fn mac_issue() -> AudioIssue {
     AudioIssue {
         platform: "macos",
-        title: "Allow OpenWhisper to record system audio",
+        title: "Allow RustyWhisper to record system audio",
         detail: "System audio is unavailable. Check Screen & System Audio Recording in System Settings → Privacy & Security.",
         commands: "",
-        guide: "On macOS 14.2 and newer, enable OpenWhisper under System Audio Recording Only. The fallback recorder needs Screen Recording access. If macOS asks you to restart the app, close this prompt and restart before recording. A configured CoreAudio loopback device can also supply the meeting output.",
+        guide: "On macOS 14.2 and newer, enable RustyWhisper under System Audio Recording Only. The fallback recorder needs Screen Recording access. If macOS asks you to restart the app, close this prompt and restart before recording. A configured CoreAudio loopback device can also supply the meeting output.",
         collapsed: false,
     }
 }
@@ -68,7 +68,7 @@ pub fn mac_issue() -> AudioIssue {
 pub fn open_failed() -> AudioIssue {
     if cfg!(target_os = "macos") {
         let mut issue = mac_issue();
-        issue.detail = "OpenWhisper could not open system audio. Check the recording permission and selected output, then retry or use your microphone only.";
+        issue.detail = "RustyWhisper could not open system audio. Check the recording permission and selected output, then retry or use your microphone only.";
         return issue;
     }
     AudioIssue {

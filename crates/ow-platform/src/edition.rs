@@ -73,8 +73,8 @@ impl Edition {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Full => "OpenWhisper",
-            Self::Client => "OpenWhisper Client",
+            Self::Full => "RustyWhisper",
+            Self::Client => "RustyWhisper Client",
         }
     }
 }
@@ -95,7 +95,7 @@ mod tests {
             data,
             serde_json::json!({"edition":"client","schema_version":1})
         );
-        assert_eq!(Edition::resolve(None, &dir).label(), "OpenWhisper Client");
+        assert_eq!(Edition::resolve(None, &dir).label(), "RustyWhisper Client");
         assert_eq!(Edition::resolve(Some("  Full "), &dir), Edition::Full);
         assert_eq!(Edition::resolve(Some("invalid"), &dir), Edition::Client);
         Edition::Full.write_manifest(&dir).unwrap();

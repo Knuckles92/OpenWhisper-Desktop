@@ -22,7 +22,7 @@ members = [
 version = "0.1.0-alpha.2"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/Knuckles92/OpenWhisper-Desktop"
+repository = "https://github.com/Knuckles92/RustyWhisper"
 
 [workspace.dependencies]
 ow-core = { path = "crates/ow-core" }

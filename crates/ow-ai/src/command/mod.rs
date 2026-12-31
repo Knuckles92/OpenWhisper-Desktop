@@ -58,8 +58,8 @@ pub const COMMAND_NO_PROVIDER_MESSAGE: &str = "Set up AI cleanup to use Command 
 pub const TRANSFORM_NO_PROVIDER_MESSAGE: &str = "Set up AI cleanup to use transforms";
 pub const TRANSFORM_MISSING_MESSAGE: &str = "That transform no longer exists";
 pub const KEYS_HELD_MESSAGE: &str = "Release the shortcut keys, then try again";
-pub const PASSWORD_FIELD_MESSAGE: &str = "OpenWhisper doesn't read password fields";
-pub const CLIPBOARD_HIDDEN_MESSAGE: &str = "OpenWhisper can't read selected text on this desktop";
+pub const PASSWORD_FIELD_MESSAGE: &str = "RustyWhisper doesn't read password fields";
+pub const CLIPBOARD_HIDDEN_MESSAGE: &str = "RustyWhisper can't read selected text on this desktop";
 
 /// Outcome of attempting to read the currently selected text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub fn selection_refusal(snapshot: Option<&FocusSnapshot>) -> Option<String> {
             .map(|id| id.app_name.trim())
             .filter(|s| !s.is_empty())
             .unwrap_or("this app");
-        return Some(format!("OpenWhisper doesn't read text in {app}"));
+        return Some(format!("RustyWhisper doesn't read text in {app}"));
     }
     None
 }

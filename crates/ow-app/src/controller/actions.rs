@@ -611,7 +611,7 @@ impl AppController {
     ) -> ControllerResult<TestAutomationActionResult> {
         action.enabled = true;
         let text = if sample_text.trim().is_empty() {
-            "OpenWhisper action test payload"
+            "RustyWhisper action test payload"
         } else {
             sample_text.trim()
         };

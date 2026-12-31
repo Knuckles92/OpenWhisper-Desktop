@@ -293,7 +293,7 @@ pub fn save_review(log: &Path, destination: &Path, bytes: &[u8]) -> Result<(), S
     ]);
     for file in protected {
         if file == destination || same_file::is_same_file(&file, destination).unwrap_or(false) {
-            return Err("That is one of OpenWhisper's own log files. Choose another name.".into());
+            return Err("That is one of RustyWhisper's own log files. Choose another name.".into());
         }
     }
     crate::export::save_file(destination, bytes)

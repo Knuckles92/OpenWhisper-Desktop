@@ -84,7 +84,7 @@ async function openUpdates() {
 
 async function applyOffer(label) {
   const before = pids();
-  await ui(`OpenWhisper ${offered.version} is available`, "Wait", `${label}-offer`);
+  await ui(`RustyWhisper ${offered.version} is available`, "Wait", `${label}-offer`);
   await ui("Download & Install", "Press");
   await ui("Quit to Restart", "Press");
   await until("the app to quit and start again", 240, () => {
@@ -129,7 +129,7 @@ try {
   await applyOffer("good");
   await openUpdates();
   await ui(`Installed version: v${goodVersion}`);
-  await ui("OpenWhisper is up to date", "Wait", "good-updated");
+  await ui("RustyWhisper is up to date", "Wait", "good-updated");
   check("good: Windows lists the new version", displayVersion() === goodVersion, displayVersion());
   check("good: beta preference kept", JSON.parse(readFileSync(profile, "utf8")).update_beta_track_enabled);
   check("good: the uninstaller is kept", existsSync(join(app, "unins000.exe")));

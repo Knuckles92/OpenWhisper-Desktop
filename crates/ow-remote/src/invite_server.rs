@@ -22,7 +22,7 @@ use crate::wire::{format_address, format_sas, short_fingerprint};
 pub const DEFAULT_INVITE_PORT: u16 = 47822;
 /// How long an invite works.
 pub const INVITE_TTL: Duration = Duration::from_secs(15 * 60);
-const RELEASES_URL: &str = "https://github.com/Knuckles92/OpenWhisper/releases/latest";
+const RELEASES_URL: &str = "https://github.com/Knuckles92/RustyWhisper/releases";
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 const MAX_VISITORS: usize = 16;
 
@@ -339,13 +339,13 @@ li.on span {{ color: #4ade80; }}
 <h1>Connect to {name}</h1>
 <p>This invite works for about {minutes} more minute{s}. {name} does the work; this computer needs no speech model or keys.</p>
 <section>
-<h2>1. Install OpenWhisper</h2>
+<h2>1. Install RustyWhisper</h2>
 <p>Skip this if it is already on this computer.</p>
-<a class="button" href="{RELEASES_URL}">Get OpenWhisper</a>
+<a class="button" href="{RELEASES_URL}">Get RustyWhisper</a>
 </section>
 <section>
 <h2>2. Pair</h2>
-<p>If the button does nothing, copy the invite and paste it in OpenWhisper under Settings, Remote engine.</p>
+<p>If the button does nothing, copy the invite and paste it in RustyWhisper under Settings, Remote engine.</p>
 <a class="button main" href="{link}">Connect to {name}</a>
 <button type="button" id="copy">Copy invite</button>
 <a class="button" href="/invite/{key}{INVITE_FILE_EXTENSION}">Download invite file</a>

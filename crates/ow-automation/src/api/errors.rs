@@ -172,7 +172,7 @@ impl From<AutomationError> for ApiError {
                 Self::new(status, code, message)
             }
             AutomationError::Database(_) => Self::database_unavailable(),
-            _ => Self::unavailable("OpenWhisper couldn't do that right now. Try again."),
+            _ => Self::unavailable("RustyWhisper couldn't do that right now. Try again."),
         }
     }
 }

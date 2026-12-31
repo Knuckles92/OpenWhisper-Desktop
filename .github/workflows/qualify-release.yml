@@ -70,7 +70,7 @@ jobs:
         edition: [full, client]
     env:
       EDITION: ${{ matrix.edition }}
-      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
+      PREFIX: ${{ matrix.edition == 'client' && 'RustyWhisper-Client' || 'RustyWhisper' }}
     needs: provenance
     runs-on: windows-latest
     timeout-minutes: 20
@@ -138,7 +138,7 @@ jobs:
         edition: [full, client]
     env:
       EDITION: ${{ matrix.edition }}
-      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
+      PREFIX: ${{ matrix.edition == 'client' && 'RustyWhisper-Client' || 'RustyWhisper' }}
     name: Qualify Linux candidate
     needs: provenance
     runs-on: ubuntu-24.04
@@ -198,7 +198,7 @@ jobs:
         edition: [full, client]
     env:
       EDITION: ${{ matrix.edition }}
-      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
+      PREFIX: ${{ matrix.edition == 'client' && 'RustyWhisper-Client' || 'RustyWhisper' }}
     needs: provenance
     runs-on: macos-15
     timeout-minutes: 20
@@ -225,8 +225,8 @@ jobs:
           mount_point="$(mktemp -d)"
           trap 'hdiutil detach "$mount_point" -force >/dev/null 2>&1 || true; rm -rf -- "$mount_point"' EXIT
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_point" >/dev/null
-          app="$mount_point/OpenWhisper.app"
-          [[ -d "$app" ]] || { echo "OpenWhisper.app missing from DMG" >&2; exit 1; }
+          app="$mount_point/RustyWhisper.app"
+          [[ -d "$app" ]] || { echo "RustyWhisper.app missing from DMG" >&2; exit 1; }
           plist="$app/Contents/Info.plist"
           python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"edition": sys.argv[2], "schema_version": 1}' "$app/Contents/Resources/edition.json" "$EDITION"
           plutil -lint "$plist"
@@ -235,6 +235,6 @@ jobs:
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' "$plist")" == "app.openwhisper.invite" ]]
           codesign --verify --deep --strict "$app"
           cli="$app/Contents/MacOS/openwhisper-cli"
-          [[ -x "$cli" ]] || { echo "openwhisper-cli missing from OpenWhisper.app" >&2; exit 1; }
+          [[ -x "$cli" ]] || { echo "openwhisper-cli missing from RustyWhisper.app" >&2; exit 1; }
           "$cli" --version
           "$cli" --self-test --installed

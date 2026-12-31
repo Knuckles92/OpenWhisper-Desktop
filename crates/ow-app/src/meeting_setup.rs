@@ -254,7 +254,7 @@ impl AppController {
                     match components.iter().find(|p| p.id == id) {
                         Some(p) if p.restart_required => {
                             result.speech_error = Some(format!(
-                                "Restart OpenWhisper to finish installing {}.",
+                                "Restart RustyWhisper to finish installing {}.",
                                 p.name
                             ))
                         }

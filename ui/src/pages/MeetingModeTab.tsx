@@ -1116,7 +1116,7 @@ export function MeetingModeTab({
               <legend>Who takes notes?</legend>
               {([
                 ["none", "No one", "Recording and transcript only."],
-                ["builtin", "OpenWhisper", "Live notes and a final report, with your approval."],
+                ["builtin", "RustyWhisper", "Live notes and a final report, with your approval."],
               ] as const).map(([value, title, description]) => (
                 <label key={value}>
                   <input type="radio" name="note-taker" checked={noteTaker === value}

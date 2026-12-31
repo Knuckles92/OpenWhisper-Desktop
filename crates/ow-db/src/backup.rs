@@ -3041,7 +3041,7 @@ pub fn validate_backup_with_cancel(
     ));
     if legacy_format {
         sanitizer_notes.push(
-            "Legacy .fvbackup archive detected — will migrate transparently to OpenWhisper layout."
+            "Legacy .fvbackup archive detected — will migrate transparently to RustyWhisper layout."
                 .to_owned(),
         );
     }
@@ -4052,7 +4052,7 @@ impl BackupSchedule {
             if is_path_inside(&resolved_dest, &resolved_root.join(folder)) {
                 return Err(BackupError::Message(format!(
                     "Choose a backup folder outside {}'s recording folders.",
-                    names.identity.product
+                    AppIdentity::DISPLAY_NAME
                 )));
             }
         }
@@ -4063,7 +4063,7 @@ impl BackupSchedule {
         {
             return Err(BackupError::Message(format!(
                 "Choose a backup folder outside {}'s recording folders.",
-                names.identity.product
+                AppIdentity::DISPLAY_NAME
             )));
         }
         Ok(())
@@ -4831,7 +4831,7 @@ impl GateState {
     fn check_maintenance(&self) -> BackupResult<()> {
         if self.maintenance_active() {
             return Err(BackupError::Busy(
-                "OpenWhisper is preparing an update. Try again shortly.".into(),
+                "RustyWhisper is preparing an update. Try again shortly.".into(),
             ));
         }
         Ok(())

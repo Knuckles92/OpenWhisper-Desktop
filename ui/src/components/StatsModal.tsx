@@ -253,7 +253,7 @@ export function StatsModal({
   const usagePeriod = usage?.periods.find((p) => p.key === span);
   const hostPeriod = shown?.periods.find((p) => p.key === span);
   const subtitle = {
-    local: "What you do with OpenWhisper, counted and kept on this computer.",
+    local: "What you do with RustyWhisper, counted and kept on this computer.",
     host: "What this computer did for the computers paired with it.",
     paired: `What ${pairedName ?? "the paired host"} did for the computers paired with it.`,
   }[scope];
@@ -493,7 +493,7 @@ export function LocalStats({ usage, period, onOpen }: { usage: UsageSummary; per
 
       {features.length > 0 && (
         <div className="ow-stats-section-card">
-          <h3 className="ow-stats-section-card__title">Across OpenWhisper</h3>
+          <h3 className="ow-stats-section-card__title">Across RustyWhisper</h3>
           {features.map(feature => {
             const [one, many, destination] = FEATURES[feature.key];
             return <FeatureRow key={feature.key} destination={destination} onOpen={onOpen}

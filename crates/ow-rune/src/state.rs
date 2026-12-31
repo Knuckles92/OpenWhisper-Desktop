@@ -1033,7 +1033,7 @@ impl AppState {
             origin_device_id: None,
             origin_device_name: None,
             reference: Some("M-014".into()),
-            title: "OpenWhisper Rune UI Kickoff".into(),
+            title: "RustyWhisper Rune UI Kickoff".into(),
             started_at: "2026-12-29T11:00:00Z".into(),
             duration_sec: 1860,
             speaker_count: 3,
@@ -1053,7 +1053,7 @@ impl AppState {
             origin_device_id: None,
             origin_device_name: None,
             reference: Some("M-014".into()),
-            title: "OpenWhisper Rune UI Kickoff".into(),
+            title: "RustyWhisper Rune UI Kickoff".into(),
             started_at: "2026-12-29T11:00:00Z".into(),
             duration_sec: 1860,
             speaker_count: 3,
@@ -1134,7 +1134,7 @@ impl AppState {
                     title: "Open Audio & Speech settings".into(),
                     narration: "Click Settings in the lower-left rail and open Audio & Speech.".into(),
                     agent_notes: Vec::new(),
-                    window_title: "OpenWhisper".into(),
+                    window_title: "RustyWhisper".into(),
                     annotation_summary: "Highlighted Audio & Speech tab".into(),
                     aspect_color: "#0a84ff".into(),
                     included: true,
@@ -1148,7 +1148,7 @@ impl AppState {
                     title: "Choose GPU Compute Device".into(),
                     narration: "Switch compute device from CPU to CUDA for instant transcription.".into(),
                     agent_notes: Vec::new(),
-                    window_title: "OpenWhisper".into(),
+                    window_title: "RustyWhisper".into(),
                     annotation_summary: "Arrow pointing to CUDA toggle".into(),
                     aspect_color: "#30d158".into(),
                     included: true,
@@ -2262,7 +2262,7 @@ impl AppState {
                 self.recording_secs = 0;
                 self.voice = Voice::new();
                 self.live_preview_text =
-                    "Live native GPU dictation powered by OpenWhisper + Rune.".into();
+                    "Live native GPU dictation powered by RustyWhisper + Rune.".into();
                 crate::overlay::open_overlay(self, tx);
             }
             tx.wake_after(Duration::ZERO);

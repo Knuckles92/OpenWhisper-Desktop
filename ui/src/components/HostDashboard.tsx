@@ -656,7 +656,7 @@ export function HostDashboard({
   );
 
   return (
-    <section className="ow-host-dashboard" aria-label="OpenWhisper Host Dashboard">
+    <section className="ow-host-dashboard" aria-label="RustyWhisper Host Dashboard">
       <LocalMcpConfirmation
         open={confirmMcp}
         port={settings.mcpPort}

@@ -698,7 +698,7 @@ fn search_results_view(s: &AppState, t: &Theme, q: &str) -> El {
         SearchJump {
             id: "developer",
             title: "Developer options",
-            subtitle: "Developer mode, capture OpenWhisper's own windows, demo meeting, re-transcription guard",
+            subtitle: "Developer mode, capture RustyWhisper's own windows, demo meeting, re-transcription guard",
             keywords: "developer options mode advanced debug diagnostics capture own windows walkthrough itself demo meeting re-transcription schema",
             group: SettingsGroup::Developer,
             icon: &icons::BUG,
@@ -1121,7 +1121,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
                 t,
                 "set-tray",
                 "Minimize to system tray on close",
-                "Keep OpenWhisper ready in the background when you close the main window.",
+                "Keep RustyWhisper ready in the background when you close the main window.",
                 min_tray,
                 move |s, _| {
                     s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -1135,7 +1135,7 @@ fn general_page(s: &AppState, t: &Theme) -> El {
                 t,
                 "set-login",
                 "Launch at login",
-                "Start OpenWhisper automatically when you sign in.",
+                "Start RustyWhisper automatically when you sign in.",
                 login,
                 move |s, _| {
                     s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -1584,7 +1584,7 @@ fn audio_speech_page(s: &AppState, t: &Theme) -> El {
                 t,
                 "set-hf-policy",
                 "Model download access",
-                "Control whether OpenWhisper prompts before downloading models from Hugging Face.",
+                "Control whether RustyWhisper prompts before downloading models from Hugging Face.",
                 &[
                     ("ask", "Ask first"),
                     ("always", "Allow"),
@@ -1699,7 +1699,7 @@ fn custom_speech_models_card(s: &AppState, t: &Theme) -> El {
             .gap(8.0)
             .child(section_label(t, "CLIENT EDITION"))
             .child(
-                text("You are running OpenWhisper Client Edition. Local model downloads are disabled — install Full Edition to run speech models directly on this computer.")
+                text("You are running RustyWhisper Client Edition. Local model downloads are disabled — install Full Edition to run speech models directly on this computer.")
                     .font(font(12.2, 430.0).lh(17.5))
                     .color(t.muted)
                     .wrap()
@@ -3003,7 +3003,7 @@ fn personalize_page(s: &AppState, t: &Theme) -> El {
 
     page_wrap(
         "Personalization",
-        "Teach OpenWhisper your vocabulary, voice snippets, per-app tones, learned cleanup rules, and text transforms.",
+        "Teach RustyWhisper your vocabulary, voice snippets, per-app tones, learned cleanup rules, and text transforms.",
         t,
     )
     .child(tabs)
@@ -3420,7 +3420,7 @@ fn app_styles_tab_view(s: &AppState, t: &Theme) -> El {
             t,
             "st-app-aware",
             "Know which app I'm dictating into",
-            "Detect the active application window so OpenWhisper can match tone automatically.",
+            "Detect the active application window so RustyWhisper can match tone automatically.",
             app_aware,
             move |s, _| {
                 if let Some(b) = s.backend.clone() {
@@ -4004,7 +4004,7 @@ fn remote_page(s: &AppState, t: &Theme) -> El {
                             ),
                     )
                     .child(
-                        text("Connect this device to a GPU desktop running OpenWhisper Host.")
+                        text("Connect this device to a GPU desktop running RustyWhisper Host.")
                             .font(font(11.5, 420.0))
                             .color(t.muted)
                             .wrap(),
@@ -4227,7 +4227,7 @@ fn storage_updates_page(s: &AppState, t: &Theme, wide: bool) -> El {
                             t,
                             "set-upd-auto",
                             "Check for updates automatically",
-                            "Notify when a new signed OpenWhisper release is published.",
+                            "Notify when a new signed RustyWhisper release is published.",
                             check_upd,
                             move |s, _| {
                                 s.dispatch_patch_settings(UiAppSettingsPatch {
@@ -4315,7 +4315,7 @@ fn developer_page(s: &AppState, t: &Theme) -> El {
         dev = dev.child(divider(t)).child(setting_switch(
             t,
             "set-dev-capture-own",
-            "Capture OpenWhisper's own windows",
+            "Capture RustyWhisper's own windows",
             "Walkthroughs and Snap treat this app like any other window. The capture controls stay out of the picture.",
             own,
             move |s, _| toggle_core_bool(s, "developer_capture_own_windows", !own),
@@ -4327,7 +4327,7 @@ fn developer_page(s: &AppState, t: &Theme) -> El {
         .core_bool("meeting_redecode_coverage_guard", false);
     let mut page = page_wrap(
         "Developer options",
-        "Tools for working on OpenWhisper itself, and meeting re-transcription safeguards.",
+        "Tools for working on RustyWhisper itself, and meeting re-transcription safeguards.",
         t,
     )
     .child(dev)

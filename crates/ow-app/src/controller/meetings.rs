@@ -253,12 +253,12 @@ impl AppController {
         self.check_desktop_maintenance()?;
         if external_notes == Some(true) && with_insights {
             return Err(ControllerError::InvalidInput(
-                "Choose either OpenWhisper or your own assistant for notes.".into(),
+                "Choose either RustyWhisper or your own assistant for notes.".into(),
             ));
         }
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
-                "OpenWhisper is shutting down.".to_owned(),
+                "RustyWhisper is shutting down.".to_owned(),
             ));
         }
         // Enforce dictation & backup busy gates (`A04-78` / `A04-98`).

@@ -32,7 +32,7 @@ Usage:
   openwhisper-cli --update-health <token> --update-health-file <ack_path>
   openwhisper-cli --update-health --transaction-id <id> --health-token <token> [--delay-ms <ms>] [--version <ver>]
 
-Verify that the OpenWhisper SQLite database opens cleanly (`a16-health-database`)
+Verify that the RustyWhisper SQLite database opens cleanly (`a16-health-database`)
 and write the update health acknowledgement token file.
 ";
 
@@ -147,7 +147,7 @@ fn finish_update(
         && let Err(err) = restart(&host.install_dir)
     {
         host.show_message_box(&format!(
-            "OpenWhisper could not restart. Start it manually. {err}"
+            "RustyWhisper could not restart. Start it manually. {err}"
         ));
         code = 1;
     }
@@ -522,7 +522,7 @@ impl UpdaterCliHost for CliUpdaterHost {
             && !wait_for_parent_exit(pid, ctime, self.parent_wait_timeout)
         {
             return Err(PlatformError::Updater(
-                "OpenWhisper did not close before applying the update.".to_owned(),
+                "RustyWhisper did not close before applying the update.".to_owned(),
             ));
         }
         let ctx = self.journal_context();

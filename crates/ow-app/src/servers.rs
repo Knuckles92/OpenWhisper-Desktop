@@ -1106,7 +1106,7 @@ impl BackgroundServers {
 
     async fn start_remote_host(&self, controller: &Arc<AppController>) -> Result<String, String> {
         if controller.client_only() {
-            return Err("Sharing this computer requires the full edition of OpenWhisper.".into());
+            return Err("Sharing this computer requires the full edition of RustyWhisper.".into());
         }
         {
             let guard = self
@@ -1148,7 +1148,7 @@ impl BackgroundServers {
                     .ok()
                     .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or_else(|| "OpenWhisper Host".to_owned());
+            .unwrap_or_else(|| "RustyWhisper Host".to_owned());
 
         let data_dir = controller.paths().data_dir.clone();
         let identity = ensure_host_identity(&data_dir, "OpenWhisper", &effective_name)
@@ -1630,7 +1630,7 @@ impl ControllerAppControl {
     fn upgrade(&self) -> Result<Arc<AppController>, AppControlError> {
         self.controller
             .upgrade()
-            .ok_or_else(|| AppControlError::Unavailable("OpenWhisper controller shut down".into()))
+            .ok_or_else(|| AppControlError::Unavailable("RustyWhisper controller shut down".into()))
     }
 }
 
@@ -2064,7 +2064,7 @@ impl ControllerRemoteRuntime {
     fn upgrade(&self) -> Result<Arc<AppController>, RemoteError> {
         self.controller
             .upgrade()
-            .ok_or_else(|| RemoteError::Protocol("OpenWhisper host controller shut down".into()))
+            .ok_or_else(|| RemoteError::Protocol("RustyWhisper host controller shut down".into()))
     }
 }
 

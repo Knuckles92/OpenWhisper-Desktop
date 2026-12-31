@@ -61,7 +61,7 @@ impl AppController {
                 .prompt(ConsentRequestPayload {
                     request_id: String::new(),
                     kind: "quit_busy".into(),
-                    title: "Quit OpenWhisper?".into(),
+                    title: "Quit RustyWhisper?".into(),
                     destination: before.reasons.join(", "),
                     detail: match (before.unsaved_walkthrough, before.reasons.len()) {
                         (true, 1) => "Quitting now will discard your unsaved Walkthrough edits.",
@@ -81,7 +81,7 @@ impl AppController {
         // locks during approval, shutdown, or an await. Starts recheck shutdown
         // after acquiring the same lock.
         let _runtime = self.runtime_change.try_lock().map_err(|_| {
-            "OpenWhisper is changing the speech engine or starting work. Try quitting again shortly."
+            "RustyWhisper is changing the speech engine or starting work. Try quitting again shortly."
         })?;
         let _meeting = self
             .meetings

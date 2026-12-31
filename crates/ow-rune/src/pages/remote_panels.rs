@@ -748,7 +748,7 @@ fn use_invite_card(s: &AppState, t: &Theme, key_prefix: &str) -> El {
                 .child(section_label(t, "USE AN INVITE LINK")),
         )
         .child(
-            text("Paste an invite link copied from another OpenWhisper computer (openwhisper://pair…).")
+            text("Paste an invite link copied from another RustyWhisper computer (openwhisper://pair…).")
                 .font(font(12.0, 420.0))
                 .color(t.muted)
                 .wrap()
@@ -4655,7 +4655,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
     }
     if s.remote_extra.nearby_hosts.is_empty() {
         nearby_card = nearby_card.child(
-            text("Click Search Again to discover OpenWhisper computers on your local network or Tailscale.")
+            text("Click Search Again to discover RustyWhisper computers on your local network or Tailscale.")
                 .font(font(12.0, 420.0))
                 .color(t.muted),
         );
@@ -6249,7 +6249,7 @@ fn host_model_job_banner(t: &Theme, key: &str, job: &HostModelJob) -> Option<El>
                 .border(1.0, t.amber.alpha(0.5))
                 .child(
                     text(format!(
-                        "Restart OpenWhisper on the host to activate {}.",
+                        "Restart RustyWhisper on the host to activate {}.",
                         job.label
                     ))
                     .font(font(12.0, 520.0))

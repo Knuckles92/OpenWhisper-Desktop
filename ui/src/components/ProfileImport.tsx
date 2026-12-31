@@ -55,7 +55,7 @@ export function ProfileImport({ notify }: { notify: (kind: "error" | "success", 
     <strong className="ow-row"><CheckCircle2 size={16} />Ready to import on restart</strong>
     <span>{[count(stage.importedEntries, "transcript"), count(stage.importedMeetings, "meeting"),
       count(stage.importedDictionary, "dictionary term")].join(" · ")}</span>
-    <span>Quit and reopen OpenWhisper to apply the import.</span>
+    <span>Quit and reopen RustyWhisper to apply the import.</span>
     {stage.warnings.length > 0 && <details>
       <summary>{count(stage.warnings.length, "import warning")}</summary>
       <ul>{stage.warnings.map((note, i) => <li key={i}>{note}</li>)}</ul>
@@ -103,7 +103,7 @@ export function ProfileImport({ notify }: { notify: (kind: "error" | "success", 
           onClick={() => run(async () => {
             const result = await importOpenWhisperData(path.trim(), folders);
             setStage(result);
-            notify("success", "Restart OpenWhisper to apply the import.");
+            notify("success", "Restart RustyWhisper to apply the import.");
           })}>{busy ? "Preparing…" : "Prepare import"}</button>
         <button type="button" className={button} disabled={busy} onClick={() => changeSource(path)}>Cancel</button>
       </div>

@@ -508,7 +508,7 @@ async fn mcp_tools_policy_gate_saved_history_meetings_personalize_and_live() {
     let hist = HistoryRepository::new(db.clone());
     let entry = hist
         .insert(NewHistoryEntry {
-            raw_text: "Deploy OpenWhisper automation crate to production".to_owned(),
+            raw_text: "Deploy RustyWhisper automation crate to production".to_owned(),
             title: Some("Deploy Note".to_owned()),
             ..Default::default()
         })
@@ -654,7 +654,7 @@ async fn mcp_tools_policy_gate_saved_history_meetings_personalize_and_live() {
     let _ = call_tool(
         &full_server,
         "add_snippet",
-        json!({ "trigger": "sig", "expansion": "Best regards, OpenWhisper" }),
+        json!({ "trigger": "sig", "expansion": "Best regards, RustyWhisper" }),
     )
     .await;
     let snips = call_tool(&full_server, "list_snippets", json!({})).await;
@@ -1017,7 +1017,7 @@ async fn claude_channel_bridge_and_openwhisper_setup_snippets() {
             .contains("http://127.0.0.1:8767/v1/events")
     );
     let prompt = agent_prompt(mcp_url, None, None);
-    assert!(prompt.contains("OpenWhisper"));
+    assert!(prompt.contains("RustyWhisper"));
     assert!(!prompt.to_lowercase().contains("fiorivoce"));
 }
 

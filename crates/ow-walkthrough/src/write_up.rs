@@ -172,7 +172,7 @@ pub fn build_system_charter(agent: &str, follow_notes: bool, has_held_notes: boo
     }
     format!(
         "You are turning a recorded walkthrough into a finished document for \
-OpenWhisper, a dictation app. {source} {speech} Don't invent steps or \
+RustyWhisper, a dictation app. {source} {speech} Don't invent steps or \
 details the user didn't show or say.\n\n\
 Reply with the finished document in Markdown and nothing else: no \
 preamble, no notes about what you did, no code fence around it. Show a \

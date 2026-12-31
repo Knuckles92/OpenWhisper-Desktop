@@ -76,7 +76,7 @@ impl Inventory {
                     installed && !version.is_empty() && version != pinned && unavailable.is_empty();
                 let update_required = unified && update_available;
                 let reason = if pending {
-                    "Restart OpenWhisper on the host to finish the runtime change."
+                    "Restart RustyWhisper on the host to finish the runtime change."
                 } else if update_required {
                     "Install the matching transcribe.cpp runtime on the host before using this model."
                 } else {

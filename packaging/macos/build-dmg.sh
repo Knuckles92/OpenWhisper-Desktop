@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Apple Silicon (arm64) OpenWhisper.app bundle and compressed .dmg.
+# Build the Apple Silicon (arm64) RustyWhisper.app bundle and compressed .dmg.
 #
 # Signing and notarization are optional and cleanly skipped when no Developer ID
 # signing or notarization environment variables are set:
@@ -33,9 +33,9 @@ Usage: ./packaging/macos/build-dmg.sh [options]
   --version <X.Y.Z>    Product version (default: [workspace.package] in Cargo.toml)
   --target-dir <dir>   Cargo release target dir holding openwhisper & openwhisper-cli
                        (default: target/release)
-  --output-dir <dir>   Output directory for OpenWhisper.app and .dmg (default: out/macos)
+  --output-dir <dir>   Output directory for RustyWhisper.app and .dmg (default: out/macos)
   --notices <path>     Path to THIRD-PARTY-NOTICES.txt (optional)
-  --skip-dmg           Build and verify OpenWhisper.app without packing a .dmg
+  --skip-dmg           Build and verify RustyWhisper.app without packing a .dmg
   -h, --help           Show this help text
 EOF
 }
@@ -170,7 +170,7 @@ if (( NOTARIZE )); then
 fi
 
 BUNDLE_ID="app.openwhisper.desktop"
-APP_NAME="OpenWhisper"
+APP_NAME="RustyWhisper"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/openwhisper-macos.XXXXXX")"
 mkdir -p "$OUTPUT_DIR"
 
@@ -218,21 +218,21 @@ plist_get() {
 [[ -n "$(plist_get NSAppleEventsUsageDescription)" ]] || fail "Missing NSAppleEventsUsageDescription"
 [[ -n "$(plist_get NSScreenCaptureUsageDescription)" ]] || fail "Missing NSScreenCaptureUsageDescription"
 
-# Generate or copy OpenWhisper.icns into Contents/Resources.
+# Generate or copy RustyWhisper.icns into Contents/Resources.
 ICONS_DIR="$REPO_ROOT/src-tauri/icons"
 if [[ -f "$ICONS_DIR/icon.icns" ]]; then
-    cp "$ICONS_DIR/icon.icns" "$APP_BUNDLE/Contents/Resources/OpenWhisper.icns"
+    cp "$ICONS_DIR/icon.icns" "$APP_BUNDLE/Contents/Resources/RustyWhisper.icns"
 elif [[ -f "$ICONS_DIR/icon.png" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-    ICONSET="$WORKDIR/OpenWhisper.iconset"
+    ICONSET="$WORKDIR/RustyWhisper.iconset"
     mkdir -p "$ICONSET"
     for sz in 16 32 128 256 512; do
         sips -z "$sz" "$sz" "$ICONS_DIR/icon.png" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
         dbl=$((sz * 2))
         sips -z "$dbl" "$dbl" "$ICONS_DIR/icon.png" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
     done
-    iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/OpenWhisper.icns"
+    iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/RustyWhisper.icns"
 elif [[ -f "$ICONS_DIR/icon.png" ]]; then
-    cp "$ICONS_DIR/icon.png" "$APP_BUNDLE/Contents/Resources/OpenWhisper.png"
+    cp "$ICONS_DIR/icon.png" "$APP_BUNDLE/Contents/Resources/RustyWhisper.png"
 fi
 
 if [[ -n "$NOTICES_PATH" ]]; then

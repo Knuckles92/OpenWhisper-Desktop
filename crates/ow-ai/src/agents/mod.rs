@@ -1295,7 +1295,7 @@ impl AgentDiscovery {
             );
             let problem = if key < min {
                 format!(
-                    "OpenWhisper needs {} {}.{}.{} or newer. {}",
+                    "RustyWhisper needs {} {}.{}.{} or newer. {}",
                     spec.name,
                     spec.min_version.0,
                     spec.min_version.1,
@@ -1394,7 +1394,7 @@ pub fn acp_client_info() -> Value {
     let identity = AppIdentity::openwhisper();
     json!({
         "name": identity.product.to_lowercase(),
-        "title": identity.product,
+        "title": AppIdentity::DISPLAY_NAME,
         "version": "1",
     })
 }
@@ -1576,7 +1576,7 @@ pub fn acp_refusal_response(id: u64, method: &str) -> String {
         "id": id,
         "error": {
             "code": -32601,
-            "message": format!("OpenWhisper refuses agent request '{method}'")
+            "message": format!("RustyWhisper refuses agent request '{method}'")
         }
     });
     format!("{resp}\n")
@@ -2046,7 +2046,7 @@ pub fn tool_contract(tools: &[Value], agent_name: &str, prefix: &str, closing: &
         return String::new();
     }
     let mut lines = vec![format!(
-        "Available OpenWhisper tools for {agent_name} (call these exact tool names):"
+        "Available RustyWhisper tools for {agent_name} (call these exact tool names):"
     )];
     for tool in tools {
         let name = tool

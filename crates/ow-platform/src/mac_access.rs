@@ -141,7 +141,7 @@ fn run(
                     )
                     .is_ok_and(|out| out.success() && out.stdout_lossy().trim() == identifier)
             {
-                return Err("Only the installed OpenWhisper app can remove its old entry.".into());
+                return Err("Only the installed RustyWhisper app can remove its old entry.".into());
             }
             if !runner
                 .run_with_options(
@@ -152,7 +152,7 @@ fn run(
                 )
                 .is_ok_and(|out| out.success())
             {
-                return Err("Remove the old OpenWhisper entry in Accessibility, then use + to add this copy.".into());
+                return Err("Remove the old RustyWhisper entry in Accessibility, then use + to add this copy.".into());
             }
             open(&[PANE])?;
         }

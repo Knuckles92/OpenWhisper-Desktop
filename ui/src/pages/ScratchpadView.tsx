@@ -604,7 +604,7 @@ export function ScratchpadView({
         <div className="ow-standalone-window__bar">
           <div className="ow-row" style={{ gap: "0.45rem" }}>
             <StickyNote size={15} style={{ color: "var(--ow-accent)" }} />
-            <strong>OpenWhisper Scratchpad</strong>
+            <strong>RustyWhisper Scratchpad</strong>
           </div>
           <Badge size="sm" tone={alwaysOnTop ? "accent" : "neutral"}>
             {alwaysOnTop ? "Pinned on Top" : "Floating Pad"}

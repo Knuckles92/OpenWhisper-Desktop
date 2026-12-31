@@ -1139,7 +1139,7 @@ impl BackendBridge {
                 match res {
                     Ok(outcome) => {
                         let msg = format!(
-                            "Staged restore '{}' into {}. Restart OpenWhisper to apply.",
+                            "Staged restore '{}' into {}. Restart RustyWhisper to apply.",
                             outcome.stage_name, outcome.stage_dir
                         );
                         s.set_deep.restore_staged_message = Some(msg.clone());
@@ -1181,7 +1181,7 @@ impl BackendBridge {
                     }
                     FolderPickTarget::BackupManualDestination => {
                         let dest = PathBuf::from(&path)
-                            .join("OpenWhisper-backup.owbackup")
+                            .join("RustyWhisper-backup.owbackup")
                             .display()
                             .to_string();
                         s.set_deep.backup_custom_dest = TextEdit::new(dest);
@@ -1364,7 +1364,7 @@ impl BackendBridge {
                         );
                         s.set_deep.profile_import_status = Some(msg.clone());
                         s.toast(
-                            "Import staged. Restart OpenWhisper to apply.",
+                            "Import staged. Restart RustyWhisper to apply.",
                             ToastTone::Success,
                             tx,
                         );

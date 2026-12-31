@@ -175,7 +175,7 @@ impl AppController {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.is_shutting_down() {
             return Err(ControllerError::Busy(
-                "OpenWhisper is shutting down.".into(),
+                "RustyWhisper is shutting down.".into(),
             ));
         }
         if active.is_some() {

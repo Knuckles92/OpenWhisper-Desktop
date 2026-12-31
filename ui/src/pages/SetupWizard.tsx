@@ -278,21 +278,21 @@ export function SetupWizard({
   return (
     <Dialog
       className="ow-sd-backdrop"
-      label="Set up OpenWhisper"
+      label="Set up RustyWhisper"
       onClose={() => {
         setMicTesting(false);
         onClose();
       }}
     >
       <div className="ow-gs-window" onClick={(e) => e.stopPropagation()}>
-        {/* Header: Icon + "Set up OpenWhisper" + "All settings" link */}
+        {/* Header: Icon + "Set up RustyWhisper" + "All settings" link */}
         <header className="ow-gs-header">
           <div className="ow-row" style={{ gap: "10px" }}>
             <span className="ow-sd-header__icon" aria-hidden="true">
               <Mic size={16} />
             </span>
             <strong style={{ fontSize: "15px", color: "var(--ow-text-heading)" }}>
-              Set up OpenWhisper
+              Set up RustyWhisper
             </strong>
           </div>
           <button
@@ -350,10 +350,10 @@ export function SetupWizard({
                 </span>
                 <div>
                   <h2 style={{ fontSize: "24px", fontWeight: 700, margin: 0, color: "var(--ow-text-heading)" }}>
-                    Welcome to OpenWhisper
+                    Welcome to RustyWhisper
                   </h2>
                   <p className="ow-muted" style={{ fontSize: "13.5px", marginTop: "4px" }}>
-                    Choose how you want to use OpenWhisper on this computer.
+                    Choose how you want to use RustyWhisper on this computer.
                   </p>
                 </div>
               </div>
@@ -371,7 +371,7 @@ export function SetupWizard({
                     {
                       id: "client" as const,
                       title: "Client",
-                      desc: "Send audio to a faster paired OpenWhisper Host on LAN/Tailscale.",
+                      desc: "Send audio to a faster paired RustyWhisper Host on LAN/Tailscale.",
                       icon: <Laptop size={16} className="ow-ic-purple" />,
                     },
                     {
@@ -463,7 +463,7 @@ export function SetupWizard({
                   <div style={{ flex: "1 1 200px" }}>
                     <strong style={{ fontSize: "13.5px" }}>Microphone</strong>
                     <div className="ow-muted" style={{ fontSize: "12px" }}>
-                      The one OpenWhisper listens to. Test it to see that it hears you.
+                      The one RustyWhisper listens to. Test it to see that it hears you.
                     </div>
                   </div>
                   <div className="ow-row" style={{ gap: "6px" }}>

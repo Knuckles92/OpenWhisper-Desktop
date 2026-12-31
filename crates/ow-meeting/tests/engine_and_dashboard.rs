@@ -299,7 +299,7 @@ async fn dashboard_rest_routes_and_live_websocket_contract() {
     let tmp = tempdir().expect("tmp");
     let dist_dir = tmp.path().join("dist");
     std::fs::create_dir_all(dist_dir.join("assets")).expect("assets");
-    std::fs::write(dist_dir.join("index.html"), "<html>OpenWhisper</html>").expect("index");
+    std::fs::write(dist_dir.join("index.html"), "<html>RustyWhisper</html>").expect("index");
     std::fs::write(dist_dir.join("assets").join("app.js"), "console.log('ok');").expect("js");
 
     let db = Database::in_memory().expect("db");

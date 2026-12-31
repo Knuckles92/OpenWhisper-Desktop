@@ -382,8 +382,8 @@ function HookConfirmation({ action, draft, cancel, save, proceed }: {
   const title = action === "rotate" ? "Make a new signing secret?" :
     action === "delete" ? "Delete " + draft.kind + "?" : "Unsaved " + draft.kind;
   const consequences = {
-    webhook: "OpenWhisper will stop sending to it and forget its signing secret.",
-    program: "OpenWhisper will stop running it.",
+    webhook: "RustyWhisper will stop sending to it and forget its signing secret.",
+    program: "RustyWhisper will stop running it.",
     filter: "Your words will no longer pass through it.",
   };
   return <Modal open title={title} onClose={cancel} footer={<>

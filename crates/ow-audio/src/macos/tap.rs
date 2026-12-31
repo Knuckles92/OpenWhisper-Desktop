@@ -209,7 +209,7 @@ pub(super) fn begin(
         };
         let numbers: Vec<_> = excluded.into_iter().map(NSNumber::new_u32).collect();
         let processes = NSArray::from_retained_slice(&numbers);
-        let name = NSString::from_str("OpenWhisper System Audio");
+        let name = NSString::from_str("RustyWhisper System Audio");
         // SAFETY: CATapDescription receives an NSArray of AudioObjectID NSNumbers.
         // CATapUnmuted is NSInteger 0. Apple supplies its unique NSUUID.
         let (description, uuid) = unsafe {

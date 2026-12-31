@@ -632,7 +632,7 @@ impl HostShared {
         let token = hex_encode_lower(&token_bytes);
         let expires_at = Arc::new(Instant::now() + Duration::from_secs(60));
         if !reserve_local(&expires_at) {
-            return json!({"reason": "OpenWhisper is in use on this computer"});
+            return json!({"reason": "RustyWhisper is in use on this computer"});
         }
         activity.update = Some(UpdateHold {
             token: token.clone(),
@@ -1755,7 +1755,7 @@ async fn answer_ai(
         return coded_error(
             &id,
             CODE_UNSUPPORTED,
-            "Update OpenWhisper on the host to use host AI services.",
+            "Update RustyWhisper on the host to use host AI services.",
         );
     };
     let kind = ai_host::stat_kind(op);
@@ -2768,7 +2768,7 @@ mod admission_tests {
         assert_eq!(host.desktop_update_status()["requests"], 0);
         assert_eq!(
             host.prepare_update_with_local_gate(|_| false)["reason"],
-            "OpenWhisper is in use on this computer"
+            "RustyWhisper is in use on this computer"
         );
         assert!(!host.update_status().active);
         host.code_pairing()

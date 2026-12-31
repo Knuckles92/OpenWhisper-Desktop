@@ -95,7 +95,7 @@ pub(crate) fn meeting_starting(app: &AppHandle, starting: bool) {
 /// Install the OpenWhisper system tray icon and menu on `app`.
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_hide =
-        MenuItemBuilder::with_id(MENU_SHOW_HIDE, "Show / Hide OpenWhisper").build(app)?;
+        MenuItemBuilder::with_id(MENU_SHOW_HIDE, "Show / Hide RustyWhisper").build(app)?;
     let toggle_rec =
         MenuItemBuilder::with_id(MENU_TOGGLE_RECORDING, "Start Recording").build(app)?;
     let copy_raw = MenuItemBuilder::with_id(MENU_COPY_LAST_RAW, "Copy original of last dictation")
@@ -120,7 +120,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let update = MenuItemBuilder::with_id(MENU_UPDATE, "Update…").build(app)?;
     let stats = MenuItemBuilder::with_id(MENU_STATS, "Stats").build(app)?;
     let settings = MenuItemBuilder::with_id(MENU_SETTINGS, "Settings...").build(app)?;
-    let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit OpenWhisper").build(app)?;
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, "Quit RustyWhisper").build(app)?;
 
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;

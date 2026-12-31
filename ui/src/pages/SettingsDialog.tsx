@@ -652,7 +652,7 @@ export function SettingsDialog({
     <Dialog
       ref={dialogRef}
       className="ow-sd-backdrop"
-      label="OpenWhisper Settings"
+      label="RustyWhisper Settings"
       onClose={() => paletteOpen ? setPaletteOpen(false) : onClose()}
     >
       <div className="ow-sd-window" data-page={destination} onClick={(e) => e.stopPropagation()}>
@@ -662,7 +662,7 @@ export function SettingsDialog({
             <span className="ow-sd-header__icon" aria-hidden="true">
               <Mic size={17} />
             </span>
-            <span className="ow-sd-header__app">OpenWhisper</span>
+            <span className="ow-sd-header__app">RustyWhisper</span>
             <span className="ow-sd-header__label">Settings</span>
             <div className="ow-sd-choose">
               <select

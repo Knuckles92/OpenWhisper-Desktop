@@ -101,37 +101,37 @@ impl Permission {
     #[must_use]
     pub const fn denied_message(self) -> &'static str {
         match self {
-            Self::LiveEvents => "Allow live events in OpenWhisper Settings > API & MCP.",
-            Self::RunActions => "Allow running actions in OpenWhisper Settings > API & MCP.",
+            Self::LiveEvents => "Allow live events in RustyWhisper Settings > API & MCP.",
+            Self::RunActions => "Allow running actions in RustyWhisper Settings > API & MCP.",
             Self::ControlRecording => {
-                "Allow starting recordings in OpenWhisper Settings > API & MCP."
+                "Allow starting recordings in RustyWhisper Settings > API & MCP."
             }
             Self::TextFilters => {
-                "Allow changing dictated text in OpenWhisper Settings > API & MCP."
+                "Allow changing dictated text in RustyWhisper Settings > API & MCP."
             }
             Self::AgentPrompts => {
-                "Allow sending words to your coding agents in OpenWhisper Settings > API & MCP."
+                "Allow sending words to your coding agents in RustyWhisper Settings > API & MCP."
             }
             Self::ControlMeetings => {
-                "Allow controlling Meeting Mode in OpenWhisper Settings > API & MCP."
+                "Allow controlling Meeting Mode in RustyWhisper Settings > API & MCP."
             }
             Self::MeetingIntelligence => {
-                "Allow acting as Meeting Intelligence in OpenWhisper Settings > API & MCP."
+                "Allow acting as Meeting Intelligence in RustyWhisper Settings > API & MCP."
             }
             Self::ReadWalkthroughs => {
-                "Allow reading saved walkthroughs in OpenWhisper Settings > API & MCP."
+                "Allow reading saved walkthroughs in RustyWhisper Settings > API & MCP."
             }
             Self::ControlWalkthroughs => {
-                "Allow controlling walkthroughs and screenshots in OpenWhisper Settings > API & MCP."
+                "Allow controlling walkthroughs and screenshots in RustyWhisper Settings > API & MCP."
             }
             Self::ManagePersonalization => {
-                "Allow managing dictionary, snippets and styles in OpenWhisper Settings > API & MCP."
+                "Allow managing dictionary, snippets and styles in RustyWhisper Settings > API & MCP."
             }
             Self::ManageCleanupRules => {
-                "Allow managing learned cleanup rules in OpenWhisper Settings > API & MCP."
+                "Allow managing learned cleanup rules in RustyWhisper Settings > API & MCP."
             }
             Self::ControlApp => {
-                "Allow controlling models, devices, files and app windows in OpenWhisper Settings > API & MCP."
+                "Allow controlling models, devices, files and app windows in RustyWhisper Settings > API & MCP."
             }
         }
     }

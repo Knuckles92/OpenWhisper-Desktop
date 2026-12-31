@@ -180,7 +180,7 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<Mic size={17} className="ow-ic-slate" />}
             title="If it's unplugged, use"
-            description="When your preferred microphone isn't connected, OpenWhisper tries these in order."
+            description="When your preferred microphone isn't connected, RustyWhisper tries these in order."
           >
             <div className="ow-list">
               {settings.audioInputPriority.map((id, idx) => {
@@ -1317,7 +1317,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
           <SettingTile
             icon={<Wifi size={17} className="ow-ic-blue" />}
             title="Find a computer"
-            description="Look for OpenWhisper on this network and Tailscale, or enter a host address."
+            description="Look for RustyWhisper on this network and Tailscale, or enter a host address."
           >
             <div className="ow-row ow-row--wrap" style={{ gap: 6 }}>
               <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
@@ -1326,7 +1326,7 @@ export function RemoteEnginePage({ ctx, target = "" }: { ctx: SettingsSharedCont
               </button>
               <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
                 disabled={scanning} onClick={() => void scan(true)}
-                title="Find OpenWhisper on private LANs that block broadcasts">
+                title="Find RustyWhisper on private LANs that block broadcasts">
                 Check every address
               </button>
               <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"

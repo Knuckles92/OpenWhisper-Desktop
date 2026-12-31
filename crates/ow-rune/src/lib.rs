@@ -576,7 +576,7 @@ pub fn verify_bundled_ui() -> bool {
 }
 
 fn make_spec() -> AppSpec<AppState> {
-    let mut spec = AppSpec::new("OpenWhisper", (1220.0, 760.0), default_offline_state, view);
+    let mut spec = AppSpec::new("RustyWhisper", (1220.0, 760.0), default_offline_state, view);
     spec.min_size = Some(MIN_WINDOW_SIZE);
     spec.poll = Some(poll);
     spec.scenes = &[
@@ -900,7 +900,7 @@ pub fn run(config: LaunchConfig) {
                         reveal.release_first_present();
                     });
                     bridge.start_services(boot_handle);
-                    info!("OpenWhisper Rune desktop UI ready");
+                    info!("RustyWhisper Rune desktop UI ready");
                 }
                 Err(err) => {
                     error!("{err}");
@@ -919,11 +919,11 @@ pub fn run(config: LaunchConfig) {
                 }
             })
         {
-            error!("failed to spawn OpenWhisper boot thread: {err}");
+            error!("failed to spawn RustyWhisper boot thread: {err}");
             let reveal = error_handle.clone();
             error_handle.update(move |s, _| {
                 s.booting = false;
-                s.boot_error = Some(format!("Could not start OpenWhisper: {err}"));
+                s.boot_error = Some(format!("Could not start RustyWhisper: {err}"));
                 reveal.release_first_present();
             });
         }

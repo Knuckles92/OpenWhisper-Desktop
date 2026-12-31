@@ -127,7 +127,7 @@ impl MainWindowLayoutSpec {
                 min_width: MAIN_WINDOW_MIN_WIDTH,
                 min_height: MAIN_WINDOW_MIN_HEIGHT,
                 resizable: true,
-                title: "OpenWhisper",
+                title: "RustyWhisper",
             },
             MainWindowLayoutMode::Compact => Self {
                 mode,
@@ -136,7 +136,7 @@ impl MainWindowLayoutSpec {
                 min_width: COMPACT_WINDOW_WIDTH,
                 min_height: COMPACT_WINDOW_HEIGHT,
                 resizable: false,
-                title: "OpenWhisper",
+                title: "RustyWhisper",
             },
             MainWindowLayoutMode::Host => Self {
                 mode,
@@ -145,7 +145,7 @@ impl MainWindowLayoutSpec {
                 min_width: HOST_WINDOW_MIN_WIDTH,
                 min_height: HOST_WINDOW_MIN_HEIGHT,
                 resizable: true,
-                title: "OpenWhisper Host",
+                title: "RustyWhisper Host",
             },
         }
     }
@@ -229,12 +229,12 @@ impl SecondaryWindowKind {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Overlay => "OpenWhisper Overlay",
-            Self::Scratchpad => "OpenWhisper Scratchpad",
-            Self::Snap => "OpenWhisper Snap",
-            Self::Walkthrough => "OpenWhisper Walkthrough",
-            Self::WalkthroughReady => "OpenWhisper Walkthrough Ready",
-            Self::CallCard => "OpenWhisper Call",
+            Self::Overlay => "RustyWhisper Overlay",
+            Self::Scratchpad => "RustyWhisper Scratchpad",
+            Self::Snap => "RustyWhisper Snap",
+            Self::Walkthrough => "RustyWhisper Walkthrough",
+            Self::WalkthroughReady => "RustyWhisper Walkthrough Ready",
+            Self::CallCard => "RustyWhisper Call",
         }
     }
 
@@ -899,7 +899,7 @@ pub async fn close_main_window(app: &AppHandle, quit: bool) -> Result<(), String
         let ctrl = app
             .try_state::<Arc<AppController>>()
             .map(|state| Arc::clone(state.inner()))
-            .ok_or("OpenWhisper is still starting. Try quitting again shortly.")?;
+            .ok_or("RustyWhisper is still starting. Try quitting again shortly.")?;
         if ctrl.reserve_user_quit().await? {
             save_window_geometry(app, MAIN_WINDOW_LABEL);
             save_window_geometry(app, SCRATCHPAD_WINDOW_LABEL);
@@ -1410,7 +1410,7 @@ mod tests {
         assert_eq!(normal.min_width, 650.0);
         assert_eq!(normal.min_height, 660.0);
         assert!(normal.resizable);
-        assert_eq!(normal.title, "OpenWhisper");
+        assert_eq!(normal.title, "RustyWhisper");
 
         let compact = MainWindowLayoutSpec::for_mode(MainWindowLayoutMode::Compact);
         assert_eq!(compact.width, 420.0);
@@ -1425,7 +1425,7 @@ mod tests {
         assert_eq!(host.min_width, 900.0);
         assert_eq!(host.min_height, 660.0);
         assert!(host.resizable);
-        assert_eq!(host.title, "OpenWhisper Host");
+        assert_eq!(host.title, "RustyWhisper Host");
     }
 
     #[test]

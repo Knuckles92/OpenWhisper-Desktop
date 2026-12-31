@@ -846,7 +846,7 @@ export function StylesPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<AppWindow size={17} className="ow-ic-blue" />}
             title="Know which app I'm dictating into"
-            description="Detect the focused window name so OpenWhisper can match writing tone per app."
+            description="Detect the focused window name so RustyWhisper can match writing tone per app."
             checked={appAware}
             onCheckedChange={(value) => void onPatchCore({ app_context_enabled: value })}
           />
@@ -1171,7 +1171,7 @@ export function CleanupRulesPage({ ctx }: { ctx: SettingsSharedContext }) {
           <EmptyState
             icon={<ListChecks size={20} />}
             title="No rules yet"
-            hint="Teach OpenWhisper your preferred formatting, spellings, and punctuation habits."
+            hint="Teach RustyWhisper your preferred formatting, spellings, and punctuation habits."
           />
         ) : (
           <div className="ow-list">

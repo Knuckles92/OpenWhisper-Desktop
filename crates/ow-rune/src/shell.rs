@@ -104,7 +104,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
             body = body
                 .child(icon(&icons::WARNING, 28.0).color(t.amber_text))
                 .child(
-                    text("OpenWhisper couldn't start")
+                    text("RustyWhisper couldn't start")
                         .font(font(21.0, 640.0))
                         .color(t.text),
                 )
@@ -123,7 +123,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
             body = body
                 .child(icon(&icons::MIC, 32.0).color(t.accent_soft))
                 .child(
-                    text("Opening OpenWhisper…")
+                    text("Opening RustyWhisper…")
                         .font(font(17.0, 600.0))
                         .color(t.text),
                 );
@@ -149,7 +149,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     .center_y()
                     .child(icon(&icons::AUDIO_LINES, 14.0).color(t.accent_soft))
                     .child(
-                        text("OpenWhisper · Compact")
+                        text("RustyWhisper · Compact")
                             .font(font(12.5, 620.0))
                             .color(t.text),
                     ),
@@ -210,7 +210,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     .center_y()
                     .child(icon(&icons::SERVER, 14.0).color(t.purple_text))
                     .child(
-                        text("OpenWhisper · Host Dashboard")
+                        text("RustyWhisper · Host Dashboard")
                             .font(font(13.0, 620.0))
                             .color(t.text),
                     ),
@@ -611,9 +611,9 @@ fn header_bar(s: &AppState, t: &Theme, w: f32, chrome: ChromeInsets) -> El {
                 el()
             } else {
                 text(if s.client_only {
-                    "OpenWhisper Client"
+                    "RustyWhisper Client"
                 } else {
-                    "OpenWhisper"
+                    "RustyWhisper"
                 })
                 .key("hdr-title")
                 .font(font(14.0, 650.0).tracking(-0.15).lh(18.0))
@@ -628,7 +628,7 @@ fn header_bar(s: &AppState, t: &Theme, w: f32, chrome: ChromeInsets) -> El {
                 t.amber_text,
                 t.amber_wash,
                 t.amber.alpha(0.35),
-                "Starting OpenWhisper…".to_string(),
+                "Starting RustyWhisper…".to_string(),
                 "Initializing local speech engine and workspace".to_string(),
             )
         } else if let Some(err) = &s.boot_error {

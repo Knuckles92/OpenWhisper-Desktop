@@ -829,7 +829,7 @@ pub async fn open_models_folder(
 fn check_hub_access(ctrl: &AppController, consent: bool) -> Result<(), String> {
     ctrl.require_local_models().map_err(map_err)?;
     if ctrl.is_shutting_down() {
-        return Err("OpenWhisper is shutting down.".into());
+        return Err("RustyWhisper is shutting down.".into());
     }
     ow_platform::speech_hub::authorize(
         ctrl.core_settings_snapshot().speech.hf_access_policy,
@@ -2338,7 +2338,7 @@ pub async fn open_tailscale_download() -> Result<(), String> {
 #[tauri::command]
 pub async fn open_full_edition_download() -> Result<(), String> {
     blocking(move || {
-        ow_platform::launch::open_action_link("https://github.com/Knuckles92/OpenWhisper/releases")
+        ow_platform::launch::open_action_link("https://github.com/Knuckles92/RustyWhisper/releases")
     })
     .await?
 }
@@ -2592,7 +2592,7 @@ pub fn window_set_layout_mode(
         .ok_or_else(|| format!("Unknown window layout mode: `{mode}`"))?;
     if layout_mode == MainWindowLayoutMode::Host && app.state::<Arc<AppController>>().client_only()
     {
-        return Err("Host Mode requires the full edition of OpenWhisper.".into());
+        return Err("Host Mode requires the full edition of RustyWhisper.".into());
     }
     set_main_window_layout_mode(&app, layout_mode, font_scale.unwrap_or(100))
 }

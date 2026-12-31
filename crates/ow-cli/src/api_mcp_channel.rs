@@ -28,20 +28,20 @@ use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 const API_USAGE: &str = "\
 Usage: openwhisper-cli --api [--host 127.0.0.1] [--port 8766] [--database <path>]
 
-Serve the standalone read-only OpenWhisper History REST API on a loopback address.
+Serve the standalone read-only RustyWhisper History REST API on a loopback address.
 Requires OPENWHISPER_API_TOKEN (32-512 printable ASCII chars, no whitespace).
 ";
 
 const MCP_USAGE: &str = "\
 Usage: openwhisper-cli --mcp [--database <path>] [--read-only]
 
-Run OpenWhisper's stdio JSON-RPC 2.0 MCP server backed by the local SQLite database.
+Run RustyWhisper's stdio JSON-RPC 2.0 MCP server backed by the local SQLite database.
 ";
 
 const CHANNEL_USAGE: &str = "\
 Usage: openwhisper-cli --channel
 
-Run OpenWhisper's stdio Claude Code channel bridge (MCP over stdio + Live SSE).
+Run RustyWhisper's stdio Claude Code channel bridge (MCP over stdio + Live SSE).
 Set OPENWHISPER_URL and OPENWHISPER_TOKEN to override the local address and token.
 Another computer requires HTTPS and an explicit OPENWHISPER_TOKEN or OPENWHISPER_CHANNEL_TOKEN.
 Also accepts OPENWHISPER_LIVE_API_URL and OPENWHISPER_CHANNEL_URL. Local connections
@@ -130,7 +130,7 @@ fn open_history_database(
         (Ok(relative), Some(home)) => home.join(relative),
         _ => path,
     };
-    let missing = "Database does not exist. Open OpenWhisper first or select --database.";
+    let missing = "Database does not exist. Open RustyWhisper first or select --database.";
     let resolved = fs::canonicalize(path).map_err(|_| missing)?;
     if !resolved.is_file() {
         return Err(missing);
@@ -150,7 +150,7 @@ fn open_history_database(
         None
     };
     let db = Database::open_read_only(&resolved).map_err(|_| {
-        "Could not read an existing compatible database. Open OpenWhisper first and verify --database."
+        "Could not read an existing compatible database. Open RustyWhisper first and verify --database."
     })?;
     Ok((db, lease))
 }
@@ -446,7 +446,7 @@ where
             .or_else(|| non_empty_env("OPENWHISPER_MCP_TOKEN"))
             .or_else(|| lookup_channel_token_in_keyring(credential_store));
     } else if token.is_none() {
-        return Err("Set OPENWHISPER_TOKEN to reach OpenWhisper on another computer.");
+        return Err("Set OPENWHISPER_TOKEN to reach RustyWhisper on another computer.");
     }
     Ok(ChannelBridgeConfig { base_url, token })
 }
@@ -620,7 +620,7 @@ impl ChannelLink for HttpChannelLink {
         Box::pin(async move {
             let Some(ref token) = self.token else {
                 return Err(
-                    "OpenWhisper channel token is not configured (set OPENWHISPER_CHANNEL_TOKEN or OPENWHISPER_API_TOKEN)."
+                    "RustyWhisper channel token is not configured (set OPENWHISPER_CHANNEL_TOKEN or OPENWHISPER_API_TOKEN)."
                         .to_owned(),
                 );
             };
@@ -639,14 +639,14 @@ impl ChannelLink for HttpChannelLink {
                 .send()
                 .await
                 .map_err(|_| {
-                    "Could not reach OpenWhisper. Make sure OpenWhisper is running with API & MCP on."
+                    "Could not reach RustyWhisper. Make sure RustyWhisper is running with API & MCP on."
                         .to_owned()
                 })?;
             if resp.status().is_success() {
                 Ok(())
             } else {
                 Err(format!(
-                    "OpenWhisper refused the notification (HTTP {}).",
+                    "RustyWhisper refused the notification (HTTP {}).",
                     resp.status().as_u16()
                 ))
             }

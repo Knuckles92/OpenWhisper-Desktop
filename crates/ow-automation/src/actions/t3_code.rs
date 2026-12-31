@@ -263,7 +263,7 @@ pub async fn projects() -> Vec<Project> {
 
 fn parse_threads(project: &Project, out: &str) -> Result<Vec<Thread>, String> {
     let items: Value = serde_json::from_str(out).map_err(|_| {
-        "T3 Code listed its threads in a way OpenWhisper can't read. Update T3 Code or OpenWhisper.".to_owned()
+        "T3 Code listed its threads in a way RustyWhisper can't read. Update T3 Code or RustyWhisper.".to_owned()
     })?;
     let Some(items) = items.as_array() else {
         return Ok(Vec::new());

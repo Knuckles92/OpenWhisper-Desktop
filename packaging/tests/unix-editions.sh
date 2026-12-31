@@ -17,7 +17,7 @@ for edition in full client; do
     [[ "$PKG_NAME" != "$CONFLICT_PKG" ]]
     [[ "$(< "$root/edition.json")" == "{\"edition\":\"$edition\",\"schema_version\":1}" ]]
 done
-[[ "$OUTPUT_PREFIX" == OpenWhisper-Client && "$PKG_NAME" == openwhisper-client ]]
+[[ "$OUTPUT_PREFIX" == RustyWhisper-Client && "$PKG_NAME" == openwhisper-client ]]
 touch "$root/example.gguf"
 if verify_edition "$root" "$root/edition.json" 2>/dev/null; then
     echo "Client included local model data" >&2; exit 1
@@ -26,7 +26,7 @@ set_edition full
 if verify_edition "$root" "$root/edition.json" 2>/dev/null; then
     echo "Client marker was accepted in a full build" >&2; exit 1
 fi
-[[ "$OUTPUT_PREFIX" == OpenWhisper && "$PKG_NAME" == openwhisper ]]
+[[ "$OUTPUT_PREFIX" == RustyWhisper && "$PKG_NAME" == openwhisper ]]
 for script in packaging/linux/build-deb.sh packaging/macos/build-dmg.sh; do
     if error="$(bash "$script" --edition wrong 2>&1)"; then
         echo "Accepted an unknown edition" >&2; exit 1

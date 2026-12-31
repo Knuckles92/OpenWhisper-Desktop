@@ -34,7 +34,7 @@ export function DownloadActions({ component, ctx, modelBusy, onRemove }: {
   }, [downloading, status]);
 
   if (controls.staged) return <button type="button" disabled className="ow-btn ow-btn--neutral ow-btn--sm"
-    title="Restart OpenWhisper to apply the pending change."><AlertTriangle size={13}/>Restart needed</button>;
+    title="Restart RustyWhisper to apply the pending change."><AlertTriangle size={13}/>Restart needed</button>;
   if (downloading && kind !== "model") return <button type="button" className="ow-btn ow-btn--neutral ow-btn--sm"
     disabled={stopping} onClick={async () => {
       setStopping(true);

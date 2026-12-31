@@ -733,7 +733,7 @@ fn core_props_xml(title: &str) -> String {
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <dc:title>{}</dc:title>
   <dc:creator></dc:creator>
-  <dc:description>Made by OpenWhisper</dc:description>
+  <dc:description>Made by RustyWhisper</dc:description>
   <cp:lastModifiedBy></cp:lastModifiedBy>
   <cp:revision>1</cp:revision>
 </cp:coreProperties>
@@ -745,7 +745,7 @@ fn core_props_xml(title: &str) -> String {
 fn app_props_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
-  <Application>OpenWhisper</Application>
+  <Application>RustyWhisper</Application>
 </Properties>
 "#
     .to_owned()

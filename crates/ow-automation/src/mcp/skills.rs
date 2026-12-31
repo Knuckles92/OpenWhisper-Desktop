@@ -35,7 +35,7 @@ const FILES: [(&str, &str); 5] = [
     ),
 ];
 
-const DESCRIPTION: &str = "Work with OpenWhisper over MCP: search, organize and annotate saved \
+const DESCRIPTION: &str = "Work with RustyWhisper over MCP: search, organize and annotate saved \
      dictations, meetings and walkthroughs, follow live meetings, personalize speech recognition, \
      and control the app.";
 
@@ -60,7 +60,7 @@ fn skill_entry() -> Value {
             "name": "openwhisper",
             "description": DESCRIPTION,
             "license": "MIT",
-            "metadata": { "author": "OpenWhisper", "mcp_server": "openwhisper" },
+            "metadata": { "author": "RustyWhisper", "mcp_server": "openwhisper" },
         },
         "resources": resources,
     })
@@ -119,7 +119,7 @@ pub fn resources() -> Value {
     let mut out = vec![json!({
         "uri": INDEX_URI,
         "name": "skills-index",
-        "description": "Catalog of bundled OpenWhisper Agent Skills with SHA-256 digests.",
+        "description": "Catalog of bundled RustyWhisper Agent Skills with SHA-256 digests.",
         "mimeType": "application/json",
     })];
     out.extend(FILES.iter().map(|(path, _)| {

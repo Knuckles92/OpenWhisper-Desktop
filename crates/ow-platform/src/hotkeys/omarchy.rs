@@ -336,7 +336,7 @@ fn serve(
             } else {
                 reply.return_dbus_error(
                     "org.freedesktop.DBus.Error.InvalidArgs",
-                    "Invalid OpenWhisper action",
+                    "Invalid RustyWhisper action",
                 );
             }
         })
@@ -359,7 +359,7 @@ fn serve(
     if request.get::<(u32,)>() != Some((1,)) || bridge.stop.load(Ordering::Acquire) {
         let _ = bus.unregister_object(registration);
         let _ = bus.close_sync(None::<&Cancellable>);
-        return Err("OpenWhisper controls are already in use".into());
+        return Err("RustyWhisper controls are already in use".into());
     }
     let sync = bridge.clone();
     let worker = std::thread::Builder::new()

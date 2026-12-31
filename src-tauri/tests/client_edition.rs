@@ -155,7 +155,7 @@ async fn client_has_no_host_mode_or_sharing_even_with_a_direct_command() {
     assert!(info["wayland"].is_boolean());
     #[cfg(not(target_os = "linux"))]
     assert_eq!(info["wayland"], false);
-    assert_eq!(info["name"], "OpenWhisper Client");
+    assert_eq!(info["name"], "RustyWhisper Client");
     assert_eq!(ctrl.get_settings().selected_backend, "remote");
     assert!(ctrl.list_components().is_empty());
     assert!(!ctrl.download_component("asr-transcribe", true).started);

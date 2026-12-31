@@ -265,16 +265,16 @@ if ($IncludeDevNpm -or $SkipCargo) {
 
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add('===============================================================================')
-$lines.Add('OpenWhisper — Third-Party Software Notices')
+$lines.Add('RustyWhisper — Third-Party Software Notices')
 $lines.Add('===============================================================================')
 $lines.Add('')
-$lines.Add('OpenWhisper itself is licensed under the MIT License.')
+$lines.Add('RustyWhisper itself is licensed under the MIT License.')
 $lines.Add('This file lists third-party dependencies included in')
-$lines.Add('OpenWhisper builds. Each component remains under its respective license.')
+$lines.Add('RustyWhisper builds. Each component remains under its respective license.')
 $lines.Add('')
 $lines.Add('Optional dynamically loaded runtimes (NeMo-Speech.cpp, transcribe.cpp,')
 $lines.Add('ONNX Runtime, PDFium) and speech models are downloaded separately by the user')
-$lines.Add('and are not statically linked into OpenWhisper binaries.')
+$lines.Add('and are not statically linked into RustyWhisper binaries.')
 $lines.Add('')
 
 $lines.Add('-------------------------------------------------------------------------------')

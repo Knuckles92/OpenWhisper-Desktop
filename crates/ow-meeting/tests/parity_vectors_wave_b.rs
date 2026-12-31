@@ -958,7 +958,7 @@ fn meeting_voice_help_and_wake_pattern_golden_vectors_parity() {
     // Wake pattern matching (`compile_wake_pattern` + `mentions_assistant`).
     let pat = compile_wake_pattern(&["open whisper".to_owned(), "note taker".to_owned()]);
     assert!(mentions_assistant(
-        "OpenWhisper, mark that as a decision",
+        "RustyWhisper, mark that as a decision",
         pat.as_ref()
     ));
     assert!(mentions_assistant("Hey open-whisper recap", pat.as_ref()));
@@ -1182,7 +1182,7 @@ async fn meeting_agent_scheduler_and_typesafe_signals_golden_vectors_parity() {
         8.0,
         10.0,
         "mic",
-        "OpenWhisper, mark that as a decision.",
+        "RustyWhisper, mark that as a decision.",
     );
     let out = listener_cloud.observe(&seg_cmd).await;
     assert!(out.triggered);

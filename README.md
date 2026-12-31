@@ -1,6 +1,6 @@
-# OpenWhisper (`openwhisper-rs`)
+# RustyWhisper
 
-OpenWhisper is a desktop app for dictation, transcription, screenshot walkthroughs and meeting notes. The desktop app uses Rust and the native Rune UI.
+RustyWhisper is a desktop app for dictation, transcription, screenshot walkthroughs and meeting notes. The desktop app uses Rust and the native Rune UI.
 
 This Rust port is under active development. It tracks the [Python version of OpenWhisper](https://github.com/Knuckles92/OpenWhisper). See [feature parity](docs/PARITY.md) for known gaps, deliberate differences and how to compare the two apps.
 
@@ -17,7 +17,7 @@ Both the desktop executable and `openwhisper-cli` accept Python's public command
 Install stable Rust with Cargo and the platform build tools. Windows needs the MSVC C++ build tools and Windows SDK. macOS needs Xcode Command Line Tools. On Linux, install the ALSA development files, pkg-config, Wayland, xkbcommon and a Vulkan driver.
 
 ```bash
-# Start OpenWhisper with your usual Rust profile
+# Start RustyWhisper with your usual Rust profile
 cargo run --locked
 
 # Explore the interface with sample data and no recording devices
@@ -89,4 +89,4 @@ See [Contributing](CONTRIBUTING.md) for development and bug reporting. Please [r
 
 ## License
 
-OpenWhisper source is available under the [MIT License](LICENSE). Dependencies, speech runtimes and model weights have their own licenses. The [packaging script](packaging/licenses/generate-notices.ps1) generates notices for the dependencies of the packaged binaries.
+RustyWhisper source is available under the [MIT License](LICENSE). Dependencies, speech runtimes and model weights have their own licenses. The [packaging script](packaging/licenses/generate-notices.ps1) generates notices for the dependencies of the packaged binaries.

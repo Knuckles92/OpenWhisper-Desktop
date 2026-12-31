@@ -229,7 +229,7 @@ impl SpeakerFiles {
             )?;
             if outcome == ChangeOutcome::StagedForRestart {
                 return Err(PlatformError::Component(
-                    "Restart OpenWhisper to finish installing the speaker runtime.".into(),
+                    "Restart RustyWhisper to finish installing the speaker runtime.".into(),
                 ));
             }
         }

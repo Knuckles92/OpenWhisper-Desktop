@@ -96,7 +96,7 @@ jobs:
         edition: [full, client]
     env:
       EDITION: ${{ matrix.edition }}
-      PREFIX: ${{ matrix.edition == 'client' && 'OpenWhisper-Client' || 'OpenWhisper' }}
+      PREFIX: ${{ matrix.edition == 'client' && 'RustyWhisper-Client' || 'RustyWhisper' }}
     needs: [source, qualification]
     runs-on: windows-latest
     timeout-minutes: 60
@@ -424,7 +424,7 @@ jobs:
           for edition in full client; do
             suffix=""
             if [[ "$edition" == client ]]; then suffix=-Client; fi
-            prefix="OpenWhisper$suffix"
+            prefix="RustyWhisper$suffix"
             win="candidate/openwhisper-windows-$edition-artifacts"
             linux="candidate/openwhisper-linux-$edition-artifacts"
             mac="candidate/openwhisper-macos-$edition-artifacts"

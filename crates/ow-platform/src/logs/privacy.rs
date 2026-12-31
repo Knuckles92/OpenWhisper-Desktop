@@ -54,7 +54,7 @@ static HOME: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)^.*?(?:[a-z]:[\\/]+Users|/(?:Users|home))[\\/]+[^\\/]+[\\/]+(?:(?:AppData[\\/]+Local|Library[\\/]+Application Support|\.local[\\/]+share)[\\/]+OpenWhisper(?:-Rust)?[\\/]+(?:recordings[\\/]+)?)?",
+        r"(?i)^.*?(?:[a-z]:[\\/]+Users|/(?:Users|home))[\\/]+[^\\/]+[\\/]+(?:(?:AppData[\\/]+Local|Library[\\/]+Application Support|\.local[\\/]+share)[\\/]+RustyWhisper(?:-Rust)?[\\/]+(?:recordings[\\/]+)?)?",
     )
 });
 static CODE: LazyLock<Regex> =

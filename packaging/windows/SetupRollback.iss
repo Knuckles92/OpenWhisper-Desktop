@@ -88,7 +88,7 @@ procedure RemoveRuntimeFile(Path: String);
 begin
   CheckSetupPath(Path);
   if FileExists(Path) and not DeleteFile(Path) then
-    RaiseException('Cannot remove ' + Path + '. Close OpenWhisper and try again.');
+    RaiseException('Cannot remove ' + Path + '. Close RustyWhisper and try again.');
 end;
 
 procedure SaveRuntimeCopy(Source, Destination, Expected: String);
@@ -253,7 +253,7 @@ begin
   if not OwnsRuntime() then
     for I := 0 to RuntimeCount - 1 do
       if Lines[2 + I] <> MissingFile then
-        RaiseException('This folder already contains application files. Choose a separate folder for OpenWhisper Rust.');
+        RaiseException('This folder already contains application files. Choose a separate folder for RustyWhisper.');
   if not ForceDirectories(ExtractFileDir(RuntimeTarget)) or not CreateDir(RuntimeBackup) then
     RaiseException('Could not create the Setup backup at ' + RuntimeBackup);
   Journal := BackupFile('snapshot.txt');
@@ -272,7 +272,7 @@ begin
   except
     RecoverRuntime();
     RuntimePrepared := False;
-    RaiseException('Could not retire the previous runtime. Close OpenWhisper and retry.');
+    RaiseException('Could not retire the previous runtime. Close RustyWhisper and retry.');
   end;
 end;
 

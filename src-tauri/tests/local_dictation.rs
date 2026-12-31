@@ -650,13 +650,13 @@ async fn remote_unified_cpu_reuses_complete_dictation() {
 /// Send identical chunks in both directions through Python's live peer.
 /// Compare the visible revisions including a final empty flush.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-#[ignore = "requires both OpenWhisper checkouts, Nemotron CPU runtime, GGUF and a spoken WAV"]
+#[ignore = "requires both RustyWhisper checkouts, Nemotron CPU runtime, GGUF and a spoken WAV"]
 async fn remote_nemotron_matches_python_in_both_directions() {
     check_stream_peer("nemotron-3.5").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-#[ignore = "requires both OpenWhisper checkouts, transcribe.cpp with bindings, GGUF and a spoken WAV"]
+#[ignore = "requires both RustyWhisper checkouts, transcribe.cpp with bindings, GGUF and a spoken WAV"]
 async fn remote_unified_matches_python_in_both_directions() {
     check_stream_peer("parakeet-unified-en").await;
 }
@@ -854,7 +854,7 @@ finally:
 }
 
 #[test]
-#[ignore = "requires both OpenWhisper checkouts, Parakeet v3 CPU runtime, GGUF and speech"]
+#[ignore = "requires both RustyWhisper checkouts, Parakeet v3 CPU runtime, GGUF and speech"]
 fn incremental_parakeet_matches_python_and_full_file() {
     use ow_engine::backend::split_window_point;
     let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("set {name}")));

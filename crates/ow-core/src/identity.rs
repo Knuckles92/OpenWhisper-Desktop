@@ -27,7 +27,7 @@ impl AppInfo {
     #[must_use]
     pub fn current() -> Self {
         Self {
-            name: AppIdentity::openwhisper().product.to_owned(),
+            name: AppIdentity::DISPLAY_NAME.to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             platform: std::env::consts::OS.to_owned(),
             client_only: false,
@@ -80,6 +80,11 @@ pub struct AppIdentity {
 }
 
 impl AppIdentity {
+    /// Name people see. The app was called OpenWhisper before 0.1.0-alpha.2, and the values in
+    /// [`Self::openwhisper`] keep that name because existing data, credentials, backups, invites
+    /// and installed copies are found by it.
+    pub const DISPLAY_NAME: &'static str = "RustyWhisper";
+
     /// Primary OpenWhisper identity.
     #[must_use]
     pub const fn openwhisper() -> Self {

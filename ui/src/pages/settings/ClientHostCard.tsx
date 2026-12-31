@@ -26,7 +26,7 @@ export function ClientHostCard({ ctx, page }: {
         )}
         <button type="button" className="ow-btn ow-btn--link ow-btn--sm"
           onClick={() => void openFullEditionDownload().catch(error => ctx.onNotify("error", String(error)))}>
-          Get Full OpenWhisper (upstream releases)
+          Get Full RustyWhisper (upstream releases)
         </button>
       </div>
     </SettingTile>

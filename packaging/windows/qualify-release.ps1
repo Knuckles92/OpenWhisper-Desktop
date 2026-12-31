@@ -7,7 +7,7 @@
       Default (generate + verify):
         1. Validates the staged directory layout (if -StageDir is supplied or exists) and
            verifies .openwhisper-update.json digests against staged files.
-        2. Validates OpenWhisper-<ver>-win64.zip layout and embedded .openwhisper-update.json
+        2. Validates RustyWhisper-<ver>-win64.zip layout and embedded .openwhisper-update.json
            manifest when present in -OutputDir.
         3. Writes BUILD-METADATA.json (schema v1) and SHA256SUMS into -OutputDir.
         4. Re-runs verification over the written candidate directory before returning.
@@ -77,7 +77,7 @@ $ErrorActionPreference = 'Stop'
 
 $MetadataSchemaVersion = 1
 $Edition = $Edition.ToLowerInvariant()
-$OutputPrefix = if ($Edition -eq 'client') { 'OpenWhisper-Client' } else { 'OpenWhisper' }
+$OutputPrefix = if ($Edition -eq 'client') { 'RustyWhisper-Client' } else { 'RustyWhisper' }
 $MetadataFileName = 'BUILD-METADATA.json'
 $ChecksumsFileName = 'SHA256SUMS'
 
@@ -451,7 +451,7 @@ if (-not $StageDir) {
     }
 }
 
-Write-Step "Qualifying OpenWhisper $Version release candidate"
+Write-Step "Qualifying RustyWhisper $Version release candidate"
 if ($StageDir) {
     $resolvedStage = [IO.Path]::GetFullPath([IO.Path]::Combine($RepoRoot, $StageDir))
     Test-StageLayout -Path $resolvedStage -ExpectedVersion $Version

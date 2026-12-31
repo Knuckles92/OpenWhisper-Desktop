@@ -79,7 +79,7 @@ export function MacPermissions({ settings, save, report }: {
   if (!status) return null;
   return <>
     {notice && <div className="ow-row ow-row--wrap ow-sd-intro-tile" role="status">
-      <span>OpenWhisper is signed with Apple Developer ID. macOS may ask again for microphone or Accessibility access.</span>
+      <span>RustyWhisper is signed with Apple Developer ID. macOS may ask again for microphone or Accessibility access.</span>
       {!status.trusted && <button className="ow-btn ow-btn--sm ow-btn--neutral" onClick={() => setOpen(true)}>Set up auto-paste</button>}
       <button className="ow-btn ow-btn--sm ow-btn--neutral" onClick={() => {
         setNotice(false);
@@ -92,8 +92,8 @@ export function MacPermissions({ settings, save, report }: {
         {!status.trusted && <button type="button" className="ow-btn ow-btn--primary" disabled={busy} onClick={() => void act("open_settings")}>Open Accessibility Settings</button>}
       </>}>
       <p role="status">{status.trusted ? "Accessibility access detected. Auto-paste is available." :
-        lost ? "This copy no longer has access. Turn on OpenWhisper in Privacy & Security → Accessibility." :
-        "To paste dictation at your cursor, turn on OpenWhisper in Privacy & Security → Accessibility. You can still paste manually."}</p>
+        lost ? "This copy no longer has access. Turn on RustyWhisper in Privacy & Security → Accessibility." :
+        "To paste dictation at your cursor, turn on RustyWhisper in Privacy & Security → Accessibility. You can still paste manually."}</p>
       <p className="ow-selectable" style={{overflowWrap:"anywhere"}}>{status.path}</p>
       <div className="ow-row ow-row--wrap">
         <button type="button" className="ow-btn ow-btn--neutral" onClick={() => void copy(status.path)}>Copy app path</button>
@@ -101,9 +101,9 @@ export function MacPermissions({ settings, save, report }: {
       </div>
       {!status.trusted && <details>
         <summary>Still having trouble?</summary>
-        <p>Use + to add this copy. Press ⇧⌘G and paste the path in the file picker. For a development launch, check the app that started OpenWhisper.</p>
+        <p>Use + to add this copy. Press ⇧⌘G and paste the path in the file picker. For a development launch, check the app that started RustyWhisper.</p>
         <button type="button" className="ow-btn ow-btn--neutral" onClick={() => void copy(
-          "Help me enable macOS Accessibility for OpenWhisper at " + status.path +
+          "Help me enable macOS Accessibility for RustyWhisper at " + status.path +
           ". Check that this exact copy is enabled, wait for me to authenticate if needed, and help me verify auto-paste in a scratch document."
         )}>Copy help prompt</button>
         {status.bundle && !cleared && (repair ? <div>

@@ -746,23 +746,23 @@ mod tests {
         assert!(
             activity
                 .snapshot()
-                .refuse_backup("OpenWhisper")
+                .refuse_backup("RustyWhisper")
                 .unwrap()
-                .contains("OpenWhisper")
+                .contains("RustyWhisper")
         );
 
         activity.update(|s| s.startup_ready = true);
-        assert!(activity.snapshot().refuse_backup("OpenWhisper").is_none());
+        assert!(activity.snapshot().refuse_backup("RustyWhisper").is_none());
 
         // Dictation does NOT block walkthrough library edits
         activity.update(|s| s.recording = true);
         assert!(
             activity
                 .snapshot()
-                .refuse_walkthrough_library("OpenWhisper")
+                .refuse_walkthrough_library("RustyWhisper")
                 .is_none()
         );
-        assert!(activity.snapshot().refuse_backup("OpenWhisper").is_some());
+        assert!(activity.snapshot().refuse_backup("RustyWhisper").is_some());
 
         // A meeting blocks an engine reload but not dictation
         activity.update(|s| s.meeting_active = true);

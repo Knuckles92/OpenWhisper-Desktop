@@ -78,7 +78,7 @@ export function SettingsHome({ ctx, summary, counts }: {
             <Sparkles size={18} className="ow-ic-blue" style={{ flexShrink: 0, marginTop: "2px" }} />
             <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
               <strong style={{ fontSize: "13.5px", color: "var(--ow-text-heading)" }}>
-                New in OpenWhisper
+                New in RustyWhisper
               </strong>
               <span style={{ fontSize: "12.5px", color: "var(--ow-text-body)", lineHeight: 1.45 }}>
                 {WHATS_NEW.text}
@@ -402,7 +402,7 @@ export function SettingsHome({ ctx, summary, counts }: {
               <div className="ow-sd-home-row__text">
                 <span className="ow-sd-home-row__label">Check for updates automatically</span>
                 <span className="ow-sd-home-row__desc">
-                  Checks for new OpenWhisper releases. Sends version only, no IDs.
+                  Checks for new RustyWhisper releases. Sends version only, no IDs.
                 </span>
               </div>
               <div className="ow-sd-home-row__ctrl">

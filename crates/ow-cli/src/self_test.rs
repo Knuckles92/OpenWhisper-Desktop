@@ -228,8 +228,8 @@ fn check_sqlite_migrations_fts5() -> Result<String, String> {
     let inserted = repo
         .insert(NewHistoryEntry {
             id: Some("selftest-entry-1".to_owned()),
-            raw_text: "OpenWhisper self-test full text search verification".to_owned(),
-            cleaned_text: Some("OpenWhisper self-test full text search verification.".to_owned()),
+            raw_text: "RustyWhisper self-test full text search verification".to_owned(),
+            cleaned_text: Some("RustyWhisper self-test full text search verification.".to_owned()),
             title: Some("Self-test entry".to_owned()),
             source: Some("self_test".to_owned()),
             engine: Some("fake".to_owned()),
@@ -518,7 +518,7 @@ fn installed_desktop(dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         APP_EXE_NAME
     } else if cfg!(target_os = "macos") {
-        "OpenWhisper"
+        "RustyWhisper"
     } else {
         "openwhisper"
     };

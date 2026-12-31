@@ -96,22 +96,22 @@ fn collect_displays(ctrl: &AppController) -> Vec<SnapDisplayInfo> {
 /// Title of every OpenWhisper window that exists to take the screenshot. These stay out of
 /// captures even when OpenWhisper is the subject.
 const CAPTURE_TOOL_TITLES: [&str; 4] = [
-    "OpenWhisper Walkthrough",
-    "OpenWhisper Snap",
-    "OpenWhisper Live Ink",
-    "OpenWhisper Live Ink Controls",
+    "RustyWhisper Walkthrough",
+    "RustyWhisper Snap",
+    "RustyWhisper Live Ink",
+    "RustyWhisper Live Ink Controls",
 ];
 
 /// Small always-on-top cards. They sit in front of the main window, so a Window shot has to look
 /// past them, but the region picker may still snap to them.
 const FLOATING_CARD_TITLES: [&str; 3] = [
-    "OpenWhisper overlay",
-    "OpenWhisper Walkthrough Ready",
-    "OpenWhisper Call",
+    "RustyWhisper overlay",
+    "RustyWhisper Walkthrough Ready",
+    "RustyWhisper Call",
 ];
 
 fn is_openwhisper_title(title: &str) -> bool {
-    title == "OpenWhisper" || title.starts_with("OpenWhisper ")
+    title == "RustyWhisper" || title.starts_with("RustyWhisper ")
 }
 
 /// Whether captures must skip the window with this title.
@@ -2073,17 +2073,17 @@ mod tests {
         let desktop = |own| {
             vec![
                 win(
-                    "OpenWhisper Walkthrough",
+                    "RustyWhisper Walkthrough",
                     Rect::new(1574, 216, 328, 648),
                     own,
                 ),
-                win("OpenWhisper Live Ink", primary, own),
+                win("RustyWhisper Live Ink", primary, own),
                 win(
-                    "OpenWhisper Walkthrough Ready",
+                    "RustyWhisper Walkthrough Ready",
                     Rect::new(1482, 832, 420, 230),
                     own,
                 ),
-                win("OpenWhisper", app, own),
+                win("RustyWhisper", app, own),
                 win("Editor", Rect::new(0, 0, 1000, 800), own),
             ]
         };
@@ -2108,7 +2108,7 @@ mod tests {
         for title in CAPTURE_TOOL_TITLES {
             assert!(skips_capture(title, true) && skips_capture(title, false));
         }
-        assert!(!skips_capture("OpenWhisper Scratchpad", true));
+        assert!(!skips_capture("RustyWhisper Scratchpad", true));
         assert!(!skips_capture("OpenWhisper-RS - Editor", false));
     }
 }

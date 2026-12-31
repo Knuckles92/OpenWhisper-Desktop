@@ -80,7 +80,7 @@ fn correction_tracker_edit_alignment_and_dictionary_mutations_parity() {
     assert_eq!(
         learned_correction(
             "open openwhisper in settings",
-            "open OpenWhisper in settings"
+            "open RustyWhisper in settings"
         ),
         None
     );
