@@ -20,7 +20,34 @@ pub enum Tool {
     Window,
 }
 
-#[derive(Debug, Deserialize)]
+impl Tool {
+    /// The mark a drag with this tool starts, or `None` for tools placed by a click.
+    #[must_use]
+    pub fn draft(
+        self,
+        start: PointF,
+        color: usize,
+        fill: bool,
+        style: SnapRedactStyle,
+    ) -> Option<Annotation> {
+        let color = SWATCHES[color].color;
+        Some(match self {
+            Self::Arrow => Annotation::arrow(start, start, color),
+            Self::Box => Annotation::rect_box(start, start, color, fill),
+            Self::Ellipse => Annotation::ellipse(start, start, color, fill),
+            Self::Pen => Annotation::freehand_pen(vec![start], color),
+            Self::Highlight => Annotation::highlight(vec![start], color),
+            Self::Redact => Annotation::Redact {
+                start,
+                end: start,
+                style,
+            },
+            Self::Text | Self::Step | Self::Region | Self::Window => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -107,7 +134,8 @@ pub struct Mark {
 }
 
 impl Mark {
-    fn vector(&self) -> Annotation {
+    #[must_use]
+    pub fn vector(&self) -> Annotation {
         let a = self.points[0];
         let b = self.points[self.points.len() - 1];
         let color = SWATCHES[self.color].color;
@@ -227,6 +255,7 @@ pub struct Board {
     pub tool: Option<Tool>,
     pub region: Option<(usize, Rect)>,
     pub busy: bool,
+    region_is_window: bool,
     color: usize,
     prefs: WalkthroughSettings,
     steps: Vec<u32>,
@@ -252,6 +281,7 @@ impl Board {
             redo: vec![],
             waiting: vec![],
             region: None,
+            region_is_window: false,
             pending: None,
             interacting: None,
             expire: None,
@@ -437,6 +467,25 @@ impl Board {
         self.expire_later(now);
     }
 
+    /// Drop only the screenshot that is coming. The tool stays in hand.
+    pub fn cancel_pending(&mut self, now: u64) {
+        self.pending = None;
+        self.waiting.clear();
+        self.expire_later(now);
+    }
+
+    /// Whether there is a tool to put down or a screenshot to cancel.
+    #[must_use]
+    pub fn can_drop(&self) -> bool {
+        self.tool.is_some() || self.pending.is_some()
+    }
+
+    /// Whether the capture region was picked as a window rather than dragged.
+    #[must_use]
+    pub fn window_picked(&self) -> bool {
+        self.region.is_some() && self.region_is_window
+    }
+
     fn expire_later(&mut self, now: u64) {
         self.expire = (self.auto && self.ink.iter().any(|(_, m)| !m.pinned)).then_some(now + 1500);
     }
@@ -555,6 +604,7 @@ impl Board {
                     };
                     if let Some(r) = crop {
                         self.region = Some((i, r));
+                        self.region_is_window = tool == Tool::Window;
                         self.cancel(now);
                     }
                     return Ok(());

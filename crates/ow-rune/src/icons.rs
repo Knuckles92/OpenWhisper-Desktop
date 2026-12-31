@@ -25,6 +25,17 @@ macro_rules! tabler {
     };
 }
 
+/// The drawing bar's icons, traced from the Python app, which draws them on a 20-point grid.
+macro_rules! ink {
+    ($ident:ident, $name:literal, $body:literal) => {
+        pub static $ident: Icon = Icon {
+            name: $name,
+            view: 20.0,
+            body: $body,
+        };
+    };
+}
+
 /// The icon's own colour, following the Python app, or `neutral` for an icon without one.
 ///
 /// Icons whose colour already shows a state (star, volume, Wi-Fi) have none.
@@ -43,6 +54,86 @@ pub fn tint(t: &Theme, mark: &Icon, neutral: Color) -> Color {
     }
 }
 
+ink!(
+    INK_ARROW,
+    "ink-arrow",
+    r##"<path d="M2.75 16.00L3.89 14.32L4.98 12.78L6.02 11.38L7.00 10.13L7.94 9.01L8.82 8.04L9.57 7.28L5.02 3.88L16.50 3.50L11.74 13.95L10.47 8.92L9.73 9.68L8.79 10.77L7.77 12.05L6.67 13.51L5.50 15.16L4.25 17.00L3.68 17.38L3.00 17.25L2.62 16.68z" fill="currentColor"/>"##
+);
+ink!(
+    INK_BOX,
+    "ink-box",
+    r##"<rect x="3.2" y="4.6" width="13.6" height="10.8" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_ELLIPSE,
+    "ink-ellipse",
+    r##"<ellipse cx="10" cy="10" rx="7" ry="6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_PEN,
+    "ink-pen",
+    r##"<path d="M3 13C4.67 9.33 6 8.33 7 10C8 11.67 9 11.5 10 9.5C11 7.5 11.92 7.42 12.75 9.25C13.58 11.08 14.5 11.08 15.5 9.25L17 6.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_HIGHLIGHTER,
+    "ink-highlighter",
+    r##"<path d="M3.4 16H16.6" fill="none" stroke="currentColor" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.45"/><path d="M9.4 9.6L15.2 3.8" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.6 12.6L9.4 9.6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_TEXT,
+    "ink-text",
+    r##"<path d="M4.5 4.5H15.5M10 4.5V16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 16H12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_STEP,
+    "ink-step",
+    r##"<circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.8 7.9L10.4 6.8V13.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_REDACT,
+    "ink-redact",
+    r##"<path d="M4 6H16M4 10H13M4 14H16" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_UNDO,
+    "ink-undo",
+    r##"<path d="M15.5 15.5C16.5 9 12 6.8 5 7.2M8.4 3.8L5 7.2L8.4 10.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_REDO,
+    "ink-redo",
+    r##"<path d="M4.5 15.5C3.5 9 8 6.8 15 7.2M11.6 3.8L15 7.2L11.6 10.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_UNTICKED,
+    "ink-unticked",
+    r##"<rect x="3" y="3" width="14" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_TICKED,
+    "ink-ticked",
+    r##"<rect x="3" y="3" width="14" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 10.4L8.4 14.2L15.6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_DROP,
+    "ink-drop",
+    r##"<path d="M5.6 5.6L14.4 14.4M14.4 5.6L5.6 14.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_SNAP,
+    "ink-snap",
+    r##"<path d="M7.5 3.5H3.5V7.5M7.5 16.5H3.5V12.5M12.5 3.5H16.5V7.5M12.5 16.5H16.5V12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="10" r="1.8" fill="currentColor"/>"##
+);
+ink!(
+    INK_CLEAR,
+    "ink-clear",
+    r##"<path d="M4 5.5H16M7.5 5.5L8 3H12L12.5 5.5M5.5 5.5L7 17H13L14.5 5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+ink!(
+    INK_WINDOW,
+    "ink-window",
+    r##"<rect x="2.8" y="3.6" width="14.4" height="12.8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 7.6H17.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5.5" cy="5.6" r="0.9" fill="currentColor"/><circle cx="8" cy="5.6" r="0.9" fill="currentColor"/>"##
+);
 tabler!(
     STACK,
     "stack",

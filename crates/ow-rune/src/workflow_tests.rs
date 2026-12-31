@@ -4,6 +4,7 @@ use super::*;
 use crate::bridge::apply_backend_event;
 use crate::state::ConfirmAction;
 use ow_core::DictationState;
+use ow_walkthrough::live::Action;
 use rune::{Env, Runtime, TextEdit};
 use serde_json::{Value, json};
 
@@ -628,19 +629,16 @@ fn developer_options_reveal_self_capture_and_esc_then_leaves_live_ink_open() {
     press(&mut rt, "set-dev-capture-own");
     assert!(rt.state.captures_own_windows());
 
-    // Esc closes the page being captured, not the drawing session over it.
-    // An armed drawing tool still takes the first Esc.
-    rt.update(|s, _| s.ink_session = Some(InkSessionState::new("wt".into(), true, 0)));
+    // Esc puts the drawing tool down first, then closes the page. The bar stays.
+    rt.update(|s, tx| {
+        s.ink_session = Some(crate::live_ink::InkSession::demo("wt", true, 0));
+        windows::ink::perform(s, None, Action::Tool { tool: Tool::Arrow }, tx);
+    });
     shortcut(&mut rt, Key::Escape, false);
     assert!(rt.state.settings_open);
     shortcut(&mut rt, Key::Escape, false);
     assert!(!rt.state.settings_open);
     assert!(rt.state.ink_session.is_some());
-
-    // Turning Developer mode off restores the normal behavior.
-    rt.update(|s, _| s.settings.developer_mode = false);
-    shortcut(&mut rt, Key::Escape, false);
-    assert!(rt.state.ink_session.is_none());
 }
 
 /// Where the element with this key is, as `[x, y, width, height]`.

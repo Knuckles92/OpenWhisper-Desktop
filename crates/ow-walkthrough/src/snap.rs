@@ -1845,19 +1845,20 @@ fn draw_polyline(
     }
 }
 
-fn draw_arrow(
-    canvas: &mut RgbaImage,
+/// A curved arrow: the shaft's points, then the head as `[tip, left wing, notch, right wing]`.
+/// `None` when it has no length.
+#[must_use]
+pub fn arrow_shape(
     start: PointF,
     end: PointF,
-    color: Color,
     width: f64,
     scale: f64,
-) {
+) -> Option<(Vec<PointF>, [PointF; 4])> {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     let len = dx.hypot(dy);
     if len <= 1e-3 {
-        return;
+        return None;
     }
     let bend = (len * ARROW_BEND).min(ARROW_MAX_BEND * scale);
     let (mut nx, mut ny) = (dy / len, -dx / len);
@@ -1896,13 +1897,26 @@ fn draw_arrow(
             omt * omt * start.y + 2.0 * omt * t * ctrl.y + t * t * stop.y,
         ));
     }
-    for seg in pts.windows(2) {
+    let notch = PointF::new(end.x - ux * head_len * 0.78, end.y - uy * head_len * 0.78);
+    Some((pts, [end, left_wing, notch, right_wing]))
+}
+
+fn draw_arrow(
+    canvas: &mut RgbaImage,
+    start: PointF,
+    end: PointF,
+    color: Color,
+    width: f64,
+    scale: f64,
+) {
+    let Some((shaft, [tip, left, notch, right])) = arrow_shape(start, end, width, scale) else {
+        return;
+    };
+    for seg in shaft.windows(2) {
         draw_thick_segment(canvas, seg[0], seg[1], width, color);
     }
-
-    let notch = PointF::new(end.x - ux * head_len * 0.78, end.y - uy * head_len * 0.78);
-    fill_triangle(canvas, end, left_wing, notch, color);
-    fill_triangle(canvas, end, notch, right_wing, color);
+    fill_triangle(canvas, tip, left, notch, color);
+    fill_triangle(canvas, tip, notch, right, color);
 }
 
 fn fill_triangle(canvas: &mut RgbaImage, a: PointF, b: PointF, c: PointF, color: Color) {

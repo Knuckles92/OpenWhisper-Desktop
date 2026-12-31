@@ -372,6 +372,8 @@ impl AppController {
             .capture_focus()
             .ok()
             .flatten()
+            // The canvas has the keyboard while a mark is drawn. It isn't what the shot shows.
+            .filter(|f| !f.window_title.starts_with("RustyWhisper Live Ink"))
             .map(|f| {
                 if !f.window_title.trim().is_empty() {
                     f.window_title

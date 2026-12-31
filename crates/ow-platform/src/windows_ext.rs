@@ -241,7 +241,9 @@ pub fn overlay_axis(anchor: i32, origin: i32, extent: i32, size: i32, scale: f64
 }
 
 #[cfg(windows)]
-pub use win32::{foreground_handle, restore_drawing_focus, restore_window_without_focus};
+pub use win32::{
+    foreground_handle, pointer_position, restore_drawing_focus, restore_window_without_focus,
+};
 
 /// Toggle an already configured overlay without activating its owner thread.
 /// Tao's normal show path uses SW_SHOW after initial creation, even for an
@@ -387,6 +389,15 @@ mod win32 {
         // SAFETY: GetForegroundWindow returns an opaque, borrowed handle.
         let hwnd = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         (!hwnd.is_null()).then_some(hwnd as isize)
+    }
+
+    /// The pointer in desktop pixels.
+    pub fn pointer_position() -> Option<(i32, i32)> {
+        let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        // SAFETY: `at` is a valid out pointer for the length of the call.
+        let found =
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut at) };
+        (found != 0).then_some((at.x, at.y))
     }
 
     /// Never take focus back if the user has already switched applications.

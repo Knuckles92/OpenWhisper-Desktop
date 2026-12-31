@@ -466,59 +466,6 @@ impl SnapSessionState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum InkToolMode {
-    Draw(SnapTool),
-    Region,
-    Window,
-}
-
-/// Active fullscreen transparent Live Ink Drawing overlay state (used during Walkthroughs).
-pub struct InkSessionState {
-    pub walkthrough_id: String,
-    pub auto_mode: bool,
-    pub tool: Option<InkToolMode>,
-    pub color_idx: usize,
-    pub infill: bool,
-    pub snap_edges: bool,
-    pub keep_marks: bool,
-    pub delay_secs: u8,
-    pub countdown_secs: f32,
-    pub redact_style: String,
-    pub next_id: u64,
-    pub next_step: u32,
-    pub marks: Vec<SnapMark>,
-    pub redo: Vec<SnapMark>,
-    pub draft: Option<SnapMark>,
-    pub region_rect: Option<[f32; 4]>,
-    pub callout_input: TextEdit,
-}
-
-impl InkSessionState {
-    #[must_use]
-    pub fn new(walkthrough_id: String, auto_mode: bool, delay_secs: u8) -> Self {
-        Self {
-            walkthrough_id,
-            auto_mode,
-            tool: Some(InkToolMode::Draw(SnapTool::Arrow)),
-            color_idx: 0,
-            infill: false,
-            snap_edges: true,
-            keep_marks: false,
-            delay_secs,
-            countdown_secs: 0.0,
-            redact_style: "blackout".into(),
-            next_id: 1,
-            next_step: 1,
-            marks: Vec::new(),
-            redo: Vec::new(),
-            draft: None,
-            region_rect: None,
-            callout_input: TextEdit::new("Note"),
-        }
-    }
-}
-
 /// Live Walkthrough Capture settings & floating column visual state.
 pub struct WalkthroughUiState {
     pub auto_mode: bool,

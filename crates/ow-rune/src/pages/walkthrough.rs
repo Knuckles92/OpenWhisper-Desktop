@@ -2,9 +2,10 @@
 //! Library Modal with Retention Policy, Write-up Prompt & Styles Editor, Send to Agent Popover
 //! (with live T3 Code threads), Draft Recovery, and Full-Size Screenshot Zoom Viewer.
 
-use crate::app_models::{InkSessionState, SnapDestination, SnapSessionState};
+use crate::app_models::{SnapDestination, SnapSessionState};
 use crate::bridge_walkthrough::{AfterWalkthroughSave, next_writeup_operation_id};
 use crate::icons;
+use crate::live_ink::{InkSession, STANDALONE};
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, DropdownMenu, SettingsPage, ToastTone};
 use crate::state_walkthrough::{
@@ -363,23 +364,23 @@ pub(crate) fn quick_snap(s: &mut AppState, tx: &mut Tx) {
 /// Starts or stops drawing on the screen, for the walkthrough being recorded if there is one.
 pub(crate) fn toggle_ink(s: &mut AppState, tx: &mut Tx) {
     if s.ink_session.is_some() {
-        s.ink_session = None;
-        crate::windows::ink::close(s);
+        crate::windows::ink::end(s);
         return;
     }
-    let id = s
+    let recording = s
         .active_walkthrough
         .as_ref()
-        .filter(|_| s.walkthrough_recording)
-        .or(s.selected_walkthrough.as_ref())
-        .map_or_else(|| "standalone".to_owned(), |w| w.id.clone());
-    let auto = s.walkthrough_ui.auto_mode;
-    let delay = s.walkthrough_ui.capture_delay_secs;
+        .filter(|_| s.walkthrough_recording);
+    let (id, auto) = recording.map_or_else(
+        || (STANDALONE.to_owned(), false),
+        |w| (w.id.clone(), w.auto_mode),
+    );
     if let Some(b) = s.backend.clone() {
-        b.open_live_ink_session(id, auto, delay);
+        b.open_live_ink_session(id, auto);
     } else {
-        s.ink_session = Some(InkSessionState::new(id, auto, delay));
-        crate::windows::ink::open(s, tx);
+        let delay = u16::from(s.walkthrough_ui.capture_delay_secs);
+        let demo = InkSession::demo(&id, auto, delay);
+        crate::windows::ink::begin(s, demo.live, tx);
     }
 }
 
@@ -416,7 +417,7 @@ fn finish_walkthrough(s: &mut AppState, id: String) {
     } else {
         s.walkthrough_recording = false;
         crate::windows::walkthrough_column::close(s);
-        crate::windows::ink::close(s);
+        crate::windows::ink::end(s);
     }
 }
 
@@ -427,7 +428,7 @@ fn discard_walkthrough(s: &mut AppState, id: String, tx: &mut Tx) {
         s.walkthrough_recording = false;
         s.walkthrough_ui.cancel_confirming = false;
         crate::windows::walkthrough_column::close(s);
-        crate::windows::ink::close(s);
+        crate::windows::ink::end(s);
         s.toast("Walkthrough discarded", ToastTone::Info, tx);
     }
 }

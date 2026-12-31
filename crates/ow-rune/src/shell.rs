@@ -143,6 +143,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     )
                     .child(windows::ink::ink_surface(s, t, size));
             }
+            "ink-bar" => return windows::ink::bar_preview(s, t, size),
             _ => {}
         }
     }

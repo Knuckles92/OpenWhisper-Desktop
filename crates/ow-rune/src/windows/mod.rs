@@ -8,6 +8,7 @@
 
 pub mod call_card;
 pub mod ink;
+pub mod ink_bar;
 pub mod scratchpad;
 pub mod snap;
 pub mod walkthrough_column;
@@ -37,18 +38,6 @@ pub fn sync_secondary_windows(s: &mut AppState) {
         s.snap_window = None;
         s.snap_session = None;
     }
-    if s.ink_window
-        .as_ref()
-        .is_some_and(rune::WindowHandle::is_closed)
-    {
-        s.ink_window = None;
-    }
-    if s.ink_bar_window
-        .as_ref()
-        .is_some_and(rune::WindowHandle::is_closed)
-    {
-        s.ink_bar_window = None;
-    }
     if s.call_card_window
         .as_ref()
         .is_some_and(rune::WindowHandle::is_closed)
@@ -76,9 +65,6 @@ pub fn sync_secondary_windows(s: &mut AppState) {
     }
     if s.snap_session.is_none() && s.snap_window.is_some() {
         snap::close(s);
-    }
-    if s.ink_session.is_none() && (s.ink_window.is_some() || s.ink_bar_window.is_some()) {
-        ink::close(s);
     }
     if s.call_card.is_none() && s.call_card_window.is_some() {
         call_card::close(s);
