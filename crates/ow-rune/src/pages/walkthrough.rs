@@ -6,7 +6,7 @@ use crate::app_models::{InkSessionState, SnapDestination, SnapSessionState};
 use crate::bridge_walkthrough::{AfterWalkthroughSave, next_writeup_operation_id};
 use crate::icons;
 use crate::media::make_demo_screenshot;
-use crate::state::{AppState, DropdownMenu, SettingsGroup, ToastTone};
+use crate::state::{AppState, DropdownMenu, SettingsPage, ToastTone};
 use crate::state_walkthrough::{
     PendingLibraryAction, PromptModalMode, RETENTION_PRESETS, ReviewViewMode,
     WalkthroughDraftAction, ZoomShotState, active_writeup_version, parse_copy_format,
@@ -733,7 +733,7 @@ fn settings_link(t: &Theme) -> El {
         link_button(t, "wt-settings-link", "Walkthrough settings  →")
             .help("Shortcuts and how the document looks")
             .on_press(|s: &mut AppState| {
-                crate::pages::settings::open_group(s, SettingsGroup::MeetingsWalkthrough);
+                crate::pages::settings::open_page(s, SettingsPage::Walkthroughs);
             }),
     )
 }

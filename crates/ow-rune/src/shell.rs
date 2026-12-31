@@ -137,6 +137,25 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
         return root;
     }
 
+    if s.settings_open {
+        let root = col()
+            .key("settings-shell")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .accepts_extensions(DROP_EXTENSIONS)
+            .on_drop_hover(|s: &mut AppState, over, _| s.file_drag_hover = over)
+            .on_drop_files(|s: &mut AppState, files, tx| s.handle_dropped_files(files, tx))
+            .child(header_bar(s, t, size[0], chrome))
+            .child(
+                pages::settings_window::view(s, t, size)
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .w_full(),
+            );
+        return attach_global_overlays(root, s, t, size);
+    }
+
     if s.window_mode == WindowMode::Compact {
         let root = col()
             .key("compact-mode-shell")
@@ -376,9 +395,6 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
     }
     if s.stats_open {
         root = root.child(pages::stats::modal(s, t, size));
-    }
-    if s.settings_open {
-        root = root.child(pages::settings::modal(s, t, size));
     }
     if s.profile_editor.is_some() {
         root = root.child(pages::extra_modals::profile_editor_modal(s, t, size));
@@ -780,7 +796,7 @@ fn open_page(s: &mut AppState, page: Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{DropdownMenu, OverlayPhase, SettingsGroup, ToastNotice};
+    use crate::state::{DropdownMenu, OverlayPhase, SettingsPage, ToastNotice};
     use crate::theme::theme;
 
     fn press(rt: &mut rune::Runtime<AppState>, key: &str) {
@@ -874,6 +890,6 @@ mod tests {
         press(&mut rt, "qr-model-change");
         press(&mut rt, "model-more");
         assert!(rt.state.settings_open);
-        assert_eq!(rt.state.settings_group, SettingsGroup::AudioSpeech);
+        assert_eq!(rt.state.settings_page, SettingsPage::VoiceModel);
     }
 }

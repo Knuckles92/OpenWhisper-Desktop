@@ -6,7 +6,7 @@ use crate::icons;
 use crate::looks::meter;
 use crate::state::{
     AppState, ConfirmAction, ConfirmDialogState, ConsentDialogState, DropdownMenu,
-    QuitConfirmState, SettingsGroup, ToastTone,
+    QuitConfirmState, SettingsPage, ToastTone,
 };
 use crate::theme::{Theme, font};
 use crate::voice::Voice;
@@ -788,7 +788,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     )
                     .on_press(|s: &mut AppState| {
                         s.setup_wizard_open = false;
-                        crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
+                        crate::pages::settings::open_page(s, SettingsPage::VoiceModel);
                     }),
                 )
                 .child(
@@ -1548,7 +1548,7 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                     )
                     .on_press(|s: &mut AppState| {
                         s.setup_wizard_open = false;
-                        crate::pages::settings::open_group(s, SettingsGroup::AiCleanup);
+                        crate::pages::settings::open_page(s, SettingsPage::Cleanup);
                     }),
                 ),
         )

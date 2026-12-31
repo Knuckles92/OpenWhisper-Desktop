@@ -36,7 +36,7 @@ use crate::app_models::{
 };
 use crate::bridge::BackendBridge;
 use crate::media::make_demo_screenshot;
-use crate::state::{AppState, OverlayPhase, Page, SettingsGroup};
+use crate::state::{AppState, OverlayPhase, Page, SettingsPage};
 use crate::theme::theme_for_state;
 use ow_app::call_watch::CallCard;
 use ow_app::controller::WalkthroughReady;
@@ -643,19 +643,129 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("settings", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = false;
-            s.settings_group = SettingsGroup::Appearance;
+            s.settings_page = SettingsPage::Appearance;
             s.step(0.05);
         }),
         ("settings-home", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = true;
+            s.settings_page = SettingsPage::Home;
             s.step(0.05);
+        }),
+        ("settings-recording", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Recording);
+        }),
+        ("settings-voice-model", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::VoiceModel);
+        }),
+        ("settings-cleanup", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Cleanup);
+        }),
+        ("settings-remote-engine", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::RemoteEngine);
+        }),
+        ("settings-walkthroughs", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Walkthroughs);
+        }),
+        ("settings-dictionary", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Dictionary);
+        }),
+        ("settings-snippets", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Snippets);
+        }),
+        ("settings-styles", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Styles);
+        }),
+        ("settings-rules", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Rules);
+        }),
+        ("settings-profiles", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Profiles);
+        }),
+        ("settings-commands", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Commands);
+        }),
+        ("settings-hooks", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Hooks);
+        }),
+        ("settings-plugins", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Plugins);
+        }),
+        ("settings-mcp", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Mcp);
+        }),
+        ("settings-meeting-voice", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingVoice);
+        }),
+        ("settings-meeting-calls", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingCalls);
+        }),
+        ("settings-meeting-insights", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingInsights);
+        }),
+        ("settings-meeting-judge", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingJudge);
+        }),
+        ("settings-meeting-after", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingAfter);
+        }),
+        ("settings-meeting-dashboard", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::MeetingDashboard);
+        }),
+        ("settings-models", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Models);
+        }),
+        ("settings-folders", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Folders);
+        }),
+        ("settings-host-mode", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::HostMode);
+        }),
+        ("settings-backup", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Backup);
+        }),
+        ("settings-general", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::General);
+        }),
+        ("settings-hotkeys", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::Hotkeys);
+        }),
+        ("settings-api-keys", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::ApiKeys);
+        }),
+        ("settings-about", |s| {
+            s.settings_open = true;
+            pages::settings::open_page(s, SettingsPage::About);
         }),
         ("settings-developer", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = false;
-            s.settings_group = SettingsGroup::Developer;
+            s.settings_page = SettingsPage::Developer;
             s.settings.developer_mode = true;
             s.step(0.05);
         }),
@@ -845,8 +955,7 @@ fn make_spec() -> AppSpec<AppState> {
         }),
         ("actions", |s| {
             s.settings_open = true;
-            s.set_deep.show_home = false;
-            s.settings_group = SettingsGroup::Automation;
+            s.settings_page = SettingsPage::Actions;
         }),
     ];
     spec

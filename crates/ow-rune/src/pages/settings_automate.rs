@@ -1,12 +1,11 @@
-//! Settings Home visual tile grid, full Automation (Actions / Hooks / Plugins / API & MCP),
-//! Text Transforms CRUD, Storage / Save Folders / Backups / Restore / Import, and all nested
-//! settings confirmation & editor modals (`overlay_modal`).
+//! The Actions, Hooks, Plugins, MCP, transforms, save folder and backup parts of Settings, and the
+//! confirmations and editors that open over it (`overlay_modal`).
 
 use crate::icons;
-use crate::state::{AppState, PersonalizeTab, SettingsGroup, ToastTone};
+use crate::state::{AppState, ToastTone};
 use crate::state_settings::{
-    ActionEditModalState, AutomateTab, BindingHotkeyModalState, FolderPickTarget, HookEditorState,
-    McpClientFormat, PendingFolderChange, PluginOptionDraft, ProgramPickTarget, StorageTab,
+    ActionEditModalState, BindingHotkeyModalState, FolderPickTarget, HookEditorState,
+    McpClientFormat, PendingFolderChange, PluginOptionDraft, ProgramPickTarget,
     plugin_option_drafts,
 };
 use crate::theme::{Theme, font};
@@ -29,785 +28,8 @@ use ow_platform::hotkeys::ConflictKind;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text, text_input};
 use std::collections::BTreeMap;
 
-// =============================================================================
-// 1. Settings Home Visual Tile Grid (`SettingsHome.tsx` parity)
-// =============================================================================
-
 #[must_use]
-pub fn settings_home_page(s: &AppState, t: &Theme, wide: bool) -> El {
-    let st = &s.settings;
-    let installed_models: Vec<_> = s.models.iter().filter(|m| m.installed).collect();
-    let total_model_mb: u64 = installed_models.iter().map(|m| m.size_mb).sum();
-    let configured_keys = s.api_keys.iter().filter(|k| k.configured).count();
-    let mcp_running = s
-        .server_statuses
-        .as_ref()
-        .is_some_and(|sv| sv.mcp_server.running);
-    let actions_count = s
-        .set_deep
-        .action_library
-        .as_ref()
-        .map_or(s.automation_actions.len(), |lib| lib.actions.len());
-    let hooks_count = s
-        .hooks_state
-        .as_ref()
-        .map_or(0, |h| h.webhooks.len() + h.programs.len() + h.filters.len());
-    let plugins_count = s.plugins_state.as_ref().map_or(0, |p| p.plugins.len());
-
-    // Privacy "Where" strip items
-    let mut local_items = Vec::new();
-    let mut service_items = Vec::new();
-    if st.selected_backend == "remote" {
-        service_items.push(format!(
-            "Voice ({})",
-            st.remote_paired_host.as_deref().unwrap_or("Remote host")
-        ));
-    } else if st.selected_backend == "openai_api" {
-        let voice = format!("Voice ({})", st.speech_service_name);
-        if st.speech_service_local {
-            local_items.push(voice);
-        } else {
-            service_items.push(voice);
-        }
-    } else {
-        local_items.push(format!("Voice ({})", st.selected_backend));
-    }
-    local_items.push("History & recordings".to_string());
-    local_items.push(format!("Rules ({})", s.cleanup_rules.len()));
-
-    if st.cleanup_enabled || !s.selected_profile_id.is_empty() {
-        service_items.push(format!("AI cleanup ({})", st.cleanup_provider));
-    }
-    if st.meeting_insights_enabled {
-        service_items.push(format!("Meeting AI ({})", st.meeting_llm_provider));
-    }
-
-    let mut page = col()
-        .key("settings-home-page")
-        .w_full()
-        .padding(22.0)
-        .gap(14.0)
-        .child(
-            col()
-                .gap(4.0)
-                .child(text("Settings Home").font(font(18.0, 660.0)).color(t.text))
-                .child(
-                    text("Manage dictation, storage, personalization and automation.")
-                        .font(font(12.5, 420.0))
-                        .color(t.muted),
-                ),
-        );
-
-    if !s.set_deep.whats_new_dismissed {
-        page = page.child(
-            row()
-                .key("home-whats-new")
-                .w_full()
-                .padding(14.0)
-                .gap(12.0)
-                .radius(13.0)
-                .fill(t.tint)
-                .border(1.0, t.accent.alpha(0.4))
-                .center_y()
-                .justify_between()
-                .child(
-                    row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(10.0)
-                        .center_y()
-                        .child(icon(&icons::SPARKLES, 18.0).color(t.accent_soft))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .child(
-                                    text("Get started with RustyWhisper")
-                                        .font(font(13.5, 640.0))
-                                        .color(t.text),
-                                )
-                                .child(
-                                    text("Use Guided Setup to choose a microphone and speech model, then try your recording shortcut.")
-                                        .font(font(12.0, 420.0))
-                                        .color(t.body)
-                                        .wrap()
-                                        .w_full(),
-                                ),
-                        ),
-                )
-                .child(
-                    pill_button(t, "home-dismiss-new", "Got it", None, false)
-                        .on_press(|s: &mut AppState| s.set_deep.whats_new_dismissed = true),
-                ),
-        );
-    }
-
-    // Privacy "Where" strip
-    let where_local = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(12.0)
-        .gap(5.0)
-        .radius(11.0)
-        .fill(t.surface)
-        .border(1.0, t.border)
-        .child(
-            row()
-                .gap(7.0)
-                .center_y()
-                .child(el().size(8.0, 8.0).radius(4.0).fill(t.green))
-                .child(
-                    text("On this computer")
-                        .font(font(12.5, 620.0))
-                        .color(t.text),
-                ),
-        )
-        .child(
-            text(local_items.join(" · "))
-                .font(font(11.5, 430.0))
-                .color(t.muted)
-                .wrap()
-                .w_full(),
-        );
-    let where_cloud = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(12.0)
-        .gap(5.0)
-        .radius(11.0)
-        .fill(t.surface)
-        .border(1.0, t.border)
-        .child(
-            row()
-                .gap(7.0)
-                .center_y()
-                .child(el().size(8.0, 8.0).radius(4.0).fill(t.amber))
-                .child(
-                    text("Other configured services")
-                        .font(font(12.5, 620.0))
-                        .color(t.text),
-                ),
-        )
-        .child(
-            text(if service_items.is_empty() {
-                "No additional speech or AI services selected".to_string()
-            } else {
-                service_items.join(" · ")
-            })
-            .font(font(11.5, 430.0))
-            .color(t.muted)
-            .wrap()
-            .w_full(),
-        );
-    page = page.child(if wide {
-        row()
-            .w_full()
-            .gap(10.0)
-            .child(where_local)
-            .child(where_cloud)
-    } else {
-        col()
-            .w_full()
-            .gap(10.0)
-            .child(where_local)
-            .child(where_cloud)
-    });
-
-    // Quick Actions Strip
-    let backup_freq_label = match s.backup_status.as_ref().map(|b| b.frequency) {
-        Some(BackupFrequency::Daily) => "Daily",
-        Some(BackupFrequency::Weekly) => "Weekly",
-        _ => "Manual",
-    };
-    page = page.child(
-        row()
-            .w_full()
-            .padding(12.0)
-            .radius(12.0)
-            .fill(t.surface)
-            .border(1.0, t.border)
-            .center_y()
-            .justify_between()
-            .gap(8.0)
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        pill_button(
-                            t,
-                            "home-guided-setup",
-                            "Guided Setup",
-                            Some(&icons::WAND_SPARKLES),
-                            false,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            s.settings_open = false;
-                            s.setup_wizard_open = true;
-                        }),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            "home-open-stats",
-                            "View Stats",
-                            Some(&icons::CHART_COLUMN),
-                            false,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            s.settings_open = false;
-                            s.stats_open = true;
-                            if let Some(b) = s.backend.clone() {
-                                b.get_usage();
-                            }
-                        }),
-                    )
-                    .child(
-                        pill_button(
-                            t,
-                            "home-rules-btn",
-                            format!("Rules ({})", s.cleanup_rules.len()),
-                            Some(&icons::SPARKLES),
-                            false,
-                        )
-                        .on_press(|s: &mut AppState| {
-                            s.set_deep.show_home = false;
-                            s.set_deep.personalize_transforms_tab = false;
-                            s.settings_group = SettingsGroup::Personalize;
-                            s.personalize_tab = PersonalizeTab::CleanupRules;
-                        }),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(badge(
-                        if mcp_running {
-                            format!("MCP :{}", st.mcp_port)
-                        } else {
-                            "MCP Off".to_string()
-                        },
-                        if mcp_running { t.green_text } else { t.muted },
-                        if mcp_running { t.green_wash } else { t.field },
-                    ))
-                    .child(badge(
-                        format!("Backup: {backup_freq_label}"),
-                        t.accent_soft,
-                        t.tint,
-                    )),
-            ),
-    );
-
-    // Tile 1: Dictation
-    let auto_paste = st.auto_paste;
-    let cleanup_on = st.cleanup_enabled;
-    let dictation_tile = card(t)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(home_tile_header(t, &icons::MIC, "Dictation"))
-        .child(home_kv_row(
-            t,
-            "Record shortcut",
-            if st.record_toggle_hotkey.is_empty() {
-                "Not set"
-            } else {
-                &st.record_toggle_hotkey
-            },
-        ))
-        .child(home_kv_row(t, "Speech model", &st.selected_model_id))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Auto-paste transcripts")
-                        .font(font(12.5, 500.0))
-                        .color(t.body),
-                )
-                .child(switch(
-                    t,
-                    "home-sw-paste",
-                    "Auto-paste",
-                    auto_paste,
-                    move |s, _| {
-                        s.dispatch_patch_settings(UiAppSettingsPatch {
-                            auto_paste: Some(!auto_paste),
-                            ..Default::default()
-                        });
-                    },
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("AI text cleanup")
-                        .font(font(12.5, 500.0))
-                        .color(t.body),
-                )
-                .child(switch(
-                    t,
-                    "home-sw-clean",
-                    "AI cleanup",
-                    cleanup_on,
-                    move |s, _| {
-                        s.dispatch_patch_settings(UiAppSettingsPatch {
-                            cleanup_enabled: Some(!cleanup_on),
-                            ..Default::default()
-                        });
-                    },
-                )),
-        )
-        .child(divider(t))
-        .child(home_jump_row(
-            t,
-            "home-go-audio",
-            "Audio, Speech & AI Settings",
-            |s| {
-                s.set_deep.show_home = false;
-                s.settings_group = SettingsGroup::AudioSpeech;
-            },
-        ));
-
-    // Tile 2: Storage & Models (with proportional bar using grow() — never w_pct!)
-    let mut storage_bar = row().w_full().h(10.0).gap(2.0).radius(5.0).fill(t.field);
-    if installed_models.is_empty() {
-        storage_bar = storage_bar.child(el().grow(1.0).h(10.0).radius(5.0).fill(t.border));
-    } else {
-        let sum_mb = total_model_mb.max(1) as f32;
-        for (idx, m) in installed_models.iter().enumerate() {
-            let color = match idx % 4 {
-                0 => t.accent,
-                1 => t.green,
-                2 => t.purple,
-                _ => t.amber,
-            };
-            let weight = (m.size_mb.max(1) as f32 / sum_mb).max(0.05);
-            storage_bar = storage_bar.child(
-                el().key(format!("home-mod-seg-{}", m.id))
-                    .grow(weight)
-                    .h(10.0)
-                    .radius(4.0)
-                    .fill(color),
-            );
-        }
-    }
-    let storage_tile = card(t)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(home_tile_header(t, &icons::HARD_DRIVE, "Storage & Backups"))
-        .child(
-            col()
-                .gap(3.0)
-                .child(
-                    text(format!("{total_model_mb} MB of speech models"))
-                        .font(font(14.0, 650.0))
-                        .color(t.text),
-                )
-                .child(
-                    text(format!(
-                        "{} of {} models installed · {} MB local DB/audio",
-                        installed_models.len(),
-                        s.models.len(),
-                        s.stats.storage_used_mb
-                    ))
-                    .font(font(11.5, 420.0))
-                    .color(t.muted),
-                ),
-        )
-        .child(storage_bar)
-        .child(home_kv_row(t, "Backup schedule", backup_freq_label))
-        .child(divider(t))
-        .child(home_jump_row(
-            t,
-            "home-go-storage",
-            "Save Folders, Backups & Updates",
-            |s| {
-                s.set_deep.show_home = false;
-                s.settings_group = SettingsGroup::StorageUpdates;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_save_folders();
-                    b.refresh_backup_deep();
-                }
-            },
-        ));
-
-    // Tile 3: Personalize
-    let personalize_tile = card(t)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(home_tile_header(t, &icons::BOOK, "Personalize"))
-        .child(home_kv_row(
-            t,
-            "Dictionary",
-            &format!("{} custom words", s.dictionary.len()),
-        ))
-        .child(home_kv_row(
-            t,
-            "Snippets",
-            &format!("{} voice triggers", s.snippets.len()),
-        ))
-        .child(home_kv_row(
-            t,
-            "Text transforms",
-            &format!("{} saved rewrites", s.set_deep.transforms.len()),
-        ))
-        .child(home_kv_row(
-            t,
-            "Cleanup profiles",
-            &format!("{} profiles", s.profiles.len()),
-        ))
-        .child(divider(t))
-        .child(home_jump_row(
-            t,
-            "home-go-pers",
-            "Dictionary, Snippets, Styles & Transforms",
-            |s| {
-                s.set_deep.show_home = false;
-                s.settings_group = SettingsGroup::Personalize;
-                if let Some(b) = s.backend.clone() {
-                    b.list_transforms();
-                }
-            },
-        ));
-
-    // Tile 4: Automation & MCP
-    let automate_tile = card(t)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(home_tile_header(t, &icons::ZAP, "Automation & MCP"))
-        .child(home_kv_row(
-            t,
-            "Actions",
-            &format!("{actions_count} configured"),
-        ))
-        .child(home_kv_row(t, "Hooks", &format!("{hooks_count} active")))
-        .child(home_kv_row(
-            t,
-            "Plugins",
-            &format!("{plugins_count} installed"),
-        ))
-        .child(home_kv_row(
-            t,
-            "Local MCP server",
-            if mcp_running { "Running" } else { "Stopped" },
-        ))
-        .child(divider(t))
-        .child(home_jump_row(
-            t,
-            "home-go-auto",
-            "Actions, Hooks, Plugins & MCP Setup",
-            |s| {
-                s.set_deep.show_home = false;
-                s.settings_group = SettingsGroup::Automation;
-                if let Some(b) = s.backend.clone() {
-                    b.action_library();
-                    b.get_hooks();
-                    b.get_plugins();
-                    b.preview_mcp_setup(s.set_deep.mcp_format.setup_kind());
-                }
-            },
-        ));
-
-    // Tile 5: Meetings & Appearance
-    let mtg_notes = st.meeting_auto_notes;
-    let meetings_tile = card(t)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(home_tile_header(t, &icons::USERS, "Meetings & Guide"))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Auto-generate meeting notes")
-                        .font(font(12.5, 500.0))
-                        .color(t.body),
-                )
-                .child(switch(
-                    t,
-                    "home-sw-mtg",
-                    "Meeting notes",
-                    mtg_notes,
-                    move |s, _| {
-                        s.dispatch_patch_settings(UiAppSettingsPatch {
-                            meeting_auto_notes: Some(!mtg_notes),
-                            ..Default::default()
-                        });
-                    },
-                )),
-        )
-        .child(home_kv_row(
-            t,
-            "Call detection apps",
-            &format!("{} rules", s.call_app_rules.len()),
-        ))
-        .child(home_kv_row(
-            t,
-            "Walkthrough export",
-            &st.walkthrough_default_export,
-        ))
-        .child(divider(t))
-        .child(home_jump_row(
-            t,
-            "home-go-mtg",
-            "Meetings & Walkthrough Settings",
-            |s| {
-                s.set_deep.show_home = false;
-                s.settings_group = SettingsGroup::MeetingsWalkthrough;
-            },
-        ));
-
-    // Tile 6: App, Look & Remote
-    let app_tile = card(t)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(10.0)
-        .child(home_tile_header(
-            t,
-            &icons::SLIDERS_HORIZONTAL,
-            "App, Look & Remote",
-        ))
-        .child(home_kv_row(t, "Theme", &st.theme_mode))
-        .child(home_kv_row(t, "Overlay look", &st.overlay_look))
-        .child(home_kv_row(
-            t,
-            "Remote host",
-            st.remote_paired_host.as_deref().unwrap_or("Local only"),
-        ))
-        .child(divider(t))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    pill_button(
-                        t,
-                        "home-go-look",
-                        "Overlay & Look",
-                        Some(&icons::SPARKLES),
-                        false,
-                    )
-                    .on_press(|s: &mut AppState| {
-                        s.set_deep.show_home = false;
-                        s.settings_group = SettingsGroup::Appearance;
-                    }),
-                )
-                .child(
-                    pill_button(t, "home-go-rem", "Remote Engine", Some(&icons::WIFI), false)
-                        .on_press(|s: &mut AppState| {
-                            s.set_deep.show_home = false;
-                            s.settings_group = SettingsGroup::Remote;
-                        }),
-                ),
-        );
-
-    if wide {
-        page = page
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(dictation_tile)
-                    .child(storage_tile),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(personalize_tile)
-                    .child(automate_tile),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(meetings_tile)
-                    .child(app_tile),
-            );
-    } else {
-        page = page
-            .child(dictation_tile)
-            .child(storage_tile)
-            .child(personalize_tile)
-            .child(automate_tile)
-            .child(meetings_tile)
-            .child(app_tile);
-    }
-
-    page.child(
-        text(format!(
-            "API keys: {configured_keys} configured · Runtime: {} ({}) · Missing models: {}",
-            s.runtime_status.runtime_name, s.runtime_status.device_active, st.hf_access_policy
-        ))
-        .font(font(11.5, 430.0))
-        .color(t.faint),
-    )
-}
-
-fn home_tile_header(t: &Theme, ic: &'static rune::Icon, title: &'static str) -> El {
-    row()
-        .gap(8.0)
-        .center_y()
-        .child(icon(ic, 16.0).color(icons::tint(t, ic, t.muted)))
-        .child(text(title).font(font(14.5, 650.0)).color(t.text))
-}
-
-fn home_kv_row(t: &Theme, label: &str, value: &str) -> El {
-    row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .gap(8.0)
-        .child(
-            text(label.to_string())
-                .font(font(12.5, 460.0))
-                .color(t.muted),
-        )
-        .child(
-            text(value.to_string())
-                .font(font(12.5, 600.0))
-                .color(t.text)
-                .truncate(),
-        )
-}
-
-fn home_jump_row(
-    t: &Theme,
-    key: &'static str,
-    label: &'static str,
-    on_press: fn(&mut AppState),
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .w_full()
-        .py(4.0)
-        .center_y()
-        .justify_between()
-        .hover_fill(t.hover)
-        .radius(7.0)
-        .px(6.0)
-        .on_press(on_press)
-        .child(text(label).font(font(12.5, 580.0)).color(t.accent_soft))
-        .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(t.accent_soft))
-}
-
-// =============================================================================
-// 2. Full Automation Page (Actions / Hooks / Plugins / API & MCP)
-// =============================================================================
-
-#[must_use]
-pub fn automation_deep_page(s: &AppState, t: &Theme, wide: bool) -> El {
-    let tab = s.set_deep.automate_tab;
-    let actions_n = s
-        .set_deep
-        .action_library
-        .as_ref()
-        .map_or(s.automation_actions.len(), |l| l.actions.len());
-    let hooks_n = s
-        .hooks_state
-        .as_ref()
-        .map_or(0, |h| h.webhooks.len() + h.programs.len() + h.filters.len());
-    let plugins_n = s.plugins_state.as_ref().map_or(0, |p| p.plugins.len());
-    let mcp_on = s
-        .server_statuses
-        .as_ref()
-        .is_some_and(|st| st.mcp_server.running);
-
-    let mut tab_bar = row().w_full().gap(8.0);
-    for candidate in AutomateTab::ALL {
-        let on = tab == candidate;
-        let lbl = match candidate {
-            AutomateTab::Actions => format!("Actions ({actions_n})"),
-            AutomateTab::Hooks => format!("Hooks ({hooks_n})"),
-            AutomateTab::Plugins => format!("Plugins ({plugins_n})"),
-            AutomateTab::Mcp => {
-                if mcp_on {
-                    "API & MCP · On".to_string()
-                } else {
-                    "API & MCP".to_string()
-                }
-            }
-        };
-        let ic = match candidate {
-            AutomateTab::Actions => &icons::ZAP,
-            AutomateTab::Hooks => &icons::TERMINAL,
-            AutomateTab::Plugins => &icons::PLUG,
-            AutomateTab::Mcp => &icons::SERVER,
-        };
-        tab_bar = tab_bar.child(
-            pill_button(
-                t,
-                format!("auto-tab-{}", candidate.label()),
-                lbl,
-                Some(ic),
-                on,
-            )
-            .on_press(move |s: &mut AppState| {
-                s.set_deep.automate_tab = candidate;
-                if let Some(b) = s.backend.clone() {
-                    match candidate {
-                        AutomateTab::Actions => {
-                            b.action_library();
-                            b.refresh_voice_routing_status();
-                        }
-                        AutomateTab::Hooks => b.get_hooks(),
-                        AutomateTab::Plugins => b.get_plugins(),
-                        AutomateTab::Mcp => {
-                            b.refresh_core_settings();
-                            b.preview_mcp_setup(s.set_deep.mcp_format.setup_kind());
-                        }
-                    }
-                }
-            }),
-        );
-    }
-
-    let body = match tab {
-        AutomateTab::Actions => actions_tab_view(s, t),
-        AutomateTab::Hooks => hooks_tab_view(s, t),
-        AutomateTab::Plugins => plugins_tab_view(s, t),
-        AutomateTab::Mcp => mcp_tab_view(s, t, wide),
-    };
-
-    col()
-        .key("settings-page-automation-deep")
-        .w_full()
-        .padding(22.0)
-        .gap(14.0)
-        .child(
-            col()
-                .gap(4.0)
-                .child(
-                    text("Automation, Actions, Hooks, Plugins & MCP")
-                        .font(font(18.0, 650.0))
-                        .color(t.text),
-                )
-                .child(
-                    text("Send dictated words to coding agents, webhooks, programs, Python plugins, and local MCP assistants.")
-                        .font(font(12.5, 420.0))
-                        .color(t.muted),
-                ),
-        )
-        .child(tab_bar)
-        .child(body)
-}
-
-fn actions_tab_view(s: &AppState, t: &Theme) -> El {
+pub fn actions_tab_view(s: &AppState, t: &Theme) -> El {
     let actions: Vec<Action> = if let Some(lib) = &s.set_deep.action_library {
         lib.actions.clone()
     } else {
@@ -1041,85 +263,6 @@ fn actions_tab_view(s: &AppState, t: &Theme) -> El {
         }
     }
     out = out.child(list_card);
-
-    // 3. Route by Voice Card
-    let vr_enabled = s.set_deep.core_bool("voice_routing_enabled", false);
-    let vr_msg = if vr_enabled {
-        s.quick_extra
-            .voice_routing
-            .as_ref()
-            .map(|r| r.message.clone())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "Voice routing ready.".to_string())
-    } else {
-        "Route by voice is off.".to_string()
-    };
-    out = out.child(
-        card(t)
-            .gap(8.0)
-            .child(section_label(t, "Route by voice"))
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .gap(12.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text("Route dictation to actions by spoken name")
-                                    .font(font(13.0, 560.0))
-                                    .color(t.text),
-                            )
-                            .child(
-                                text(vr_msg)
-                                    .font(font(12.0, 420.0))
-                                    .color(t.muted)
-                                    .wrap()
-                                    .w_full(),
-                            ),
-                    )
-                    .child(switch(
-                        t,
-                        "act-vr-sw",
-                        "Route by voice",
-                        vr_enabled,
-                        move |s, _| {
-                            if let Some(b) = s.backend.clone() {
-                                b.patch_core_bool("voice_routing_enabled", !vr_enabled);
-                            } else {
-                                s.set_deep.core.insert(
-                                    "voice_routing_enabled".into(),
-                                    serde_json::Value::Bool(!vr_enabled),
-                                );
-                            }
-                        },
-                    )),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text("Route by voice shortcut")
-                            .font(font(12.5, 480.0))
-                            .color(t.muted),
-                    )
-                    .child(badge(
-                        if s.settings.route_by_voice_hotkey.is_empty() {
-                            "Not set".to_string()
-                        } else {
-                            s.settings.route_by_voice_hotkey.clone()
-                        },
-                        t.text,
-                        t.field,
-                    )),
-            ),
-    );
 
     out
 }
@@ -1371,7 +514,8 @@ fn agent_hotkey_card(s: &AppState, t: &Theme, existing: Option<&Action>) -> El {
     c
 }
 
-fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
+#[must_use]
+pub fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
     let hooks = s.hooks_state.as_ref();
 
     let mut out = col().w_full().gap(12.0);
@@ -1808,7 +952,8 @@ fn hooks_tab_view(s: &AppState, t: &Theme) -> El {
     out.child(flt_card)
 }
 
-fn plugins_tab_view(s: &AppState, t: &Theme) -> El {
+#[must_use]
+pub fn plugins_tab_view(s: &AppState, t: &Theme) -> El {
     let state = s.plugins_state.as_ref();
     let paused = state.is_some_and(|p| p.paused);
     let plugins = state.map(|p| p.plugins.as_slice()).unwrap_or(&[]);
@@ -2166,7 +1311,8 @@ const MCP_CORE_PERMS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
+#[must_use]
+pub fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
     let mcp_running = s
         .server_statuses
         .as_ref()
@@ -2731,9 +1877,6 @@ fn mcp_tab_view(s: &AppState, t: &Theme, wide: bool) -> El {
 
 #[must_use]
 pub fn transforms_panel(s: &AppState, t: &Theme) -> El {
-    let insert_no_sel = s
-        .set_deep
-        .core_bool("command_mode_insert_without_selection", false);
     let editing = s.set_deep.transform_editing_id.is_some();
 
     let mut list_card = card(t).gap(10.0).child(
@@ -2976,74 +2119,11 @@ pub fn transforms_panel(s: &AppState, t: &Theme) -> El {
         }
     }
 
-    col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            card(t).gap(6.0).child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .justify_between()
-                    .gap(12.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text("Write new text when nothing is selected (Command Mode)")
-                                    .font(font(13.0, 560.0))
-                                    .color(t.text),
-                            )
-                            .child(
-                                text("If no text is highlighted, Command Mode drafts fresh text straight at your cursor.")
-                                    .font(font(12.0, 420.0))
-                                    .color(t.muted),
-                            ),
-                    )
-                    .child(switch(
-                        t,
-                        "tr-cmd-nosel",
-                        "Write new text when nothing selected",
-                        insert_no_sel,
-                        move |s, _| {
-                            if let Some(b) = s.backend.clone() {
-                                b.patch_core_bool(
-                                    "command_mode_insert_without_selection",
-                                    !insert_no_sel,
-                                );
-                            } else {
-                                s.set_deep.core.insert(
-                                    "command_mode_insert_without_selection".into(),
-                                    serde_json::Value::Bool(!insert_no_sel),
-                                );
-                            }
-                        },
-                    )),
-            ),
-        )
-        .child(list_card)
+    list_card
 }
-
-// =============================================================================
-// 4. Storage, Save Folders, Backups, Restore, Import & Reset Deep View
-// =============================================================================
 
 #[must_use]
-pub fn storage_backups_deep_page(s: &AppState, t: &Theme, wide: bool) -> El {
-    col()
-        .w_full()
-        .gap(12.0)
-        .child(save_folders_card(s, t))
-        .child(create_backup_card(s, t))
-        .child(backup_schedule_card(s, t, wide))
-        .child(inspect_restore_card(s, t))
-        .child(profile_import_card(s, t))
-        .child(logs_and_reset_card(t))
-}
-
-fn save_folders_card(s: &AppState, t: &Theme) -> El {
+pub fn save_folders_card(s: &AppState, t: &Theme) -> El {
     let folders_state = s.save_folders.as_ref();
     let main_path = folders_state
         .map(|st| {
@@ -3235,7 +2315,8 @@ fn save_folders_card(s: &AppState, t: &Theme) -> El {
     c
 }
 
-fn create_backup_card(s: &AppState, t: &Theme) -> El {
+#[must_use]
+pub fn create_backup_card(s: &AppState, t: &Theme) -> El {
     let inc_rec = s.set_deep.backup_include_recordings;
     let inc_aud = s.set_deep.backup_include_audio;
     let latest = s
@@ -3409,7 +2490,8 @@ fn create_backup_card(s: &AppState, t: &Theme) -> El {
     c
 }
 
-fn backup_schedule_card(s: &AppState, t: &Theme, wide: bool) -> El {
+#[must_use]
+pub fn backup_schedule_card(s: &AppState, t: &Theme, wide: bool) -> El {
     let freq = s
         .backup_status
         .as_ref()
@@ -3745,7 +2827,8 @@ fn backup_calendar_widget(
         )
 }
 
-fn inspect_restore_card(s: &AppState, t: &Theme) -> El {
+#[must_use]
+pub fn inspect_restore_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .gap(10.0)
         .child(section_label(t, "Inspect & stage restore"))
@@ -3895,7 +2978,8 @@ fn inspect_restore_card(s: &AppState, t: &Theme) -> El {
     c
 }
 
-fn profile_import_card(s: &AppState, t: &Theme) -> El {
+#[must_use]
+pub fn profile_import_card(s: &AppState, t: &Theme) -> El {
     let mut c = card(t)
         .gap(10.0)
         .child(section_label(t, "Import OpenWhisper data"))
@@ -4071,7 +3155,8 @@ fn profile_import_card(s: &AppState, t: &Theme) -> El {
     c
 }
 
-fn logs_and_reset_card(t: &Theme) -> El {
+#[must_use]
+pub fn logs_and_reset_card(t: &Theme) -> El {
     card(t)
         .gap(10.0)
         .child(section_label(t, "Logs & factory reset"))
@@ -5692,6 +4777,25 @@ fn plugin_remove_modal(
     )
 }
 
+fn detail_row(t: &Theme, label: &str, value: &str) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(8.0)
+        .child(
+            text(label.to_string())
+                .font(font(12.5, 460.0))
+                .color(t.muted),
+        )
+        .child(
+            text(value.to_string())
+                .font(font(12.5, 600.0))
+                .color(t.text)
+                .truncate(),
+        )
+}
+
 fn plugin_details_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let target_id = s.set_deep.plugin_details_id.as_deref().unwrap_or("");
     let Some(inst) = s
@@ -5722,10 +4826,10 @@ fn plugin_details_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .child(
             card(t)
                 .gap(5.0)
-                .child(home_kv_row(t, "Version", &p.version))
-                .child(home_kv_row(t, "Origin", &p.origin))
-                .child(home_kv_row(t, "Triggers", &p.triggers.join(", ")))
-                .child(home_kv_row(t, "SHA-256", &p.digest)),
+                .child(detail_row(t, "Version", &p.version))
+                .child(detail_row(t, "Origin", &p.origin))
+                .child(detail_row(t, "Triggers", &p.triggers.join(", ")))
+                .child(detail_row(t, "SHA-256", &p.digest)),
         );
 
     if !p.options.is_empty() {
@@ -6509,44 +5613,4 @@ pub fn fmt_bytes(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
-}
-
-/// Convenience helper used by `pages/settings.rs` to show storage tab selector.
-#[must_use]
-pub fn storage_tab_strip(s: &AppState, t: &Theme) -> El {
-    let tab = s.set_deep.storage_tab;
-    row()
-        .w_full()
-        .gap(8.0)
-        .child(
-            pill_button(
-                t,
-                "st-tab-bk",
-                "Storage, Folders & Backups",
-                Some(&icons::HARD_DRIVE),
-                tab == StorageTab::StorageBackups,
-            )
-            .on_press(|s: &mut AppState| {
-                s.set_deep.storage_tab = StorageTab::StorageBackups;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_save_folders();
-                    b.refresh_backup_deep();
-                }
-            }),
-        )
-        .child(
-            pill_button(
-                t,
-                "st-tab-upd",
-                "Updates & Runtime Components",
-                Some(&icons::DOWNLOAD),
-                tab == StorageTab::UpdatesRuntime,
-            )
-            .on_press(|s: &mut AppState| {
-                s.set_deep.storage_tab = StorageTab::UpdatesRuntime;
-                if let Some(b) = s.backend.clone() {
-                    b.refresh_components();
-                }
-            }),
-        )
 }

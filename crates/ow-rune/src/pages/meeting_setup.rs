@@ -15,8 +15,7 @@ use crate::widgets::{
 };
 use ow_app::controller::UiMeetingDetail;
 use ow_audio::meeting::setup::{CheckResult, Signal};
-use ow_automation::mcp::setup::{MeetingAgentAccess, MeetingAgentAction};
-use ow_core::ReasoningEffort;
+use ow_automation::mcp::setup::MeetingAgentAction;
 use ow_db::history::RecordAnnotationEdit;
 use ow_meeting::export::{ReaderFormat, format_elapsed};
 use ow_meeting::state::FinalizationStepState;
@@ -1482,10 +1481,6 @@ pub fn custom_report_section(s: &AppState, t: &Theme, meeting_id: &str) -> El {
 // -----------------------------------------------------------------------------
 // 4. Meeting Agent Card & Reasoning Effort Levels (`MeetingAgentCard.tsx`)
 // -----------------------------------------------------------------------------
-
-fn effort_label(effort: ReasoningEffort) -> &'static str {
-    ow_ai::llm::catalog::thinking_label(effort)
-}
 
 /// Copies the prompt that connects the user's own agent, or opens the setup it still needs.
 pub fn copy_agent_prompt(s: &mut AppState, tx: &mut Tx) {

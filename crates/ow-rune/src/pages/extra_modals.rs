@@ -2556,7 +2556,7 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     )
 }
 
-fn apply_captured_hotkey(s: &mut AppState, field_key: &str, value: String) {
+pub fn apply_captured_hotkey(s: &mut AppState, field_key: &str, value: String) {
     let mut patch = UiAppSettingsPatch::default();
     match field_key {
         "recordToggleHotkey" => {

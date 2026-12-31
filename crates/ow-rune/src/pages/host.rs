@@ -15,7 +15,7 @@ use crate::pages::remote_panels::{
     host_service_chip, host_storage_and_folders_section, invite_card_body, overlay_modal,
     pending_approval_banner, remote_link_wire,
 };
-use crate::state::{AppState, SettingsGroup, ToastTone};
+use crate::state::{AppState, SettingsPage, ToastTone};
 use crate::state_remote::{
     HostActivityTone, HostViewMode, PairModalTab, RenameModalState, format_bytes, format_hours,
     format_remaining_iso, format_sas_spaced, host_service_label,
@@ -952,7 +952,7 @@ fn paired_clients_card(t: &Theme, clients: &[RemoteConnectedClient]) -> El {
             )
             .on_press(|s: &mut AppState| {
                 s.switch_window_mode(WindowMode::Normal);
-                crate::pages::settings::open_group(s, SettingsGroup::Remote);
+                crate::pages::settings::open_page(s, SettingsPage::HostMode);
             }),
         ),
     )

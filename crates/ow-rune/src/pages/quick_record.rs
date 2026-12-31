@@ -4,7 +4,7 @@
 use crate::bridge::ProbedUploadInfo;
 use crate::icons;
 use crate::looks::meter;
-use crate::state::{AppState, DropdownMenu, OverlayPhase, Page, SettingsGroup, ToastTone};
+use crate::state::{AppState, DropdownMenu, OverlayPhase, Page, SettingsPage, ToastTone};
 use crate::theme::{MORPH, ProfileTint, Theme, blend, font, profile_tint};
 use crate::voice::Voice;
 use crate::widgets::{
@@ -1190,7 +1190,7 @@ fn speech_setup_banner(s: &AppState, t: &Theme) -> Option<El> {
                 false,
             )
             .on_press(|s: &mut AppState| {
-                crate::pages::settings::open_group(s, crate::state::SettingsGroup::AudioSpeech);
+                crate::pages::settings::open_page(s, crate::state::SettingsPage::VoiceModel);
             }),
         );
 
@@ -1314,7 +1314,7 @@ fn idle_stage(s: &AppState, t: &Theme, width: f32) -> El {
                     link_button(t, "qr-open-settings", "Edit profiles")
                         .help("Change cleanup profiles and their recording shortcuts")
                         .on_press(|s: &mut AppState| {
-                            crate::pages::settings::open_group(s, SettingsGroup::AiCleanup);
+                            crate::pages::settings::open_page(s, SettingsPage::Profiles);
                         }),
                 ),
         )

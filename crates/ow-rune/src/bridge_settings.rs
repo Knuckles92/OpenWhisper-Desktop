@@ -105,20 +105,26 @@ impl BackendBridge {
     }
 
     pub fn patch_core_bool(self: &Arc<Self>, key: &'static str, value: bool) {
+        self.patch_core(Map::from_iter([(key.to_string(), Value::Bool(value))]));
+    }
+
+    pub fn patch_core(self: &Arc<Self>, patch: Map<String, Value>) {
         self.run_blocking(
-            move |ctrl| {
-                let mut patch = Map::new();
-                patch.insert(key.to_string(), Value::Bool(value));
-                ctrl.patch_core_settings(&patch).map_err(|e| e.to_string())
-            },
+            move |ctrl| ctrl.patch_core_settings(&patch).map_err(|e| e.to_string()),
             |s, tx, res| match res {
                 Ok(map) => {
                     s.set_deep.core = map;
                     if let Some(b) = s.backend.clone() {
                         b.refresh_voice_routing_status();
+                        b.refresh_fast_judge();
                     }
                 }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
+                Err(err) => {
+                    s.toast(err, ToastTone::Danger, tx);
+                    if let Some(b) = s.backend.clone() {
+                        b.refresh_core_settings();
+                    }
+                }
             },
         );
     }
@@ -1191,6 +1197,10 @@ impl BackendBridge {
                             draft.agent_folder = TextEdit::new(&path);
                         }
                     }
+                    FolderPickTarget::MeetingKnowledge => s.save_core_all([
+                        ("meeting_context_folder_enabled", true.into()),
+                        ("meeting_context_folder_path", path.into()),
+                    ]),
                     FolderPickTarget::ProfileImportSource => {
                         s.set_deep.profile_import_path = TextEdit::new(&path);
                         s.set_deep.profile_import_entries = None;

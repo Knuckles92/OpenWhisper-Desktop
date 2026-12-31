@@ -83,51 +83,57 @@ pub enum DropdownMenu {
     File,
     View,
     Help,
+    /// The list in `AppState::choice_menu`.
+    Choice,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SettingsGroup {
+/// A page of Settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SettingsPage {
+    #[default]
+    Home,
+    Recording,
+    VoiceModel,
+    Cleanup,
+    RemoteEngine,
+    Walkthroughs,
+    Dictionary,
+    Snippets,
+    Styles,
+    Rules,
+    Profiles,
+    Commands,
+    Actions,
+    Hooks,
+    Plugins,
+    Mcp,
+    MeetingVoice,
+    MeetingCalls,
+    MeetingInsights,
+    MeetingJudge,
+    MeetingAfter,
+    MeetingDashboard,
+    Models,
+    Folders,
+    HostMode,
+    Backup,
     General,
-    AudioSpeech,
-    AiCleanup,
     Appearance,
-    Personalize,
-    MeetingsWalkthrough,
-    Automation,
-    Remote,
-    StorageUpdates,
+    Hotkeys,
+    ApiKeys,
+    About,
     Developer,
 }
 
-impl SettingsGroup {
-    pub const ALL: [Self; 10] = [
-        Self::General,
-        Self::AudioSpeech,
-        Self::AiCleanup,
-        Self::Appearance,
-        Self::Personalize,
-        Self::MeetingsWalkthrough,
-        Self::Automation,
-        Self::Remote,
-        Self::StorageUpdates,
-        Self::Developer,
-    ];
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::AudioSpeech => "Audio & Speech",
-            Self::AiCleanup => "AI & Cleanup",
-            Self::Appearance => "Overlay & Look",
-            Self::Personalize => "Personalize",
-            Self::MeetingsWalkthrough => "Meetings & Guide",
-            Self::Automation => "Automation & MCP",
-            Self::Remote => "Remote Engine",
-            Self::StorageUpdates => "Storage & Updates",
-            Self::Developer => "Developer options",
-        }
-    }
+/// The open list of a drop-down that carries its own values: what they are and what picking does.
+#[derive(Clone)]
+pub struct ChoiceMenu {
+    pub anchor: String,
+    pub title: String,
+    /// Each value and the words it is shown as.
+    pub options: Vec<(String, String)>,
+    pub current: String,
+    pub pick: std::rc::Rc<dyn Fn(&mut AppState, &str)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,14 +142,6 @@ pub enum MeetingReaderTab {
     Notes,
     Insights,
     Summary,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PersonalizeTab {
-    Dictionary,
-    Snippets,
-    AppStyles,
-    CleanupRules,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -251,7 +249,8 @@ pub struct AppState {
     pub profile_menu: (String, [f32; 2]),
     pub history_open: bool,
     pub settings_open: bool,
-    pub settings_group: SettingsGroup,
+    pub settings_page: SettingsPage,
+    pub choice_menu: Option<ChoiceMenu>,
     pub settings_query: TextEdit,
     pub stats_open: bool,
     pub scratchpad_open: bool,
@@ -406,7 +405,6 @@ pub struct AppState {
     pub walkthrough_title_input: TextEdit,
 
     // Personalization (Settings -> Personalize)
-    pub personalize_tab: PersonalizeTab,
     pub dictionary: Vec<UiDictionaryEntry>,
     pub snippets: Vec<UiSnippetEntry>,
     pub app_styles: Vec<UiAppStyleRule>,
@@ -491,7 +489,8 @@ impl AppState {
             profile_menu: (String::new(), [0.0; 2]),
             history_open: false,
             settings_open: false,
-            settings_group: SettingsGroup::General,
+            settings_page: SettingsPage::Home,
+            choice_menu: None,
             settings_query: TextEdit::new(""),
             stats_open: false,
             scratchpad_open: false,
@@ -642,7 +641,6 @@ impl AppState {
             walkthrough_paused: false,
             walkthrough_writing: false,
             walkthrough_title_input: TextEdit::new(""),
-            personalize_tab: PersonalizeTab::Dictionary,
             dictionary: Vec::new(),
             snippets: Vec::new(),
             app_styles: Vec::new(),
@@ -1561,9 +1559,7 @@ impl AppState {
                 "py" => {
                     let p = path.to_string_lossy().into_owned();
                     self.settings_open = true;
-                    self.settings_group = SettingsGroup::Automation;
-                    self.set_deep.show_home = false;
-                    self.set_deep.automate_tab = crate::state_settings::AutomateTab::Plugins;
+                    self.settings_page = SettingsPage::Plugins;
                     self.set_deep.plugin_local_path = TextEdit::new(&p);
                     if let Some(b) = self.backend.clone() {
                         self.set_deep.plugin_busy = true;
@@ -1579,9 +1575,7 @@ impl AppState {
                 "owbackup" => {
                     let p = path.to_string_lossy().into_owned();
                     self.settings_open = true;
-                    self.settings_group = SettingsGroup::StorageUpdates;
-                    self.set_deep.show_home = false;
-                    self.set_deep.storage_tab = crate::state_settings::StorageTab::StorageBackups;
+                    self.settings_page = SettingsPage::Backup;
                     self.set_deep.restore_path_input = TextEdit::new(&p);
                     if let Some(b) = self.backend.clone() {
                         b.inspect_backup(p);
@@ -1951,7 +1945,7 @@ impl AppState {
     pub fn next_wake_interval(&self) -> Option<Duration> {
         if self.overlay_phase != OverlayPhase::Idle
             || self.mic_test_active
-            || (self.settings_open && self.settings_group == SettingsGroup::Appearance)
+            || (self.settings_open && self.settings_page == SettingsPage::Appearance)
         {
             return Some(Duration::from_millis(16));
         }
@@ -2156,7 +2150,7 @@ impl AppState {
             }
         }
 
-        if self.settings_open && self.settings_group == SettingsGroup::Appearance {
+        if self.settings_open && self.settings_page == SettingsPage::Appearance {
             let lvl = voice::sample_level(self.demo_voice.time + dt);
             self.demo_voice.advance(dt, lvl);
             let dark = self.painted_dark.get();
@@ -2389,80 +2383,54 @@ impl AppState {
         }
     }
 
+    /// Saves one setting of the app core that the app settings above don't carry.
+    pub fn save_core(&mut self, key: &str, value: impl Into<serde_json::Value>) {
+        self.save_core_all([(key, value.into())]);
+    }
+
+    /// Saves several core settings that must change together.
+    pub fn save_core_all<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = (&'a str, serde_json::Value)>,
+    ) {
+        let patch: serde_json::Map<_, _> = changes
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        // Shown at once. A refused change comes back with the saved values.
+        self.set_deep.core.extend(patch.clone());
+        if let Some(b) = self.backend.clone() {
+            b.patch_core(patch);
+        }
+    }
+
+    /// Opens a drop-down's own list under the control keyed `menu.anchor`.
+    pub fn open_choice(&mut self, menu: ChoiceMenu) {
+        self.choice_menu = Some(menu);
+        self.menu = Some(DropdownMenu::Choice);
+    }
+
     pub fn dispatch_patch_settings(&mut self, patch: ow_app::controller::UiAppSettingsPatch) {
         if let Some(bridge) = self.backend.clone() {
             bridge.update_settings(patch);
         } else {
+            // Without a backend the preview keeps the change itself.
+            let merged = serde_json::to_value(&self.settings).and_then(|mut all| {
+                if let (Some(all), Ok(serde_json::Value::Object(patch))) =
+                    (all.as_object_mut(), serde_json::to_value(&patch))
+                {
+                    all.extend(patch.into_iter().filter(|(_, value)| !value.is_null()));
+                }
+                serde_json::from_value(all)
+            });
+            if let Ok(settings) = merged {
+                self.settings = settings;
+            }
             if let Some(look) = patch.overlay_look {
-                self.settings.overlay_look = look.clone();
                 self.look = ow_app::controller::parse_recording_overlay_look(&look);
             }
-            if let Some(theme_mode) = patch.theme_mode {
-                self.settings.theme_mode = theme_mode;
+            if patch.theme_mode.is_some() {
                 self.apply_theme_from_settings();
-            }
-            if let Some(accent) = patch.accent_color {
-                self.settings.accent_color = accent;
-            }
-            if let Some(scale) = patch.font_scale {
-                self.settings.font_scale = scale;
-            }
-            if let Some(parts) = patch.overlay_label_parts {
-                self.settings.overlay_label_parts = Some(parts);
-            }
-            if let Some(layout) = patch.preview_layout {
-                self.settings.preview_layout = layout;
-            }
-            if let Some(pt) = patch.preview_font_size_pt {
-                self.settings.preview_font_size_pt = pt;
-            }
-            if let Some(v) = patch.auto_paste {
-                self.settings.auto_paste = v;
-            }
-            if let Some(v) = patch.copy_to_clipboard {
-                self.settings.copy_to_clipboard = v;
-            }
-            if let Some(v) = patch.restore_clipboard {
-                self.settings.restore_clipboard = v;
-            }
-            if let Some(v) = patch.minimize_to_tray {
-                self.settings.minimize_to_tray = v;
-            }
-            if let Some(v) = patch.launch_at_login {
-                self.settings.launch_at_login = v;
-            }
-            if let Some(v) = patch.streaming_enabled {
-                self.settings.streaming_enabled = v;
-            }
-            if let Some(v) = patch.echo_cancellation {
-                self.settings.echo_cancellation = v;
-            }
-            if let Some(v) = patch.noise_suppression {
-                self.settings.noise_suppression = v;
-            }
-            if let Some(v) = patch.vad_enabled {
-                self.settings.vad_enabled = v;
-            }
-            if let Some(v) = patch.cleanup_enabled {
-                self.settings.cleanup_enabled = v;
-            }
-            if let Some(v) = patch.meeting_auto_notes {
-                self.settings.meeting_auto_notes = v;
-            }
-            if let Some(v) = patch.meeting_insights_enabled {
-                self.settings.meeting_insights_enabled = v;
-            }
-            if let Some(v) = patch.walkthrough_ai_writeup {
-                self.settings.walkthrough_ai_writeup = v;
-            }
-            if let Some(v) = patch.mcp_allow_write_tools {
-                self.settings.mcp_allow_write_tools = v;
-            }
-            if let Some(v) = patch.check_for_updates {
-                self.settings.check_for_updates = v;
-            }
-            if let Some(v) = patch.developer_mode {
-                self.settings.developer_mode = v;
             }
         }
     }

@@ -27,36 +27,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum AutomateTab {
-    #[default]
-    Actions,
-    Hooks,
-    Plugins,
-    Mcp,
-}
-
-impl AutomateTab {
-    pub const ALL: [Self; 4] = [Self::Actions, Self::Hooks, Self::Plugins, Self::Mcp];
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Actions => "Actions",
-            Self::Hooks => "Hooks",
-            Self::Plugins => "Plugins",
-            Self::Mcp => "API & MCP",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum StorageTab {
-    #[default]
-    StorageBackups,
-    UpdatesRuntime,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum StatsScope {
     #[default]
     Local,
@@ -168,6 +138,7 @@ pub enum FolderPickTarget {
     BackupManualDestination,
     ActionWorkingFolder,
     ProfileImportSource,
+    MeetingKnowledge,
     ProfileImportCustom(String),
 }
 
@@ -641,12 +612,17 @@ impl AppInfoDiagnostics {
 /// Unified Settings, Automation, Storage/Backups, and Stats deep UI state.
 pub struct SettingsDeepState {
     // Sync & top-level navigation
-    pub show_home: bool,
     pub collapsed_chapters: std::collections::HashSet<&'static str>,
+    /// The number fields being typed in, by key. The saved value shows when there is none.
+    pub number_drafts: BTreeMap<&'static str, TextEdit>,
+    pub excluded_app_input: TextEdit,
+    pub walkthrough_title_input: TextEdit,
+    pub walkthrough_instructions_input: TextEdit,
+    pub review_consent_open: bool,
+    pub meeting_model_input: TextEdit,
+    pub meeting_agent_model_input: TextEdit,
+    pub meeting_backup_model_input: TextEdit,
     pub whats_new_dismissed: bool,
-    pub automate_tab: AutomateTab,
-    pub personalize_transforms_tab: bool,
-    pub storage_tab: StorageTab,
 
     // Core settings JSON map (`get_core_settings` / `patch_core_settings`)
     pub core: Map<String, Value>,
@@ -774,12 +750,16 @@ impl Default for SettingsDeepState {
     fn default() -> Self {
         let today = Local::now().date_naive();
         Self {
-            show_home: true,
+            number_drafts: BTreeMap::new(),
+            excluded_app_input: TextEdit::new(""),
+            walkthrough_title_input: TextEdit::new(""),
+            walkthrough_instructions_input: TextEdit::new(""),
+            review_consent_open: false,
+            meeting_model_input: TextEdit::new(""),
+            meeting_agent_model_input: TextEdit::new(""),
+            meeting_backup_model_input: TextEdit::new(""),
             collapsed_chapters: std::collections::HashSet::new(),
             whats_new_dismissed: false,
-            automate_tab: AutomateTab::Actions,
-            personalize_transforms_tab: false,
-            storage_tab: StorageTab::StorageBackups,
             core: Map::new(),
             action_library: None,
             action_gallery_open: false,
@@ -886,6 +866,25 @@ impl SettingsDeepState {
             .get(key)
             .and_then(Value::as_bool)
             .unwrap_or(default)
+    }
+
+    /// The saved core setting `key`, or what it is before anyone changes it.
+    #[must_use]
+    pub fn core_value(&self, key: &str) -> &Value {
+        static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+            serde_json::to_value(ow_core::settings::AppSettings::default()).unwrap_or_default()
+        });
+        self.core.get(key).unwrap_or(&DEFAULTS[key])
+    }
+
+    #[must_use]
+    pub fn core_on(&self, key: &str) -> bool {
+        self.core_value(key).as_bool().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn core_str(&self, key: &str) -> &str {
+        self.core_value(key).as_str().unwrap_or_default()
     }
 
     pub fn sync_runner_from_settings(&mut self, provider: &str, model: &str) {

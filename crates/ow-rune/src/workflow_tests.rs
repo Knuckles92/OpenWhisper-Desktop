@@ -373,14 +373,13 @@ fn settings_search_is_available_at_both_widths_and_navigation_clears_it() {
             },
         );
         assert!(rt.state.settings_query.text.is_empty());
-        assert!(rt.state.set_deep.show_home);
+        assert_eq!(rt.state.settings_page, SettingsPage::Home);
         shortcut(&mut rt, Key::Escape, false);
         assert!(!rt.state.settings_open);
         if size.0 > 780.0 {
             press(&mut rt, "qr-model-change");
             press(&mut rt, "model-more");
-            assert!(!rt.state.set_deep.show_home);
-            assert_eq!(rt.state.settings_group, SettingsGroup::AudioSpeech);
+            assert_eq!(rt.state.settings_page, SettingsPage::VoiceModel);
         }
     }
 }
@@ -580,7 +579,7 @@ fn window_commands_expose_the_requested_workspace() {
 #[test]
 fn developer_options_reveal_self_capture_and_esc_then_leaves_live_ink_open() {
     let mut rt = desktop((1220.0, 760.0));
-    rt.update(|s, _| pages::settings::open_group(s, SettingsGroup::Developer));
+    rt.update(|s, _| pages::settings::open_page(s, SettingsPage::Developer));
     rt.frame(0.25);
     assert!(rt.find("set-dev-redecode-guard").is_some());
     assert!(rt.find("set-dev-capture-own").is_none());

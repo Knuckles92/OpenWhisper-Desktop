@@ -5,7 +5,7 @@ use crate::icons;
 use crate::pages::{
     meeting, meeting_reader, meeting_setup, settings, walkthrough, walkthrough_review,
 };
-use crate::state::{AppState, DropdownMenu, Page, SettingsGroup, ToastTone};
+use crate::state::{AppState, DropdownMenu, Page, SettingsPage, ToastTone};
 use crate::state_meeting::ReaderEditorMode;
 use crate::state_walkthrough::{
     active_writeup_version, detail_versions, parse_copy_format, style_for_instructions,
@@ -65,7 +65,15 @@ pub fn title_menus(s: &AppState, t: &Theme) -> El {
 /// The open menu, under the control that opened it.
 #[must_use]
 pub fn overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
+    let own = s
+        .choice_menu
+        .as_ref()
+        .filter(|_| menu == DropdownMenu::Choice);
     let (title, items) = match menu {
+        DropdownMenu::Choice => (
+            own.map_or("", |list| list.title.as_str()),
+            own.map(|list| own_items(t, list)).unwrap_or_default(),
+        ),
         DropdownMenu::File => ("File", file_items(s, t)),
         DropdownMenu::View => ("View", view_items(s, t)),
         DropdownMenu::Help => ("Help", help_items(t)),
@@ -85,7 +93,9 @@ pub fn overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
         DropdownMenu::WalkthroughStyle => ("Style", style_items(s, t)),
         DropdownMenu::WalkthroughCopy => ("On finish, copy", copy_items(s, t)),
     };
-    let anchor = if s.menu_anchor.is_empty() {
+    let anchor = if let Some(list) = own {
+        list.anchor.as_str()
+    } else if s.menu_anchor.is_empty() {
         default_anchor(menu)
     } else {
         s.menu_anchor
@@ -166,7 +176,7 @@ const fn default_anchor(menu: DropdownMenu) -> &'static str {
         DropdownMenu::ReviewCopy => "wt-copy-caret",
         DropdownMenu::ReviewMore => "wt-more-toggle",
         DropdownMenu::ReviewVersion => "wt-version-picker",
-        DropdownMenu::Profile => "",
+        DropdownMenu::Profile | DropdownMenu::Choice => "",
     }
 }
 
@@ -239,10 +249,10 @@ fn file_items(s: &AppState, t: &Theme) -> Vec<El> {
             }
         }),
         command(t, "file-models", "Models & engines…", "", |s, _| {
-            crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech);
+            crate::pages::settings::open_page(s, SettingsPage::Models);
         }),
         command(t, "file-hotkeys", "Hotkeys", "", |s, _| {
-            crate::pages::settings::open_group(s, SettingsGroup::General);
+            crate::pages::settings::open_page(s, SettingsPage::General);
         }),
         command(t, "file-export", "Export History…", "", |s, _| {
             s.switch_window_mode(WindowMode::Normal);
@@ -495,14 +505,14 @@ fn model_items(s: &AppState, t: &Theme) -> Vec<El> {
         "model-more",
         "More models & engines…",
         "",
-        |s, _| crate::pages::settings::open_group(s, SettingsGroup::AudioSpeech),
+        |s, _| crate::pages::settings::open_page(s, SettingsPage::VoiceModel),
     ));
     items.push(command(
         t,
         "model-remote",
         "Use another computer's engine…",
         "",
-        |s, _| crate::pages::settings::open_group(s, SettingsGroup::Remote),
+        |s, _| crate::pages::settings::open_page(s, SettingsPage::RemoteEngine),
     ));
     items
 }
@@ -560,7 +570,7 @@ fn profile_items(s: &AppState, t: &Theme) -> Vec<El> {
                 Some(p) => {
                     s.profile_editor = Some(crate::pages::extra_modals::edit_profile_state(p));
                 }
-                None => crate::pages::settings::open_group(s, SettingsGroup::AiCleanup),
+                None => crate::pages::settings::open_page(s, SettingsPage::Profiles),
             },
         ),
         command(
@@ -792,7 +802,7 @@ fn meeting_items(s: &AppState, t: &Theme) -> Vec<El> {
             "Agent permissions",
             "",
             |s, _| {
-                settings::open_group(s, SettingsGroup::Automation);
+                settings::open_page(s, SettingsPage::Mcp);
             },
         ),
         command(
@@ -801,7 +811,7 @@ fn meeting_items(s: &AppState, t: &Theme) -> Vec<El> {
             "Meeting settings",
             "",
             |s, _| {
-                settings::open_group(s, SettingsGroup::MeetingsWalkthrough);
+                settings::open_page(s, SettingsPage::MeetingInsights);
             },
         ),
         separator(t, "mtg-more-sep-2"),
@@ -1006,6 +1016,22 @@ fn look_items(s: &AppState, t: &Theme) -> Vec<El> {
                         overlay_look: Some(key.to_string()),
                         ..Default::default()
                     });
+                },
+            )
+        })
+        .collect()
+}
+
+/// The values of a drop-down that brought its own.
+fn own_items(t: &Theme, list: &crate::state::ChoiceMenu) -> Vec<El> {
+    list.options
+        .iter()
+        .map(|(value, label)| {
+            let (picked, pick) = (value.clone(), list.pick.clone());
+            choice(t, format!("pick-{value}"), label, *value == list.current).on_press(
+                move |s: &mut AppState| {
+                    s.menu = None;
+                    pick(s, &picked);
                 },
             )
         })

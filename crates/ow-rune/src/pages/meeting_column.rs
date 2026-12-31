@@ -5,8 +5,8 @@ use crate::pages::meeting::{finishing_from, start_meeting};
 use crate::pages::meeting_setup::{
     agent_ready, build_reader_txt, copy_agent_prompt, recovery_banner, toggle_agent_writes,
 };
-use crate::pages::settings::open_group;
-use crate::state::{AppState, DropdownMenu, SettingsGroup, ToastTone};
+use crate::pages::settings::open_page;
+use crate::state::{AppState, DropdownMenu, SettingsPage, ToastTone};
 use crate::state_meeting::{MeetingSetupMode, MeetingSetupPhase, NoteTakerChoice};
 use crate::theme::{Theme, blend, font};
 use crate::widgets::{big_button, card, icon_button, link_button, single_line_input};
@@ -342,7 +342,7 @@ fn tiles(s: &AppState, t: &Theme) -> El {
                 ("Live Pulses", if judging { "On" } else { "Off" }),
                 judging,
             )
-            .on_press(|s: &mut AppState| open_group(s, SettingsGroup::MeetingsWalkthrough)),
+            .on_press(|s: &mut AppState| open_page(s, SettingsPage::MeetingJudge)),
         )
 }
 
@@ -467,7 +467,7 @@ fn note_takers(s: &AppState, t: &Theme) -> El {
             "Live notes and a final report.",
             Some(
                 card_link(t, "mtg-nt-model", &format!("{} ›", notes_model(s)))
-                    .on_press(|s: &mut AppState| open_group(s, SettingsGroup::MeetingsWalkthrough)),
+                    .on_press(|s: &mut AppState| open_page(s, SettingsPage::MeetingInsights)),
             ),
             None,
         ))
