@@ -303,6 +303,12 @@ if ($NpmPackages.Count -gt 0) {
     $lines.Add('')
 }
 
+$lines.Add('Interface icons: Tabler Icons')
+foreach ($line in [IO.File]::ReadAllLines((Join-Path $RepoRoot 'crates/ow-rune/TABLER_LICENSE.txt'))) {
+    $lines.Add($line)
+}
+$lines.Add('')
+
 $outputText = ($lines -join "`n") + "`n"
 Write-Utf8NoBom -Path $OutPath -Content $outputText
 

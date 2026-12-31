@@ -425,7 +425,8 @@ pub fn pill_button(
             .press_fill(t.pressed_surface());
     }
     if let Some(ic) = mark {
-        b = b.child(icon(ic, 14.0).key("icon").color(fg).a11y_hidden());
+        let tone = if accent { fg } else { icons::tint(t, ic, fg) };
+        b = b.child(icon(ic, 14.0).key("icon").color(tone).a11y_hidden());
     }
     b.child(
         text(label_str)
@@ -477,6 +478,7 @@ pub fn danger_button(
     )
 }
 
+/// A borderless icon button. Pass `t.muted` as the tone for the icon's own colour.
 #[must_use]
 pub fn icon_button(
     t: &Theme,
@@ -487,6 +489,11 @@ pub fn icon_button(
     size: f32,
 ) -> El {
     let label_str = label.into();
+    let tone = if tone == t.muted {
+        icons::tint(t, mark, tone)
+    } else {
+        tone
+    };
     el().key(key.into())
         .role("button")
         .label(label_str.clone())
@@ -837,7 +844,11 @@ pub fn empty_state(t: &Theme, mark: &'static Icon, title: &str, detail: &str) ->
                 .fill(t.surface)
                 .border(t.hairline(), t.border)
                 .shadow(2.0, 8.0, t.card_shadow())
-                .child(icon(mark, 21.0).color(t.muted).a11y_hidden()),
+                .child(
+                    icon(mark, 21.0)
+                        .color(icons::tint(t, mark, t.muted))
+                        .a11y_hidden(),
+                ),
         )
         .child(
             text(title.to_string())

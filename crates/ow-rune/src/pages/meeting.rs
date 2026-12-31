@@ -438,7 +438,7 @@ fn controls_card(s: &AppState, t: &Theme) -> El {
                             .center_y()
                             .grow(1.0)
                             .min_w(0.0)
-                            .child(icon(&icons::MIC, 13.0).color(t.muted))
+                            .child(icon(&icons::MIC, 13.0).color(t.icon_blue))
                             .child(
                                 text(mic_name)
                                     .font(font(12.2, 500.0))

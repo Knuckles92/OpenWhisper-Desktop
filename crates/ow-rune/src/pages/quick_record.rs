@@ -366,7 +366,7 @@ fn record_action_card(s: &AppState, t: &Theme) -> El {
                         t,
                         "qr-look-pick",
                         look_label(s.look),
-                        Some(&icons::SPARKLES),
+                        Some(&icons::PALETTE),
                         false,
                     )
                     .on_press(|s: &mut AppState| s.menu = Some(DropdownMenu::Look)),
@@ -415,7 +415,7 @@ fn input_settings_card(s: &AppState, t: &Theme) -> El {
             .radius(7.0)
             .hover_fill(t.hover)
             .on_press(move |s: &mut AppState| s.menu = Some(menu))
-            .child(icon(mark, 15.0).color(t.muted))
+            .child(icon(mark, 15.0).color(icons::tint(t, mark, t.muted)))
             .child(text(label).font(font(13.0, 520.0)).color(t.text))
             .child(el().grow(1.0))
             .child(
