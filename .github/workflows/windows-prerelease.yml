@@ -15,7 +15,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  SOURCE_COMMIT: 8d83c772754dbc4ad1004d5d6324cf457f17b71e
+  SOURCE_COMMIT: ec025564060aba5b1298804b2ada7dde0bb3b735
   VERSION: 0.1.0-alpha.2
 
 jobs:

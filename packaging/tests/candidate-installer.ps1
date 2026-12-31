@@ -55,7 +55,13 @@ function Invoke-Wait([string]$File, [string[]]$Arguments, [int]$Seconds = 120) {
     return $p.ExitCode
 }
 function Test-Launch([string]$Label) {
+    Save-Screen "$Label-startup-00"
     Start-Process -FilePath $StartLink
+    # Startup frames: a white flash or a window that never appears would show here.
+    foreach ($frame in 1..16) {
+        Save-Screen ('{0}-startup-{1:d2}' -f $Label, $frame)
+        Start-Sleep -Milliseconds 200
+    }
     $proc = $null
     $deadline = (Get-Date).AddSeconds(45)
     do {
