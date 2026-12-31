@@ -475,7 +475,8 @@ fn update_notice_opens_the_offer_and_restores_the_restart_action() {
     press(&mut rt, "hdr-update-pill");
     assert!(rt.state.update_modal.open);
     assert!(rt.find("upd-install").is_some());
-    rt.state.update_modal.open = false;
+    rt.update(|s, _| s.update_modal.open = false);
+    rt.frame(0.25);
     send(
         &mut rt,
         "download:progress",
@@ -487,6 +488,32 @@ fn update_notice_opens_the_offer_and_restores_the_restart_action() {
     assert!(rt.state.update_modal.open);
     assert!(rt.find("upd-restart-now").is_some());
     assert!(rt.find("upd-install").is_none());
+}
+
+#[test]
+fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
+    let area = Some((1024.0, 728.0));
+    let size = fit_window_size(WindowMode::Normal, 100, area);
+    assert_eq!(size, (992.0, 696.0));
+    assert_eq!(fit_window_size(WindowMode::Normal, 130, area), size);
+    assert_eq!(
+        fit_window_size(WindowMode::Normal, 100, None),
+        (1220.0, 760.0)
+    );
+    let mut rt = desktop(size);
+    assert_eq!(rt.state.last_applied_window_mode, None);
+    rt.update(|s, _| {
+        s.update_modal.open = true;
+        s.update_modal.rollback_error = Some("The startup check failed".into());
+    });
+    rt.frame(0.25);
+    for key in ["app-update-modal-close", "upd-check", "upd-close-btn"] {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            (0.0..size.0).contains(&x) && (0.0..size.1).contains(&y),
+            "{key}"
+        );
+    }
 }
 
 #[test]

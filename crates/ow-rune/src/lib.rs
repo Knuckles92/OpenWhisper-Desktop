@@ -66,24 +66,43 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     shell::window(s, &t, cx.window_size().into(), insets)
 }
 
+const MIN_WINDOW_SIZE: (f32, f32) = (420.0, 520.0);
+
 fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
+    let displays = rune::displays();
+    let work_area = displays
+        .iter()
+        .find(|d| d.primary)
+        .or(displays.first())
+        .map(|d| {
+            let (_, (width, height)) = d.work_area();
+            let scale = d.scale.max(0.5);
+            (
+                (f64::from(width) / scale) as f32,
+                (f64::from(height) / scale) as f32,
+            )
+        });
+    fit_window_size(mode, font_scale, work_area)
+}
+
+fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f32)>) -> (f32, f32) {
     let scale = f32::from(font_scale.clamp(90, 130)) / 100.0;
     let (base_w, base_h) = match mode {
         WindowMode::Normal => (1220.0_f32, 760.0_f32),
         WindowMode::Compact => (440.0_f32, 620.0_f32),
         WindowMode::Host => (1120.0_f32, 760.0_f32),
     };
-    let mut w = (base_w * scale).round();
-    let mut h = (base_h * scale).round();
-    let displays = rune::displays();
-    if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
-        let (_, work_size) = d.work_area();
-        let max_w = ((f64::from(work_size.0) / d.scale.max(0.5)) as f32 - 32.0).max(400.0);
-        let max_h = ((f64::from(work_size.1) / d.scale.max(0.5)) as f32 - 32.0).max(480.0);
-        w = w.min(max_w);
-        h = h.min(max_h);
-    }
-    (w, h)
+    let (width, height) = work_area.unwrap_or((f32::INFINITY, f32::INFINITY));
+    (
+        (base_w * scale)
+            .round()
+            .min(width - 32.0)
+            .max(MIN_WINDOW_SIZE.0),
+        (base_h * scale)
+            .round()
+            .min(height - 32.0)
+            .max(MIN_WINDOW_SIZE.1),
+    )
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
@@ -135,11 +154,18 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         });
     }
 
-    // Resize main window cleanly when switching between Normal, Compact, and Host Dashboard modes.
-    if !rune::is_headless() && s.window_mode != s.last_applied_window_mode {
-        s.last_applied_window_mode = s.window_mode;
-        let sz = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
-        tx.resize_window(sz);
+    // Display work areas are available once Rune has created the first window.
+    // Fit even a normal-mode launch, without overriding later manual resizes.
+    if !rune::is_headless() && Some(s.window_mode) != s.last_applied_window_mode {
+        let first = s.last_applied_window_mode.is_none();
+        s.last_applied_window_mode = Some(s.window_mode);
+        let size = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
+        if first {
+            tx.resize_window_instant(size);
+            tx.center_window();
+        } else {
+            tx.resize_window(size);
+        }
     }
 
     let changed = s.step(dt);
@@ -547,7 +573,7 @@ pub fn verify_bundled_ui() -> bool {
 
 fn make_spec() -> AppSpec<AppState> {
     let mut spec = AppSpec::new("OpenWhisper", (1220.0, 760.0), default_offline_state, view);
-    spec.min_size = Some((420.0, 520.0));
+    spec.min_size = Some(MIN_WINDOW_SIZE);
     spec.poll = Some(poll);
     spec.scenes = &[
         ("quick", |_| {}),
@@ -801,6 +827,7 @@ pub fn run(config: LaunchConfig) {
             AppState::new_booting()
         }
     })
+    .centered()
     .titlebar(Titlebar::new(44.0))
     .recover_panics(true)
     .on_key_capture(on_key_capture)
