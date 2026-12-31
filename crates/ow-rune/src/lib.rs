@@ -628,6 +628,15 @@ fn make_spec() -> AppSpec<AppState> {
             s.walkthrough_ui.elapsed_secs = 42.0;
             s.active_walkthrough = s.selected_walkthrough.clone();
         }),
+        ("meeting-live", |s| {
+            s.page = Page::Meeting;
+            s.meeting_recording = true;
+            s.meeting_elapsed_secs = 754;
+            if let Some(meeting) = &s.selected_meeting {
+                s.active_meeting_id = Some(meeting.id.clone());
+                s.mtg_deep.live_title_input = rune::TextEdit::new(&meeting.title);
+            }
+        }),
         ("meeting-empty", |s| {
             s.page = Page::Meeting;
             s.selected_meeting = None;

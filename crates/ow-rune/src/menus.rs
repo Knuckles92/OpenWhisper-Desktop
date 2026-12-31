@@ -2,8 +2,11 @@
 
 use crate::app_models::WindowMode;
 use crate::icons;
-use crate::pages::{walkthrough, walkthrough_review};
+use crate::pages::{
+    meeting, meeting_reader, meeting_setup, settings, walkthrough, walkthrough_review,
+};
 use crate::state::{AppState, DropdownMenu, Page, SettingsGroup, ToastTone};
+use crate::state_meeting::ReaderEditorMode;
 use crate::state_walkthrough::{
     active_writeup_version, detail_versions, parse_copy_format, style_for_instructions,
 };
@@ -67,6 +70,8 @@ pub fn overlay(s: &AppState, t: &Theme, menu: DropdownMenu) -> El {
         DropdownMenu::View => ("View", view_items(s, t)),
         DropdownMenu::Help => ("Help", help_items(t)),
         DropdownMenu::Mic | DropdownMenu::MeetingMic => ("Microphone", microphone_items(s, t)),
+        DropdownMenu::MeetingMore => ("More meeting options", meeting_items(s, t)),
+        DropdownMenu::MeetingReader => ("More", meeting_reader_items(s, t)),
         DropdownMenu::Lang => ("Language", language_items(s, t)),
         DropdownMenu::Look => ("Recording overlay look", look_items(s, t)),
         DropdownMenu::Model => ("Transcription model", model_items(s, t)),
@@ -148,7 +153,8 @@ const fn default_anchor(menu: DropdownMenu) -> &'static str {
         DropdownMenu::View => "menu-view",
         DropdownMenu::Help => "menu-help",
         DropdownMenu::Mic => "qr-mic-picker",
-        DropdownMenu::MeetingMic => "mtg-mic-picker",
+        DropdownMenu::MeetingMic | DropdownMenu::MeetingMore => "mtg-more",
+        DropdownMenu::MeetingReader => "mtg-reader-more",
         DropdownMenu::Lang => "qr-lang-picker",
         DropdownMenu::Look => "qr-look-pick",
         DropdownMenu::Model => "qr-model-change",
@@ -741,6 +747,145 @@ fn version_items(s: &AppState, t: &Theme) -> Vec<El> {
 }
 
 /// What else can be done with the walkthrough on show.
+/// Meeting options the Python app had no room for on its panel.
+fn meeting_items(s: &AppState, t: &Theme) -> Vec<El> {
+    let mut items = vec![
+        command(t, "mtg-mic-picker", "Microphone…", "", |s, _| {
+            s.open_menu(DropdownMenu::MeetingMic, "mtg-more");
+        }),
+        command(
+            t,
+            "mtg-sys-loopback-sw",
+            if s.mtg_deep.capture_system_audio {
+                "✓ Record system audio"
+            } else {
+                "Record system audio"
+            },
+            "",
+            |s, _| s.mtg_deep.capture_system_audio = !s.mtg_deep.capture_system_audio,
+        ),
+        separator(t, "mtg-more-sep-1"),
+        command(
+            t,
+            "mtg-test-conn-btn",
+            "Test the notes model",
+            "",
+            |s, _| {
+                if let Some(b) = s.backend.clone() {
+                    s.mtg_deep.connection_testing = true;
+                    b.test_meeting_connection();
+                }
+            },
+        ),
+        command(
+            t,
+            "mtg-agent-conn-btn",
+            "Agent connection…",
+            "",
+            |s, _| {
+                meeting_setup::open_agent_connection(s);
+            },
+        ),
+        command(
+            t,
+            "mtg-agent-mcp-settings",
+            "Agent permissions",
+            "",
+            |s, _| {
+                settings::open_group(s, SettingsGroup::Automation);
+            },
+        ),
+        command(
+            t,
+            "mtg-open-settings-btn",
+            "Meeting settings",
+            "",
+            |s, _| {
+                settings::open_group(s, SettingsGroup::MeetingsWalkthrough);
+            },
+        ),
+        separator(t, "mtg-more-sep-2"),
+        command(
+            t,
+            "mtg-check-recovery-btn",
+            "Look for unfinished meetings",
+            "",
+            |s, tx| {
+                if let Some(b) = s.backend.clone() {
+                    s.mtg_deep.recovery.scanning = true;
+                    b.list_recoverable_meetings();
+                    s.toast("Looking for unfinished meetings…", ToastTone::Info, tx);
+                }
+            },
+        ),
+    ];
+    if meeting::finished_here(s).next().is_some() {
+        items.push(command(
+            t,
+            "mtg-archive-export-btn",
+            "Export past meetings…",
+            "",
+            |s, _| meeting::open_archive_export(s),
+        ));
+        items.push(command(
+            t,
+            "mtg-clear-past-btn",
+            "Clear past meetings…",
+            "",
+            |s, _| meeting::ask_to_clear(s),
+        ));
+    }
+    items
+}
+
+fn meeting_reader_items(s: &AppState, t: &Theme) -> Vec<El> {
+    let Some(detail) = &s.selected_meeting else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let read_only = detail.origin_device_name.is_some();
+    if !read_only {
+        items.push(command(t, "mtg-ed-edit", "Edit meeting…", "", |s, _| {
+            meeting_reader::edit(s, ReaderEditorMode::Edit);
+        }));
+        items.push(command(t, "mtg-ed-agent", "Agent notes…", "", |s, _| {
+            meeting_reader::edit(s, ReaderEditorMode::Agent);
+        }));
+        items.push(command(t, "mtg-rename-title-btn", "Rename", "", |s, _| {
+            meeting_reader::start_rename(s);
+        }));
+        items.push(command(
+            t,
+            "mtg-rerun-speakers",
+            "Re-run speakers",
+            "",
+            meeting_reader::rerun_speakers,
+        ));
+        if detail.has_audio || detail.has_recording_folder || detail.audio_path.is_some() {
+            items.push(command(
+                t,
+                "mtg-open-folder",
+                "Show in folder",
+                "",
+                |s, _| {
+                    meeting_reader::open_folder(s);
+                },
+            ));
+        }
+        items.push(separator(t, "mtg-reader-sep-1"));
+    }
+    for (format, key, label) in meeting_reader::SAVE_AS {
+        items.push(command(t, key, label, "", move |s, tx| {
+            meeting_reader::save_as(s, format, tx);
+        }));
+    }
+    items.push(separator(t, "mtg-reader-sep-2"));
+    items.push(command(t, "mtg-del", "Delete…", "", |s, _| {
+        meeting_reader::ask_to_delete(s);
+    }));
+    items
+}
+
 fn review_items(s: &AppState, t: &Theme) -> Vec<El> {
     use WalkthroughDocumentAction::{OpenMarkdown, OpenWord, Reveal};
     let Some(on) = walkthrough_review::shown(s) else {

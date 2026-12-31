@@ -71,6 +71,8 @@ pub enum DropdownMenu {
     Model,
     Restyle,
     Profile,
+    MeetingMore,
+    MeetingReader,
     WalkthroughDelay,
     WalkthroughAgent,
     WalkthroughStyle,

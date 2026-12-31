@@ -2,15 +2,11 @@
 //! Interrupted Meeting Recovery, Screenshots Gallery, Reader/Annotations Editor, Custom Reports,
 //! and Multi-Select Past Meetings Archive ZIP Export.
 
-use crate::bridge_meeting::{
-    meeting_agent_levels_sync, meeting_processing_failed, meeting_shot_media_key,
-};
+use crate::bridge_meeting::{meeting_processing_failed, meeting_shot_media_key};
 use crate::icons;
-use crate::media::make_demo_screenshot;
-use crate::state::{AppState, SettingsGroup, ToastTone};
+use crate::state::{AppState, ToastTone};
 use crate::state_meeting::{
-    FinishingMeetingState, MeetingSetupPhase, NoteTakerChoice, READER_TURNS_PER_PAGE,
-    ReaderEditorMode,
+    FinishingMeetingState, MeetingSetupPhase, READER_TURNS_PER_PAGE, ReaderEditorMode,
 };
 use crate::theme::{Theme, font};
 use crate::widgets::{
@@ -1266,64 +1262,32 @@ pub fn processing_status_card(s: &AppState, t: &Theme, detail: &UiMeetingDetail)
     } else {
         "Meeting Saved (Transcript Only)"
     };
-    let mid = detail.id.clone();
-    let busy = s.mtg_deep.rerun_busy.is_some();
 
     card(t)
         .key("mtg-processing-card")
         .gap(10.0)
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text(headline).font(font(13.5, 640.0)).color(if failed {
-                            t.amber_text
+            row().w_full().center_y().justify_between().gap(8.0).child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(headline).font(font(13.5, 640.0)).color(if failed {
+                        t.amber_text
+                    } else {
+                        t.text
+                    }))
+                    .child(badge(
+                        if failed {
+                            "Check steps"
+                        } else if detail.has_insights {
+                            "Complete"
                         } else {
-                            t.text
-                        }))
-                        .child(badge(
-                            if failed {
-                                "Check steps"
-                            } else if detail.has_insights {
-                                "Complete"
-                            } else {
-                                "Transcript"
-                            },
-                            if failed { t.amber_text } else { t.green_text },
-                            if failed { t.amber_wash } else { t.green_wash },
-                        )),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "mtg-rerun-speakers",
-                        if s.mtg_deep.rerun_busy.as_deref() == Some("openai_speakers") {
-                            "Running…"
-                        } else {
-                            "Re-run speakers"
+                            "Transcript"
                         },
-                        Some(&icons::USERS),
-                        false,
-                    )
-                    .opacity(if busy { 0.55 } else { 1.0 })
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        if s.mtg_deep.rerun_busy.is_some() {
-                            return;
-                        }
-                        if let Some(b) = s.backend.clone() {
-                            s.mtg_deep.rerun_busy = Some("openai_speakers".to_string());
-                            b.rerun_meeting_step(mid.clone(), "openai_speakers".to_string());
-                        } else {
-                            s.toast("Speaker pass requires live backend", ToastTone::Info, tx);
-                        }
-                    }),
-                ),
+                        if failed { t.amber_text } else { t.green_text },
+                        if failed { t.amber_wash } else { t.green_wash },
+                    )),
+            ),
         )
         .child(meeting_steps_list(
             s,
@@ -1519,322 +1483,69 @@ pub fn custom_report_section(s: &AppState, t: &Theme, meeting_id: &str) -> El {
 // 4. Meeting Agent Card & Reasoning Effort Levels (`MeetingAgentCard.tsx`)
 // -----------------------------------------------------------------------------
 
-fn agent_access_summary(access: Option<&MeetingAgentAccess>) -> &'static str {
-    let Some(a) = access else {
-        return "Connect your assistant over local MCP.";
-    };
-    if !a.running {
-        if a.writes {
-            "Writes allowed · local MCP stopped"
-        } else {
-            "Connect your assistant over MCP."
-        }
-    } else if !a.writes {
-        "MCP running · agent writes off"
-    } else if a.live_events {
-        "MCP ready · agents can post notes"
-    } else {
-        "Writes on · live events off"
-    }
-}
-
 fn effort_label(effort: ReasoningEffort) -> &'static str {
     ow_ai::llm::catalog::thinking_label(effort)
 }
 
+/// Copies the prompt that connects the user's own agent, or opens the setup it still needs.
+pub fn copy_agent_prompt(s: &mut AppState, tx: &mut Tx) {
+    if s.mtg_deep.agent.busy {
+        return;
+    }
+    let ready = agent_ready(s);
+    match s.backend.clone() {
+        Some(b) if ready => {
+            s.mtg_deep.agent.busy = true;
+            b.configure_meeting_agent(MeetingAgentAction::CopyPrompt);
+        }
+        Some(_) => open_agent_connection(s),
+        None => {
+            s.mtg_deep.agent.copied = true;
+            s.toast("Copied meeting agent prompt (demo)", ToastTone::Success, tx);
+        }
+    }
+}
+
+/// Whether the user's own agent can already read the meeting and post notes to it.
 #[must_use]
-pub fn agent_card(s: &AppState, t: &Theme, selectable: bool) -> El {
-    let ag = &s.mtg_deep.agent;
-    let access = ag.access.as_ref();
-    let ready = access.is_some_and(|a| a.running && a.live_events && a.writes);
-    let writes = access.is_some_and(|a| a.writes);
-    let selected = s.mtg_deep.note_taker == NoteTakerChoice::OwnAgent;
+pub fn agent_ready(s: &AppState) -> bool {
+    s.mtg_deep
+        .agent
+        .access
+        .as_ref()
+        .is_some_and(|a| a.running && a.live_events && a.writes)
+}
 
-    let mut header = row().w_full().center_y().justify_between().gap(6.0).child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(icon(&icons::PLUG, 13.0).color(if ready {
-                        t.green_text
-                    } else {
-                        t.accent_soft
-                    }))
-                    .child(text("My own agent").font(font(12.8, 620.0)).color(t.text)),
-            )
-            .child(
-                text(agent_access_summary(access))
-                    .font(font(11.3, 420.0))
-                    .color(t.muted)
-                    .wrap()
-                    .w_full(),
-            ),
-    );
-
-    if selectable {
-        header = header.child(badge(
-            if selected { "Selected" } else { "Select" },
-            if selected { t.accent_soft } else { t.muted },
-            if selected { t.tint } else { t.field },
-        ));
-    } else {
-        header = header.child(badge(
-            if ready {
-                "MCP Ready"
-            } else if writes {
-                "Writes On"
-            } else {
-                "Off"
-            },
-            if ready { t.green_text } else { t.muted },
-            if ready { t.green_wash } else { t.field },
-        ));
+pub fn toggle_agent_writes(s: &mut AppState, tx: &mut Tx) {
+    if s.mtg_deep.agent.busy {
+        return;
     }
-
-    let actions = row()
-        .w_full()
-        .gap(6.0)
-        .flex_wrap()
-        .child(
-            pill_button(
-                t,
-                "mtg-agent-copy-prompt",
-                if ag.copied { "Copied" } else { "Copy prompt" },
-                Some(if ag.copied {
-                    &icons::CHECK
-                } else {
-                    &icons::COPY
-                }),
-                false,
-            )
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if s.mtg_deep.agent.busy {
-                    return;
-                }
-                if ready {
-                    if let Some(b) = s.backend.clone() {
-                        s.mtg_deep.agent.busy = true;
-                        b.configure_meeting_agent(MeetingAgentAction::CopyPrompt);
-                    }
-                } else if let Some(acc) = s.mtg_deep.agent.access.clone() {
-                    s.mtg_deep.agent.include_connection = !acc.running;
-                    s.mtg_deep.agent.error = None;
-                    s.mtg_deep.agent.setup_modal_open = true;
-                } else if let Some(b) = s.backend.clone() {
-                    b.get_meeting_agent_access();
-                    s.mtg_deep.agent.include_connection = true;
-                    s.mtg_deep.agent.setup_modal_open = true;
-                } else {
-                    s.mtg_deep.agent.copied = true;
-                    s.toast("Copied meeting agent prompt (demo)", ToastTone::Success, tx);
-                }
-            }),
-        )
-        .child(
-            pill_button(
-                t,
-                "mtg-agent-toggle-writes",
-                if writes { "Writes on" } else { "Allow writes" },
-                Some(&icons::SHIELD),
-                writes,
-            )
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if s.mtg_deep.agent.busy {
-                    return;
-                }
-                let Some(b) = s.backend.clone() else {
-                    s.toast("MCP agent writes require live backend", ToastTone::Info, tx);
-                    return;
-                };
-                if writes {
-                    s.mtg_deep.agent.busy = true;
-                    b.configure_meeting_agent(MeetingAgentAction::DisableWrites);
-                } else if s
-                    .mtg_deep
-                    .agent
-                    .access
-                    .as_ref()
-                    .is_some_and(|a| a.running && a.live_events)
-                {
-                    s.mtg_deep.agent.busy = true;
-                    b.configure_meeting_agent(MeetingAgentAction::AllowWrites);
-                } else {
-                    s.mtg_deep.agent.include_connection =
-                        s.mtg_deep.agent.access.as_ref().is_none_or(|a| !a.running);
-                    s.mtg_deep.agent.error = None;
-                    s.mtg_deep.agent.setup_modal_open = true;
-                    b.get_meeting_agent_access();
-                }
-            }),
-        )
-        .child(
-            icon_button(
-                t,
-                "mtg-agent-conn-btn",
-                "Meeting agent connection details",
-                &icons::PLUG,
-                t.muted,
-                30.0,
-            )
-            .on_press(|s: &mut AppState| {
-                if let Some(b) = s.backend.clone() {
-                    b.get_meeting_agent_access();
-                }
-                s.mtg_deep.agent.include_connection =
-                    s.mtg_deep.agent.access.as_ref().is_none_or(|a| !a.running);
-                s.mtg_deep.agent.error = None;
-                s.mtg_deep.agent.setup_modal_open = true;
-            }),
-        )
-        .child(
-            icon_button(
-                t,
-                "mtg-agent-mcp-settings",
-                "MCP permissions",
-                &icons::SLIDERS_HORIZONTAL,
-                t.muted,
-                30.0,
-            )
-            .on_press(|s: &mut AppState| {
-                crate::pages::settings::open_group(s, SettingsGroup::Automation);
-            }),
-        );
-
-    // Reasoning effort levels strip (`meeting_agent_levels` -> `ow_ai::llm::catalog::agent_levels`)
-    let mut agent_tabs = row().w_full().gap(4.0).flex_wrap();
-    for (aid, label, default_model) in [
-        ("claude_code", "Claude", "claude-sonnet-4-5"),
-        ("codex", "Codex", "gpt-5"),
-        ("opencode_cli", "OpenCode", "default"),
-    ] {
-        let on = ag.levels_agent_id == aid;
-        agent_tabs = agent_tabs.child(
-            pill_button(t, format!("mtg-ag-id-{aid}"), label, None, on).on_press(
-                move |s: &mut AppState| {
-                    let levels = meeting_agent_levels_sync(aid, default_model);
-                    s.mtg_deep.agent.levels_agent_id = aid.to_string();
-                    s.mtg_deep.agent.levels_model = default_model.to_string();
-                    s.mtg_deep.agent.levels = levels;
-                    if let Some(b) = s.backend.clone() {
-                        b.meeting_agent_levels(aid.to_string(), default_model.to_string());
-                    }
-                },
-            ),
-        );
-    }
-
-    let mut level_chips = row().w_full().gap(4.0).flex_wrap();
-    let offered = if ag.levels.is_empty() {
-        meeting_agent_levels_sync(&ag.levels_agent_id, &ag.levels_model)
-    } else {
-        ag.levels.clone()
+    let Some(b) = s.backend.clone() else {
+        s.toast("MCP agent writes require live backend", ToastTone::Info, tx);
+        return;
     };
-    for &lvl in &offered {
-        let on = ag.final_thinking == lvl;
-        let live_cur = ag.live_thinking;
-        level_chips = level_chips.child(
-            pill_button(
-                t,
-                format!("mtg-ag-lvl-{lvl:?}"),
-                effort_label(lvl),
-                None,
-                on,
-            )
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                s.mtg_deep.agent.final_thinking = lvl;
-                if let Some(b) = s.backend.clone() {
-                    b.set_meeting_thinking_levels(live_cur, lvl);
-                } else {
-                    s.toast(
-                        format!("Reasoning effort: {}", effort_label(lvl)),
-                        ToastTone::Info,
-                        tx,
-                    );
-                }
-            }),
-        );
+    let access = s.mtg_deep.agent.access.as_ref();
+    let writes = access.is_some_and(|a| a.writes);
+    let connected = access.is_some_and(|a| a.running && a.live_events);
+    if writes {
+        s.mtg_deep.agent.busy = true;
+        b.configure_meeting_agent(MeetingAgentAction::DisableWrites);
+    } else if connected {
+        s.mtg_deep.agent.busy = true;
+        b.configure_meeting_agent(MeetingAgentAction::AllowWrites);
+    } else {
+        open_agent_connection(s);
     }
+}
 
-    let mut card_box = col()
-        .key("mtg-agent-card")
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(10.0)
-        .fill(if selectable && selected {
-            t.tint
-        } else {
-            t.field
-        })
-        .border(
-            1.0,
-            if selectable && selected {
-                t.accent.alpha(0.55)
-            } else {
-                t.border
-            },
-        )
-        .child(if selectable {
-            header
-                .role("radio")
-                .checked(selected)
-                .focusable(true)
-                .on_press(|s: &mut AppState| {
-                    s.mtg_deep.note_taker = NoteTakerChoice::OwnAgent;
-                    if let Some(b) = s.backend.clone() {
-                        b.get_meeting_agent_access();
-                    }
-                })
-        } else {
-            header
-        })
-        .child(actions)
-        .child(divider(t))
-        .child(
-            col()
-                .w_full()
-                .gap(5.0)
-                .child(
-                    text("Reasoning effort (agent levels)")
-                        .font(font(11.2, 600.0))
-                        .color(t.muted),
-                )
-                .child(agent_tabs)
-                .child(level_chips),
-        );
-
-    if let Some(err) = &ag.error {
-        card_box = card_box.child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(6.0)
-                .child(
-                    text(err.clone())
-                        .font(font(11.5, 450.0))
-                        .color(t.red_text)
-                        .wrap()
-                        .grow(1.0),
-                )
-                .child(
-                    pill_button(t, "mtg-agent-retry", "Retry", None, false).on_press(
-                        |s: &mut AppState| {
-                            s.mtg_deep.agent.error = None;
-                            if let Some(b) = s.backend.clone() {
-                                b.get_meeting_agent_access();
-                            }
-                        },
-                    ),
-                ),
-        );
+pub fn open_agent_connection(s: &mut AppState) {
+    if let Some(b) = s.backend.clone() {
+        b.get_meeting_agent_access();
     }
-
-    card_box
+    let agent = &mut s.mtg_deep.agent;
+    agent.include_connection = agent.access.as_ref().is_none_or(|a| !a.running);
+    agent.error = None;
+    agent.setup_modal_open = true;
 }
 
 fn close_agent_setup(s: &mut AppState, _tx: &mut Tx) {
@@ -3170,20 +2881,13 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
 /// Inline screenshot controls + thumbnail strip for live & completed meetings.
 #[must_use]
-pub fn screenshots_strip(
-    s: &AppState,
-    t: &Theme,
-    meeting_id: &str,
-    live: bool,
-    paused: bool,
-) -> El {
+pub fn screenshots_strip(s: &AppState, t: &Theme, meeting_id: &str) -> El {
     let sc = &s.mtg_deep.screenshots;
     let shots = if sc.for_meeting_id.as_deref() == Some(meeting_id) {
         sc.shots.as_slice()
     } else {
         &[]
     };
-    let mid_snap = meeting_id.to_string();
     let mid_refresh = meeting_id.to_string();
 
     let demo_shots = if shots.is_empty() && s.backend.is_none() {
@@ -3198,52 +2902,9 @@ pub fn screenshots_strip(
         .center_y()
         .justify_between()
         .gap(8.0)
-        .child(section_label(
-            t,
-            format!("MEETING SCREENSHOTS ({total_shots})"),
-        ));
+        .child(section_label(t, format!("Screenshots ({total_shots})")));
 
     let mut actions = row().gap(6.0).center_y();
-    if live {
-        actions = actions.child(
-            pill_button(
-                t,
-                "mtg-shot-snap-btn",
-                if sc.capturing {
-                    "Capturing…"
-                } else {
-                    "Snap screenshot"
-                },
-                Some(&icons::CAMERA),
-                false,
-            )
-            .opacity(if paused || sc.capturing { 0.55 } else { 1.0 })
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if paused || s.mtg_deep.screenshots.capturing {
-                    return;
-                }
-                if let Some(b) = s.backend.clone() {
-                    s.mtg_deep.screenshots.capturing = true;
-                    b.open_meeting_snap_picker(mid_snap.clone());
-                } else {
-                    let idx = s.mtg_deep.screenshots.shots.len() + 1;
-                    let sid = format!("demo-shot-{idx}");
-                    let key = meeting_shot_media_key(&mid_snap, &sid);
-                    s.media
-                        .insert(key, make_demo_screenshot((idx % 3) as u8, 640, 400));
-                    s.mtg_deep.screenshots.for_meeting_id = Some(mid_snap.clone());
-                    s.mtg_deep
-                        .screenshots
-                        .shots
-                        .push(ow_meeting::screenshots::MeetingScreenshot {
-                            id: sid,
-                            seconds: s.meeting_elapsed_secs.max(idx as u64 * 12),
-                        });
-                    s.toast("Captured demo meeting screenshot", ToastTone::Success, tx);
-                }
-            }),
-        );
-    }
     if !shots.is_empty() {
         actions = actions.child(
             pill_button(
