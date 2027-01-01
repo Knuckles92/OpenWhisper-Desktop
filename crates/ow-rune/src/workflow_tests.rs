@@ -1770,3 +1770,58 @@ fn walkthrough_library_modal_drag_animates_independently_of_background_stage() {
     assert_eq!(rt.state.wt_deep.draft_shots[0].shot.id, id1);
     assert_eq!(rt.state.wt_deep.draft_shots[1].shot.id, id0);
 }
+
+#[test]
+fn quick_record_remote_model_card_renders_all_states_and_sleeps_when_idle() {
+    // Local backend should keep the compact summary without the remote link diagram.
+    let local = desktop((1220.0, 820.0));
+    assert!(local.find("qr-engine-summary").is_some());
+    assert!(local.find("qr-remote-link").is_none());
+
+    // Connected idle over Tailscale renders the diagram & compute row and sleeps at 0 CPU.
+    let mut idle = scene("quick-remote", (1220.0, 820.0));
+    assert!(idle.find("qr-remote-link").is_some());
+    assert!(idle.find("qr-remote-wire").is_some());
+    assert!(idle.find("qr-remote-hw").is_some());
+    assert!(!idle.state.remote_link_animating());
+
+    // A heartbeat increment triggers a brief return pulse that decays back to idle.
+    idle.update(|s, _| {
+        let mut next = s.remote_status.clone().unwrap();
+        next.link_beat += 1;
+        s.set_remote_status(next);
+    });
+    assert!(idle.state.remote_link_animating());
+    assert!(idle.state.rem_deep.link_beat_anim > 0.9);
+    for _ in 0..65 {
+        idle.state.step(1.0 / 60.0);
+    }
+    assert_eq!(idle.state.rem_deep.link_beat_anim, 0.0);
+    assert!(!idle.state.remote_link_animating());
+
+    // Model Change dropdown still opens cleanly from the remote card.
+    press(&mut idle, "qr-model-change");
+    assert!(idle.find("model-more").is_some());
+
+    // Active streaming animates smoothly and advances link_pulse_phase.
+    let mut streaming = scene("quick-remote-streaming", (1220.0, 820.0));
+    assert!(streaming.find("qr-remote-wire").is_some());
+    assert!(streaming.state.remote_link_animating());
+    let before = streaming.state.rem_deep.link_pulse_phase;
+    assert!(streaming.state.step(0.1));
+    assert_ne!(streaming.state.rem_deep.link_pulse_phase, before);
+
+    // CUDA host renders hardware rows cleanly.
+    let cuda = scene("quick-remote-cuda", (1220.0, 820.0));
+    assert!(cuda.find("qr-remote-link").is_some());
+    assert!(cuda.find("qr-remote-hw").is_some());
+
+    // Reconnecting animates probes and counts down retry seconds.
+    let mut reconn = scene("quick-remote-reconnecting", (1220.0, 820.0));
+    assert!(reconn.find("qr-remote-link").is_some());
+    assert!(reconn.find("qr-remote-wire").is_some());
+    assert!(reconn.find("qr-remote-hw").is_none());
+    assert!(reconn.state.remote_link_animating());
+    assert!(reconn.state.step(1.1));
+    assert!(reconn.state.rem_deep.retry_remaining_secs < 3.0);
+}

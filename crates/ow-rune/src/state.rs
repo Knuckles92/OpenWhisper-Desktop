@@ -792,7 +792,7 @@ impl AppState {
         self.server_statuses = Some(snap.server_statuses);
         self.hooks_state = Some(snap.hooks_state);
         self.plugins_state = Some(snap.plugins_state);
-        self.remote_status = Some(snap.remote_status);
+        self.set_remote_status(snap.remote_status);
         self.diagnostics = Some(snap.diagnostics);
         self.installed_agents = snap.installed_agents;
         self.upload_jobs = snap.upload_jobs;
@@ -894,7 +894,7 @@ impl AppState {
         self.server_statuses = Some(ctrl.get_server_statuses());
         self.hooks_state = Some(ctrl.hooks_state());
         self.plugins_state = Some(ctrl.plugins_state());
-        self.remote_status = Some(ctrl.get_remote_status());
+        self.set_remote_status(ctrl.get_remote_status());
         self.diagnostics = Some(ctrl.get_diagnostics());
         self.installed_agents = ctrl.list_installed_agents();
         self.upload_jobs = ctrl.list_upload_jobs();
@@ -2103,11 +2103,34 @@ impl AppState {
         )
     }
 
+    pub fn set_remote_status(&mut self, status: RemoteStatusSummary) {
+        self.rem_deep.sync_remote_status(&status);
+        self.remote_status = Some(status);
+    }
+
+    #[must_use]
+    pub fn remote_link_animating(&self) -> bool {
+        if self.settings.selected_backend != "remote" {
+            return false;
+        }
+        let rs = self.remote_status.as_ref();
+        let connected = rs.map_or(self.settings.remote_connected, |r| r.connected);
+        let reconnecting = !connected
+            && (rs.is_some_and(|r| r.reconnecting || r.retry_after_ms.is_some())
+                || self.rem_deep.retry_remaining_secs > 0.0);
+        let streaming = connected && (self.rem_deep.link_activity.busy || self.is_busy_dictating());
+        streaming
+            || reconnecting
+            || self.rem_deep.link_beat_anim > 0.0
+            || self.rem_deep.link_reply_anim > 0.0
+    }
+
     #[must_use]
     pub fn next_wake_interval(&self) -> Option<Duration> {
         if self.overlay_phase != OverlayPhase::Idle
             || self.overlay_visibility.needs_frame()
             || self.mic_test_active
+            || self.remote_link_animating()
             || (self.settings_open && self.settings_page == SettingsPage::Appearance)
         {
             return Some(Duration::from_millis(16));
@@ -2301,6 +2324,42 @@ impl AppState {
             }
         } else {
             self.rem_deep.host_models_poll_accum = 0.0;
+        }
+
+        if self.remote_link_animating() {
+            let rs = self.remote_status.as_ref();
+            let connected = rs.map_or(self.settings.remote_connected, |r| r.connected);
+            let streaming =
+                connected && (self.rem_deep.link_activity.busy || self.is_busy_dictating());
+            let reconnecting = !connected
+                && (rs.is_some_and(|r| r.reconnecting || r.retry_after_ms.is_some())
+                    || self.rem_deep.retry_remaining_secs > 0.0);
+            if streaming {
+                self.rem_deep.link_pulse_phase =
+                    (self.rem_deep.link_pulse_phase + dt * 1.315).rem_euclid(1.0);
+                rebuild = true;
+            } else if reconnecting {
+                self.rem_deep.link_pulse_phase =
+                    (self.rem_deep.link_pulse_phase + dt * 0.91).rem_euclid(1.0);
+                rebuild = true;
+            }
+            if self.rem_deep.link_beat_anim > 0.0 {
+                self.rem_deep.link_beat_anim = (self.rem_deep.link_beat_anim - dt / 0.9).max(0.0);
+                rebuild = true;
+            }
+            if self.rem_deep.link_reply_anim > 0.0 {
+                self.rem_deep.link_reply_anim =
+                    (self.rem_deep.link_reply_anim - dt / 0.42).max(0.0);
+                rebuild = true;
+            }
+            if self.rem_deep.retry_remaining_secs > 0.0 {
+                let prev = self.rem_deep.retry_remaining_secs.ceil() as u64;
+                self.rem_deep.retry_remaining_secs =
+                    (self.rem_deep.retry_remaining_secs - dt).max(0.0);
+                if (self.rem_deep.retry_remaining_secs.ceil() as u64) != prev {
+                    rebuild = true;
+                }
+            }
         }
 
         if self.settings_open && self.settings_page == SettingsPage::Appearance {

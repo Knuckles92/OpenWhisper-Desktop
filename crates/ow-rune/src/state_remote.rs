@@ -5,7 +5,9 @@ use ow_app::controller::UiHistoryEntry;
 use ow_app::controller_host::{HostStatsInfo, RemoteInviteInfo, RemoteInvitePreview};
 use ow_app::controller_paired_records::{PairedMeeting, PairedRecordList};
 use ow_app::controller_storage::HostStorage;
-use ow_app::phase8_dtos::{RemotePairChallenge, RemotePendingApproval, RemoteTailnetStatus};
+use ow_app::phase8_dtos::{
+    RemotePairChallenge, RemotePendingApproval, RemoteStatusSummary, RemoteTailnetStatus,
+};
 use ow_app::remote_ai::{RemoteJobInfo, RemoteJobsInfo};
 use ow_core::host_records::HostedKind;
 use ow_db::host_stats::HostStatsSummary;
@@ -235,6 +237,12 @@ pub struct RemoteDeepState {
     pub host_events: Vec<HostActivityEvent>,
     pub link_activity: RemoteActivity,
     pub link_pulse_phase: f32,
+    pub link_was_connected: bool,
+    pub link_last_beat: u64,
+    pub link_beat_anim: f32,
+    pub link_last_replies: u64,
+    pub link_reply_anim: f32,
+    pub retry_remaining_secs: f32,
     pub host_busy: bool,
     pub host_mcp_busy: bool,
 
@@ -344,6 +352,12 @@ impl Default for RemoteDeepState {
             host_events: Vec::new(),
             link_activity: RemoteActivity::default(),
             link_pulse_phase: 0.0,
+            link_was_connected: false,
+            link_last_beat: 0,
+            link_beat_anim: 0.0,
+            link_last_replies: 0,
+            link_reply_anim: 0.0,
+            retry_remaining_secs: 0.0,
             host_busy: false,
             host_mcp_busy: false,
             pair_modal_tab: PairModalTab::Client,
@@ -433,6 +447,37 @@ impl Default for RemoteDeepState {
 }
 
 impl RemoteDeepState {
+    pub fn sync_remote_status(&mut self, next: &RemoteStatusSummary) {
+        self.live_pending_approval = next.pending_approval.clone();
+        self.sync_remote_activity(next.link_activity, next.connected);
+        if next.connected {
+            if self.link_was_connected
+                && next.link_beat > self.link_last_beat
+                && !next.link_activity.busy
+            {
+                self.link_beat_anim = 1.0;
+            }
+            self.link_last_beat = next.link_beat;
+            self.retry_remaining_secs = 0.0;
+        } else {
+            self.link_last_beat = next.link_beat;
+            self.link_beat_anim = 0.0;
+            self.link_reply_anim = 0.0;
+            self.retry_remaining_secs = next
+                .retry_after_ms
+                .map_or(0.0, |ms| (ms as f32 / 1000.0).max(0.0));
+        }
+        self.link_was_connected = next.connected;
+    }
+
+    pub fn sync_remote_activity(&mut self, activity: RemoteActivity, connected: bool) {
+        if connected && self.link_was_connected && activity.replies > self.link_last_replies {
+            self.link_reply_anim = 1.0;
+        }
+        self.link_last_replies = activity.replies;
+        self.link_activity = activity;
+    }
+
     pub fn push_host_event(&mut self, tone: HostActivityTone, text: impl Into<String>) {
         let now = chrono::Local::now();
         let id = format!("ev-{}-{}", now.timestamp_millis(), self.host_events.len());

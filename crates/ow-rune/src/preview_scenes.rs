@@ -556,4 +556,100 @@ pub(crate) const SCENES: &[Scene] = &[
     ("pop-host-mcp", |s| {
         s.rem_deep.mcp_grant_modal_peer = Some("desk".into());
     }),
+    ("quick-remote", |s| {
+        s.page = Page::QuickRecord;
+        s.settings.selected_backend = "remote".into();
+        s.settings.remote_paired_host = Some("jed".into());
+        s.settings.remote_connected = true;
+        s.runtime_status.backend = "remote".into();
+        s.runtime_status.ready = true;
+        s.runtime_status.device_active = "vulkan".into();
+        s.runtime_status.loaded_model_name = Some("Cohere Transcribe 2 Nano".into());
+        if let Some(mut r) = s.remote_status.clone() {
+            r.paired_host_name = Some("jed".into());
+            r.connected = true;
+            r.via_tailscale = true;
+            r.link_engine = "Cohere Transcribe 2 Nano".into();
+            r.link_device = "vulkan".into();
+            r.link_compute_type.clear();
+            r.link_gpu_name.clear();
+            r.link_gpu_memory_mib = 0;
+            r.link_latency_ms = Some(2);
+            r.reconnecting = false;
+            r.retry_after_ms = None;
+            s.set_remote_status(r);
+        }
+    }),
+    ("quick-remote-streaming", |s| {
+        s.page = Page::QuickRecord;
+        s.settings.selected_backend = "remote".into();
+        s.settings.remote_paired_host = Some("jed".into());
+        s.settings.remote_connected = true;
+        s.runtime_status.backend = "remote".into();
+        s.runtime_status.ready = true;
+        s.runtime_status.device_active = "vulkan".into();
+        s.runtime_status.loaded_model_name = Some("Cohere Transcribe 2 Nano".into());
+        if let Some(mut r) = s.remote_status.clone() {
+            r.paired_host_name = Some("jed".into());
+            r.connected = true;
+            r.via_tailscale = true;
+            r.link_engine = "Cohere Transcribe 2 Nano".into();
+            r.link_device = "vulkan".into();
+            r.link_compute_type.clear();
+            r.link_gpu_name.clear();
+            r.link_gpu_memory_mib = 0;
+            r.link_latency_ms = Some(2);
+            r.link_activity.busy = true;
+            r.link_activity.replies = 3;
+            r.reconnecting = false;
+            r.retry_after_ms = None;
+            s.set_remote_status(r);
+        }
+        s.rem_deep.link_pulse_phase = 0.36;
+        s.rem_deep.link_reply_anim = 0.52;
+    }),
+    ("quick-remote-cuda", |s| {
+        s.page = Page::QuickRecord;
+        s.settings.selected_backend = "remote".into();
+        s.settings.remote_paired_host = Some("jed".into());
+        s.settings.remote_connected = true;
+        s.runtime_status.backend = "remote".into();
+        s.runtime_status.ready = true;
+        s.runtime_status.device_active = "cuda".into();
+        s.runtime_status.loaded_model_name = Some("Cohere Transcribe 2 Nano".into());
+        if let Some(mut r) = s.remote_status.clone() {
+            r.paired_host_name = Some("jed".into());
+            r.connected = true;
+            r.via_tailscale = false;
+            r.link_engine = "Cohere Transcribe 2 Nano".into();
+            r.link_device = "cuda".into();
+            r.link_compute_type = "float16".into();
+            r.link_gpu_name = "NVIDIA GeForce RTX 4090".into();
+            r.link_gpu_memory_mib = 24576;
+            r.link_latency_ms = Some(0);
+            r.reconnecting = false;
+            r.retry_after_ms = None;
+            s.set_remote_status(r);
+        }
+    }),
+    ("quick-remote-reconnecting", |s| {
+        s.page = Page::QuickRecord;
+        s.settings.selected_backend = "remote".into();
+        s.settings.remote_paired_host = Some("jed".into());
+        s.settings.remote_connected = false;
+        s.runtime_status.backend = "remote".into();
+        s.runtime_status.ready = false;
+        s.runtime_status.message.clear();
+        s.runtime_status.loaded_model_name = Some("Cohere Transcribe 2 Nano".into());
+        if let Some(mut r) = s.remote_status.clone() {
+            r.paired_host_name = Some("jed".into());
+            r.connected = false;
+            r.via_tailscale = true;
+            r.link_engine = "Cohere Transcribe 2 Nano".into();
+            r.reconnecting = true;
+            r.retry_after_ms = Some(4000);
+            s.set_remote_status(r);
+        }
+        s.rem_deep.link_pulse_phase = 0.18;
+    }),
 ];

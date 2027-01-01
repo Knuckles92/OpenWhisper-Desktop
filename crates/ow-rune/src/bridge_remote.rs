@@ -54,10 +54,7 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     .as_ref()
                     .and_then(|r| r.paired_fingerprint.clone());
                 let next_fp = next.paired_fingerprint.clone();
-                s.rem_deep.live_pending_approval = next.pending_approval.clone();
-                s.rem_deep.link_activity = next.link_activity;
-                s.rem_deep.link_pulse_phase = (s.rem_deep.link_pulse_phase + 0.35) % 1.0;
-                s.remote_status = Some(next);
+                s.set_remote_status(next);
                 if prev_fp != next_fp {
                     s.rem_deep.clear_paired_host_caches();
                     if next_fp.is_some()
@@ -137,8 +134,11 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
         }
         "remote:activity" => {
             if let Ok(activity) = serde_json::from_value::<RemoteActivity>(payload.clone()) {
-                s.rem_deep.link_activity = activity;
-                s.rem_deep.link_pulse_phase = (s.rem_deep.link_pulse_phase + 0.18) % 1.0;
+                let connected = s
+                    .remote_status
+                    .as_ref()
+                    .map_or(s.settings.remote_connected, |r| r.connected);
+                s.rem_deep.sync_remote_activity(activity, connected);
                 if let Some(rs) = &mut s.remote_status {
                     rs.link_activity = activity;
                 }
@@ -236,7 +236,7 @@ impl BackendBridge {
                 match res {
                     Ok(status) => {
                         let host_name = status.paired_host_name.clone();
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         s.rem_deep.pair_error = None;
                         if approve {
                             s.remote_pair_code_input = rune::TextEdit::new("");
@@ -269,7 +269,7 @@ impl BackendBridge {
         self.run_blocking(
             |ctrl| ctrl.cancel_remote_pair_code(),
             |s, tx, status| {
-                s.remote_status = Some(status);
+                s.set_remote_status(status);
                 s.rem_deep.invite = None;
                 s.rem_deep
                     .push_host_event(HostActivityTone::Muted, "Closed active pairing code");
@@ -295,7 +295,7 @@ impl BackendBridge {
                             .map(|p| p.client_name.clone())
                             .unwrap_or_else(|| "computer".into());
                         s.rem_deep.live_pending_approval = status.pending_approval.clone();
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         s.rem_deep.push_host_event(
                             if approve {
                                 HostActivityTone::Success
@@ -339,7 +339,7 @@ impl BackendBridge {
                 s.rem_deep.forget_host_confirm = false;
                 match res {
                     Ok(status) => {
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         s.rem_deep.clear_paired_host_caches();
                         if let Some(b) = s.backend.clone() {
                             b.refresh_settings_async();
@@ -359,7 +359,7 @@ impl BackendBridge {
             move |s, tx, status| {
                 s.rem_deep.host_busy = false;
                 s.rem_deep.revoke_client_confirm = None;
-                s.remote_status = Some(status);
+                s.set_remote_status(status);
                 s.rem_deep
                     .push_host_event(HostActivityTone::Muted, format!("Revoked {client_name}"));
                 s.toast(
@@ -382,7 +382,7 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(status) => {
-                    s.remote_status = Some(status);
+                    s.set_remote_status(status);
                     s.rem_deep.rename_modal = None;
                     s.toast("Computer renamed", ToastTone::Success, tx);
                     if let Some(b) = s.backend.clone() {
@@ -413,7 +413,7 @@ impl BackendBridge {
                 match res {
                     Ok(status) => {
                         let name = status.paired_host_name.clone();
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         s.rem_deep.pair_save_error = None;
                         s.rem_deep.invite_preview = None;
                         if retry {
@@ -460,7 +460,7 @@ impl BackendBridge {
                 match res {
                     Ok(status) => {
                         let history_active = status.history_grant.active;
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         let mins = duration_minutes.unwrap_or(15);
                         let label = if kind_ui == "history" {
                             format!("Granted {mins}-minute read-only peer history session")
@@ -492,7 +492,7 @@ impl BackendBridge {
                 s.rem_deep.host_busy = false;
                 match res {
                     Ok(status) => {
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         if kind_ui == "history" {
                             s.rem_deep.peer_history.clear();
                         }
@@ -531,7 +531,7 @@ impl BackendBridge {
                             format!("Opened invite page (code {})", invite.code),
                         );
                         s.rem_deep.invite = Some(invite);
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         s.toast(
                             "Invite link & QR code ready (15 min)",
                             ToastTone::Success,
@@ -562,7 +562,7 @@ impl BackendBridge {
             |s, tx, status| {
                 s.rem_deep.invite = None;
                 s.rem_deep.invite_busy = false;
-                s.remote_status = Some(status);
+                s.set_remote_status(status);
                 s.rem_deep
                     .push_host_event(HostActivityTone::Muted, "Ended active invite");
                 s.toast("Ended active invite", ToastTone::Info, tx);
@@ -602,7 +602,7 @@ impl BackendBridge {
                             .paired_host_name
                             .clone()
                             .unwrap_or_else(|| "remote host".into());
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         s.rem_deep.invite_preview = None;
                         s.rem_deep.invite_paste_input = rune::TextEdit::new("");
                         s.toast(format!("Paired with {name}"), ToastTone::Success, tx);
@@ -818,7 +818,7 @@ impl BackendBridge {
                         s.rem_deep.jobs_error = next.problem.clone();
                         let prev = s.rem_deep.remote_jobs.take();
                         s.rem_deep.remote_jobs = Some(merge_remote_jobs(prev, next));
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         if let Some(b) = s.backend.clone() {
                             b.refresh_settings_async();
                         }
@@ -850,7 +850,7 @@ impl BackendBridge {
                         s.rem_deep.jobs_error = next.problem.clone();
                         let prev = s.rem_deep.remote_jobs.take();
                         s.rem_deep.remote_jobs = Some(merge_remote_jobs(prev, next));
-                        s.remote_status = Some(status);
+                        s.set_remote_status(status);
                         if let Some(b) = s.backend.clone() {
                             b.refresh_settings_async();
                             b.refresh_models_and_runtime();

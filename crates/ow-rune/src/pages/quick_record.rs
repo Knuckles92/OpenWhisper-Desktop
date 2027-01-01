@@ -16,8 +16,8 @@ use ow_app::controller::{UiAppSettingsPatch, UiHistoryEntry, UiUploadFileInput};
 use ow_engine::batch::{BatchRelation, UploadOptions};
 use rune::tok::motion;
 use rune::{
-    Color, Cursor, El, ScrollSpec, Shape, Transition, Tx, canvas_with_live, col, el, icon, row,
-    text,
+    Color, Cursor, El, LineCap, ScrollSpec, Shape, ShapeGradient, Transition, Tx, canvas_with,
+    canvas_with_live, col, el, icon, row, text,
 };
 use std::sync::Arc;
 
@@ -118,7 +118,457 @@ fn job_status(status: &str, progress: u8, show_progress: bool) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteLinkPhase {
+    Idle,
+    Streaming,
+    Reconnecting,
+    Offline,
+}
+
+fn shape_circle(s: Shape, c: [f32; 2], r: f32, color: Color) -> Shape {
+    s.rounded_rect([c[0] - r, c[1] - r, r * 2.0, r * 2.0], r, color)
+}
+
+fn shape_glow_dot(s: Shape, c: [f32; 2], core_r: f32, halo_r: f32, color: Color) -> Shape {
+    let grad = ShapeGradient::radial(
+        c,
+        halo_r,
+        [
+            (0.0, color.alpha(0.65 * color.a)),
+            (0.45, color.alpha(0.25 * color.a)),
+            (1.0, color.alpha(0.0)),
+        ],
+    );
+    let s = s.rounded_rect_gradient(
+        [c[0] - halo_r, c[1] - halo_r, halo_r * 2.0, halo_r * 2.0],
+        halo_r,
+        grad,
+    );
+    shape_circle(s, c, core_r, color)
+}
+
+fn format_vram_gb(memory_mib: u64) -> String {
+    let gb = memory_mib as f64 / 1024.0;
+    if (gb - gb.round()).abs() < 0.05 {
+        format!("{} GB", gb.round() as u64)
+    } else {
+        format!("{gb:.1} GB")
+    }
+}
+
+/// Format remote host hardware rows matching `remoteHardware()` in `speechEngines.ts`.
+fn format_remote_hardware(
+    device: &str,
+    compute_type: &str,
+    gpu_name: &str,
+    memory_mib: u64,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let dev = device.trim();
+    let precision = match compute_type.trim() {
+        "float16" => "FP16",
+        "float32" => "FP32",
+        other => other,
+    };
+    let mut parts = Vec::new();
+    if !dev.is_empty() {
+        parts.push(dev.to_ascii_uppercase());
+    }
+    if !precision.is_empty() {
+        parts.push(precision.to_owned());
+    }
+    let compute = (!parts.is_empty()).then(|| parts.join(" · "));
+    let gpu = (dev.eq_ignore_ascii_case("cuda") && !gpu_name.trim().is_empty())
+        .then(|| gpu_name.trim().to_owned());
+    let memory = (gpu.is_some() && memory_mib > 0).then(|| format_vram_gb(memory_mib));
+    (gpu, memory, compute)
+}
+
+fn remote_card_status_note(s: &AppState) -> Option<String> {
+    let msg = s.runtime_status.message.trim();
+    if msg.is_empty()
+        || msg.eq_ignore_ascii_case("Ready")
+        || msg.eq_ignore_ascii_case("Ready to record")
+        || msg.eq_ignore_ascii_case("Ready to transcribe")
+        || msg.eq_ignore_ascii_case("Whisper engine ready")
+        || msg.eq_ignore_ascii_case(s.runtime_status.device_active.trim())
+    {
+        return None;
+    }
+    Some(msg.to_owned())
+}
+
+fn remote_card_divider(t: &Theme) -> El {
+    el().w_full()
+        .h(1.0)
+        .fill(if t.dark {
+            t.border_strong.alpha(0.55)
+        } else {
+            t.border
+        })
+        .a11y_hidden()
+}
+
+fn remote_python_wire(
+    t: &Theme,
+    phase: RemoteLinkPhase,
+    pulse_phase: f32,
+    beat_anim: f32,
+    reply_anim: f32,
+) -> El {
+    let green = t.green;
+    let green_text = t.green_text;
+    let cyan = if t.dark {
+        Color::srgb(0x3e_d6_f2)
+    } else {
+        t.cyan
+    };
+    let accent = t.accent;
+    let muted = t.muted;
+
+    canvas_with(move |[cw, ch], _| {
+        let mut s = Shape::new();
+        let cy = ch * 0.5;
+        let pad = 4.0_f32;
+        let x0 = pad;
+        let x1 = (cw - pad).max(x0 + 4.0);
+        let span = x1 - x0;
+
+        match phase {
+            RemoteLinkPhase::Idle | RemoteLinkPhase::Streaming => {
+                // Crisp 2px green rail + 4 evenly spaced static carrier nodes
+                s = s.line([x0, cy], [x1, cy], 2.0, LineCap::Round, green);
+                for i in 0..4 {
+                    let nx = x0 + span * (i as f32 / 3.0);
+                    s = shape_circle(s, [nx, cy], 2.7, green);
+                }
+
+                if phase == RemoteLinkPhase::Streaming {
+                    for offset in [0.0_f32, 0.5] {
+                        let p = (pulse_phase + offset).rem_euclid(1.0);
+                        let edge = (4.0 * p * (1.0 - p)).sqrt().clamp(0.18, 1.0);
+                        s = shape_glow_dot(s, [x0 + span * p, cy], 3.0, 8.5, cyan.alpha(edge));
+                    }
+                }
+
+                if reply_anim > 0.0 {
+                    let rp = reply_anim.clamp(0.0, 1.0);
+                    let edge = (4.0 * rp * (1.0 - rp)).sqrt().clamp(0.2, 1.0);
+                    s = shape_glow_dot(s, [x0 + span * rp, cy], 2.8, 8.0, green_text.alpha(edge));
+                } else if phase == RemoteLinkPhase::Idle && beat_anim > 0.0 {
+                    let bp = beat_anim.clamp(0.0, 1.0);
+                    let edge = (4.0 * bp * (1.0 - bp)).sqrt().clamp(0.15, 1.0);
+                    s = shape_glow_dot(s, [x0 + span * bp, cy], 2.5, 7.5, green.alpha(edge));
+                }
+            }
+            RemoteLinkPhase::Reconnecting => {
+                let p0 = pad + 4.0;
+                let inner = (cw - p0 * 2.0).max(8.0);
+                for i in 0..3 {
+                    let frac = (pulse_phase + i as f32 / 3.0).rem_euclid(1.0);
+                    let bell = (4.0 * frac * (1.0 - frac)).sqrt().clamp(0.25, 1.0);
+                    let r = 2.2 + 0.9 * bell;
+                    s = shape_glow_dot(
+                        s,
+                        [p0 + inner * frac, cy],
+                        r,
+                        r * 2.5,
+                        accent.alpha(0.35 + 0.65 * bell),
+                    );
+                }
+            }
+            RemoteLinkPhase::Offline => {
+                let left_end = x0 + span * 0.44;
+                let right_start = x0 + span * 0.56;
+                let rail = muted.alpha(0.55);
+                s = s
+                    .line([x0, cy], [left_end, cy], 2.0, LineCap::Round, rail)
+                    .line([right_start, cy], [x1, cy], 2.0, LineCap::Round, rail);
+            }
+        }
+        s
+    })
+    .key("qr-remote-wire")
+    .w_full()
+    .h(16.0)
+    .a11y_hidden()
+}
+
+fn remote_model_card(s: &AppState, t: &Theme, host: &str) -> El {
+    let rs = s.remote_status.as_ref();
+    let link_connected = rs.map_or(s.settings.remote_connected, |r| r.connected);
+    let retry_secs = if s.rem_deep.retry_remaining_secs > 0.0 {
+        s.rem_deep.retry_remaining_secs.ceil() as u64
+    } else {
+        rs.and_then(|r| r.retry_after_ms)
+            .map_or(0, |ms| ms.div_ceil(1000))
+    };
+    let phase = if link_connected {
+        if s.rem_deep.link_activity.busy || s.is_busy_dictating() {
+            RemoteLinkPhase::Streaming
+        } else {
+            RemoteLinkPhase::Idle
+        }
+    } else if rs.is_some_and(|r| r.reconnecting || r.retry_after_ms.is_some()) || retry_secs > 0 {
+        RemoteLinkPhase::Reconnecting
+    } else {
+        RemoteLinkPhase::Offline
+    };
+    let connected = matches!(phase, RemoteLinkPhase::Idle | RemoteLinkPhase::Streaming);
+
+    let model = rs
+        .and_then(|r| {
+            let engine = r.link_engine.trim();
+            (connected && !engine.is_empty()).then_some(engine)
+        })
+        .or_else(|| {
+            s.runtime_status
+                .loaded_model_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        })
+        .or_else(|| {
+            let selected = s.settings.selected_model_id.trim();
+            (!selected.is_empty()).then_some(selected)
+        })
+        .unwrap_or(host);
+
+    let (status_dot, status_color, status_label) = match phase {
+        RemoteLinkPhase::Idle => (t.green, t.green_text, "Connected"),
+        RemoteLinkPhase::Streaming => (t.cyan, t.cyan, "Streaming"),
+        RemoteLinkPhase::Reconnecting => (t.amber, t.amber_text, "Reconnecting…"),
+        RemoteLinkPhase::Offline => (t.muted, t.muted, "Offline"),
+    };
+
+    let route_label = if rs.is_some_and(|r| r.via_tailscale) {
+        "Tailscale"
+    } else {
+        "Local network"
+    };
+    let wire_sub = match phase {
+        RemoteLinkPhase::Idle | RemoteLinkPhase::Streaming => {
+            match rs.and_then(|r| r.link_latency_ms) {
+                Some(0) => "<1 ms latency".to_owned(),
+                Some(ms) => format!("{ms} ms latency"),
+                None => String::new(),
+            }
+        }
+        RemoteLinkPhase::Reconnecting => {
+            if retry_secs > 0 {
+                format!("Retrying in {retry_secs}s")
+            } else {
+                "Connecting…".to_owned()
+            }
+        }
+        RemoteLinkPhase::Offline => "Not reachable".to_owned(),
+    };
+
+    let device = rs
+        .map(|r| r.link_device.as_str())
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or(s.runtime_status.device_active.as_str());
+    let (gpu, memory, compute) = if connected {
+        format_remote_hardware(
+            device,
+            rs.map_or("", |r| r.link_compute_type.as_str()),
+            rs.map_or("", |r| r.link_gpu_name.as_str()),
+            rs.map_or(0, |r| r.link_gpu_memory_mib),
+        )
+    } else {
+        (None, None, None)
+    };
+    let status_note = remote_card_status_note(s);
+
+    let kv = |k: &'static str, v: String| {
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(10.0)
+            .child(text(k).font(font(12.0, 440.0).lh(16.0)).color(t.muted))
+            .child(
+                text(v)
+                    .font(font(12.5, 500.0).lh(16.0))
+                    .color(t.text)
+                    .truncate(),
+            )
+    };
+
+    let mut card_el = card(t)
+        .key("qr-engine-summary")
+        .px(18.0)
+        .py(15.0)
+        .gap(11.0)
+        .child(
+            col()
+                .key("qr-remote-head")
+                .w_full()
+                .gap(7.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(icon(&icons::AUDIO_LINES, 17.0).color(t.accent_soft))
+                        .child(
+                            text("Transcription model")
+                                .font(font(13.0, 500.0).lh(18.0))
+                                .color(t.body)
+                                .grow(1.0),
+                        )
+                        .child(
+                            link_button(t, "qr-model-change", "Change")
+                                .help("Choose another speech model")
+                                .on_press(|s: &mut AppState| {
+                                    s.open_menu(DropdownMenu::Model, "qr-model-change");
+                                }),
+                        ),
+                )
+                .child(
+                    text(model.to_owned())
+                        .font(font(17.0, 650.0).lh(23.0))
+                        .color(t.text)
+                        .truncate(),
+                ),
+        )
+        .child(remote_card_divider(t).key("qr-remote-div-1"))
+        .child(
+            col()
+                .key("qr-remote-link")
+                .w_full()
+                .gap(10.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            text("Remote host")
+                                .font(font(13.5, 560.0).lh(18.0))
+                                .color(t.text),
+                        )
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(6.0)
+                                .child(
+                                    el().size(6.5, 6.5)
+                                        .radius(3.25)
+                                        .fill(status_dot)
+                                        .a11y_hidden(),
+                                )
+                                .child(
+                                    text(status_label)
+                                        .font(font(12.5, 480.0).lh(16.0))
+                                        .color(status_color),
+                                ),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(6.0)
+                        .child(
+                            col()
+                                .w(54.0)
+                                .items_center()
+                                .gap(6.0)
+                                .child(icon(&icons::LAPTOP, 26.0).color(t.body))
+                                .child(
+                                    text("This PC")
+                                        .font(font(12.5, 480.0).lh(16.0))
+                                        .color(t.text),
+                                ),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .items_center()
+                                .gap(2.0)
+                                .child(
+                                    text(route_label)
+                                        .font(font(11.5, 420.0).lh(15.0))
+                                        .color(t.muted),
+                                )
+                                .child(remote_python_wire(
+                                    t,
+                                    phase,
+                                    s.rem_deep.link_pulse_phase,
+                                    s.rem_deep.link_beat_anim,
+                                    s.rem_deep.link_reply_anim,
+                                ))
+                                .child(
+                                    text(wire_sub)
+                                        .font(font(11.5, 420.0).lh(15.0))
+                                        .color(t.muted),
+                                ),
+                        )
+                        .child(
+                            col()
+                                .w(54.0)
+                                .items_center()
+                                .gap(6.0)
+                                .child(icon(&icons::SERVER, 26.0).color(if connected {
+                                    t.accent_soft
+                                } else {
+                                    t.muted
+                                }))
+                                .child(
+                                    text(host.to_owned())
+                                        .font(font(12.5, 480.0).lh(16.0))
+                                        .color(if connected { t.text } else { t.muted })
+                                        .truncate(),
+                                ),
+                        ),
+                ),
+        );
+
+    if gpu.is_some() || memory.is_some() || compute.is_some() || status_note.is_some() {
+        let mut footer = col().key("qr-remote-hw").w_full().gap(5.0);
+        if let Some(gpu_name) = gpu {
+            footer = footer.child(kv("GPU", gpu_name));
+        }
+        if let Some(vram) = memory {
+            footer = footer.child(kv("GPU memory", vram));
+        }
+        if let Some(comp) = compute {
+            footer = footer.child(kv("Compute", comp));
+        }
+        if let Some(note) = status_note {
+            footer = footer.child(
+                text(note)
+                    .font(font(12.0, 420.0).lh(16.0))
+                    .color(t.muted)
+                    .wrap()
+                    .w_full()
+                    .pt(if connected { 3.0 } else { 0.0 }),
+            );
+        }
+        card_el = card_el
+            .child(remote_card_divider(t).key("qr-remote-div-2"))
+            .child(footer);
+    }
+
+    card_el
+}
+
 fn model_card(s: &AppState, t: &Theme) -> El {
+    if s.settings.selected_backend == "remote" {
+        let paired_host = s
+            .remote_status
+            .as_ref()
+            .and_then(|r| r.paired_host_name.as_deref())
+            .or(s.settings.remote_paired_host.as_deref())
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+        if let Some(host) = paired_host {
+            return remote_model_card(s, t, host);
+        }
+    }
+
     let model = s
         .runtime_status
         .loaded_model_name
@@ -2183,5 +2633,27 @@ mod tests {
 
         let mono = format_media_meta(Some(14.0), Some(44_100), Some(1), 512 * 1024);
         assert_eq!(mono, "14s · 44.1 kHz · Mono · 512 KB");
+    }
+
+    #[test]
+    fn format_remote_hardware_matches_python_and_ts_rules() {
+        // Vulkan reports Compute without NVIDIA GPU rows
+        let (gpu, mem, comp) =
+            format_remote_hardware("vulkan", "", "NVIDIA GeForce RTX 4090", 24576);
+        assert_eq!(gpu, None);
+        assert_eq!(mem, None);
+        assert_eq!(comp.as_deref(), Some("VULKAN"));
+
+        // CUDA reports GPU, formatted GB memory, and FP16 precision
+        let (gpu, mem, comp) =
+            format_remote_hardware("cuda", "float16", "NVIDIA GeForce RTX 4090", 24576);
+        assert_eq!(gpu.as_deref(), Some("NVIDIA GeForce RTX 4090"));
+        assert_eq!(mem.as_deref(), Some("24 GB"));
+        assert_eq!(comp.as_deref(), Some("CUDA · FP16"));
+
+        // Fractional VRAM keeps one decimal
+        let (_, mem, comp) = format_remote_hardware("cuda", "float32", "RTX A2000", 8704);
+        assert_eq!(mem.as_deref(), Some("8.5 GB"));
+        assert_eq!(comp.as_deref(), Some("CUDA · FP32"));
     }
 }

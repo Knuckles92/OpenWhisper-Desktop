@@ -2241,7 +2241,7 @@ impl BackendBridge {
                     } else {
                         "Stopped sharing".to_owned()
                     };
-                    s.remote_status = Some(status);
+                    s.set_remote_status(status);
                     s.rem_deep.push_host_event(
                         crate::state_remote::HostActivityTone::Success,
                         message.clone(),
@@ -2799,7 +2799,7 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(status) => {
-                    s.remote_status = Some(status);
+                    s.set_remote_status(status);
                     s.rem_deep.push_host_event(
                         crate::state_remote::HostActivityTone::Purple,
                         "Generated a pairing code",
@@ -3489,7 +3489,7 @@ impl BackendBridge {
         self.run_blocking(
             |ctrl| ctrl.get_remote_status(),
             |s, _, status| {
-                s.remote_status = Some(status);
+                s.set_remote_status(status);
             },
         );
     }
