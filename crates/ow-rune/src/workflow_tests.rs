@@ -692,6 +692,11 @@ fn history_only_gives_back_the_width_it_added() {
     assert_eq!(panel_growth(1167.0, 100, area), 167.0);
     assert_eq!(panel_growth(1334.0, 100, area), 0.0);
     assert_eq!(panel_growth(800.0, 100, area), shell::HISTORY_WIDTH);
+    // It slides only when the window keeps its width.
+    assert!(panel_slides(false, None, false, 0.0) && panel_slides(false, None, true, 380.0));
+    assert!(!panel_slides(false, None, false, 167.0));
+    assert!(panel_slides(true, Some(0.0), false, 380.0));
+    assert!(!panel_slides(true, Some(167.0), false, 0.0));
     let mut rt = desktop((420.0, 520.0));
     shortcut(&mut rt, Key::Command('h'), false);
     rt.frame(1.0);

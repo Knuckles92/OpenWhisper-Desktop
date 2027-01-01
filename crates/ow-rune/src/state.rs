@@ -380,6 +380,11 @@ pub struct AppState {
     pub window_size: Option<(f32, f32)>,
     /// Width added when opening History. A constrained display can leave no room to grow.
     pub panel_growth: Option<f32>,
+    /// The side panel takes its room from the page, so it slides open. False while the window
+    /// itself changes width for it, which happens at once.
+    pub panel_slides: bool,
+    /// The window size, panel, maximized state and text size `panel_slides` was worked out for.
+    pub panel_slides_for: Option<((f32, f32), bool, bool, u16)>,
     pub viewing_entry: Option<UiHistoryEntry>,
     pub viewing_raw_tab: bool,
     pub viewer_part: crate::pages::history::ViewerPart,
@@ -623,6 +628,8 @@ impl AppState {
             entry_menu: (String::new(), [0.0; 2]),
             window_size: None,
             panel_growth: None,
+            panel_slides: true,
+            panel_slides_for: None,
             viewing_entry: None,
             viewing_raw_tab: false,
             viewer_part: Default::default(),
