@@ -260,6 +260,7 @@ pub use ow_walkthrough::desktop::{
     WalkthroughExportOutcome,
 };
 pub use ow_walkthrough::write_up::WalkthroughWriting;
+pub use walkthrough_capture::ShotStamp;
 pub use walkthrough_paste::WalkthroughReady;
 
 const fn default_true() -> bool {

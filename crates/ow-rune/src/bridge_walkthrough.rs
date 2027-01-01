@@ -2107,7 +2107,7 @@ impl BackendBridge {
     }
 
     pub fn refresh_ink_displays(self: &Arc<Self>, live: Arc<LiveInk>) {
-        self.run_blocking(
+        self.run_check(
             move |ctrl| {
                 let next = drawing_displays(&ctrl);
                 let now = live.now();
@@ -2119,6 +2119,7 @@ impl BackendBridge {
                     crate::windows::ink::displays_changed(s);
                     tx.wake_after(Duration::ZERO);
                 }
+                changed
             },
         );
     }

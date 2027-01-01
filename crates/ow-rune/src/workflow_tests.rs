@@ -17,7 +17,9 @@ fn desktop(size: (f32, f32)) -> Runtime<AppState> {
 }
 
 fn send(rt: &mut Runtime<AppState>, name: &str, value: Value) {
-    rt.update(|s, tx| apply_backend_event(s, name, &value, tx));
+    rt.update(|s, tx| {
+        apply_backend_event(s, name, &value, tx);
+    });
 }
 
 fn press(rt: &mut Runtime<AppState>, key: &str) {
@@ -1388,4 +1390,24 @@ fn discard_closes_only_the_matching_picker_and_all_snap_modes_round_trip() {
     assert!(rt.state.snap_session.is_some());
     send(&mut rt, "walkthrough:removed", json!({"ids":["a"]}));
     assert!(rt.state.snap_session.is_none());
+}
+
+/// The microphone reports its level 30 times a second. During a walkthrough that must not redraw
+/// the windows, because the one behind a capture region covers a whole display.
+#[test]
+fn microphone_levels_redraw_only_the_windows_that_show_them() {
+    let mut s = default_offline_state();
+    let mut redraws = |s: &mut AppState, name: &str| {
+        let value = json!({"level": 0.5, "source": "mic"});
+        apply_backend_event(s, name, &value, &mut rune::Tx::default())
+    };
+    s.walkthrough_recording = true;
+    assert!(!redraws(&mut s, "audio:level"));
+    assert!((s.live_audio_level - 0.5).abs() < f32::EPSILON);
+    assert!(redraws(&mut s, "walkthrough:note"));
+    s.meeting_recording = true;
+    assert!(redraws(&mut s, "audio:level"));
+    s.meeting_recording = false;
+    s.mic_test_active = true;
+    assert!(redraws(&mut s, "audio:level"));
 }

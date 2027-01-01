@@ -2209,7 +2209,11 @@ impl AppState {
 
         // Advance live Walkthrough Column voice-tick ribbon & elapsed clock.
         if self.walkthrough_recording && !self.walkthrough_paused && !self.wt_deep.finishing {
+            let second = self.walkthrough_ui.elapsed_secs as u64;
             self.walkthrough_ui.elapsed_secs += dt;
+            if self.walkthrough_ui.elapsed_secs as u64 != second {
+                rebuild |= !self.redraw_walkthrough_clock();
+            }
             self.walkthrough_ui.voice_tick_accum += dt;
             if self.walkthrough_ui.voice_tick_accum >= 0.09 {
                 self.walkthrough_ui.voice_tick_accum = 0.0;
@@ -2224,7 +2228,7 @@ impl AppState {
                     let drop_n = self.walkthrough_ui.voice_ticks.len() - 48;
                     self.walkthrough_ui.voice_ticks.drain(0..drop_n);
                 }
-                rebuild = true;
+                rebuild |= !self.redraw_only(self.walkthrough_column_window.as_ref());
             }
         }
 
@@ -2352,6 +2356,34 @@ impl AppState {
         }
 
         rebuild
+    }
+
+    /// Redraw one window for a change that only it shows. A change to the shared state redraws
+    /// every open window, and during a walkthrough one of them can cover a whole display.
+    /// Returns false when there are no real windows, so the caller redraws the usual way.
+    fn redraw_only(&self, window: Option<&rune::WindowHandle>) -> bool {
+        let Some(app) = &self.main_handle else {
+            return false;
+        };
+        if let Some(window) = window.filter(|w| !w.is_closed()) {
+            app.update_window(window, |_, tx| tx.local_only());
+        }
+        true
+    }
+
+    /// The running time is also on the main window and the small recording overlay.
+    fn redraw_walkthrough_clock(&self) -> bool {
+        if let Some(app) = self.main_handle.as_ref().filter(|w| w.is_visible()) {
+            app.update(|_, tx| tx.local_only());
+        }
+        self.redraw_only(self.overlay_window.as_ref())
+    }
+
+    /// Whether a window draws the microphone level straight from the state. The recording
+    /// overlay and the walkthrough panel read it on their own clocks instead.
+    #[must_use]
+    pub fn shows_audio_level(&self) -> bool {
+        self.mic_test_active || self.meeting_recording
     }
 
     /// How long a problem stays on the overlay: long enough to read it.

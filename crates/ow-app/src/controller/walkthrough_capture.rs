@@ -20,6 +20,9 @@ use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
 
+/// A screenshot's file, when it was written and its size.
+pub type ShotStamp = (PathBuf, std::time::SystemTime, u64);
+
 fn writeup_error(error: ow_remote::RemoteError) -> ControllerError {
     match error {
         ow_remote::RemoteError::Request {
@@ -152,6 +155,23 @@ impl AppController {
             ));
         }
         Some(shot)
+    }
+
+    /// Which version of a screenshot's file is on disk. It changes when markup is saved.
+    pub fn walkthrough_shot_stamp(&self, id: &str, shot_id: &str) -> Option<ShotStamp> {
+        let path = {
+            let list = self
+                .walkthroughs
+                .library
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = list.iter().find(|w| w.detail.id == id)?;
+            let shot = entry.detail.shots.iter().find(|s| s.id == shot_id)?;
+            PathBuf::from(shot.image_path.as_ref()?)
+        };
+        let file = self.walkthrough_folder(id).join(path.file_name()?);
+        let meta = fs::metadata(&file).ok()?;
+        Some((file, meta.modified().ok()?, meta.len()))
     }
 
     pub(crate) fn persist_walkthrough_detail(&self, detail: &UiWalkthroughDetail) {
