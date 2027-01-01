@@ -1910,7 +1910,13 @@ fn walkthrough_failure_can_resume_cancel_then_continue_without_truncating_audio(
         assert_eq!(step.shots.len(), 2);
         assert!(step.shots[1].timestamp_sec >= prefix.len() as f64 / 16000.);
         if cancel {
-            c.cancel_walkthrough(&id).unwrap();
+            assert!(c.cancel_walkthrough(&id).unwrap());
+            assert!(h.emitter.events().iter().any(|(name, ev)| {
+                name == "walkthrough:updated"
+                    && ev["walkthroughId"] == id
+                    && ev["status"] == "interrupted"
+                    && ev["discarded"] == true
+            }));
             assert_eq!(read_draft(&folder).unwrap(), original);
             assert_eq!(ow_audio::wav::read_wav_i16(&wav).unwrap().samples, prefix);
             assert_eq!(c.get_walkthrough_detail(&id).unwrap().shot_count, 1);
@@ -4375,6 +4381,9 @@ fn walkthrough_card_ignores_cancel_and_stale_dismissal_and_clears_on_delete() {
     let c = &h.controller;
     let id = c.start_walkthrough("Canceled".into()).unwrap().id;
     assert!(c.cancel_walkthrough(&id).unwrap());
+    assert!(h.emitter.events().iter().any(|(name, ev)| {
+        name == "walkthrough:removed" && ev["ids"][0] == id && ev["discarded"] == true
+    }));
     assert!(c.walkthrough_ready().is_none());
     finished_paste_fixture(&h, false, false);
     let old = c.walkthrough_ready().unwrap();
@@ -4391,6 +4400,9 @@ fn walkthrough_card_ignores_cancel_and_stale_dismissal_and_clears_on_delete() {
     assert!(!c.dismiss_walkthrough_ready(&old.id, old.version));
     assert_eq!(c.walkthrough_ready(), Some(next));
     assert!(c.delete_walkthrough(&id).unwrap());
+    assert!(h.emitter.events().iter().any(|(name, ev)| {
+        name == "walkthrough:removed" && ev["ids"][0] == id && ev["discarded"] != true
+    }));
     assert!(c.walkthrough_ready().is_none());
 }
 

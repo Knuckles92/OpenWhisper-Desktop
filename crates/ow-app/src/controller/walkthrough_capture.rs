@@ -711,7 +711,8 @@ impl AppController {
             self.event_emitter.emit(
                 "walkthrough:updated",
                 json!({
-                    "walkthroughId": id, "shotCount": restored.shot_count, "status": restored.status
+                    "walkthroughId": id, "shotCount": restored.shot_count, "status": restored.status,
+                    "discarded": recording_only,
                 }),
             );
             return Ok(true);
@@ -743,7 +744,12 @@ impl AppController {
         list.remove(pos);
         drop(list);
         self.remove_walkthrough_annotation(id);
-        self.emit_ui_event("walkthrough:removed", json!({"ids":[id]}));
+        // Rune closes a new recording on removal, before the ready update below.
+        // A resumed recording instead ends with the restored draft update above.
+        self.emit_ui_event(
+            "walkthrough:removed",
+            json!({"ids":[id], "discarded": recording_only}),
+        );
         self.event_emitter.emit(
             "walkthrough:updated",
             json!({

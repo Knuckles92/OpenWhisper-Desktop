@@ -55,13 +55,38 @@ pub fn put_away(s: &mut AppState, id: &str) {
     s.away_for_walkthrough = Some(Away::new(id));
 }
 
-/// Walkthrough `id` stopped recording, so bring back the window it put away.
-pub fn walkthrough_stopped(s: &mut AppState, id: &str) {
-    if s.away_for_walkthrough
-        .as_ref()
-        .is_some_and(|away| away.id == id)
+#[derive(Debug, PartialEq, Eq)]
+enum Restore {
+    Background,
+    Foreground,
+}
+
+fn take_restore(s: &mut AppState, id: &str, discarded: bool) -> Option<Restore> {
+    let mut away = s.away_for_walkthrough.take_if(|away| away.id == id)?;
+    if !away.still_away(on_screen(s))
+        || s.backend
+            .as_ref()
+            .is_some_and(|b| b.controller().is_shutting_down())
     {
-        bring_back(s);
+        return None;
+    }
+    // Finish may paste into another app. Without a tray we must restore a minimized window.
+    Some(if discarded || !s.tray_available {
+        Restore::Foreground
+    } else {
+        Restore::Background
+    })
+}
+
+/// Walkthrough `id` stopped recording, so bring back the window it put away.
+pub fn walkthrough_stopped(s: &mut AppState, id: &str, discarded: bool) {
+    let Some(restore) = take_restore(s, id, discarded) else {
+        return;
+    };
+    let Some(window) = &s.main_handle else { return };
+    match restore {
+        Restore::Background => window.show(),
+        Restore::Foreground => window.open(),
     }
 }
 
@@ -74,26 +99,14 @@ pub fn sync(s: &mut AppState) {
     if !away.still_away(on_screen) {
         s.away_for_walkthrough = None;
     } else if !s.walkthrough_recording {
-        bring_back(s);
-    }
-}
-
-fn bring_back(s: &mut AppState) {
-    s.away_for_walkthrough = None;
-    let Some(window) = &s.main_handle else {
-        return;
-    };
-    if s.tray_available {
-        // Leaves the keyboard with the app a finished walkthrough is pasted into.
-        window.show();
-    } else {
-        window.open();
+        let id = away.id.clone();
+        walkthrough_stopped(s, &id, false);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Away, sync, walkthrough_stopped};
+    use super::{Away, Restore, sync, take_restore, walkthrough_stopped};
     use crate::state::AppState;
 
     #[test]
@@ -110,10 +123,10 @@ mod tests {
         let mut s = AppState::new_with_backend(None, true);
         s.walkthrough_recording = true;
         s.away_for_walkthrough = Some(Away::new("a"));
-        walkthrough_stopped(&mut s, "b");
+        walkthrough_stopped(&mut s, "b", true);
         sync(&mut s);
         assert!(s.away_for_walkthrough.is_some());
-        walkthrough_stopped(&mut s, "a");
+        walkthrough_stopped(&mut s, "a", false);
         assert!(s.away_for_walkthrough.is_none());
 
         // A discarded recording ends without a stop event.
@@ -121,5 +134,18 @@ mod tests {
         s.walkthrough_recording = false;
         sync(&mut s);
         assert!(s.away_for_walkthrough.is_none());
+    }
+
+    #[test]
+    fn only_discard_activates_a_window_hidden_to_the_tray() {
+        let mut s = AppState::new_with_backend(None, true);
+        s.tray_available = true;
+        assert_eq!(take_restore(&mut s, "a", true), None, "already hidden");
+        s.away_for_walkthrough = Some(Away::new("a"));
+        assert_eq!(take_restore(&mut s, "old", true), None);
+        assert_eq!(take_restore(&mut s, "a", true), Some(Restore::Foreground));
+        assert_eq!(take_restore(&mut s, "a", true), None);
+        s.away_for_walkthrough = Some(Away::new("b"));
+        assert_eq!(take_restore(&mut s, "b", false), Some(Restore::Background));
     }
 }
