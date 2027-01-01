@@ -354,6 +354,8 @@ pub struct AppState {
     pub meter_voice: Arc<Mutex<Voice>>,
     pub meter_rev: LiveRev,
     pub overlay_window: Option<rune::WindowHandle>,
+    /// Where the overlay was last put, and when that was last checked.
+    pub overlay_spot: Option<((i32, i32), std::time::Instant)>,
     pub tray_available: bool,
 
     // Quick Record uploads
@@ -602,6 +604,7 @@ impl AppState {
             meter_voice: Arc::new(Mutex::new(Voice::new())),
             meter_rev: LiveRev::new(),
             overlay_window: None,
+            overlay_spot: None,
             tray_available: false,
             upload_jobs: Vec::new(),
             history: Vec::new(),
