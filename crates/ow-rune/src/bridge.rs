@@ -4145,3 +4145,8 @@ fn format_probed_upload_summary(info: &ProbedUploadInfo) -> String {
     }
     parts.join(" · ")
 }
+
+pub(crate) fn probe_event(s: &mut AppState, n: &str, p: &Value, tx: &mut rune::Tx) -> bool {
+    apply_backend_event(s, n, p, tx);
+    true
+}
