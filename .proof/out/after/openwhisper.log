@@ -1,0 +1,17 @@
+2027-01-01 02:13:13,779 - INFO - ow_app::bootstrap - Acquired single-instance guard name=openwhisper-ui-6d4dd91a-3bdc4886bc8d55a0
+2027-01-01 02:13:13,784 - INFO - ow_db::migrations - applied database migration version=1 name="history_and_annotations"
+2027-01-01 02:13:13,784 - INFO - ow_db::migrations - applied database migration version=2 name="dictation_stats"
+2027-01-01 02:13:13,785 - INFO - ow_db::migrations - applied database migration version=3 name="personalize_tables"
+2027-01-01 02:13:13,787 - INFO - ow_db::migrations - applied database migration version=4 name="meetings_and_fts"
+2027-01-01 02:13:13,787 - INFO - ow_db::migrations - applied database migration version=5 name="record_references"
+2027-01-01 02:13:13,787 - INFO - ow_db::migrations - applied database migration version=6 name="host_stats"
+2027-01-01 02:13:13,788 - INFO - ow_db::migrations - applied database migration version=7 name="host_record_index"
+2027-01-01 02:13:13,788 - INFO - ow_db::migrations - applied database migration version=8 name="history_transcript_version"
+2027-01-01 02:13:13,791 - INFO - ow_db::migrations - applied database migration version=9 name="walkthrough_history_references"
+2027-01-01 02:13:13,792 - INFO - ow_db::connection - opened database path=D:\a\_temp\ow-after\openwhisper.db schema_version=9
+2027-01-01 02:13:13,934 - INFO - ow_platform::hotkeys::win32_hook - Windows keypad fallback registered action="record_toggle"
+2027-01-01 02:13:13,934 - INFO - ow_platform::hotkeys::win32_hook - Windows keypad fallback registered action="cancel"
+2027-01-01 02:13:13,934 - INFO - ow_app::hotkeys_runtime - Shortcut dispatcher started enabled=true record_bound=true focused_only=false
+2027-01-01 02:13:13,935 - INFO - openwhisper_rune::bridge - RustyWhisper Rune backend services started
+2027-01-01 02:13:13,935 - INFO - openwhisper_rune - RustyWhisper Rune desktop UI ready
+2027-01-01 02:13:13,936 - INFO - ow_app::runtime_discovery - No compatible installed speech runtime discovered yet; waiting for download/adoption
