@@ -135,7 +135,8 @@ fn on_air(s: &AppState, t: &Theme) -> El {
                 .w_full()
                 .gap(10.0)
                 .center_y()
-                .child(status.grow(1.0).min_w(0.0))
+                .flex_wrap()
+                .child(status.grow(1.0).min_w(130.0).flex_wrap())
                 .child(
                     text(fmt_clock(s.meeting_elapsed_secs))
                         .font(font(24.0, 700.0).lh(30.0))
@@ -315,6 +316,7 @@ fn workspace(s: &AppState, t: &Theme, detail: Option<&UiMeetingDetail>) -> El {
                 .w_full()
                 .gap(6.0)
                 .center_y()
+                .flex_wrap()
                 .child(stage_tab(
                     t,
                     "mtg-live-tab-0",

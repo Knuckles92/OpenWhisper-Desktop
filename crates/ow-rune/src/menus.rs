@@ -269,11 +269,10 @@ fn file_items(s: &AppState, t: &Theme) -> Vec<El> {
             crate::pages::settings::open_page(s, SettingsPage::Models);
         }),
         command(t, "file-hotkeys", "Hotkeys", "", |s, _| {
-            crate::pages::settings::open_page(s, SettingsPage::General);
+            settings::open_page(s, SettingsPage::Hotkeys);
         }),
         command(t, "file-export", "Export History…", "", |s, _| {
-            s.switch_window_mode(WindowMode::Normal);
-            s.history_export = Some(crate::pages::extra_modals::default_export_state());
+            s.open_history_export();
         }),
         separator(t, "file-sep"),
     ];
@@ -297,8 +296,7 @@ fn view_items(s: &AppState, t: &Theme) -> Vec<El> {
     let compact = s.window_mode == WindowMode::Compact;
     let mut items = vec![
         command(t, "view-history", history, "Ctrl+H", |s, _| {
-            s.switch_window_mode(WindowMode::Normal);
-            s.history_open = !s.history_open;
+            s.toggle_history();
         }),
         command(
             t,
@@ -344,6 +342,9 @@ fn view_items(s: &AppState, t: &Theme) -> Vec<El> {
     }
     items.push(separator(t, "view-sep-1"));
     items.push(command(t, "view-scratchpad", "Scratchpad", "", |s, _| {
+        if s.window_mode == WindowMode::Compact {
+            s.switch_window_mode(WindowMode::Normal);
+        }
         s.scratchpad_open = true;
     }));
     items.push(command(t, "view-stats", "Stats", "", |s, _| s.open_stats()));
@@ -426,11 +427,9 @@ fn help_items(t: &Theme) -> Vec<El> {
 }
 
 pub fn open_settings(s: &mut AppState) {
-    s.switch_window_mode(WindowMode::Normal);
-    s.settings_open = true;
     s.menu = None;
-    if let Some(b) = s.backend.clone() {
-        b.refresh_models_and_runtime();
+    if !s.settings_open {
+        crate::pages::settings::open_page(s, s.settings_page);
     }
 }
 
@@ -536,22 +535,27 @@ fn model_items(s: &AppState, t: &Theme) -> Vec<El> {
 
 /// The profiles the finished recording can be written in again.
 fn restyle_items(s: &AppState, t: &Theme) -> Vec<El> {
-    let Some(entry) = &s.last_result else {
+    let target = if s.menu_anchor == "viewer-restyle" {
+        &s.viewing_entry
+    } else {
+        &s.last_result
+    };
+    let Some(entry) = target else {
         return Vec::new();
     };
     s.profiles
         .iter()
         .map(|p| {
             let (entry_id, id, name) = (entry.id.clone(), p.id.clone(), p.name.clone());
-            choice(t, format!("qr-restyle-{}", p.id), &p.name, false).on_press(
-                move |s: &mut AppState| {
+            choice(t, format!("qr-restyle-{}", p.id), &p.name, false)
+                .help(p.name.clone())
+                .on_press(move |s: &mut AppState| {
                     s.menu = None;
                     if let Some(b) = s.backend.clone() {
                         s.quick_extra.restyle_busy = true;
                         b.restyle_dictation(entry_id.clone(), id.clone(), name.clone());
                     }
-                },
-            )
+                })
         })
         .collect()
 }
@@ -567,8 +571,7 @@ fn history_items(s: &AppState, t: &Theme) -> Vec<El> {
     };
     let mut items = vec![
         command(t, "hist-export-btn", "Export history…", "", |s, _| {
-            s.history_export = Some(crate::pages::extra_modals::default_export_state());
-            s.load_archive();
+            s.open_history_export();
         }),
         command(
             t,

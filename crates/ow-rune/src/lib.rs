@@ -98,8 +98,14 @@ fn primary_work_area() -> Option<(f32, f32)> {
         })
 }
 
-fn target_window_size_for_mode(mode: WindowMode, font_scale: u16) -> (f32, f32) {
-    fit_window_size(mode, font_scale, primary_work_area())
+fn scaled_min_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f32)>) -> (f32, f32) {
+    let scale = f32::from(font_scale.clamp(100, 130)) / 100.0;
+    let (w, h) = min_window_size(mode);
+    let (aw, ah) = work_area.unwrap_or((f32::INFINITY, f32::INFINITY));
+    (
+        (w * scale).round().min((aw - 32.0).max(w)),
+        (h * scale).round().min((ah - 32.0).max(h)),
+    )
 }
 
 fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f32)>) -> (f32, f32) {
@@ -109,7 +115,7 @@ fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f3
         WindowMode::Compact => (420.0_f32, 250.0_f32),
         WindowMode::Host => (1120.0_f32, 760.0_f32),
     };
-    let (min_w, min_h) = min_window_size(mode);
+    let (min_w, min_h) = scaled_min_size(mode, font_scale, work_area);
     let (width, height) = work_area.unwrap_or((f32::INFINITY, f32::INFINITY));
     (
         (base_w * scale).round().min(width - 32.0).max(min_w),
@@ -117,28 +123,67 @@ fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f3
     )
 }
 
-/// Opening the side panel makes the window wider by it, so the page keeps its size; closing it
-/// gives the width back. A maximized window, or a screen without the room, is left alone.
+fn panel_growth(width: f32, font_scale: u16, work_area: Option<(f32, f32)>) -> f32 {
+    let panel = shell::HISTORY_WIDTH * f32::from(font_scale.clamp(90, 130)) / 100.0;
+    work_area.map_or(panel, |(w, _)| (w - 32.0 - width).clamp(0.0, panel))
+}
+
+/// Give back only the space the panel could actually use, even if text size changed.
 fn widen_for_panel(s: &mut AppState, tx: &mut Tx) {
     if s.window_mode != WindowMode::Normal {
-        s.widened_for_panel = false;
+        s.panel_growth = None;
         return;
     }
-    if s.history_open == s.widened_for_panel || tx.window_maximized() {
+    if s.history_open == s.panel_growth.is_some() || tx.window_maximized() {
         return;
     }
     let Some((width, height)) = s.window_size else {
         return;
     };
-    s.widened_for_panel = s.history_open;
-    let panel = shell::HISTORY_WIDTH * f32::from(s.settings.font_scale.clamp(90, 130)) / 100.0;
-    if s.history_open {
-        let room = primary_work_area().map_or(f32::INFINITY, |(w, _)| w - 32.0);
-        tx.resize_window(((width + panel).min(room).max(width), height));
+    let target = if s.history_open {
+        let growth = panel_growth(width, s.settings.font_scale, primary_work_area());
+        s.panel_growth = Some(growth);
+        width + growth
     } else {
-        let least = min_window_size(WindowMode::Normal).0;
-        tx.resize_window(((width - panel).max(least), height));
+        (width - s.panel_growth.take().unwrap_or_default()).max(
+            scaled_min_size(
+                WindowMode::Normal,
+                s.settings.font_scale,
+                primary_work_area(),
+            )
+            .0,
+        )
+    };
+    if (target - width).abs() >= 0.5 {
+        tx.resize_window((target, height));
     }
+}
+
+/// Shared windows (including Snap) also poll the app. Only the main window should resize.
+fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let layout = (s.window_mode, s.settings.font_scale);
+    if !rune::is_headless() && !s.booting && s.last_window_layout != Some(layout) {
+        let previous = s.last_window_layout.replace(layout);
+        let area = primary_work_area();
+        let minimum = scaled_min_size(layout.0, layout.1, area);
+        tx.set_window_size_limits(Some(minimum), None);
+        if previous.is_none() {
+            tx.resize_window_instant(fit_window_size(layout.0, layout.1, area));
+            tx.center_window();
+        } else if previous.is_some_and(|(mode, _)| mode != s.window_mode) {
+            tx.resize_window(fit_window_size(layout.0, layout.1, area));
+            s.panel_growth = None;
+        } else if let Some((w, h)) = s.window_size
+            && !tx.window_maximized()
+            && (w < minimum.0 || h < minimum.1)
+        {
+            // Keep a user's custom window size when it already accommodates larger text.
+            tx.resize_window((w.max(minimum.0), h.max(minimum.1)));
+        }
+    } else if !s.booting {
+        widen_for_panel(s, tx);
+    }
+    poll(s, now, tx)
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
@@ -190,28 +235,14 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         });
     }
 
-    // Display work areas are available once Rune has created the first window.
-    // Fit even a normal-mode launch, without overriding later manual resizes. Wait for the
-    // saved mode and text size, so the first visible window already has its final size.
-    if !rune::is_headless() && !s.booting && Some(s.window_mode) != s.last_applied_window_mode {
-        let first = s.last_applied_window_mode.is_none();
-        s.last_applied_window_mode = Some(s.window_mode);
-        let size = target_window_size_for_mode(s.window_mode, s.settings.font_scale);
-        tx.set_window_size_limits(Some(min_window_size(s.window_mode)), None);
-        if first {
-            tx.resize_window_instant(size);
-            tx.center_window();
-        } else {
-            tx.resize_window(size);
-        }
-    }
-
-    widen_for_panel(s, tx);
     pages::settings::reveal_open_page(s, tx);
 
     let changed = s.step(dt) | windows::ink::step(s, tx);
     if !s.needs_archive() {
         s.archive = None;
+    }
+    if s.page == Page::Walkthrough || s.wt_deep.library_open {
+        pages::walkthrough_review::refresh_documents(s);
     }
     let dirty_wt = s.has_unsaved_walkthrough_edits();
     if dirty_wt != s.wt_deep.last_dirty_synced {
@@ -367,14 +398,10 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             } else {
                 match ch {
                     ',' => {
-                        s.switch_window_mode(WindowMode::Normal);
-                        s.settings_open = !s.settings_open;
-                        if s.settings_open
-                            && let Some(b) = s.backend.clone()
-                        {
-                            b.refresh_models_and_runtime();
+                        if s.settings_open {
+                            pages::settings_window::close(s);
                         } else {
-                            s.close_hotkey_capture();
+                            menus::open_settings(s);
                         }
                         return true;
                     }
@@ -382,8 +409,8 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         request_quit(s, tx);
                         return true;
                     }
-                    'h' if !tx.text_focused() && s.window_mode == WindowMode::Normal => {
-                        s.history_open = !s.history_open;
+                    'h' if !tx.text_focused() => {
+                        s.toggle_history();
                         return true;
                     }
                     'f' if s.viewing_entry.is_some() => {
@@ -392,9 +419,8 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         tx.focus_when_shown_and_reveal("viewer-find-input", true);
                         return true;
                     }
-                    'k' if s.window_mode == WindowMode::Normal => {
-                        s.settings_open = true;
-                        s.menu = None;
+                    'k' | 'f' if ch == 'k' || s.settings_open => {
+                        menus::open_settings(s);
                         tx.focus_when_shown_and_reveal("settings-search", true);
                         return true;
                     }
@@ -405,15 +431,7 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if ev.key == Key::Escape {
-        if s.snap_session.is_some() {
-            if let Some(sn) = &mut s.snap_session
-                && sn.editing_markup
-            {
-                sn.editing_markup = false;
-                return true;
-            }
-            s.snap_session = None;
-            windows::snap::close(s);
+        if windows::snap::escape(s) {
             return true;
         }
         // Esc puts a drawing tool down. The bar stays up until the recording ends.
@@ -451,28 +469,20 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if pages::settings_automate::dismiss_top_overlay(s) {
             return true;
         }
-        if pages::meeting_setup::dismiss_top_overlay(s) {
+        if pages::meeting_setup::dismiss_top_overlay(s, tx) {
             return true;
         }
         if pages::walkthrough::dismiss_top_overlay(s) {
             return true;
         }
         if s.setup_wizard_open {
-            s.setup_wizard_open = false;
-            return true;
-        }
-        if s.profile_editor.is_some() {
-            s.profile_editor = None;
+            pages::modals::close_setup(s);
             return true;
         }
         if let Some(lr) = s.log_review.take() {
             if let Some(b) = s.backend.clone() {
                 b.close_log_review(lr.review_id);
             }
-            return true;
-        }
-        if s.update_modal.open {
-            s.update_modal.open = false;
             return true;
         }
         if s.logs_open {
@@ -483,25 +493,28 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.scratchpad_open = false;
             return true;
         }
-        if s.settings_open {
-            if !s.settings_query.text.is_empty() {
-                s.settings_query = rune::TextEdit::new("");
-            } else {
-                s.settings_open = false;
-                s.close_hotkey_capture();
-            }
+        if s.update_modal.open {
+            s.update_modal.open = false;
+            return true;
+        }
+        if s.profile_editor.is_some() {
+            s.profile_editor = None;
             return true;
         }
         if s.stats_open {
-            s.stats_open = false;
-            return true;
-        }
-        if s.history_calendar.is_some() {
-            s.history_calendar = None;
+            pages::stats::close(s, tx);
             return true;
         }
         if s.history_export.is_some() {
             s.history_export = None;
+            return true;
+        }
+        if let Some(cal) = &mut s.history_calendar {
+            if cal.picking_month {
+                cal.picking_month = false;
+            } else {
+                s.history_calendar = None;
+            }
             return true;
         }
         if s.viewing_entry.is_some() {
@@ -511,6 +524,14 @@ fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.viewer_part = ViewerPart::Entry;
             } else {
                 s.viewing_entry = None;
+            }
+            return true;
+        }
+        if s.settings_open {
+            if !s.settings_query.text.is_empty() {
+                s.settings_query = rune::TextEdit::new("");
+            } else {
+                pages::settings_window::close(s);
             }
             return true;
         }
@@ -649,7 +670,7 @@ pub fn verify_bundled_ui() -> bool {
 fn make_spec() -> AppSpec<AppState> {
     let mut spec = AppSpec::new("RustyWhisper", (1220.0, 760.0), default_offline_state, view);
     spec.min_size = Some(min_window_size(WindowMode::Compact));
-    spec.poll = Some(poll);
+    spec.poll = Some(poll_main);
     spec.scenes = &[
         ("quick", |_| {}),
         ("recording", |s| {
@@ -732,10 +753,7 @@ fn make_spec() -> AppSpec<AppState> {
                 s.viewer_part = ViewerPart::Notes;
             }
         }),
-        ("export", |s| {
-            s.history_export = Some(pages::extra_modals::default_export_state());
-            s.load_archive();
-        }),
+        ("export", AppState::open_history_export),
         ("meeting", |s| {
             s.page = Page::Meeting;
         }),

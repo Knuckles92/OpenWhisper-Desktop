@@ -377,22 +377,9 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                                         )
                                         .on_press(
                                             move |s: &mut AppState, tx: &mut Tx| {
-                                                let frame = s
-                                                    .media
-                                                    .get(&sid_edit)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| {
-                                                        make_demo_screenshot(idx as u8, 960, 600)
-                                                    });
-                                                s.snap_session = Some(SnapSessionState::new(
-                                                    SnapDestination::WalkthroughShot {
-                                                        walkthrough_id: wid_edit.clone(),
-                                                        shot_id: Some(sid_edit.clone()),
-                                                    },
-                                                    frame,
-                                                    true,
-                                                ));
-                                                crate::windows::snap::open(s, tx);
+                                                crate::bridge_walkthrough::annotate_shot(
+                                                    s, tx, &wid_edit, &sid_edit,
+                                                );
                                             },
                                         ),
                                     )

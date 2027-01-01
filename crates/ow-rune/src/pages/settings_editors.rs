@@ -74,6 +74,7 @@ fn entry(
 ) -> El {
     let t = kit.t;
     row()
+        .flex_wrap()
         .key(key)
         .w_full()
         .px(12.0)
@@ -86,10 +87,11 @@ fn entry(
         .child(
             col()
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(166.0)
                 .gap(1.0)
                 .child(
                     row()
+                        .flex_wrap()
                         .w_full()
                         .gap(7.0)
                         .center_y()
@@ -110,7 +112,7 @@ fn entry(
                         .w_full()
                 })),
         )
-        .child(row().gap(8.0).center_y().shrink_by(0.0).children(controls))
+        .child(row().gap(8.0).center_y().flex_wrap().children(controls))
 }
 
 fn remove(

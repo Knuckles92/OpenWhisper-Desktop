@@ -401,14 +401,19 @@ pub struct SnapSessionState {
 impl SnapSessionState {
     #[must_use]
     pub fn new(destination: SnapDestination, frame: CachedImage, start_in_markup: bool) -> Self {
+        let selection = if start_in_markup {
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            [0.12, 0.12, 0.76, 0.74]
+        };
         Self {
             destination,
             original_frame: frame.clone(),
             frame,
-            selection: [0.12, 0.12, 0.76, 0.74],
+            selection,
             has_selection: start_in_markup,
             drag_mode: SnapDragMode::New,
-            drag_origin_selection: [0.12, 0.12, 0.76, 0.74],
+            drag_origin_selection: selection,
             snapping: true,
             editing_markup: start_in_markup,
             tool: SnapTool::Arrow,

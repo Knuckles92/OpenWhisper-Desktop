@@ -37,7 +37,7 @@ For a repeat audit, compare the Python revision from the previous check of that 
 
 ## Known gaps
 
-The [Linux stability pass against OpenWhisper 2.9.26](audit/stability.md) covers recovery, full history exports, text filters and transcription progress. Two differences remain in those workflows. Python exposes a progress switch in Settings and can supply timed text to filters before cleanup. See the report for the limits of each Rust workflow.
+The [Linux stability pass against OpenWhisper 2.9.26](audit/stability.md) covers recovery, full history exports, text filters and transcription progress. Rune now exposes the progress switch in Settings → Appearance. Python can also supply timed text to filters before cleanup. See the report for the limits of each Rust workflow.
 
 The [area review](RUST_PARITY_AUDIT.md#windows-source-review-against-python-2925) compares the Rust working tree based on `1c11213` with the clean Python checkout at `59407954` (2.9.25). Run `python tools/parity/current_source.py` and `python tools/parity/automation_contract.py` to repeat the source inventory and automation comparison. The first includes uncommitted files and checks legacy command aliases and the evidence for settings referenced only inside the schema. The second compares the live Python declarations for CLI flags, tools, preference controls, Stats fields, host services, export dialogs, endpoint examples, routes and wire operations. Neither can tell whether an entire workflow succeeds. The remaining checks include both known limits and cases that need a specific environment.
 

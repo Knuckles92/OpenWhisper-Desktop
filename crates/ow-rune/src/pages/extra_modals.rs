@@ -742,8 +742,11 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .pt(20.0)
                 .pb(20.0)
                 .gap(8.0)
+                .flex_wrap()
+                .justify_end()
                 .child(
-                    dialog_button(t, "exp-run", "Copy to clipboard", DialogButton::Plain)
+                    dialog_button(t, "exp-run", if w < 540.0 { "Copy" } else { "Copy to clipboard" }, DialogButton::Plain)
+                        .help("Copy to clipboard")
                         .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, false)),
                 )
                 .child(el().grow(1.0))
@@ -753,7 +756,7 @@ pub fn history_export_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 )
                 .child(
                     dialog_button(t, "exp-save-disk", "Export", DialogButton::Primary)
-                        .min_w(140.0)
+                        .min_w(if w < 540.0 { 96.0 } else { 140.0 })
                         .on_press(|s: &mut AppState, tx: &mut Tx| run_history_export(s, tx, true)),
                 ),
         );
@@ -925,7 +928,7 @@ pub fn log_review_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             .border(1.0, t.border),
         )
         .child(
-            row()
+            row().flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(
@@ -1486,11 +1489,13 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         )
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .gap(12.0)
                 .child(
                     col()
                         .grow(1.0)
+                        .min_w(182.0)
                         .gap(6.0)
                         .child(section_label(t, "Dedicated hotkey (optional)"))
                         .child(single_line_input(
@@ -1515,6 +1520,9 @@ pub fn profile_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .justify_between()
                 .child(
                     text("Apply learned dictionary & cleanup rules")
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0)
                         .font(font(13.0, 520.0))
                         .color(t.text),
                 )
@@ -1849,7 +1857,15 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     } else {
                         cand.clone()
                     })
-                    .font(font(22.0, 700.0))
+                    .font(font(
+                        if cand.chars().count() > 22 {
+                            16.0
+                        } else {
+                            22.0
+                        },
+                        700.0,
+                    ))
+                    .wrap()
                     .color(if cand.is_empty() {
                         t.faint
                     } else {
@@ -1892,6 +1908,7 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let valid = conflict.as_ref().is_none_or(|c| c.valid) && !cand.is_empty();
     body = body.child(
         row()
+            .flex_wrap()
             .w_full()
             .gap(8.0)
             .child(
@@ -1934,7 +1951,7 @@ pub fn hotkey_capture_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "Record Global Hotkey",
         ((w - 64.0).min(500.0), h - 64.0),
         |s, _| s.close_hotkey_capture(),
-        body,
+        scroll_fit("hk-body", body),
     )
 }
 

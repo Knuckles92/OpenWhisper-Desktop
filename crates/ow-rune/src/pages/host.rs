@@ -2,7 +2,7 @@
 //! things: Signal flow (audio in, engine, text back), Bento deck (tiles) and Constellation (a map).
 
 use crate::icons;
-use crate::pages::remote_panels::{overlay_modal, pending_approval_banner};
+use crate::pages::remote_panels::pending_approval_banner;
 use crate::pages::settings_kit::Kit;
 use crate::state::{AppState, SettingsPage, ToastTone};
 use crate::state_remote::{
@@ -122,7 +122,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         .live_pending_approval
         .as_ref()
         .or_else(|| rs.and_then(|r| r.pending_approval.as_ref()));
-    let mut root = col()
+    col()
         .key("host-dashboard-root")
         .w_full()
         .h_full()
@@ -146,12 +146,7 @@ pub fn view(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
                         }))
                         .child(stage),
                 ),
-        );
-    // The shell adds shared confirmations and toasts above the remote dialogs.
-    if let Some(modal) = overlay_modal(s, t, size) {
-        root = root.child(modal);
-    }
-    root
+        )
 }
 
 /// What the look shows, and the three looks.
@@ -1587,6 +1582,8 @@ fn constellation(host: &Host, width: f32, height: f32) -> El {
     for (client, (at, online, busy)) in clients.iter().zip(&nodes) {
         let tone = if *busy { t.cyan } else { t.border_strong };
         let right = at[0] >= center[0];
+        let room = if right { width - at[0] } else { at[0] };
+        let label_w = (room - 32.0).clamp(0.0, 190.0);
         stage = stage
             .child(
                 el().absolute(at[0] - 19.0, at[1] - 19.0)
@@ -1609,15 +1606,16 @@ fn constellation(host: &Host, width: f32, height: f32) -> El {
                         if right {
                             at[0] + 28.0
                         } else {
-                            at[0] - 28.0 - 190.0
+                            at[0] - 28.0 - label_w
                         },
                         at[1] - 23.0,
                     )
-                    .w(190.0)
+                    .w(label_w)
+                    .help(format!("{} · {}", client.name, host.status(client)))
                     .children((!right).then(|| el().grow(1.0)))
                     .child(
                         col()
-                            .max_w(190.0)
+                            .max_w(label_w)
                             .px(11.0)
                             .py(5.0)
                             .radius(8.0)

@@ -63,6 +63,88 @@ pub fn next_writeup_operation_id() -> String {
     format!("rune-wu-{ts}-{seq}")
 }
 
+/// A thumbnail is never an editable source. Fetch the original PNG off the UI thread.
+pub(crate) fn annotate_shot(s: &mut AppState, tx: &mut rune::Tx, id: &str, shot_id: &str) {
+    if s.snap_session.is_some() || s.wt_deep.loading_markup {
+        return;
+    }
+    let (id, shot_id) = (id.to_owned(), shot_id.to_owned());
+    if let Some(b) = &s.backend {
+        s.wt_deep.loading_markup = true;
+        let (wid, sid) = (id.clone(), shot_id.clone());
+        b.run_blocking(
+            move |ctrl| {
+                let url = ctrl
+                    .walkthrough_preview(&wid, Some(&sid))
+                    .and_then(|shot| shot.image_data_url)
+                    .or_else(|| {
+                        ctrl.get_walkthrough_detail(&wid)?
+                            .screenshot_data_url(
+                                &ctrl.save_folders().captures,
+                                1,
+                                &sid,
+                                ow_app::adapters::encode_base64,
+                            )
+                            .ok()
+                    })
+                    .ok_or_else(|| "The original screenshot is unavailable.".to_owned())?;
+                decode_markup_frame(&url)
+            },
+            move |s, tx, frame| {
+                s.wt_deep.loading_markup = false;
+                let still_open = [&s.active_walkthrough, &s.selected_walkthrough]
+                    .into_iter()
+                    .flatten()
+                    .any(|d| d.id == id && d.shots.iter().any(|shot| shot.id == shot_id));
+                if still_open && s.snap_session.is_none() {
+                    begin_markup(s, tx, id, shot_id, frame);
+                }
+            },
+        );
+    } else {
+        let frame = s
+            .media
+            .get(&shot_id)
+            .cloned()
+            .ok_or_else(|| "Screenshot unavailable.".to_owned());
+        begin_markup(s, tx, id, shot_id, frame);
+    }
+}
+
+fn decode_markup_frame(url: &str) -> Result<CachedImage, String> {
+    let bytes = decode_data_url(url).ok_or_else(|| "Invalid screenshot data.".to_owned())?;
+    let image = ow_walkthrough::RgbaImage::from_png_bytes(&bytes).map_err(|e| e.to_string())?;
+    Ok(CachedImage::from_rgba(
+        image.width,
+        image.height,
+        image.pixels,
+    ))
+}
+
+fn begin_markup(
+    s: &mut AppState,
+    tx: &mut rune::Tx,
+    walkthrough_id: String,
+    shot_id: String,
+    frame: Result<CachedImage, String>,
+) {
+    match frame {
+        Ok(frame) => {
+            let destination = SnapDestination::WalkthroughShot {
+                walkthrough_id,
+                shot_id: Some(shot_id),
+            };
+            s.snap_session = Some(SnapSessionState::new(destination, frame, true));
+            crate::windows::snap::open(s, tx);
+        }
+        Err(err) => s.toast(
+            format!("Couldn't open screenshot for markup. {err}"),
+            ToastTone::Danger,
+            tx,
+        ),
+    }
+}
+
 fn capture_rect_to_snap(r: CaptureRect) -> Rect {
     Rect::new(r.x, r.y, r.width as i32, r.height as i32)
 }
@@ -282,11 +364,6 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
             if payload.is_null() {
                 s.wt_deep.ready_hydrated_key = None;
                 s.wt_deep.ready_send_target = None;
-            } else if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                let version = payload.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
-                if let Some(b) = s.backend.clone() {
-                    b.hydrate_walkthrough_ready(id.to_owned(), version);
-                }
             }
         }
         "walkthrough:removed" => {
@@ -309,7 +386,15 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     .as_ref()
                     .is_some_and(|id| removed.contains(id))
                 {
-                    s.wt_deep.library_selected_id = s.walkthroughs.first().map(|w| w.id.clone());
+                    s.wt_deep.library_selected_id =
+                        s.selected_walkthrough.as_ref().map(|d| d.id.clone());
+                    if s.wt_deep.library_open
+                        && s.selected_walkthrough.is_none()
+                        && let Some(first) = s.walkthroughs.first()
+                    {
+                        let id = first.id.clone();
+                        crate::pages::walkthrough::select_walkthrough(s, &id);
+                    }
                 }
                 tx.wake_after(Duration::ZERO);
             }
@@ -319,7 +404,11 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if matches!(status, "ready" | "completed" | "interrupted") {
+            if matches!(status, "ready" | "completed" | "interrupted")
+                && s.active_walkthrough
+                    .as_ref()
+                    .is_none_or(|d| payload["walkthroughId"] == d.id)
+            {
                 s.wt_deep.finishing = false;
                 s.wt_deep.snap_countdown_secs = 0;
                 s.wt_deep.snap_countdown_id = None;
@@ -330,7 +419,8 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                 let should_reload = s
                     .selected_walkthrough
                     .as_ref()
-                    .is_none_or(|d| d.id != id || !s.wt_deep.is_dirty(d));
+                    .is_some_and(|d| d.id == id && !s.wt_deep.is_dirty(d))
+                    || s.active_walkthrough.as_ref().is_some_and(|d| d.id == id);
                 if should_reload {
                     b.load_walkthrough_detail_full(id.to_owned());
                 }
@@ -1315,22 +1405,50 @@ impl BackendBridge {
     /// Load a walkthrough's full detail, sync review state, fetch thumbnails, write-up screenshots,
     /// and write-up styles off the UI thread.
     pub fn load_walkthrough_detail_full(self: &Arc<Self>, id: String) {
+        let requested = id.clone();
         self.run_blocking(
             move |ctrl| ctrl.get_walkthrough_detail(&id),
-            |s, _tx, detail_opt| {
+            move |s, tx, detail_opt| {
+                if s.active_walkthrough
+                    .as_ref()
+                    .is_some_and(|d| d.id == requested)
+                    && let Some(detail) = &detail_opt
+                {
+                    s.active_walkthrough = Some(detail.clone());
+                }
+                // A later click or recording may have taken over while the disk read ran.
+                let current = s
+                    .wt_deep
+                    .library_selected_id
+                    .as_ref()
+                    .or_else(|| s.selected_walkthrough.as_ref().map(|d| &d.id));
+                if current != Some(&requested) {
+                    return;
+                }
                 if let Some(detail) = detail_opt {
+                    if s.selected_walkthrough
+                        .as_ref()
+                        .is_some_and(|d| d.id != requested)
+                        && s.has_unsaved_walkthrough_edits()
+                    {
+                        s.wt_deep.library_selected_id =
+                            s.selected_walkthrough.as_ref().map(|d| d.id.clone());
+                        s.wt_deep.pending_library_action = Some(
+                            crate::state_walkthrough::PendingLibraryAction::Select(requested),
+                        );
+                        return;
+                    }
                     let wid = detail.id.clone();
                     let ver = active_writeup_version(&detail);
                     let ids: Vec<String> = detail.shots.iter().map(|sh| sh.id.clone()).collect();
                     let is_same = s.wt_deep.is_synced_with(&detail);
-                    let keep_edits = is_same && s.wt_deep.is_dirty(&detail);
+                    let keep_edits = is_same && s.has_unsaved_walkthrough_edits();
                     s.selected_walkthrough = Some(detail.clone());
                     if !keep_edits {
                         s.wt_deep.sync_from_detail(&detail, !is_same);
                     }
                     if let Some(b) = s.backend.clone() {
                         b.load_walkthrough_shot_thumbnails(wid.clone(), ids);
-                        b.hydrate_review_documents(wid.clone(), ver);
                         b.load_walkthrough_annotation(wid.clone());
                         if ver > 1 {
                             b.get_walkthrough_writeup_screenshots(wid, ver);
@@ -1339,6 +1457,14 @@ impl BackendBridge {
                             b.walkthrough_styles();
                         }
                     }
+                } else {
+                    s.wt_deep.library_selected_id =
+                        s.selected_walkthrough.as_ref().map(|d| d.id.clone());
+                    s.toast(
+                        "Couldn't load that walkthrough. Refresh the library and try again.",
+                        ToastTone::Warning,
+                        tx,
+                    );
                 }
             },
         );
@@ -1366,7 +1492,9 @@ impl BackendBridge {
                 (pdf, docx, md)
             },
             move |s, _, (pdf, docx, md)| {
-                s.wt_deep.review_doc_key = Some(key);
+                if s.wt_deep.review_doc_key.as_ref() != Some(&key) {
+                    return;
+                }
                 s.wt_deep.review_pdf_path = pdf;
                 s.wt_deep.review_docx_path = docx;
                 s.wt_deep.review_md_path = md;
@@ -1464,13 +1592,13 @@ impl BackendBridge {
                 (pdf, docx, md, thumb)
             },
             move |s, _tx, (pdf, docx, md, thumb)| {
-                if let Some((w, h, rgba)) = thumb {
-                    s.media.insert_rgba("wt-ready-thumb", w, h, rgba);
-                }
                 if let Some(r) = &mut s.walkthrough_ready
                     && r.card.id == id_check
                     && r.card.version == version
                 {
+                    if let Some((w, h, rgba)) = thumb {
+                        s.media.insert_rgba("wt-ready-thumb", w, h, rgba);
+                    }
                     r.pdf_path = pdf;
                     r.docx_path = docx;
                     r.md_path = md;
@@ -2040,6 +2168,15 @@ pub fn active_version_patch(version: u32) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markup_preserves_the_original_pixels_and_rejects_corrupt_data() {
+        let original = CachedImage::from_rgba(1024, 42, vec![91; 1024 * 42 * 4]);
+        let image = decode_markup_frame(&original.to_png_data_url().unwrap()).unwrap();
+        assert_eq!((image.width, image.height), (1024, 42));
+        assert_eq!(image.rgba, original.rgba);
+        assert!(decode_markup_frame("data:image/png;base64,AAAA").is_err());
+    }
 
     fn win(title: &str, frame: Rect, capture_own: bool) -> WindowInfo {
         WindowInfo {

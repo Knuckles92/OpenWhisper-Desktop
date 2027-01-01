@@ -20,6 +20,27 @@ use ow_app::phase8_dtos::{InstalledAgentInfo, RecoverableMeeting, RemotePendingA
 use ow_core::meeting_screenshots::MeetingScreenshot;
 use rune::TextEdit;
 
+fn show_writeup(s: &mut AppState, display: crate::state_walkthrough::WriteupDisplayMode) {
+    s.page = Page::Walkthrough;
+    if let Some(detail) = &mut s.selected_walkthrough {
+        detail.writeup_versions = ["As spoken", "Walkthrough", "Step-by-step guide"]
+            .into_iter()
+            .enumerate()
+            .map(
+                |(i, style)| ow_walkthrough::desktop::UiWalkthroughWriteupVersion {
+                    version: i as u32 + 1,
+                    style: style.into(),
+                    created_at: detail.created_at.clone(),
+                    markdown: detail.writeup_markdown.clone(),
+                },
+            )
+            .collect();
+        detail.active_writeup_version = Some(3);
+        s.wt_deep.sync_from_detail(detail, true);
+        s.wt_deep.set_writeup_view_mode(display);
+    }
+}
+
 type Scene = (&'static str, fn(&mut AppState));
 
 /// Set to `busy` to fill the preview profile with long names and full lists.
@@ -119,6 +140,11 @@ pub(crate) fn seed_busy(s: &mut AppState) {
         open.shots = (0..9_usize)
             .map(|i| {
                 let mut shot = shots[i % shots.len()].clone();
+                let key = format!("shot-{}", i + 1);
+                if let Some(image) = s.media.get(&shot.id).cloned() {
+                    s.media.insert(key.clone(), image);
+                }
+                shot.id = key;
                 shot.step_number = i as u32 + 1;
                 shot.title = TITLES[i % 6].into();
                 shot.narration = LONG.into();
@@ -307,14 +333,10 @@ pub(crate) const SCENES: &[Scene] = &[
         s.wt_deep.review_mode = crate::state_walkthrough::ReviewViewMode::Spoken;
     }),
     ("walkthrough-writeup", |s| {
-        s.page = Page::Walkthrough;
-        s.wt_deep.review_mode = crate::state_walkthrough::ReviewViewMode::Writeup;
-        s.wt_deep.writeup_view_mode = crate::state_walkthrough::WriteupDisplayMode::Preview;
+        show_writeup(s, crate::state_walkthrough::WriteupDisplayMode::Preview);
     }),
     ("walkthrough-writeup-raw", |s| {
-        s.page = Page::Walkthrough;
-        s.wt_deep.review_mode = crate::state_walkthrough::ReviewViewMode::Writeup;
-        s.wt_deep.writeup_view_mode = crate::state_walkthrough::WriteupDisplayMode::Raw;
+        show_writeup(s, crate::state_walkthrough::WriteupDisplayMode::Raw);
     }),
     ("pop-meeting-setup", |s| {
         s.page = Page::Meeting;

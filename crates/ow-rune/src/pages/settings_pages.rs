@@ -2148,6 +2148,19 @@ fn appearance(kit: &Kit) -> El {
         .child(kit.group("Overlay", ""))
         .child(overlay_tile(kit))
         .child(
+            kit.toggle(
+                "set-show-transcription-progress",
+                &icons::CHART_COLUMN,
+                [
+                    "Transcription progress",
+                    "Show percentages and progress bars when available. Turn this off to see only the current stage.",
+                ],
+                kit.s.set_deep.core_bool("show_transcription_progress", true),
+                |s, on| s.save_core("show_transcription_progress", on),
+            )
+            .el(),
+        )
+        .child(
             kit.tile(
                 &icons::PALETTE,
                 "Live preview layout",
@@ -2734,7 +2747,7 @@ fn home(kit: &Kit) -> El {
             )
     };
     let news = (!s.set_deep.whats_new_dismissed).then(|| {
-        row()
+        row().flex_wrap()
             .w_full()
             .px(15.0)
             .py(12.0)
@@ -2746,11 +2759,11 @@ fn home(kit: &Kit) -> El {
             .child(
                 col()
                     .grow(1.0)
-                    .min_w(0.0)
+                    .min_w(210.0)
                     .gap(1.0)
                     .child(
                         text("Get started with RustyWhisper")
-                            .font(font(13.0, 600.0).lh(17.0))
+                            .wrap().w_full().font(font(13.0, 600.0).lh(17.0))
                             .color(t.text),
                     )
                     .child(kit.note(
@@ -2763,7 +2776,7 @@ fn home(kit: &Kit) -> El {
                     .center_y()
                     .shrink_by(0.0)
                     .child(kit.button("home-guided-setup", "Guided setup", |s, _| {
-                        s.settings_open = false;
+                        super::settings_window::close(s);
                         s.setup_wizard_open = true;
                     }))
                     .child(kit.button("home-dismiss-new", "Got it", |s, _| {

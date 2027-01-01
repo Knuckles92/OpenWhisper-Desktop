@@ -25,6 +25,7 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
     {
         let key = (r.card.id.clone(), r.card.version);
         if s.wt_deep.ready_hydrated_key.as_ref() != Some(&key) {
+            s.media.remove("wt-ready-thumb");
             b.hydrate_walkthrough_ready(key.0, key.1);
         }
     }
@@ -218,11 +219,7 @@ pub fn ready_card(s: &AppState, t: &Theme) -> El {
             ),
         );
 
-    let thumb = if let Some(px) = s
-        .media
-        .pixels("wt-ready-thumb")
-        .or_else(|| s.media.pixels("shot-1"))
-    {
+    let thumb = if let Some(px) = s.media.pixels("wt-ready-thumb") {
         el().size(88.0, 56.0)
             .radius(8.0)
             .pixels_fit(px, SurfaceFit::Fit)
@@ -396,15 +393,18 @@ pub fn ready_card(s: &AppState, t: &Theme) -> El {
         .child(
             pill_button(t, "wt-ready-review", "Review", None, true).on_press(
                 move |s: &mut AppState| {
-                    s.window_mode = crate::app_models::WindowMode::Normal;
+                    s.switch_window_mode(crate::app_models::WindowMode::Normal);
+                    if s.settings_open {
+                        crate::pages::settings_window::close(s);
+                    }
                     s.apply_page_switch(Page::Walkthrough);
                     s.walkthrough_ui.review_mode = true;
                     if let Some(h) = &s.main_handle {
                         h.show();
                         h.focus();
                     }
+                    crate::pages::walkthrough::select_walkthrough(s, &review_id);
                     if let Some(b) = s.backend.clone() {
-                        b.load_walkthrough_detail_full(review_id.clone());
                         b.dismiss_walkthrough_ready(review_dismiss_id.clone(), version);
                     } else {
                         s.walkthrough_ready = None;

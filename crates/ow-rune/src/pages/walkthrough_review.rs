@@ -4,12 +4,10 @@ use super::walkthrough::{
     COPY_ON_FINISH, open_zoom_for_shot, review_send_popover, save_current_review,
     writing_status_banner,
 };
-use crate::app_models::{SnapDestination, SnapSessionState};
 use crate::bridge_walkthrough::{
     AfterWalkthroughSave, active_version_patch, next_writeup_operation_id,
 };
 use crate::icons;
-use crate::media::make_demo_screenshot;
 use crate::state::{AppState, DropdownMenu, ToastTone};
 use crate::state_walkthrough::{
     PromptModalMode, ReviewViewMode, WriteupDisplayMode, active_writeup_version,
@@ -39,6 +37,38 @@ pub(crate) struct Shown {
     pub(crate) written: bool,
     dirty: bool,
     busy: bool,
+}
+
+/// A drag must refer to the same version as the visible Open command.
+pub(crate) fn refresh_documents(s: &mut AppState) {
+    let target = s
+        .selected_walkthrough
+        .as_ref()
+        .filter(|d| matches!(d.status.as_str(), "completed" | "ready"))
+        .map(|d| {
+            let version = match s.wt_deep.effective_review_mode(d) {
+                ReviewViewMode::Spoken => 1,
+                ReviewViewMode::Writeup => active_writeup_version(d),
+            };
+            (d.id.as_str(), version)
+        });
+    if target
+        == s.wt_deep
+            .review_doc_key
+            .as_ref()
+            .map(|(id, v)| (id.as_str(), *v))
+    {
+        return;
+    }
+    s.wt_deep.review_pdf_path = None;
+    s.wt_deep.review_docx_path = None;
+    s.wt_deep.review_md_path = None;
+    s.wt_deep.review_doc_key = target.map(|(id, v)| (id.to_owned(), v));
+    if let Some((id, version)) = &s.wt_deep.review_doc_key
+        && let Some(b) = &s.backend
+    {
+        b.hydrate_review_documents(id.clone(), *version);
+    }
 }
 
 pub(crate) fn shown(s: &AppState) -> Option<Shown> {
@@ -190,6 +220,7 @@ fn close(s: &mut AppState) {
         return;
     }
     s.selected_walkthrough = None;
+    s.wt_deep.library_selected_id = None;
     s.walkthrough_ui.send_menu_open = false;
     if let Some(b) = s.backend.clone() {
         b.refresh_walkthroughs();
@@ -414,7 +445,12 @@ fn header(
                 }),
         );
 
-    let mut actions = row().gap(8.0).center_y().child(copy);
+    let mut actions = row()
+        .flex_wrap()
+        .max_w(width.max(0.0))
+        .gap(8.0)
+        .center_y()
+        .child(copy);
     if width >= 760.0 {
         actions = actions.child(
             header_button(t, "wt-send-btn", "Send to an agent")
@@ -510,6 +546,7 @@ fn version_row(
     let written = mode == ReviewViewMode::Writeup;
     let mut line = row()
         .key("wt-version-row")
+        .flex_wrap()
         .w_full()
         .gap(8.0)
         .center_y()
@@ -615,6 +652,7 @@ fn last_export(s: &AppState, t: &Theme) -> Option<El> {
     Some(
         row()
             .key("wt-last-export")
+            .flex_wrap()
             .w_full()
             .px(12.0)
             .py(8.0)
@@ -632,7 +670,7 @@ fn last_export(s: &AppState, t: &Theme) -> Option<El> {
                 .font(font(12.0, 500.0))
                 .color(t.green_text)
                 .truncate()
-                .min_w(0.0)
+                .min_w(140.0)
                 .grow(1.0),
             )
             .child(
@@ -968,20 +1006,7 @@ fn picture(s: &AppState, t: &Theme, width: f32, of: Picture) -> El {
         corners = corners.child(
             corner(format!("{}-markup", of.key), "Mark up", &icons::EDIT).on_press(
                 move |s: &mut AppState, tx: &mut Tx| {
-                    let frame = s
-                        .media
-                        .get(&shot)
-                        .cloned()
-                        .unwrap_or_else(|| make_demo_screenshot(0, 960, 600));
-                    s.snap_session = Some(SnapSessionState::new(
-                        SnapDestination::WalkthroughShot {
-                            walkthrough_id: wid.clone(),
-                            shot_id: Some(shot.clone()),
-                        },
-                        frame,
-                        true,
-                    ));
-                    crate::windows::snap::open(s, tx);
+                    crate::bridge_walkthrough::annotate_shot(s, tx, &wid, &shot);
                 },
             ),
         );

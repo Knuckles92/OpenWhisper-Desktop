@@ -42,7 +42,11 @@ pub fn viewer_modal(s: &AppState, t: &Theme, entry: &UiHistoryEntry, [w, h]: [f3
         "Recording",
         ((w - 48.0).min(width), (h - 48.0).min(height)),
         close,
-        body.w_full().h_full().padding(20.0).gap(12.0),
+        body.key(format!("viewer-{:?}", s.viewer_part))
+            .w_full()
+            .h_full()
+            .padding(20.0)
+            .gap(12.0),
     )
 }
 
@@ -72,6 +76,7 @@ fn shown_text(s: &AppState, entry: &UiHistoryEntry) -> String {
 fn header(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
     let kind = kind_words(&entry.source);
     row()
+        .flex_wrap()
         .w_full()
         .center_y()
         .gap(10.0)
@@ -80,9 +85,9 @@ fn header(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
             text(when(&entry.created_at, "%b %d, %Y %I:%M %p"))
                 .font(font(18.0, 700.0).lh(24.0))
                 .color(t.text)
-                .truncate_fade()
+                .wrap()
                 .grow(1.0)
-                .min_w(0.0),
+                .min_w(205.0),
         )
         .children(
             (!entry.model_id.is_empty())
@@ -243,35 +248,30 @@ fn entry_view(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
     } else {
         shown_text(s, entry)
     };
-    let words = scroll_area(
-        "viewer-scroll",
-        text(shown)
-            .font(font(14.0, 430.0).lh(21.0))
-            .color(t.text)
-            .wrap()
-            .w_full()
-            .selectable(true)
-            .px(18.0)
-            .py(16.0),
-    );
+    let words = text(shown)
+        .font(font(14.0, 430.0).lh(21.0))
+        .color(t.text)
+        .wrap()
+        .w_full()
+        .selectable(true)
+        .px(18.0)
+        .py(16.0);
     let transcript = section(t)
-        .grow(1.0)
-        .min_h(150.0)
         .child(
             row()
                 .w_full()
+                .flex_wrap()
                 .min_h(20.0)
                 .center_y()
                 .gap(8.0)
-                .child(section_title(t, "Transcript").grow(1.0))
+                .child(section_title(t, "Transcript").grow(1.0).min_w(76.0))
                 .children(use_version(s, t, entry))
                 .children(versions(s, t, entry)),
         )
         .child(
             col()
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
+                .min_h(90.0)
                 .radius(10.0)
                 .clip_rounded(10.0)
                 .fill(t.surface)
@@ -290,11 +290,15 @@ fn entry_view(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> El {
             )
         }));
 
-    col()
-        .child(header(s, t, entry))
+    let content = col()
+        .w_full()
+        .gap(12.0)
         .children(details(s, t, entry))
         .child(transcript)
-        .children(linked_references(s, t, entry))
+        .children(linked_references(s, t, entry));
+    col()
+        .child(header(s, t, entry))
+        .child(scroll_area("viewer-scroll", content))
         .child(actions(s, t, entry, failed))
         .child(
             row()
@@ -421,37 +425,34 @@ fn restyle_row(s: &AppState, t: &Theme, entry: &UiHistoryEntry) -> Option<El> {
     if !offered {
         return None;
     }
-    let now = restyled(s, entry).map(|(_, name, _)| name.as_str());
-    let label = if s.quick_extra.restyle_busy {
-        "Restyling…"
-    } else {
-        "Restyle as"
-    };
+    let busy = s.quick_extra.restyle_busy;
+    let label = if busy { "Restyling…" } else { "Restyle as" };
     Some(
         row()
-            .key("viewer-restyle")
             .w_full()
-            .gap(6.0)
             .center_y()
-            .flex_wrap()
-            .child(text(label).font(font(11.0, 600.0).lh(15.0)).color(t.muted))
-            .children(s.profiles.iter().take(6).map(|p| {
-                let (entry_id, id, name) = (entry.id.clone(), p.id.clone(), p.name.clone());
-                segment(
+            .gap(8.0)
+            .child(
+                pill_button(
                     t,
-                    format!("viewer-restyle-{}", p.id),
-                    &p.name,
-                    now == Some(p.name.as_str()),
+                    "viewer-restyle",
+                    label,
+                    Some(&icons::CHEVRON_DOWN),
+                    false,
                 )
-                .grow(0.0)
-                .px(9.0)
-                .border(1.0, t.border_strong)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        s.quick_extra.restyle_busy = true;
-                        b.restyle_dictation(entry_id.clone(), id.clone(), name.clone());
-                    }
-                })
+                .disabled(busy)
+                .on_press(|s: &mut AppState| {
+                    s.open_menu(crate::state::DropdownMenu::Restyle, "viewer-restyle")
+                }),
+            )
+            .children(restyled(s, entry).map(|(_, name, _)| {
+                text(name.clone())
+                    .font(font(12.0, 500.0))
+                    .color(t.accent_soft)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .help(name.clone())
             })),
     )
 }

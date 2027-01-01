@@ -2424,12 +2424,13 @@ impl BackendBridge {
         data_url: String,
         summary: String,
     ) {
+        let saved_shot = shot_id.clone();
         self.run_blocking(
             move |ctrl| {
                 ctrl.save_walkthrough_shot_markup(&walkthrough_id, &shot_id, data_url, summary)
                     .map_err(|e| e.to_string())
             },
-            |s, tx, res| match res {
+            move |s, tx, res| match res {
                 Ok(detail) => {
                     if s.active_walkthrough
                         .as_ref()
@@ -2437,7 +2438,17 @@ impl BackendBridge {
                     {
                         s.active_walkthrough = Some(detail.clone());
                     }
-                    s.selected_walkthrough = Some(detail);
+                    s.media
+                        .remove(&format!("full:{}:1:{saved_shot}", detail.id));
+                    if let Some(b) = &s.backend {
+                        b.load_walkthrough_shot_thumbnails(detail.id.clone(), vec![saved_shot]);
+                    }
+                    if s.selected_walkthrough
+                        .as_ref()
+                        .is_some_and(|w| w.id == detail.id)
+                    {
+                        s.selected_walkthrough = Some(detail);
+                    }
                     s.toast("Saved screenshot markup", ToastTone::Success, tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -3430,12 +3441,17 @@ impl BackendBridge {
             |ctrl| ctrl.walkthrough_ready(),
             |s, tx, card_opt| {
                 if let Some(card) = card_opt {
-                    let wid = card.id.clone();
-                    s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
-                    crate::windows::walkthrough_ready::open(s, tx);
-                    if let Some(bridge) = s.backend.clone() {
-                        bridge.load_walkthrough_shot_thumbnails(wid, Vec::new());
+                    if let Some(ready) = &mut s.walkthrough_ready
+                        && ready.card.id == card.id
+                        && ready.card.version == card.version
+                    {
+                        ready.card = card;
+                    } else {
+                        s.wt_deep.ready_hydrated_key = None;
+                        s.wt_deep.ready_send_target = None;
+                        s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
                     }
+                    crate::windows::walkthrough_ready::open(s, tx);
                 } else {
                     s.walkthrough_ready = None;
                     crate::windows::walkthrough_ready::close(s);
@@ -3742,7 +3758,7 @@ pub(crate) fn apply_backend_event(
                             crate::app_models::WindowMode::Normal
                         };
                         if payload["saved"] == true {
-                            s.window_mode = mode;
+                            s.apply_window_mode(mode);
                         } else if s.window_mode != mode {
                             s.switch_window_mode(mode);
                         }
@@ -3774,25 +3790,21 @@ pub(crate) fn apply_backend_event(
                         h.show();
                         h.focus();
                     }
-                    s.settings_open = true;
+                    crate::menus::open_settings(s);
                 }
                 "stats" => {
                     if let Some(h) = &s.main_handle {
                         h.show();
                         h.focus();
                     }
-                    s.stats_open = true;
-                    if let Some(b) = s.backend.clone() {
-                        b.refresh_stats();
-                        b.get_usage();
-                    }
+                    s.open_stats();
                 }
                 "history" => {
                     if let Some(h) = &s.main_handle {
                         h.show();
                         h.focus();
                     }
-                    s.history_open = true;
+                    s.show_history();
                 }
                 "switch_tab" | "quick_record" | "walkthrough" | "show_walkthrough" | "meeting" => {
                     let tab = if action == "switch_tab" {
@@ -3806,9 +3818,6 @@ pub(crate) fn apply_backend_event(
                         "meeting" => crate::state::Page::Meeting,
                         _ => return,
                     };
-                    if s.window_mode != crate::app_models::WindowMode::Normal {
-                        s.switch_window_mode(crate::app_models::WindowMode::Normal);
-                    }
                     s.navigate_to_page(page);
                     if tab == "upload" && s.page == page {
                         tx.focus_when_shown_and_reveal("qr-upload-pick", true);
@@ -3958,7 +3967,11 @@ pub(crate) fn apply_backend_event(
                     s.walkthrough_recording = true;
                     s.walkthrough_paused = status == "paused";
                     crate::windows::walkthrough_column::open(s, tx);
-                } else if matches!(status, "ready" | "completed" | "interrupted") {
+                } else if matches!(status, "ready" | "completed" | "interrupted")
+                    && s.active_walkthrough
+                        .as_ref()
+                        .is_none_or(|d| payload["walkthroughId"] == d.id)
+                {
                     s.walkthrough_recording = false;
                     s.walkthrough_paused = false;
                     crate::windows::walkthrough_column::close(s);

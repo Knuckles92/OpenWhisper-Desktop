@@ -26,6 +26,21 @@ The Rune executable passed all seven `--self-test` checks, including settings, S
 
 A scripted tap on `qr-record-btn` exposed Stop Recording at 0.38 s. A second tap returned the button to Start Recording at 0.98 s. This headless check skips the native overlay. The VM's SSH session could not open an interactive demo window. Confirm that starting and stopping a live recording with the native overlay works on the desktop.
 
+## Windows follow-up
+
+The follow-up started from Rust `9be525f` and the same Python `59407954` working tree. It ran locally on Windows with synthetic data. The progress switch follows the newer Python 2.9.26 preference described in the [stability report](stability.md).
+
+| Area | What the follow-up checked |
+| --- | --- |
+| File, View, tray and keyboard commands | Hotkeys opens its own settings page. Export loads the archive. History opens over the intended workspace and only gives back the width it added. Stats loads the selected scope. |
+| Guided setup and dialogs | Shortcut capture opens above the wizard. Closing setup ends the microphone and shortcut checks. Escape dismisses the active dialog or month picker before its parent and respects a pending meeting save. |
+| Walkthrough | Changing guides or leaving the library protects unsaved narration. The markup editor reads the original PNG. A missing or damaged image does not substitute a sample capture. The ready card only accepts its own version's preview and paths. |
+| Layout | Reviewed populated narrow views including the reader, export, calendar, setup, pairing, backup, logs and Scratchpad. The regression tests check button bounds at 420 × 520, usable scroll areas, enlarged text sizing and Snap controls at 720 × 600. |
+
+The local layout scan used the Rune scene catalog with populated preview data at 420 × 520, 540 × 534, 720 × 620, 900 × 600 and 1167 × 710, plus 546 × 676 and 1024 × 600 at 130% text size. Compact used its shorter window. The scan checked element bounds and text overflow, allowing for scrollable content and intentional truncation. The tests in `workflow_tests.rs` retain specific checks for the regressions. To inspect the populated screenshots, set `$env:OPENWHISPER_PREVIEW_DATA = 'busy'` before the render commands below.
+
+All 80 Rune library tests and eight integration tests passed locally, along with Rune formatting and workspace Clippy. The final bounds scan found no additional clipped actions. These checks use the renderer and simulated inputs. They do not exercise the live Windows desktop or external devices.
+
 ## Repeat the Windows checks
 
 Run from the repository root. The [workflow tests](../../crates/ow-rune/src/workflow_tests.rs) use a Rune runtime with sample data and simulated controller events. [Process tests](../../crates/ow-rune/tests/rune_ui_unit.rs) use temporary profiles and closed input pipes.

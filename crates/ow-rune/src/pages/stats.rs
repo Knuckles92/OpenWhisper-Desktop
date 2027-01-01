@@ -56,7 +56,7 @@ struct Feature {
     trend: Vec<u64>,
 }
 
-fn close(s: &mut AppState, _: &mut Tx) {
+pub(crate) fn close(s: &mut AppState, _: &mut Tx) {
     s.stats_open = false;
     s.set_deep.stats_confirm_reset = false;
 }
@@ -193,7 +193,7 @@ fn sources(s: &AppState, t: &Theme, stacked: bool) -> El {
     list
 }
 
-fn load(s: &mut AppState, scope: StatsScope) {
+pub(crate) fn load(s: &mut AppState, scope: StatsScope) {
     s.set_deep.stats_scope = scope;
     s.set_deep.stats_confirm_reset = false;
     s.set_deep.stats_error = None;
@@ -1128,10 +1128,11 @@ fn section(t: &Theme, key: &str, title: &str, note: String) -> El {
         .border(1.0, t.border)
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(words(t, title, 15.0, 700.0).grow(1.0))
+                .child(words(t, title, 15.0, 700.0).grow(1.0).min_w(165.0))
                 .children((!note.is_empty()).then(|| quiet(t, note))),
         )
 }

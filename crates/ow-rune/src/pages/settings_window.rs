@@ -96,7 +96,7 @@ const fn words(page: SettingsPage) -> [&'static str; 3] {
     match page {
         SettingsPage::Home => [
             "Home",
-            "Your everyday settings, and where your words go. Everything else is in the sidebar.",
+            "Your everyday settings and where your words go.",
             "overview privacy where my words go",
         ],
         SettingsPage::Recording => [
@@ -232,7 +232,7 @@ const fn words(page: SettingsPage) -> [&'static str; 3] {
         SettingsPage::Appearance => [
             "Appearance",
             "Theme, text size, and how the overlay near your pointer looks while you dictate.",
-            "dark light accent color font size overlay look bars ribbon wave aurora pulse dots fish fizz classic hide preview layout",
+            "dark light accent color font size overlay look bars ribbon wave aurora pulse dots fish fizz classic hide preview layout transcription progress percentage bar",
         ],
         SettingsPage::Hotkeys => [
             "Hotkeys",
@@ -499,12 +499,10 @@ fn refresh(s: &mut AppState, page: SettingsPage) {
     }
 }
 
-fn close(s: &mut AppState) {
+pub(crate) fn close(s: &mut AppState) {
     s.settings_open = false;
     s.settings_query = TextEdit::new("");
-    if let Some(b) = s.backend.clone() {
-        b.set_hotkey_capture(false);
-    }
+    s.close_hotkey_capture();
 }
 
 /// Brings the open page into view in the list of pages, once for each page opened, so that a page
@@ -727,7 +725,7 @@ fn top_bar(s: &AppState, t: &Theme, railed: bool) -> El {
                 ),
         );
     }
-    bar.child(search)
+    bar.child(search.shrink())
 }
 
 /// The pages by chapter, each with what it is set to.

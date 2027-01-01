@@ -54,7 +54,7 @@ pub fn overlay_modal(s: &AppState, t: &Theme, size: [f32; 2]) -> Option<El> {
 }
 
 /// Dismiss the top-most Meeting overlay modal (returns `true` if one was closed).
-pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
+pub fn dismiss_top_overlay(s: &mut AppState, tx: &mut Tx) -> bool {
     if s.mtg_deep.delete_confirm_id.is_some() {
         s.mtg_deep.delete_confirm_id = None;
         return true;
@@ -72,7 +72,7 @@ pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
         return true;
     }
     if s.mtg_deep.reader_editor.is_some() {
-        s.mtg_deep.reader_editor = None;
+        close_reader_editor(s, tx);
         return true;
     }
     if s.mtg_deep.screenshots.gallery_open {
@@ -617,6 +617,7 @@ fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         // Offline / demo mode preview
         models_card = models_card.child(
             row()
+                .flex_wrap()
                 .w_full()
                 .center_y()
                 .justify_between()
@@ -1210,6 +1211,7 @@ pub fn meeting_steps_list(
         list = list.child(
             row()
                 .key(format!("mtg-step-{}", step.key))
+                .flex_wrap()
                 .w_full()
                 .px(12.0)
                 .py(9.0)
@@ -1222,10 +1224,12 @@ pub fn meeting_steps_list(
                 .child(
                     col()
                         .grow(1.0)
-                        .min_w(0.0)
+                        .min_w(152.0)
                         .gap(2.0)
                         .child(
                             text(step.label.clone())
+                                .wrap()
+                                .w_full()
                                 .font(font(12.8, 560.0))
                                 .color(t.text),
                         )
@@ -1918,6 +1922,7 @@ fn recovery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         let any_busy = pending.is_some();
         list = list.child(
             row()
+                .flex_wrap()
                 .key(format!("rec-item-{}", item.id))
                 .w_full()
                 .padding(12.0)
@@ -1930,7 +1935,7 @@ fn recovery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(
                     col()
                         .grow(1.0)
-                        .min_w(0.0)
+                        .min_w(148.0)
                         .gap(3.0)
                         .child(
                             text(if item.title.trim().is_empty() {
@@ -1948,6 +1953,8 @@ fn recovery_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                                 short_timestamp(&item.started_at),
                                 format_bytes(item.audio_bytes)
                             ))
+                            .wrap()
+                            .w_full()
                             .font(font(11.8, 420.0))
                             .color(t.muted),
                         ),
@@ -2395,6 +2402,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
             let mut seg_card = card(t).gap(8.0).child(
                 row()
+                    .flex_wrap()
                     .w_full()
                     .center_y()
                     .justify_between()
@@ -2404,6 +2412,7 @@ fn reader_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     ))
                     .child(
                         row()
+                            .flex_wrap()
                             .gap(6.0)
                             .child(if page_count > 1 {
                                 row()

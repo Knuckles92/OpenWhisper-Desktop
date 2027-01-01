@@ -62,6 +62,6 @@ For a controlled speech comparison, both Python's `services.local_asr.transcribe
 
 ## Remaining differences
 
-- The preference can be imported or set through authorized MCP writes. Neither Rust settings screen has Python's dedicated switch. The legacy React shell retains its stage indicator and does not display the dictation percentage.
+- The preference can be imported or set through authorized MCP writes. The [Windows Rune follow-up](rune.md#windows-follow-up) added a dedicated switch in Appearance. The legacy React shell retains its stage indicator and does not display the dictation percentage.
 - Python's `services/automation/filters.py` can send `segments`, `words` and available recognition scores before cleanup. It keeps timings through whitespace edits and drops them after wording changes. Rust passes plain text and context. Filters that insert paragraphs from pauses or use Whisper scores still lack that input.
 - This pass does not establish physical microphone or system audio behavior, global shortcuts, paste into another app, real tray shutdown, GPU inference, or Windows and macOS integration. See [outstanding checks](../PARITY.md#what-still-needs-evidence).

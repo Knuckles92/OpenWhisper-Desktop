@@ -177,9 +177,10 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         );
 
     // Multi-day rail when `LogPage` has day buckets
+    let rail_width = if w < 600.0 { 132.0 } else { 158.0 };
     let mut day_rail = col()
         .key("logs-day-rail")
-        .w(158.0)
+        .w(rail_width)
         .h_full()
         .padding(10.0)
         .gap(5.0)
@@ -238,6 +239,8 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     )
                     .child(
                         row()
+                            .flex_wrap()
+                            .w_full()
                             .gap(4.0)
                             .child(badge(format!("{} rec", day.records), t.muted, t.field))
                             .child(if day.errors > 0 {
@@ -310,8 +313,18 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     "WARN" | "WARNING" => t.amber_text,
                     _ => t.body,
                 };
+                let line = text(entry.line.clone())
+                    .font(font(11.5, 420.0).lh(16.0))
+                    .color(fg)
+                    .wrap()
+                    .selectable(true);
+                let (container, line) = if w < 600.0 {
+                    (col(), line.w_full())
+                } else {
+                    (row(), line.grow(1.0).min_w(0.0))
+                };
                 rows = rows.child(
-                    row()
+                    container
                         .key(format!("log-row-{i}"))
                         .w_full()
                         .px(10.0)
@@ -320,14 +333,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         .radius(7.0)
                         .fill(t.field)
                         .child(badge(entry.level.clone(), fg, t.surface))
-                        .child(
-                            text(entry.line.clone())
-                                .font(font(11.5, 420.0).lh(16.0))
-                                .color(fg)
-                                .wrap()
-                                .grow(1.0)
-                                .selectable(true),
-                        ),
+                        .child(line),
                 );
             }
         }
@@ -349,7 +355,7 @@ pub fn logs_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(side_scroll("logs-days-scroll", 158.0, day_rail))
+                    .child(side_scroll("logs-days-scroll", rail_width, day_rail))
                     .child(el().w(1.0).h_full().fill(t.border))
                     .child(scroll_area("logs-scroll", rows).grow(1.0).min_w(0.0)),
             ),
@@ -690,6 +696,22 @@ pub fn quit_confirm_modal(t: &Theme, quit: &QuitConfirmState, w: f32) -> El {
     )
 }
 
+pub(crate) fn close_setup(s: &mut AppState) {
+    if s.mic_test_active {
+        s.mic_test_active = false;
+        if let Some(b) = &s.backend {
+            b.toggle_mic_test(false, None);
+        }
+    }
+    if s.setup_wizard.record_check_active {
+        s.setup_wizard.record_check_active = false;
+        if let Some(b) = &s.backend {
+            b.cancel_record_check();
+        }
+    }
+    s.setup_wizard_open = false;
+}
+
 #[must_use]
 pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let wiz = &s.setup_wizard;
@@ -705,6 +727,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .key(format!("wiz-step-{}", st.label()))
                 .role("tab")
                 .label(st.label())
+                .help(st.label())
                 .focusable(true)
                 .grow(1.0)
                 .h(30.0)
@@ -731,15 +754,19 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 )
                 .on_press(move |s: &mut AppState| s.setup_wizard.step = st)
                 .child(
-                    text(format!("{}. {}", st.index() + 1, st.label()))
-                        .font(font(12.0, if on { 650.0 } else { 500.0 }))
-                        .color(if on {
-                            t.accent_soft
-                        } else if done {
-                            t.green_text
-                        } else {
-                            t.muted
-                        }),
+                    text(if w < 620.0 && !on {
+                        (st.index() + 1).to_string()
+                    } else {
+                        format!("{}. {}", st.index() + 1, st.label())
+                    })
+                    .font(font(12.0, if on { 650.0 } else { 500.0 }))
+                    .color(if on {
+                        t.accent_soft
+                    } else if done {
+                        t.green_text
+                    } else {
+                        t.muted
+                    }),
                 ),
         );
     }
@@ -754,6 +781,8 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 
     let footer = row()
         .w_full()
+        .flex_wrap()
+        .gap(8.0)
         .px(20.0)
         .py(12.0)
         .center_y()
@@ -764,14 +793,14 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(
                     dialog_button(t, "wiz-all-settings", "All Settings", DialogButton::Plain)
                         .on_press(|s: &mut AppState| {
-                            s.setup_wizard_open = false;
+                            close_setup(s);
                             crate::pages::settings::open_page(s, SettingsPage::VoiceModel);
                         }),
                 )
                 .child(
                     dialog_button(t, "wiz-not-now", "Not now", DialogButton::Close).on_press(
                         |s: &mut AppState| {
-                            s.setup_wizard_open = false;
+                            close_setup(s);
                             s.dispatch_patch_settings(UiAppSettingsPatch {
                                 guided_setup_state: Some(
                                     ow_core::window_layout::GuidedSetup::Skipped,
@@ -797,17 +826,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 } else {
                     dialog_button(t, "wiz-finish", "Finish Setup", DialogButton::Primary).on_press(
                         |s: &mut AppState| {
-                            if s.mic_test_active
-                                && let Some(b) = s.backend.clone()
-                            {
-                                b.toggle_mic_test(false, None);
-                            }
-                            if s.setup_wizard.record_check_active
-                                && let Some(b) = s.backend.clone()
-                            {
-                                b.cancel_record_check();
-                            }
-                            s.setup_wizard_open = false;
+                            close_setup(s);
                             s.dispatch_patch_settings(UiAppSettingsPatch {
                                 guided_setup_state: Some(
                                     ow_core::window_layout::GuidedSetup::Completed,
@@ -823,7 +842,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .child(stepper)
-        .child(scroll_area("wiz-body-scroll", step_body))
+        .child(scroll_area(format!("wiz-body-{}", step.label()), step_body))
         .child(footer);
 
     modal_shell(
@@ -831,14 +850,7 @@ pub fn setup_wizard_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "setup-wizard",
         "Set up RustyWhisper",
         ((w - 48.0).min(760.0), (h - 48.0).min(640.0)),
-        |s, _| {
-            if s.setup_wizard.record_check_active
-                && let Some(b) = s.backend.clone()
-            {
-                b.cancel_record_check();
-            }
-            s.setup_wizard_open = false;
-        },
+        |s, _| close_setup(s),
         body,
     )
 }
@@ -858,7 +870,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .checked(on)
             .focusable(true)
             .grow(1.0)
-            .min_w(0.0)
+            .min_w(160.0)
             .padding(14.0)
             .gap(6.0)
             .radius(12.0)
@@ -899,7 +911,13 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
                 mark,
                 if on { t.accent_soft } else { t.muted },
             )))
-            .child(text(title).font(font(13.5, 620.0)).color(t.text))
+            .child(
+                text(title)
+                    .font(font(13.5, 620.0))
+                    .color(t.text)
+                    .wrap()
+                    .w_full(),
+            )
             .child(
                 text(detail)
                     .font(font(11.5, 420.0).lh(16.0))
@@ -925,6 +943,8 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
+            .flex_wrap()
+            .gap(8.0)
             .child(section_label(t, "Speech engine & models"))
             .child(badge(
                 if s.runtime_status.ready {
@@ -1054,6 +1074,8 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             .w_full()
             .center_y()
             .justify_between()
+            .flex_wrap()
+            .gap(8.0)
             .child(section_label(t, "Import from existing OpenWhisper"))
             .child(
                 pill_button(
@@ -1154,6 +1176,8 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
         .gap(14.0)
         .child(
             text("Choose how this computer uses RustyWhisper")
+                .wrap()
+                .w_full()
                 .font(font(15.5, 650.0))
                 .color(t.text),
         )
@@ -1161,6 +1185,7 @@ fn wizard_welcome_step(s: &AppState, t: &Theme) -> El {
             row()
                 .w_full()
                 .gap(10.0)
+                .flex_wrap()
                 .child(role_card(
                     SetupWizardRole::Local,
                     "wiz-role-local",
@@ -1226,12 +1251,14 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
                 .child(section_label(t, "Microphone & live level"))
                 .child(
                     row()
+                        .flex_wrap()
                         .w_full()
                         .gap(8.0)
                         .center_y()
                         .justify_between()
                         .child(
                             text(mic_name.to_string())
+                                .wrap()
                                 .font(font(13.5, 580.0))
                                 .color(t.text),
                         )
@@ -1301,6 +1328,7 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
                 .child(section_label(t, "Record shortcut & trigger mode"))
                 .child(
                     row()
+                        .flex_wrap()
                         .w_full()
                         .center_y()
                         .justify_between()
@@ -1325,6 +1353,7 @@ fn wizard_record_step(s: &AppState, t: &Theme) -> El {
                         )
                         .child(
                             row()
+                                .flex_wrap()
                                 .gap(6.0)
                                 .child(
                                     pill_button(
@@ -1426,14 +1455,24 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                         ..Default::default()
                     });
                 })
-                .child(text(title).font(font(13.5, 620.0)).color(t.text))
+                .child(
+                    text(title)
+                        .font(font(13.5, 620.0))
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
+                )
                 .child(
                     text(format!("Said: \"{said}\""))
+                        .wrap()
+                        .w_full()
                         .font(font(12.0, 420.0))
                         .color(t.muted),
                 )
                 .child(
                     text(format!("Result: \"{got}\""))
+                        .wrap()
+                        .w_full()
                         .font(font(12.0, 540.0))
                         .color(t.green_text),
                 )
@@ -1450,7 +1489,7 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                     .center_y()
                     .justify_between()
                     .child(
-                        col()
+                        col().grow(1.0).min_w(0.0)
                             .gap(2.0)
                             .child(
                                 text("AI Text Cleanup")
@@ -1459,7 +1498,7 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                             )
                             .child(
                                 text("Remove filler words, fix punctuation, and tidy phrasing.")
-                                    .font(font(12.0, 420.0))
+                                    .wrap().w_full().font(font(12.0, 420.0))
                                     .color(t.muted),
                             ),
                     )
@@ -1524,7 +1563,7 @@ fn wizard_cleanup_step(s: &AppState, t: &Theme) -> El {
                         false,
                     )
                     .on_press(|s: &mut AppState| {
-                        s.setup_wizard_open = false;
+                        close_setup(s);
                         crate::pages::settings::open_page(s, SettingsPage::Cleanup);
                     }),
                 ),
@@ -1550,9 +1589,22 @@ fn wizard_output_step(s: &AppState, t: &Theme) -> El {
                 .child(
                     col()
                         .grow(1.0)
+                        .min_w(0.0)
                         .gap(2.0)
-                        .child(text(title).font(font(13.5, 550.0)).color(t.text))
-                        .child(text(detail).font(font(12.0, 420.0)).color(t.muted)),
+                        .child(
+                            text(title)
+                                .wrap()
+                                .w_full()
+                                .font(font(13.5, 550.0))
+                                .color(t.text),
+                        )
+                        .child(
+                            text(detail)
+                                .wrap()
+                                .w_full()
+                                .font(font(12.0, 420.0))
+                                .color(t.muted),
+                        ),
                 )
                 .child(switch(t, key, title, on, f))
         };
