@@ -13,7 +13,7 @@ python -B tools/perf/check_budgets.py --out target/perf --report --output target
 
 The CLI benchmark uses a simulated decoder. Open the generated Markdown report and check which rows have measurements. A passing row applies only to that metric. Missing samples or missing Python baselines leave the comparison open. [budgets.json](budgets.json) includes historical targets and references from the earlier port.
 
-For actual desktop timings, see [startup and first frame](../../docs/RUST_PARITY_AUDIT.md#windows-startup-and-first-frame) and [dictation delivery](../../docs/RUST_PARITY_AUDIT.md#dictation-delivery-and-timing). The [older performance recipes](https://github.com/Knuckles92/openwhisper-rs/blob/43fce6ab23f68f2fd9cb4986ac9de8f9e8752523/tools/perf/README.md) use the C++ project and its Catch2 tests.
+For actual desktop timings, see [startup and first frame](../../docs/RUST_PARITY_AUDIT.md#windows-startup-and-first-frame) and [dictation delivery](../../docs/RUST_PARITY_AUDIT.md#dictation-delivery-and-timing). Older archived performance recipes used the C++ project and its Catch2 tests.
 
 ## Comparing the Rust and Python speech workers on Windows
 

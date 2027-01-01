@@ -233,4 +233,4 @@ if (!(Test-Path -LiteralPath $env:FIORIVOCE_OW_ROOT)) {
 
 The [area maps and C++ audits](../../docs/port/README.md) describe an earlier port. The `feature_audit.py`, `parity_report.py` and `differences.py` utilities expect that project's evidence format. They cannot certify Rust coverage. The last two write under `docs/port` by default. Use an explicit `--out` in a scratch directory if inspecting historical output, since regenerating differences in place would overwrite Rust decisions.
 
-The [original fixture and isolation instructions](https://github.com/Knuckles92/openwhisper-rs/blob/43fce6ab23f68f2fd9cb4986ac9de8f9e8752523/tools/parity/README.md) document the older environment variables, C++ replay tools and test classification.
+The archived fixture and isolation instructions documented the older environment variables, C++ replay tools and test classification.

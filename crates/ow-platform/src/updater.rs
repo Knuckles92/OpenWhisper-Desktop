@@ -3742,10 +3742,10 @@ mod tests {
         let sha_zip = "a".repeat(64);
         let mut http = FakeFeedHttp::new();
         let beta_url =
-            "https://api.github.com/repos/Knuckles92/openwhisper-rs/releases?per_page=30";
+            "https://api.github.com/repos/Knuckles92/RustyWhisper/releases?per_page=30";
         let sums_url =
-            "https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/SHA256SUMS.txt";
-        let zip_url = "https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/RustyWhisper-0.2.0-win64.zip";
+            "https://github.com/Knuckles92/RustyWhisper/releases/download/v0.2.0/SHA256SUMS.txt";
+        let zip_url = "https://github.com/Knuckles92/RustyWhisper/releases/download/v0.2.0/RustyWhisper-0.2.0-win64.zip";
 
         http.insert(
             beta_url,
@@ -3758,7 +3758,7 @@ mod tests {
                     "tag_name": "v0.2.0",
                     "draft": false,
                     "prerelease": false,
-                    "html_url": "https://github.com/Knuckles92/openwhisper-rs/releases/tag/v0.2.0",
+                    "html_url": "https://github.com/Knuckles92/RustyWhisper/releases/tag/v0.2.0",
                     "body": "Release notes",
                     "assets": [
                         {
@@ -3787,7 +3787,7 @@ mod tests {
 
         let cfg = FeedConfig::resolve(
             UpdateSource::GitHub {
-                repo: "Knuckles92/openwhisper-rs".to_owned(),
+                repo: "Knuckles92/RustyWhisper".to_owned(),
             },
             Some("https://not-loopback.example/feed.json"),
         );
@@ -3811,14 +3811,14 @@ mod tests {
         rl_headers.insert("x-ratelimit-reset".to_owned(), "2500".to_owned());
         let mut rl_http = FakeFeedHttp::new();
         rl_http.insert(
-            "https://api.github.com/repos/Knuckles92/openwhisper-rs/releases/latest",
+            "https://api.github.com/repos/Knuckles92/RustyWhisper/releases/latest",
             403,
             rl_headers,
             "rate limited",
         );
         let cfg2 = FeedConfig::resolve(
             UpdateSource::GitHub {
-                repo: "Knuckles92/openwhisper-rs".to_owned(),
+                repo: "Knuckles92/RustyWhisper".to_owned(),
             },
             None,
         );
@@ -3875,7 +3875,7 @@ mod tests {
     fn feed_only_exposes_same_edition_installers_and_archives() {
         let mut config = FeedConfig::resolve(
             UpdateSource::GitHub {
-                repo: "Knuckles92/openwhisper-rs".to_owned(),
+                repo: "Knuckles92/RustyWhisper".to_owned(),
             },
             None,
         );
@@ -3888,7 +3888,7 @@ mod tests {
                 assets.push(serde_json::json!({
                     "name": name,
                     "size": 123,
-                    "browser_download_url": format!("https://github.com/Knuckles92/openwhisper-rs/releases/download/v0.2.0/{name}")
+                    "browser_download_url": format!("https://github.com/Knuckles92/RustyWhisper/releases/download/v0.2.0/{name}")
                 }));
             }
         }

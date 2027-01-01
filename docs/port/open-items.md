@@ -157,7 +157,7 @@ startup restoration of external hooks and unattended sharing remain differences.
 
 The recovered SSD checkpoint mapped 5,659 upstream tests. This branch maps 6,063 of the
 7,034 kept upstream tests, with 275 explicitly pending and 696 still without a mapping.
-The [parity report](https://github.com/Knuckles92/openwhisper-rs/blob/43fce6ab23f68f2fd9cb4986ac9de8f9e8752523/docs/port/parity-report.md) lists them by area. The separate feature inventory
+The archived parity report lists them by area. The separate feature inventory
 also needs source and test evidence before a reviewer can certify complete parity. The
 older plan's standalone benchmark CLI and comparative performance suite are outstanding.
 The existing release health test covers a synthetic app lifecycle, and the real decode
@@ -177,7 +177,7 @@ This section describes that earlier checkpoint; the first section of this file s
 counts and estimates.
 
 The integration branch has landed 147 of the 204 numbered packages. Of the 57 remaining,
-29 are in M5–M9 and 28 are in M10. The generated [parity report](https://github.com/Knuckles92/openwhisper-rs/blob/43fce6ab23f68f2fd9cb4986ac9de8f9e8752523/docs/port/parity-report.md) counts
+29 are in M5–M9 and 28 are in M10. The archived generated parity report counts
 upstream test functions separately.
 
 Resume walkthroughs with M6.13, then wire M6.16. The saved M6.13 draft contains the runtime

@@ -65,4 +65,4 @@ For today's Rust status and verification steps, see [Rust parity with OpenWhispe
 
 ## Previous reports
 
-[Repository history at 43fce6a](https://github.com/Knuckles92/openwhisper-rs/tree/43fce6ab23f68f2fd9cb4986ac9de8f9e8752523/docs) preserves the original Rust wave plans, matrix, test totals and version-specific catch-up notes. The [workflow checks](../WORKFLOW_CHECKS.md) carry forward the reproducible scenarios. The old totals describe those runs only. The [generated C++ test report](https://github.com/Knuckles92/openwhisper-rs/blob/43fce6ab23f68f2fd9cb4986ac9de8f9e8752523/docs/port/parity-report.md) is archived with them.
+Early repository history preserved the original Rust wave plans, matrix, test totals, version-specific catch-up notes, and generated C++ test report. The [workflow checks](../WORKFLOW_CHECKS.md) carry forward the reproducible scenarios. The old totals describe those runs only.
