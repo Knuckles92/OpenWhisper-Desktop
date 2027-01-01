@@ -53,6 +53,22 @@ describe("overlays/stateMachine.ts", () => {
     expect(machine.listenElapsed).toBeCloseTo(OVERLAY_FRAME_DT_MAX_S, 6);
   });
 
+  it("shows a waveform on the first frame and settles within 200 ms", () => {
+    const machine = new OverlayStateMachine();
+    machine.transition("Recording");
+    const initial = machine.listeningGrowth;
+    expect(initial).toBeGreaterThan(0);
+    machine.tick(1 / 30);
+    expect(machine.listeningGrowth).toBeGreaterThan(initial);
+    machine.tick(0.08);
+    expect(machine.listeningGrowth).toBeLessThan(1);
+    machine.tick(0.08);
+    expect(machine.listeningGrowth).toBe(1);
+    machine.transition("Processing");
+    machine.transition("Recording");
+    expect(machine.listeningGrowth).toBe(initial);
+  });
+
   it("eases Processing workRate toward 1.7 when transcribing", () => {
     const machine = new OverlayStateMachine();
     machine.transition("Processing", { processingStage: "transcribing" });

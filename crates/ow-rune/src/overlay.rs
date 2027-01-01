@@ -5,13 +5,13 @@
 //! - Live streaming preview bubble respecting `preview_layout` (`above` | `below` | `hidden`)
 //! - Respects `overlay_show_labels` and granular `overlay_label_parts` (`dot`, `status`, `timer`)
 //! - Profile, hands-free and destination badges, and a language chip to click
-//! - Stop, Copy and Cancel under the pointer while recording; a cancel strip while working
+//! - Unified 44 px right-side action rail across Recording, Working, Done, and Walkthrough modes
 //! - Multi-monitor & taskbar-aware bottom-center positioning with generous shadow margins
 
 use crate::icons;
 use crate::looks::BAND_H;
 use crate::state::{AppState, CANCEL_STRIP, OVERLAY_PILL_W, OverlayPhase};
-use crate::theme::{MORPH, Theme, font};
+use crate::theme::{MOTION_SNAP, Theme, font};
 use crate::widgets::fmt_clock;
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{
@@ -155,7 +155,7 @@ fn overlay_spot() -> Option<(i32, i32)> {
 
 /// Move the open overlay when Windows Search or Start opens over it, and back afterwards.
 pub fn keep_overlay_clear(s: &mut AppState) {
-    if !cfg!(windows) || rune::is_headless() {
+    if !cfg!(windows) || rune::is_headless() || s.overlay_visibility != Visibility::Visible {
         return;
     }
     let (Some(window), Some((at, checked))) = (&s.overlay_window, s.overlay_spot) else {
@@ -171,15 +171,55 @@ pub fn keep_overlay_clear(s: &mut AppState) {
     s.overlay_spot = Some((spot, Instant::now()));
 }
 
+// The native window outlives the pill. Prepare its renderer once, then
+// keep it hidden and unscheduled between recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Prepared,
+    Visible,
+    Fading(Instant),
+    Hidden,
+}
+
+impl Visibility {
+    pub(crate) fn needs_frame(self) -> bool {
+        matches!(self, Self::Visible | Self::Fading(_))
+    }
+}
+
+pub(crate) fn prepare_overlay(s: &mut AppState, tx: &mut Tx) {
+    if !rune::is_headless() && s.settings.overlay_look != "hidden" && s.overlay_window.is_none() {
+        create_overlay(s, tx, true);
+    }
+}
+
 pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
     if rune::is_headless() || s.settings.overlay_look == "hidden" {
         return;
     }
-    if s.overlay_window.as_ref().is_some_and(|w| !w.is_closed()) {
+    let Some(window) = s.overlay_window.as_ref().filter(|w| !w.is_closed()) else {
+        create_overlay(s, tx, false);
         return;
+    };
+    if !s.overlay_visibility.needs_frame() {
+        if let Some(spot) = overlay_spot() {
+            window.set_position(spot);
+            s.overlay_spot = Some((spot, Instant::now()));
+        }
+        window.set_exclude_from_capture(!s.captures_own_windows());
+        if s.overlay_visibility == Visibility::Prepared {
+            window.release_first_present();
+        } else {
+            window.show();
+        }
     }
-    s.overlay_window = None;
+    // A new take during the exit animation cancels the pending hide.
+    s.overlay_visibility = Visibility::Visible;
+}
+
+fn create_overlay(s: &mut AppState, tx: &mut Tx, deferred: bool) {
     let mut options = WindowOptions::default()
+        .defer_first_present(deferred)
         .transparent(true)
         .borderless(true)
         .always_on_top(true)
@@ -216,13 +256,33 @@ pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
     );
     handle.set_exclude_from_capture(!s.captures_own_windows());
     s.overlay_window = Some(handle);
+    s.overlay_visibility = if deferred {
+        Visibility::Prepared
+    } else {
+        Visibility::Visible
+    };
 }
 
-pub fn close_overlay_when_idle(s: &mut AppState) {
-    if s.overlay_phase == OverlayPhase::Idle
-        && let Some(window) = s.overlay_window.take()
+pub(crate) fn hide_overlay_when_idle(s: &mut AppState) {
+    let Some(window) = &s.overlay_window else {
+        s.overlay_visibility = Visibility::Hidden;
+        return;
+    };
+    if (s.overlay_phase != OverlayPhase::Idle || s.walkthrough_recording)
+        && s.settings.overlay_look != "hidden"
     {
-        window.close();
+        return;
+    }
+    // The view has already removed the pill. Let Rune finish its exit
+    // transition before hiding the native surface.
+    match s.overlay_visibility {
+        Visibility::Visible => s.overlay_visibility = Visibility::Fading(Instant::now()),
+        Visibility::Fading(since) if since.elapsed() >= Duration::from_millis(120) => {
+            window.hide();
+            s.overlay_visibility = Visibility::Hidden;
+            s.pill_hover = false;
+        }
+        _ => {}
     }
 }
 
@@ -272,6 +332,35 @@ fn resolve_label_parts(s: &AppState) -> (bool, bool, bool) {
     }
 }
 
+fn done_copy_words(s: &AppState) -> Option<String> {
+    s.last_result
+        .as_ref()
+        .map(|e| e.text.trim())
+        .filter(|words| !words.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Whether the unified 44 px right-side action rail is shown for the current overlay state.
+#[must_use]
+pub(crate) fn has_action_rail(s: &AppState) -> bool {
+    match s.overlay_phase {
+        OverlayPhase::Recording | OverlayPhase::Transcribing | OverlayPhase::Cleaning => true,
+        OverlayPhase::Done => done_copy_words(s).is_some(),
+        OverlayPhase::Idle => s.walkthrough_recording,
+        OverlayPhase::Canceled | OverlayPhase::Error => false,
+    }
+}
+
+/// Width available to the waveform, live preview, badges, and status left of the action rail.
+#[must_use]
+pub(crate) fn overlay_content_width(s: &AppState) -> f32 {
+    if has_action_rail(s) {
+        OVERLAY_PILL_W - CANCEL_STRIP
+    } else {
+        OVERLAY_PILL_W
+    }
+}
+
 /// The badges along the top.
 const BADGE_H: f32 = 18.0;
 const BADGE_MARGIN: f32 = 9.0;
@@ -291,59 +380,61 @@ pub fn overlay_pill(s: &AppState, t: &Theme) -> El {
         };
     }
     let placement = resolve_preview_placement(&s.settings.preview_layout);
-    let working = matches!(
-        s.overlay_phase,
-        OverlayPhase::Transcribing | OverlayPhase::Cleaning
-    );
+    let content_w = overlay_content_width(s);
     let words = (placement != PreviewPlacement::Hidden
         && s.overlay_phase == OverlayPhase::Recording
         && s.settings.streaming_enabled
         && !s.live_preview_text.trim().is_empty())
     .then(|| live_words(s, t));
     let top = top_row(s, t);
-    let accented = s.overlay_phase == OverlayPhase::Recording
-        && (is_command(s) || s.overlay_destination.is_some());
+    let accented = matches!(
+        s.overlay_phase,
+        OverlayPhase::Recording | OverlayPhase::Transcribing | OverlayPhase::Cleaning
+    ) && (is_command(s) || s.overlay_destination.is_some());
     let card = col()
         .key("overlay-pill")
         .w(OVERLAY_PILL_W)
         .radius(12.0)
+        .clip_rounded(12.0)
         .fill(t.pill)
         .border(1.0, if accented { t.accent } else { t.pill_border })
         .shadow(12.0, 28.0, t.shadow)
-        .motion(MORPH)
-        .transition(Transition::offset(0.0, 14.0))
+        .motion(MOTION_SNAP)
+        .transition(Transition::offset(0.0, 6.0).springs(rune::tok::motion::pair::INSTANT))
         .on_hover_change(|s: &mut AppState, over, _| s.pill_hover = over);
     let divider = || el().h(1.0).mx(12.0).fill(t.pill_border);
+    let content = col().key("overlay-content").w(content_w);
 
-    match (words, placement) {
-        _ if s.overlay_phase == OverlayPhase::Error => card.child(problem(s, t)),
-        (Some(words), PreviewPlacement::Below) => card
+    let body = match (words, placement) {
+        _ if s.overlay_phase == OverlayPhase::Error => content.child(problem(s, t)),
+        (Some(words), PreviewPlacement::Below) => content
             .children(top)
-            .child(live_header(s, t))
+            .child(live_header(s, t, content_w))
             .child(divider())
             .child(words),
-        (Some(words), _) => card
+        (Some(words), _) => content
             .children(top)
             .child(words)
             .child(divider())
-            .child(look_band(s))
-            .child(label_row(s, t)),
-        (None, _) => card
+            .child(look_band(s, content_w))
+            .child(label_row(s, t, content_w)),
+        (None, _) => content
             .children(top)
-            .child(look_band(s))
-            .child(label_row(s, t)),
-    }
-    .children(working.then(|| cancel_strip(t)))
+            .child(look_band(s, content_w))
+            .child(label_row(s, t, content_w)),
+    };
+
+    card.child(body).children(action_rail(s, t))
 }
 
 fn is_command(s: &AppState) -> bool {
     s.overlay_notice.as_deref() == Some("Command Mode")
 }
 
-fn look_band(s: &AppState) -> El {
+fn look_band(s: &AppState, width: f32) -> El {
     canvas_live(&s.band)
         .key("overlay-live-band")
-        .size(OVERLAY_PILL_W, BAND_H)
+        .size(width, BAND_H)
         .a11y_hidden()
 }
 
@@ -351,14 +442,25 @@ fn look_band(s: &AppState) -> El {
 fn top_row(s: &AppState, t: &Theme) -> Option<El> {
     let listening = s.overlay_phase == OverlayPhase::Recording;
     let mut badges = Vec::new();
-    if listening && is_command(s) {
-        badges.push((None, "Command Mode".to_owned()));
+    if (listening
+        || matches!(
+            s.overlay_phase,
+            OverlayPhase::Transcribing | OverlayPhase::Cleaning
+        ))
+        && is_command(s)
+    {
+        badges.push((None, "Command Mode".to_owned(), t.accent, t.accent_soft));
     }
     if let Some(destination) = &s.overlay_destination {
-        badges.push((None, destination.clone()));
+        badges.push((None, destination.clone(), t.accent, t.accent_soft));
     }
     if listening && s.hands_free_active {
-        badges.push((Some(&icons::LOCK), "Hands-free".to_owned()));
+        badges.push((
+            Some(&icons::LOCK),
+            "Hands-free".to_owned(),
+            t.accent,
+            t.accent_soft,
+        ));
     }
     if (listening
         || matches!(
@@ -367,7 +469,7 @@ fn top_row(s: &AppState, t: &Theme) -> Option<El> {
         ))
         && let Some((name, _)) = active_profile_badge(s)
     {
-        badges.push((None, name));
+        badges.push((None, name, t.accent, t.accent_soft));
     }
     let language = listening.then(|| language_chip(s, t)).flatten();
     if badges.is_empty() && language.is_none() {
@@ -386,7 +488,7 @@ fn top_row(s: &AppState, t: &Theme) -> Option<El> {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(5.0)
-                    .children(badges.into_iter().map(|(mark, words)| {
+                    .children(badges.into_iter().map(|(mark, words, fill, ink)| {
                         row()
                             .h(BADGE_H)
                             .min_w(0.0)
@@ -394,14 +496,9 @@ fn top_row(s: &AppState, t: &Theme) -> Option<El> {
                             .gap(5.0)
                             .center_y()
                             .radius(BADGE_H / 2.0)
-                            .fill(t.accent.alpha(0.18))
-                            .children(mark.map(|mark| icon(mark, 9.0).color(t.accent_soft)))
-                            .child(
-                                text(words)
-                                    .font(font(11.0, 620.0))
-                                    .color(t.accent_soft)
-                                    .truncate(),
-                            )
+                            .fill(fill.alpha(0.18))
+                            .children(mark.map(|mark| icon(mark, 9.0).color(ink)))
+                            .child(text(words).font(font(11.0, 620.0)).color(ink).truncate())
                     })),
             )
             .children(language),
@@ -482,9 +579,7 @@ fn live_words(s: &AppState, t: &Theme) -> El {
         )
 }
 
-fn live_dot(s: &AppState, t: &Theme) -> El {
-    let accented = is_command(s) || s.overlay_destination.is_some();
-    let tone = if accented { t.accent } else { t.red };
+fn live_dot_colored(tone: Color) -> El {
     el().size(17.0, 17.0)
         .shrink_by(0.0)
         .center()
@@ -494,11 +589,16 @@ fn live_dot(s: &AppState, t: &Theme) -> El {
         .cycle(BREATHE)
 }
 
+fn live_dot(s: &AppState, t: &Theme) -> El {
+    let accented = is_command(s) || s.overlay_destination.is_some();
+    live_dot_colored(if accented { t.accent } else { t.red })
+}
+
 /// The clock and a small copy of the look, above the live words.
-fn live_header(s: &AppState, t: &Theme) -> El {
+fn live_header(s: &AppState, t: &Theme, content_w: f32) -> El {
     let (dot, _, clock) = resolve_label_parts(s);
     let scale = SMALL_LOOK_H / BAND_H;
-    let small_w = OVERLAY_PILL_W * scale;
+    let small_w = content_w * scale;
     row()
         .key("overlay-header")
         .w_full()
@@ -512,48 +612,28 @@ fn live_header(s: &AppState, t: &Theme) -> El {
                 .font(font(13.0, 440.0))
                 .color(t.muted)
         }))
-        .child(if s.pill_hover {
-            row()
-                .grow(1.0)
-                .justify_end()
-                .child(recording_controls(s, t))
-        } else {
+        .child(
             row().grow(1.0).justify_center().child(
                 el().size(small_w, SMALL_LOOK_H).clip_rounded(1.0).child(
-                    look_band(s)
-                        .absolute(
-                            (small_w - OVERLAY_PILL_W) / 2.0,
-                            (SMALL_LOOK_H - BAND_H) / 2.0,
-                        )
+                    look_band(s, content_w)
+                        .absolute((small_w - content_w) / 2.0, (SMALL_LOOK_H - BAND_H) / 2.0)
                         .scale(scale),
                 ),
-            )
-        })
+            ),
+        )
 }
 
-/// What is happening, centered under the look. While the pointer is over the card, its buttons.
-fn label_row(s: &AppState, t: &Theme) -> El {
+/// What is happening, always centered under the look without being covered on hover.
+fn label_row(s: &AppState, t: &Theme, content_w: f32) -> El {
     let phase = s.overlay_phase;
-    let working = matches!(phase, OverlayPhase::Transcribing | OverlayPhase::Cleaning);
     let holder = row()
         .key("overlay-footer")
-        .w(OVERLAY_PILL_W - if working { CANCEL_STRIP } else { 0.0 })
+        .w(content_w)
         .h(LABEL_H)
         .px(12.0)
         .pb(6.0)
         .gap(6.0)
         .center();
-    if s.pill_hover {
-        if phase == OverlayPhase::Recording {
-            return holder.child(recording_controls(s, t));
-        }
-        let finished = s.last_result.as_ref().map(|e| e.text.clone());
-        if phase == OverlayPhase::Done
-            && let Some(words) = finished.filter(|words| !words.trim().is_empty())
-        {
-            return holder.child(copy_chip(s, t, words));
-        }
-    }
     let command = is_command(s);
     let notice = if phase == OverlayPhase::Transcribing {
         Some(s.transcription_label())
@@ -565,8 +645,9 @@ fn label_row(s: &AppState, t: &Theme) -> El {
         OverlayPhase::Recording if s.settings.streaming_enabled => ("Listening", t.text),
         OverlayPhase::Recording => ("Recording", t.text),
         OverlayPhase::Transcribing => ("Transcribing…", t.text),
+        OverlayPhase::Cleaning if command => ("Rewriting…", t.text),
         OverlayPhase::Cleaning => ("Cleaning up…", t.text),
-        OverlayPhase::Done => ("Done", t.text),
+        OverlayPhase::Done => ("Done", t.green_text),
         OverlayPhase::Canceled => ("Canceled", t.text),
         OverlayPhase::Error | OverlayPhase::Idle => ("", t.text),
     };
@@ -588,79 +669,133 @@ fn label_row(s: &AppState, t: &Theme) -> El {
         }))
 }
 
-fn copy_chip(s: &AppState, t: &Theme, words: String) -> El {
+fn rail_shell(t: &Theme, cells: Vec<El>) -> El {
+    let mut stack = col().key("overlay-rail-stack").grow(1.0).h_full();
+    for (idx, cell) in cells.into_iter().enumerate() {
+        if idx > 0 {
+            stack = stack.child(
+                el().key(format!("overlay-rail-div-{idx}"))
+                    .w_full()
+                    .h(1.0)
+                    .fill(t.pill_border),
+            );
+        }
+        stack = stack.child(cell);
+    }
+    row()
+        .key("overlay-action-rail")
+        .pin(None, Some(0.0), Some(0.0), Some(0.0))
+        .w(CANCEL_STRIP)
+        .child(
+            el().key("overlay-rail-sep")
+                .w(1.0)
+                .h_full()
+                .fill(t.pill_border),
+        )
+        .child(stack)
+}
+
+fn rail_button(
+    key: &'static str,
+    label: &str,
+    mark: &'static rune::Icon,
+    size: f32,
+    ink: Color,
+    hover: Color,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .center()
+        .hover_fill(hover)
+        .press_scale(0.92)
+        .child(icon(mark, size).color(ink))
+}
+
+fn copy_rail_button(s: &AppState, t: &Theme, words: String, size: f32, done_tint: bool) -> El {
     let copied = s
         .copied_key
         .as_ref()
         .is_some_and(|(key, _)| key == "overlay-copy");
-    control(
-        t,
-        "overlay-copy",
-        if copied { "Copied" } else { "Copy" },
-        if copied { &icons::CHECK } else { &icons::COPY },
-        t.text,
-    )
-    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+    let (mark, label) = if copied {
+        (&icons::CHECK, "Copied")
+    } else {
+        (&icons::COPY, "Copy")
+    };
+    let ink = if done_tint || copied {
+        t.green_text
+    } else {
+        t.text
+    };
+    let hover = if done_tint {
+        t.green.alpha(0.28)
+    } else {
+        t.hover.alpha(0.85)
+    };
+    let mut btn = rail_button("overlay-copy", label, mark, size, ink, hover);
+    if done_tint {
+        btn = btn.fill(t.green.alpha(0.12));
+    }
+    btn.on_press(move |s: &mut AppState, tx: &mut Tx| {
         s.copy_text("overlay-copy", words.clone(), tx);
     })
 }
 
-/// A button the size of a badge.
-fn control(t: &Theme, key: &'static str, words: &str, mark: &'static rune::Icon, ink: Color) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(words.to_owned())
-        .focusable(true)
-        .h(BADGE_H)
-        .px(8.0)
-        .gap(4.0)
-        .center()
-        .radius(BADGE_H / 2.0)
-        .fill(t.hover.alpha(0.85))
-        .border(1.0, t.pill_border)
-        .hover_border(t.accent)
-        .child(icon(mark, 10.0).color(ink))
-        .child(text(words.to_owned()).font(font(11.0, 620.0)).color(ink))
-}
-
-fn recording_controls(s: &AppState, t: &Theme) -> El {
-    let words = s.live_preview_text.trim();
-    row()
-        .gap(5.0)
-        .center_y()
-        .child(
-            control(t, "overlay-stop", "Stop", &icons::SQUARE, t.red_text)
+/// Unified 44 px right-side action rail across Recording, Working, and Done phases.
+fn action_rail(s: &AppState, t: &Theme) -> Option<El> {
+    match s.overlay_phase {
+        OverlayPhase::Recording => {
+            let mut cells = vec![
+                rail_button(
+                    "overlay-stop",
+                    "Stop",
+                    &icons::SQUARE,
+                    12.0,
+                    t.red_text,
+                    t.red.alpha(0.24),
+                )
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_toggle_dictation(tx)),
-        )
-        .children((!words.is_empty()).then(|| copy_chip(s, t, words.to_owned())))
-        .child(
-            control(t, "overlay-cancel", "Cancel", &icons::X, t.text)
+            ];
+            let words = s.live_preview_text.trim();
+            if !words.is_empty() {
+                cells.push(copy_rail_button(s, t, words.to_owned(), 13.0, false));
+            }
+            cells.push(
+                rail_button(
+                    "overlay-cancel",
+                    "Cancel",
+                    &icons::X,
+                    15.0,
+                    t.text,
+                    t.red.alpha(0.24),
+                )
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_cancel_dictation(tx)),
-        )
-}
-
-/// All of the right end cancels the dictation being worked on.
-fn cancel_strip(t: &Theme) -> El {
-    row()
-        .key("overlay-cancel")
-        .role("button")
-        .label("Cancel")
-        .focusable(true)
-        .pin(None, Some(0.0), Some(0.0), Some(0.0))
-        .w(CANCEL_STRIP)
-        .center_y()
-        .radius(11.0)
-        .hover_fill(t.red.alpha(0.24))
-        .transition(Transition::offset(CANCEL_STRIP, 0.0))
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_cancel_dictation(tx))
-        .child(el().w(1.0).h_full().fill(t.pill_border))
-        .child(
-            row()
-                .grow(1.0)
-                .justify_center()
-                .child(icon(&icons::X, 20.0).color(t.text)),
-        )
+            );
+            Some(rail_shell(t, cells))
+        }
+        OverlayPhase::Transcribing | OverlayPhase::Cleaning => Some(rail_shell(
+            t,
+            vec![
+                rail_button(
+                    "overlay-cancel",
+                    "Cancel",
+                    &icons::X,
+                    18.0,
+                    t.text,
+                    t.red.alpha(0.24),
+                )
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.dispatch_cancel_dictation(tx)),
+            ],
+        )),
+        OverlayPhase::Done => done_copy_words(s)
+            .map(|words| rail_shell(t, vec![copy_rail_button(s, t, words, 15.0, true)])),
+        OverlayPhase::Idle | OverlayPhase::Canceled | OverlayPhase::Error => None,
+    }
 }
 
 /// What went wrong, in full.
@@ -702,6 +837,7 @@ fn problem(s: &AppState, t: &Theme) -> El {
         )
 }
 
+/// Walkthrough overlay unified on the same 300 px pill + 44 px right rail (no 1-click discard).
 fn walkthrough_overlay_pill(s: &AppState, t: &Theme) -> El {
     let wt_id = s
         .active_walkthrough
@@ -712,14 +848,108 @@ fn walkthrough_overlay_pill(s: &AppState, t: &Theme) -> El {
     let snap_id = wt_id.clone();
     let pause_id = wt_id.clone();
     let finish_id = wt_id;
+    let content_w = OVERLAY_PILL_W - CANCEL_STRIP;
+    let (badge_label, badge_fill, badge_ink) = if paused {
+        ("Walkthrough · Paused", t.amber, t.amber_text)
+    } else {
+        ("Walkthrough", t.green, t.green_text)
+    };
 
-    row()
-        .key("overlay-walkthrough-pill")
-        .px(14.0)
-        .h(46.0)
-        .gap(10.0)
+    let top = row()
+        .key("overlay-top-row")
+        .w_full()
+        .px(BADGE_MARGIN)
+        .pt(BADGE_MARGIN)
+        .gap(5.0)
         .center_y()
+        .child(
+            row()
+                .h(BADGE_H)
+                .px(9.0)
+                .center_y()
+                .radius(BADGE_H / 2.0)
+                .fill(badge_fill.alpha(0.18))
+                .child(
+                    text(badge_label)
+                        .font(font(11.0, 620.0))
+                        .color(badge_ink)
+                        .truncate(),
+                ),
+        );
+
+    let footer = row()
+        .key("overlay-footer")
+        .w(content_w)
+        .h(LABEL_H)
+        .px(12.0)
+        .pb(6.0)
+        .gap(6.0)
+        .center()
+        .child(live_dot_colored(if paused { t.amber } else { t.green }))
+        .child(
+            text(if paused { "Paused" } else { "Walkthrough" })
+                .font(font(13.0, 700.0))
+                .color(if paused { t.amber_text } else { t.text }),
+        )
+        .child(
+            text(fmt_clock(s.walkthrough_ui.elapsed_secs as u64))
+                .font(font(13.0, 440.0))
+                .color(t.muted)
+                .pl(2.0),
+        );
+
+    let rail = rail_shell(
+        t,
+        vec![
+            rail_button(
+                "ov-wt-snap",
+                "Snap step",
+                &icons::CAMERA,
+                13.0,
+                t.accent_soft,
+                t.accent.alpha(0.30),
+            )
+            .fill(t.accent.alpha(0.14))
+            .on_press(move |s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.snap_walkthrough(snap_id.clone());
+                }
+            }),
+            rail_button(
+                "ov-wt-pause",
+                if paused { "Resume" } else { "Pause" },
+                if paused { &icons::PLAY } else { &icons::PAUSE },
+                12.0,
+                t.text,
+                t.hover.alpha(0.85),
+            )
+            .on_press(move |s: &mut AppState| {
+                if let Some(b) = s.backend.clone() {
+                    b.pause_walkthrough(pause_id.clone(), !paused);
+                } else {
+                    s.walkthrough_paused = !paused;
+                }
+            }),
+            rail_button(
+                "ov-wt-finish",
+                "Finish walkthrough",
+                &icons::CHECK,
+                14.0,
+                t.green_text,
+                t.green.alpha(0.28),
+            )
+            .fill(t.green.alpha(0.12))
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                crate::pages::walkthrough::finish_walkthrough(s, finish_id.clone(), tx);
+            }),
+        ],
+    );
+
+    col()
+        .key("overlay-walkthrough-pill")
+        .w(OVERLAY_PILL_W)
         .radius(12.0)
+        .clip_rounded(12.0)
         .fill(t.pill)
         .border(
             1.0,
@@ -730,84 +960,39 @@ fn walkthrough_overlay_pill(s: &AppState, t: &Theme) -> El {
             },
         )
         .shadow(12.0, 28.0, t.shadow)
+        .motion(MOTION_SNAP)
+        .transition(Transition::offset(0.0, 6.0).springs(rune::tok::motion::pair::INSTANT))
         .child(
-            el().size(9.0, 9.0)
-                .radius(4.5)
-                .fill(if paused { t.amber } else { t.green })
-                .cycle(BREATHE),
+            col()
+                .key("overlay-content")
+                .w(content_w)
+                .child(top)
+                .child(look_band(s, content_w))
+                .child(footer),
         )
-        .child(
-            text(format!(
-                "{}  {}",
-                if paused { "Paused" } else { "Walkthrough" },
-                fmt_clock(s.walkthrough_ui.elapsed_secs as u64)
-            ))
-            .font(font(12.5, 620.0))
-            .color(t.text),
-        )
-        .child(
-            row()
-                .key("ov-wt-snap")
-                .role("button")
-                .label("Snap step")
-                .focusable(true)
-                .px(10.0)
-                .h(28.0)
-                .gap(5.0)
-                .center()
-                .radius(14.0)
-                .fill(t.accent)
-                .hover_brightness(1.1)
-                .press_scale(0.95)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.snap_walkthrough(snap_id.clone());
-                    }
-                })
-                .child(icon(&icons::CAMERA, 12.0).color(Color::WHITE))
-                .child(text("Snap").font(font(11.5, 650.0)).color(Color::WHITE)),
-        )
-        .child(
-            el().key("ov-wt-pause")
-                .role("button")
-                .label(if paused { "Resume" } else { "Pause" })
-                .focusable(true)
-                .size(28.0, 28.0)
-                .radius(14.0)
-                .center()
-                .fill(t.hover)
-                .hover_fill(t.border_strong)
-                .press_scale(0.94)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.pause_walkthrough(pause_id.clone(), !paused);
-                    } else {
-                        s.walkthrough_paused = !paused;
-                    }
-                })
-                .child(icon(if paused { &icons::PLAY } else { &icons::PAUSE }, 12.0).color(t.text)),
-        )
-        .child(
-            el().key("ov-wt-finish")
-                .role("button")
-                .label("Finish walkthrough")
-                .focusable(true)
-                .size(28.0, 28.0)
-                .radius(14.0)
-                .center()
-                .fill(t.green.alpha(0.24))
-                .hover_fill(t.green.alpha(0.4))
-                .press_scale(0.94)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    crate::pages::walkthrough::finish_walkthrough(s, finish_id.clone(), tx);
-                })
-                .child(icon(&icons::CHECK, 12.0).color(t.green_text)),
-        )
+        .child(rail)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render_overlay_runtime(setup: impl FnOnce(&mut AppState)) -> rune::Runtime<AppState> {
+        let mut state = AppState::new_with_backend(None, true);
+        setup(&mut state);
+        state.repaint_live_shapes(true);
+        let mut rt = rune::Runtime::new(
+            state,
+            |s, cx| {
+                let t = crate::theme::theme_for_state(s, cx.system_dark());
+                col().size(420.0, 268.0).center().child(overlay_pill(s, &t))
+            },
+            (420.0, 268.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt
+    }
 
     #[test]
     fn overlay_position_centers_above_taskbar_and_handles_negative_monitors() {
@@ -862,5 +1047,90 @@ mod tests {
             PreviewPlacement::Hidden
         );
         assert_eq!(resolve_preview_placement("off"), PreviewPlacement::Hidden);
+    }
+
+    #[test]
+    fn right_rail_is_consistent_across_recording_working_done_and_walkthrough() {
+        let mut rt = render_overlay_runtime(|s| {
+            s.overlay_phase = OverlayPhase::Recording;
+            s.live_preview_text.clear();
+        });
+        assert_eq!(
+            overlay_content_width(&rt.state),
+            OVERLAY_PILL_W - CANCEL_STRIP
+        );
+        assert!(rt.find("overlay-action-rail").is_some());
+        let stop = rt.find("overlay-stop").expect("stop button in rail");
+        let cancel_rec = rt.find("overlay-cancel").expect("cancel button in rail");
+        assert!(rt.find("overlay-copy").is_none());
+        // Stop sits directly above Cancel in the same right-edge column.
+        assert!((stop.0 - cancel_rec.0).abs() < 1.0);
+        assert!(stop.1 < cancel_rec.1);
+
+        // Live preview inserts Copy between Stop and Cancel in the same rail.
+        let content_rec = rt.find("overlay-content").expect("recording content");
+        rt.update(|s, _| s.live_preview_text = "Hello unified rail".into());
+        rt.frame(0.016);
+        let stop_p = rt.find("overlay-stop").expect("stop");
+        let copy_p = rt.find("overlay-copy").expect("copy");
+        let cancel_p = rt.find("overlay-cancel").expect("cancel");
+        assert!((stop_p.0 - copy_p.0).abs() < 1.0 && (copy_p.0 - cancel_p.0).abs() < 1.0);
+        assert!(stop_p.1 < copy_p.1 && copy_p.1 < cancel_p.1);
+
+        // Transitioning to Transcribing and Cleaning keeps the exact same rail X & content width.
+        rt.update(|s, _| s.overlay_phase = OverlayPhase::Transcribing);
+        rt.frame(0.016);
+        assert_eq!(
+            overlay_content_width(&rt.state),
+            OVERLAY_PILL_W - CANCEL_STRIP
+        );
+        let content_work = rt.find("overlay-content").expect("working content");
+        let cancel_work = rt.find("overlay-cancel").expect("full-height cancel");
+        assert!(rt.find("overlay-stop").is_none());
+        assert!((cancel_work.0 - cancel_rec.0).abs() < 1.0);
+        assert!((content_work.0 - content_rec.0).abs() < 1.0);
+
+        rt.update(|s, _| s.overlay_phase = OverlayPhase::Cleaning);
+        rt.frame(0.016);
+        assert!(rt.find("overlay-cancel").is_some());
+
+        // Done shows Copy in the right rail when a finished transcript exists.
+        rt.update(|s, _| {
+            s.overlay_phase = OverlayPhase::Done;
+            let mut done_entry = s.history.first().cloned().expect("demo history entry");
+            done_entry.text = "Finished dictation".into();
+            s.last_result = Some(done_entry);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("overlay-copy").is_some());
+        assert!(rt.find("overlay-cancel").is_none());
+
+        // Done with no text and Canceled/Error drop the rail and reclaim full 300 px width.
+        rt.update(|s, _| s.last_result = None);
+        rt.frame(0.016);
+        assert_eq!(overlay_content_width(&rt.state), OVERLAY_PILL_W);
+        assert!(rt.find("overlay-action-rail").is_none());
+
+        rt.update(|s, _| s.overlay_phase = OverlayPhase::Canceled);
+        rt.frame(0.016);
+        assert_eq!(overlay_content_width(&rt.state), OVERLAY_PILL_W);
+        assert!(rt.find("overlay-action-rail").is_none());
+
+        // Walkthrough shares the same right rail for Snap, Pause, Done — with no 1-click Cancel.
+        rt.update(|s, _| {
+            s.overlay_phase = OverlayPhase::Idle;
+            s.walkthrough_recording = true;
+        });
+        rt.frame(0.016);
+        assert_eq!(
+            overlay_content_width(&rt.state),
+            OVERLAY_PILL_W - CANCEL_STRIP
+        );
+        let snap = rt.find("ov-wt-snap").expect("walkthrough snap");
+        let pause = rt.find("ov-wt-pause").expect("walkthrough pause");
+        let finish = rt.find("ov-wt-finish").expect("walkthrough finish");
+        assert!(rt.find("overlay-cancel").is_none());
+        assert!((snap.0 - pause.0).abs() < 1.0 && (pause.0 - finish.0).abs() < 1.0);
+        assert!(snap.1 < pause.1 && pause.1 < finish.1);
     }
 }

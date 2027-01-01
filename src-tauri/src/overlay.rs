@@ -320,7 +320,8 @@ mod native {
         let already_showing = visible();
         tauri::async_runtime::spawn(async move {
             if !already_showing {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                // Give the warm canvas two 30 fps frames to acknowledge paint.
+                tokio::time::sleep(Duration::from_millis(66)).await;
             }
             loop {
                 let (tx, rx) = tokio::sync::oneshot::channel();

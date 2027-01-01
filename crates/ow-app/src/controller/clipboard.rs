@@ -11,6 +11,8 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 
 impl AppController {
+    /// True only for nonempty text sent to the target. A failed shortcut
+    /// can leave a successful manual clipboard fallback behind.
     pub(super) fn paste_dictation(
         &self,
         active: &mut ActiveDictation,
@@ -19,7 +21,7 @@ impl AppController {
         before_ai: Option<String>,
         requested_at: Instant,
         result_at: Instant,
-    ) -> ControllerResult<()> {
+    ) -> ControllerResult<bool> {
         let prefs = self.core_settings_snapshot().paste;
         let cursor = active
             .focus
@@ -76,7 +78,7 @@ impl AppController {
         } else if outcome.snapshot_failed {
             self.emit_ui_event("toast", json!({"message":"Pasted. The previous clipboard could not be saved.", "tone":"warning"}));
         }
-        Ok(())
+        Ok(outcome.pasted && !outcome.delivered_text.trim().is_empty())
     }
 
     pub(super) fn prefetch_clipboard(&self) -> oneshot::Receiver<ClipboardPrefetch> {

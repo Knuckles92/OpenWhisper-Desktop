@@ -159,6 +159,33 @@ fn widen_for_panel(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+/// Whether opening or closing the panel next leaves the window's width alone.
+fn panel_slides(open: bool, growth: Option<f32>, maximized: bool, room: f32) -> bool {
+    maximized
+        || if open {
+            growth.unwrap_or_default()
+        } else {
+            room
+        } < 0.5
+}
+
+/// Keep `panel_slides` ready for the next press, asking about displays only after a change.
+fn refresh_panel_slides(s: &mut AppState, tx: &mut Tx) {
+    let Some(size) = s.window_size else {
+        return;
+    };
+    let now = (
+        size,
+        s.history_open,
+        tx.window_maximized(),
+        s.settings.font_scale,
+    );
+    if s.panel_slides_for.replace(now) != Some(now) {
+        let room = panel_growth(size.0, now.3, primary_work_area());
+        s.panel_slides = panel_slides(now.1, s.panel_growth, now.2, room);
+    }
+}
+
 /// Shared windows (including Snap) also poll the app. Only the main window should resize.
 fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let layout = (s.window_mode, s.settings.font_scale);
@@ -182,6 +209,7 @@ fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     } else if !s.booting {
         widen_for_panel(s, tx);
+        refresh_panel_slides(s, tx);
     }
     poll(s, now, tx)
 }
@@ -253,7 +281,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             b.set_walkthrough_review_dirty(dirty_wt);
         }
     }
-    overlay::close_overlay_when_idle(s);
+    overlay::hide_overlay_when_idle(s);
     overlay::keep_overlay_clear(s);
     windows::sync_secondary_windows(s);
     windows::ink::sync(s, tx);

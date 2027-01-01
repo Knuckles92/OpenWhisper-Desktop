@@ -452,7 +452,7 @@ pub struct AudioSettings {
     pub max_saved_recordings: u32,
     pub max_saved_recordings_mb: u32,
     pub audio_echo_cancellation: bool,
-    /// A short sound when a recording starts, stops or is canceled.
+    /// Sounds for recording start, stop, cancellation and successful text delivery.
     pub recording_sounds: bool,
     pub streaming_enabled: bool,
     pub streaming_chunk_duration: f64,

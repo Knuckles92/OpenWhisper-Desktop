@@ -14,5 +14,7 @@ export * from "./stateMachine";
 export {
   WaveformOverlay,
   formatLanguageLabel,
+  resolveOverlayRailKind,
+  type OverlayRailKind,
   type WaveformOverlayProps,
 } from "./WaveformOverlay";

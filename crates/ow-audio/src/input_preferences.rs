@@ -111,11 +111,48 @@ impl InputPreferences {
             .map_or_else(|| token(&device.key()), token)
     }
 
+    /// The recorder already ranks saved name/API pairs against live devices.
+    /// Only bare legacy IDs need an extra lookup before capture starts.
+    #[must_use]
+    pub fn into_capture_keys(self, list: impl FnOnce() -> Vec<AudioDevice>) -> Vec<DeviceKey> {
+        if self.0.iter().any(|key| key.host_api.is_empty()) {
+            self.capture_keys(&list())
+        } else {
+            self.0
+        }
+    }
+
     #[must_use]
     pub fn capture_keys(&self, devices: &[AudioDevice]) -> Vec<DeviceKey> {
         self.0
             .iter()
             .map(|key| resolve(key, devices).map_or_else(|| key.clone(), AudioDevice::key))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{AudioBackend, FakeAudioBackend};
+
+    #[test]
+    fn only_legacy_ids_require_a_device_lookup_before_ranking() {
+        let (backend, _) = FakeAudioBackend::manual(16_000, 1);
+        let devices = backend.list_input_devices().unwrap();
+        let mic = &devices[0];
+        let no_scan = || panic!("unexpected device enumeration");
+        assert!(
+            InputPreferences::default()
+                .into_capture_keys(no_scan)
+                .is_empty()
+        );
+        let saved = InputPreferences::read(Some(&json!(mic.key())), &[]);
+        assert_eq!(saved.into_capture_keys(no_scan), vec![mic.key()]);
+        let legacy = InputPreferences::read(Some(&json!(mic.id)), &[]);
+        assert_eq!(
+            legacy.into_capture_keys(|| devices.clone()),
+            vec![mic.key()]
+        );
     }
 }

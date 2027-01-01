@@ -16,6 +16,8 @@ use ow_walkthrough::desktop::UiWalkthroughSummary;
 use rune::{
     Color, El, Icon, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text, text_input,
 };
+use std::borrow::Cow;
+use std::rc::Rc;
 
 /// How many saved walkthroughs show their first screenshot.
 pub const THUMBS_SHOWN: usize = 60;
@@ -224,6 +226,43 @@ fn count_line(t: &Theme, words: String) -> El {
         .pl(3.0)
 }
 
+/// The cards of a list, building only those near the view. `shown` holds their places in
+/// `all`; `name` is the key each card is found by.
+fn cards<T: 'static>(
+    t: &Theme,
+    key: &'static str,
+    shown: Vec<usize>,
+    usual_height: f32,
+    all: fn(&AppState) -> &[T],
+    name: fn(&T) -> String,
+    build: fn(&AppState, &Theme, &T) -> El,
+) -> El {
+    let t = *t;
+    let shown = Rc::new(shown);
+    let keys = Rc::clone(&shown);
+    col()
+        .key(key)
+        .w_full()
+        .gap(12.0)
+        .virtual_overscan(1.0, 0.5)
+        .virtual_rows(
+            shown.len(),
+            usual_height,
+            move |s: &AppState, i| {
+                keys.get(i).and_then(|&at| all(s).get(at)).map_or_else(
+                    || Cow::Owned(format!("{key}-{i}")),
+                    |item| Cow::Owned(name(item)),
+                )
+            },
+            move |s: &AppState, i| {
+                shown
+                    .get(i)
+                    .and_then(|&at| all(s).get(at))
+                    .map_or_else(el, |item| build(s, &t, item))
+            },
+        )
+}
+
 fn empty(t: &Theme, words: &'static str) -> El {
     text(words)
         .font(font(12.0, 440.0).lh(17.0))
@@ -393,34 +432,41 @@ fn clear_history_search(s: &mut AppState, _: &mut Tx) {
     requery(s);
 }
 
-fn shown_entries(s: &AppState) -> Vec<&UiHistoryEntry> {
-    let day = s
-        .history_day_filter
-        .and_then(|(y, m, d)| chrono::NaiveDate::from_ymd_opt(y, m, d));
-    let entries = if s.history_day_filter.is_some() {
+/// The entries the panel filters: the whole archive for a chosen day, else the recent ones.
+fn entries(s: &AppState) -> &[UiHistoryEntry] {
+    if s.history_day_filter.is_some() {
         s.archive
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(&[][..], |a| a.entries.as_slice())
     } else {
         &s.history
-    };
+    }
+}
+
+/// The places in [`entries`] that match the search and filters.
+fn shown_entries(s: &AppState) -> Vec<usize> {
+    let day = s
+        .history_day_filter
+        .and_then(|(y, m, d)| chrono::NaiveDate::from_ymd_opt(y, m, d));
     let query = s.history_query.text.trim().to_lowercase();
     let search_here = !query.is_empty() && (s.backend.is_none() || day.is_some());
-    entries
+    entries(s)
         .iter()
-        .filter(|e| !s.history_starred_only || e.starred)
-        .filter(|e| {
+        .enumerate()
+        .filter(|(_, e)| !s.history_starred_only || e.starred)
+        .filter(|(_, e)| {
             s.history_source_filter
                 .as_ref()
                 .is_none_or(|source| e.source.eq_ignore_ascii_case(source))
         })
-        .filter(|e| day.is_none() || local_day(&e.created_at) == day)
-        .filter(|e| {
+        .filter(|(_, e)| day.is_none() || local_day(&e.created_at) == day)
+        .filter(|(_, e)| {
             !search_here
                 || e.text.to_lowercase().contains(&query)
                 || e.title.to_lowercase().contains(&query)
         })
+        .map(|(at, _)| at)
         .collect()
 }
 
@@ -454,7 +500,15 @@ fn history(s: &AppState, t: &Theme) -> El {
                 },
             ))
             .children(filter_chips(s, t))
-            .children(shown.into_iter().map(|e| history_card(s, t, e)));
+            .child(cards(
+                t,
+                "hist-rows",
+                shown,
+                150.0,
+                entries,
+                |e| format!("hist-row-{}", e.id),
+                history_card,
+            ));
     }
     panel(
         t,
@@ -883,12 +937,14 @@ fn walkthroughs(s: &AppState, t: &Theme) -> El {
     let shown: Vec<_> = s
         .walkthroughs
         .iter()
-        .filter(|w| {
+        .enumerate()
+        .filter(|(_, w)| {
             matches(
                 &s.walkthrough_query,
                 &[&w.title, w.reference.as_deref().unwrap_or_default()],
             )
         })
+        .map(|(at, _)| at)
         .collect();
     let list = if shown.is_empty() {
         col().child(empty(
@@ -909,7 +965,15 @@ fn walkthroughs(s: &AppState, t: &Theme) -> El {
                     if shown.len() == 1 { "" } else { "s" }
                 ),
             ))
-            .children(shown.into_iter().map(|w| walkthrough_card(s, t, w)))
+            .child(cards(
+                t,
+                "sb-wt-rows",
+                shown,
+                190.0,
+                |s| &s.walkthroughs,
+                |w| format!("sb-wt-{}", w.id),
+                walkthrough_card,
+            ))
     };
     let head = row()
         .w_full()
@@ -1017,7 +1081,8 @@ fn meetings(s: &AppState, t: &Theme) -> El {
     let shown: Vec<_> = s
         .meetings
         .iter()
-        .filter(|m| {
+        .enumerate()
+        .filter(|(_, m)| {
             matches(
                 &s.meeting_query,
                 &[
@@ -1027,6 +1092,7 @@ fn meetings(s: &AppState, t: &Theme) -> El {
                 ],
             )
         })
+        .map(|(at, _)| at)
         .collect();
     let list = if shown.is_empty() {
         col().child(empty(
@@ -1047,7 +1113,15 @@ fn meetings(s: &AppState, t: &Theme) -> El {
                     if shown.len() == 1 { "" } else { "s" }
                 ),
             ))
-            .children(shown.into_iter().map(|m| meeting_card(s, t, m)))
+            .child(cards(
+                t,
+                "sb-mtg-rows",
+                shown,
+                150.0,
+                |s| &s.meetings,
+                |m| format!("sb-mtg-{}", m.id),
+                meeting_card,
+            ))
     };
     panel(
         t,
