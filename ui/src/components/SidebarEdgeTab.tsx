@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 
 export interface SidebarEdgeTabProps {
   open: boolean;
@@ -19,7 +19,7 @@ export function SidebarEdgeTab({ open, label, onToggle }: SidebarEdgeTabProps) {
         aria-label={`${action} ${label} sidebar`}
         aria-expanded={open}
       >
-        {open ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+        <ChevronLeft size={14} className="ow-edge-tab__icon" aria-hidden="true" />
       </button>
     </div>
   );

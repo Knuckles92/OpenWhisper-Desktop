@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Calendar,
   Copy,
@@ -79,6 +79,7 @@ export interface HistorySidebarProps {
   open: boolean;
   mode: SidebarTab;
   refreshToken?: number;
+  edgeTab?: ReactNode;
   onClose: () => void;
   onOpenMeetingReader: (detail: MeetingDetail) => void;
   onOpenCalendar: () => void;
@@ -115,6 +116,7 @@ export function HistorySidebar({
   open,
   mode,
   refreshToken = 0,
+  edgeTab,
   onOpenMeetingReader,
   onOpenCalendar,
   onOpenWalkthroughLibrary,
@@ -126,6 +128,14 @@ export function HistorySidebar({
   const [localHistory, setHistory] = useState<HistoryEntry[]>([]);
   const [walkthroughs, setWalkthroughs] = useState<WalkthroughSummary[]>([]);
   const [localMeetings, setMeetings] = useState<MeetingSummary[]>([]);
+  const [loadedModes, setLoadedModes] = useState<Record<SidebarTab, boolean>>({
+    history: false,
+    walkthroughs: false,
+    meetings: false,
+  });
+  // Keep paired records and event listeners alive through the 240ms close slide
+  // so rows never vanish mid-transition while closing.
+  const [keepAlive, setKeepAlive] = useState(open);
   const [pending, setPending] = useState<HistoryEntry[]>([]);
   const [page, setPage] = useState(0);
   const retry = retryPage(pending, page);
@@ -161,7 +171,8 @@ export function HistorySidebar({
     ? shownVersion === "original" ? selectedEntry.rawText : selectedEntry.aiText ?? selectedEntry.text
     : "";
   const [fetching, setFetching] = useState("");
-  const paired = usePairedRecords(!open || mode === "walkthroughs" ? null : mode === "history" ? "dictation" : "meeting", debouncedQuery ? 500 : 100, refreshToken);
+  const drawerActive = open || keepAlive;
+  const paired = usePairedRecords(!drawerActive || mode === "walkthroughs" ? null : mode === "history" ? "dictation" : "meeting", debouncedQuery ? 500 : 100, refreshToken);
   const history = useMemo(() => {
     const q = debouncedQuery.toLowerCase();
     const rows = mergeCopies(localHistory, paired.list?.dictations ?? [], paired.list);
@@ -171,6 +182,19 @@ export function HistorySidebar({
   }, [localHistory, paired.list, debouncedQuery]);
   const meetings = useMemo(() => mergeCopies(localMeetings, paired.list?.meetings ?? [], paired.list), [localMeetings, paired.list]);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setKeepAlive(true);
+      return;
+    }
+    if (typeof document !== "undefined" && sidebarRef.current?.contains(document.activeElement)) {
+      (document.activeElement as HTMLElement).blur();
+    }
+    const id = window.setTimeout(() => setKeepAlive(false), 260);
+    return () => window.clearTimeout(id);
+  }, [open]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 200);
@@ -238,13 +262,17 @@ export function HistorySidebar({
         setMeetingsError(String(err));
       } else onNotify("error", `Could not load ${mode}: ${String(err)}`);
     } finally {
-      if (mode === "meetings" && version === loadVersion.current) setMeetingsLoading(false);
+      if (version === loadVersion.current) {
+        if (mode === "meetings") setMeetingsLoading(false);
+        setLoadedModes((prev) => (prev[mode] ? prev : { ...prev, [mode]: true }));
+      }
     }
   }, [mode, debouncedQuery, onNotify]);
 
   useEffect(() => {
     if (!open) {
       ++loadVersion.current;
+      setMenuOpen(false);
       setEditingMeeting(null);
       setArchive(false);
       setSelectedEntry(null);
@@ -259,7 +287,7 @@ export function HistorySidebar({
   }, [open, loadData, refreshToken]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!drawerActive) return;
     let active = true;
     const unlisteners: Array<() => void> = [];
     void Promise.all([
@@ -310,7 +338,7 @@ export function HistorySidebar({
       active = false;
       unlisteners.forEach((f) => f());
     };
-  }, [open, mode, loadData, selectedEntry?.id, selectedEntry?.storedOn]);
+  }, [drawerActive, mode, loadData, selectedEntry?.id, selectedEntry?.storedOn]);
 
   const filteredMeetings = useMemo(() => {
     const q = debouncedQuery.toLowerCase();
@@ -337,8 +365,6 @@ export function HistorySidebar({
     clearPlayback();
     void stopHistoryPlayback(playback.initial.path);
   }, [open, mode, playback, clearPlayback]);
-
-  if (!open) return null;
 
   function closeEntry() {
     if (playingInDialog && playback) {
@@ -615,8 +641,18 @@ export function HistorySidebar({
           : `${itemCount} ${itemCount === 1 ? "entry" : "entries"}`;
 
   return (
-    <aside id="historySidebar" className="ow-sidebar" aria-label={heading}>
-      {/* Sidebar Header */}
+    <>
+      <div className={`ow-sidebar-drawer ${open ? "ow-sidebar-drawer--open" : ""}`}>
+        {edgeTab}
+        <aside
+          ref={sidebarRef}
+          id="historySidebar"
+          className="ow-sidebar"
+          aria-label={heading}
+          aria-hidden={open ? "false" : "true"}
+          inert={!open}
+        >
+          {/* Sidebar Header */}
       <div className="ow-sidebar__header">
         <div className="ow-sidebar__header-left">
           {mode !== "walkthroughs" && (
@@ -789,9 +825,11 @@ export function HistorySidebar({
               </div>
             )}
             {history.length === 0 && pending.length === 0 ? (
-              <div className="ow-sidebar__empty">
-                {debouncedQuery ? "No matching entries" : "No history yet"}
-              </div>
+              loadedModes.history ? (
+                <div className="ow-sidebar__empty">
+                  {debouncedQuery ? "No matching entries" : "No history yet"}
+                </div>
+              ) : null
             ) : (
               [...retry.shown, ...history].map((item, index) => {
                 const isPlaying = playingId === recordKey(item);
@@ -918,9 +956,11 @@ export function HistorySidebar({
         {mode === "walkthroughs" && (
           <>
             {walkthroughs.length === 0 ? (
-              <div className="ow-sidebar__empty">
-                {debouncedQuery ? "No matching walkthroughs" : "No walkthroughs yet"}
-              </div>
+              loadedModes.walkthroughs ? (
+                <div className="ow-sidebar__empty">
+                  {debouncedQuery ? "No matching walkthroughs" : "No walkthroughs yet"}
+                </div>
+              ) : null
             ) : (
               walkthroughs.map(wt => <WalkthroughSidebarCard key={wt.id} item={wt}
                 onNotesChanged={() => void loadData()}
@@ -945,7 +985,10 @@ export function HistorySidebar({
           </div>}
         </>}
       </div>
+        </aside>
+      </div>
 
+      {/* Modals stay outside the transformed drawer so fixed positioning covers the full window. */}
       {editingMeeting && <MeetingReaderEditor meeting={editingMeeting} mode="edit"
         onClose={() => setEditingMeeting(null)}
         onSaved={() => { setEditingMeeting(null); void loadData(); onNotify("success", "Meeting saved."); }} />}
@@ -1177,6 +1220,6 @@ export function HistorySidebar({
       </Modal>
       {deleteRecord && <DeleteRecordDialog item={deleteRecord} onCancel={() => setDeleteRecord(null)}
         onWarning={text => onNotify("warning", text)} onDelete={audio => remove(deleteRecord, audio)} />}
-    </aside>
+    </>
   );
 }

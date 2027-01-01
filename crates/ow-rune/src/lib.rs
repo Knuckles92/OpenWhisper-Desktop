@@ -123,69 +123,6 @@ fn fit_window_size(mode: WindowMode, font_scale: u16, work_area: Option<(f32, f3
     )
 }
 
-fn panel_growth(width: f32, font_scale: u16, work_area: Option<(f32, f32)>) -> f32 {
-    let panel = shell::HISTORY_WIDTH * f32::from(font_scale.clamp(90, 130)) / 100.0;
-    work_area.map_or(panel, |(w, _)| (w - 32.0 - width).clamp(0.0, panel))
-}
-
-/// Give back only the space the panel could actually use, even if text size changed.
-fn widen_for_panel(s: &mut AppState, tx: &mut Tx) {
-    if s.window_mode != WindowMode::Normal {
-        s.panel_growth = None;
-        return;
-    }
-    if s.history_open == s.panel_growth.is_some() || tx.window_maximized() {
-        return;
-    }
-    let Some((width, height)) = s.window_size else {
-        return;
-    };
-    let target = if s.history_open {
-        let growth = panel_growth(width, s.settings.font_scale, primary_work_area());
-        s.panel_growth = Some(growth);
-        width + growth
-    } else {
-        (width - s.panel_growth.take().unwrap_or_default()).max(
-            scaled_min_size(
-                WindowMode::Normal,
-                s.settings.font_scale,
-                primary_work_area(),
-            )
-            .0,
-        )
-    };
-    if (target - width).abs() >= 0.5 {
-        tx.resize_window((target, height));
-    }
-}
-
-/// Whether opening or closing the panel next leaves the window's width alone.
-fn panel_slides(open: bool, growth: Option<f32>, maximized: bool, room: f32) -> bool {
-    maximized
-        || if open {
-            growth.unwrap_or_default()
-        } else {
-            room
-        } < 0.5
-}
-
-/// Keep `panel_slides` ready for the next press, asking about displays only after a change.
-fn refresh_panel_slides(s: &mut AppState, tx: &mut Tx) {
-    let Some(size) = s.window_size else {
-        return;
-    };
-    let now = (
-        size,
-        s.history_open,
-        tx.window_maximized(),
-        s.settings.font_scale,
-    );
-    if s.panel_slides_for.replace(now) != Some(now) {
-        let room = panel_growth(size.0, now.3, primary_work_area());
-        s.panel_slides = panel_slides(now.1, s.panel_growth, now.2, room);
-    }
-}
-
 /// Shared windows (including Snap) also poll the app. Only the main window should resize.
 fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let layout = (s.window_mode, s.settings.font_scale);
@@ -199,7 +136,6 @@ fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             tx.center_window();
         } else if previous.is_some_and(|(mode, _)| mode != s.window_mode) {
             tx.resize_window(fit_window_size(layout.0, layout.1, area));
-            s.panel_growth = None;
         } else if let Some((w, h)) = s.window_size
             && !tx.window_maximized()
             && (w < minimum.0 || h < minimum.1)
@@ -207,9 +143,6 @@ fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             // Keep a user's custom window size when it already accommodates larger text.
             tx.resize_window((w.max(minimum.0), h.max(minimum.1)));
         }
-    } else if !s.booting {
-        widen_for_panel(s, tx);
-        refresh_panel_slides(s, tx);
     }
     poll(s, now, tx)
 }

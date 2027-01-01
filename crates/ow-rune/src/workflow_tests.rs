@@ -689,20 +689,21 @@ fn opening_another_workspace_does_not_leave_settings_in_front() {
 }
 
 #[test]
-fn history_only_gives_back_the_width_it_added() {
-    let area = Some((1366.0, 720.0));
-    assert_eq!(panel_growth(1167.0, 100, area), 167.0);
-    assert_eq!(panel_growth(1334.0, 100, area), 0.0);
-    assert_eq!(panel_growth(800.0, 100, area), shell::HISTORY_WIDTH);
-    // It slides only when the window keeps its width.
-    assert!(panel_slides(false, None, false, 0.0) && panel_slides(false, None, true, 380.0));
-    assert!(!panel_slides(false, None, false, 167.0));
-    assert!(panel_slides(true, Some(0.0), false, 380.0));
-    assert!(!panel_slides(true, Some(167.0), false, 0.0));
-    let mut rt = desktop((420.0, 520.0));
+fn history_drawer_overlays_without_shifting_the_main_stage() {
+    let mut rt = desktop((1167.0, 710.0));
+    let before = place(&rt, "main-stage");
     shortcut(&mut rt, Key::Command('h'), false);
     rt.frame(1.0);
-    let [_, y, _, h] = place(&rt, "history-sidebar");
+    assert!(rt.find("history-sidebar").is_some());
+    assert_eq!(place(&rt, "main-stage"), before);
+    shortcut(&mut rt, Key::Command('h'), false);
+    rt.frame(1.0);
+    assert_eq!(place(&rt, "main-stage"), before);
+
+    let mut narrow = desktop((420.0, 520.0));
+    shortcut(&mut narrow, Key::Command('h'), false);
+    narrow.frame(1.0);
+    let [_, y, _, h] = place(&narrow, "history-sidebar");
     assert!(y + h <= 520.0);
 }
 

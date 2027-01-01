@@ -24,6 +24,10 @@
   position: relative;
 }
 
+.ow-shell__body--has-drawer {
+  padding-right: 24px;
+}
+
 .ow-shell__main {
   flex: 1;
   min-width: 0;

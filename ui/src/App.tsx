@@ -776,7 +776,7 @@ export function App() {
         />
 
         {/* Body */}
-        <div className="ow-shell__body">
+        <div className={`ow-shell__body ${!compactMode && !hostMode ? "ow-shell__body--has-drawer" : ""}`}>
           <div className="ow-shell__main">
             {appInfo?.platform === "macos" && <Suspense fallback={null}>
               <MacPermissions settings={settings} save={handleUpdateSettings} report={msg => notify("error", msg)}/>
@@ -950,26 +950,26 @@ export function App() {
             )}
           </div>
 
-          {/* Right edge tab + collapsible contextual sidebar (Normal Mode only) */}
+          {/* Right edge tab + slide-over contextual sidebar (Normal Mode only) */}
           {!compactMode && !hostMode && (
-            <>
-              <SidebarEdgeTab
-                open={sidebarOpen}
-                label={sidebarEdgeLabel}
-                onToggle={() => setSidebarOpen((v) => !v)}
-              />
-              <HistorySidebar
-                onOpenMeetingReader={handleOpenMeetingReader}
-                open={sidebarOpen}
-                mode={sidebarMode}
-                refreshToken={sidebarRefreshToken}
-                onClose={() => setSidebarOpen(false)}
-                onOpenCalendar={() => setCalendarOpen(true)}
-                onOpenWalkthroughLibrary={handleOpenLibrary}
-                onOpenTranscriptViewer={handleOpenTranscriptViewer}
-                onNotify={notify}
-              />
-            </>
+            <HistorySidebar
+              onOpenMeetingReader={handleOpenMeetingReader}
+              open={sidebarOpen}
+              mode={sidebarMode}
+              refreshToken={sidebarRefreshToken}
+              edgeTab={
+                <SidebarEdgeTab
+                  open={sidebarOpen}
+                  label={sidebarEdgeLabel}
+                  onToggle={() => setSidebarOpen((v) => !v)}
+                />
+              }
+              onClose={() => setSidebarOpen(false)}
+              onOpenCalendar={() => setCalendarOpen(true)}
+              onOpenWalkthroughLibrary={handleOpenLibrary}
+              onOpenTranscriptViewer={handleOpenTranscriptViewer}
+              onNotify={notify}
+            />
           )}
         </div>
 

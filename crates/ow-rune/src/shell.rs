@@ -12,8 +12,7 @@ use crate::theme::{MOTION_GLIDE, MOTION_POP, MOTION_SNAP, Theme, blend, font};
 use crate::widgets::{fmt_clock, icon_button};
 use crate::windows;
 use rune::{
-    ChromeInsets, Color, Cursor, El, Icon, Spring, SurfaceFit, Transition, Tx, col, el, icon, row,
-    text,
+    ChromeInsets, Color, Cursor, El, Icon, SurfaceFit, Transition, Tx, col, el, icon, row, text,
 };
 
 /// Height of the bar with the File, View and Help menus.
@@ -251,13 +250,8 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
 
     let [w, h] = size;
     let wide = w >= WIDE_BREAKPOINT;
-    let beside = if wide && s.history_open {
-        HISTORY_WIDTH
-    } else {
-        0.0
-    };
     let rail_w = if wide { RAIL_WIDTH } else { COMPACT_RAIL_WIDTH };
-    let content_w = (w - beside - rail_w).max(320.0);
+    let content_w = (w - rail_w).max(320.0);
 
     let columns = content_w >= 760.0;
     let main_page = match s.page {
@@ -364,33 +358,16 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
         );
     }
 
-    let glide = panel_motion(s);
-    if wide {
-        root = root.child(
-            row()
-                .key("workspace")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(
-                    col()
-                        .key("workspace-body")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .motion(glide)
-                        .child(page_row)
-                        .child(pages::history_panel::edge_tab(s, t, 0.0)),
-                )
-                .child(history_drawer(s, t).h_full()),
-        );
-    } else {
-        let beside = if s.history_open { HISTORY_WIDTH } else { 0.0 };
-        root = root
-            .child(page_row)
+    let beside = if s.history_open { HISTORY_WIDTH } else { 0.0 };
+    root = root.child(
+        el().key("workspace")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(page_row.w_full().h_full())
             .child(
                 history_drawer(s, t)
-                    .pin(None, Some(TITLEBAR_HEIGHT), Some(0.0), Some(0.0))
+                    .pin(None, Some(0.0), Some(0.0), Some(0.0))
                     .shadow(
                         0.0,
                         30.0,
@@ -401,8 +378,8 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                         },
                     ),
             )
-            .child(pages::history_panel::edge_tab(s, t, beside).motion(glide));
-    }
+            .child(pages::history_panel::edge_tab(s, t, beside).motion(MOTION_GLIDE)),
+    );
 
     // In headless snapshots, show active floating secondary surfaces inline so scenes can verify them.
     if rune::is_headless() {
@@ -451,31 +428,16 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
     attach_global_overlays(root, s, t, size)
 }
 
-/// How the page and the side panel share their edge while the panel opens or closes.
-fn panel_motion(s: &AppState) -> Spring {
-    if s.panel_slides {
-        MOTION_GLIDE
-    } else {
-        Spring::NONE
-    }
-}
-
-/// The side panel's place at the right. Its width opens and closes, and the panel inside keeps
-/// its full width, so nothing in it wraps again on the way.
+/// The side panel's place at the right. Its width opens and closes as an overlay drawer while
+/// the panel inside keeps its full width, so nothing in the drawer or on the main page shifts.
 fn history_drawer(s: &AppState, t: &Theme) -> El {
-    let arrive = if s.panel_slides {
-        // An offset enters solid, where a plain transition fades in over the page.
-        Transition::offset(0.5, 0.0)
-    } else {
-        // The window has already made the room, so the panel crosses it.
-        Transition::offset(HISTORY_WIDTH, 0.0)
-    }
-    .fade_last(0.05);
+    // An offset enters solid, where a plain transition fades in over the page.
+    let arrive = Transition::offset(0.5, 0.0).fade_last(0.05);
     el().key("history-drawer")
         .w(if s.history_open { HISTORY_WIDTH } else { 0.0 })
         .shrink_by(0.0)
         .clip_x()
-        .motion(panel_motion(s))
+        .motion(MOTION_GLIDE)
         .children(s.history_open.then(|| {
             el().key("history-drawer-inner")
                 .pin(Some(0.0), Some(0.0), None, Some(0.0))
@@ -972,11 +934,13 @@ mod tests {
     }
 
     #[test]
-    fn side_panel_slides_with_the_page_and_never_overshoots() {
+    fn side_panel_slides_over_the_page_without_moving_it_or_overshooting() {
         for page in [Page::QuickRecord, Page::Walkthrough, Page::Meeting] {
-            for width in [1400.0_f32, 700.0] {
+            for width in [1400.0_f32, 1167.0, 700.0] {
                 let mut rt = panel_runtime((width, 760.0), page);
                 assert!(rect(&rt, "history-sidebar").is_none());
+                let stage_before = rect(&rt, "main-stage").expect("main-stage");
+                let page_row_before = rect(&rt, "page-row").expect("page-row");
                 for open in [true, false] {
                     let (x, y) = rt.find("history-edge-open").expect("edge tab");
                     rt.pointer_down(x, y);
@@ -988,6 +952,16 @@ mod tests {
                         let moving = rt.frame(1.0 / 120.0);
                         let drawer = rect(&rt, "history-drawer").expect("drawer");
                         let tab = rect(&rt, "history-edge-wrap").expect("tab");
+                        assert_eq!(
+                            rect(&rt, "main-stage").expect("main-stage"),
+                            stage_before,
+                            "{page:?} at {width}: main-stage shifted while toggling History"
+                        );
+                        assert_eq!(
+                            rect(&rt, "page-row").expect("page-row"),
+                            page_row_before,
+                            "{page:?} at {width}: page-row shifted while toggling History"
+                        );
                         assert!(
                             (tab[0] + tab[2] - (width - drawer[2])).abs() <= 1.5,
                             "{page:?} at {width}: tab {tab:?} left the drawer {drawer:?}"
@@ -1015,18 +989,15 @@ mod tests {
     }
 
     #[test]
-    fn side_panel_lands_at_once_with_reduced_motion_or_a_growing_window() {
-        for reduced in [true, false] {
-            let mut rt = panel_runtime((1400.0, 760.0), Page::QuickRecord);
-            rt.set_system_reduced_motion(reduced);
-            rt.state.panel_slides = reduced;
-            rt.frame(0.0);
-            rt.update(|s, _| s.history_open = true);
-            rt.frame(0.0);
-            rt.frame(1.0 / 120.0);
-            let drawer = rect(&rt, "history-drawer").expect("drawer");
-            assert!((drawer[2] - HISTORY_WIDTH).abs() < 0.5, "{drawer:?}");
-        }
+    fn side_panel_lands_at_once_with_reduced_motion() {
+        let mut rt = panel_runtime((1400.0, 760.0), Page::QuickRecord);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        rt.update(|s, _| s.history_open = true);
+        rt.frame(0.0);
+        rt.frame(1.0 / 120.0);
+        let drawer = rect(&rt, "history-drawer").expect("drawer");
+        assert!((drawer[2] - HISTORY_WIDTH).abs() < 0.5, "{drawer:?}");
     }
 
     #[test]
