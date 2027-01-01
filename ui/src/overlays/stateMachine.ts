@@ -258,6 +258,11 @@ export class OverlayStateMachine implements VisualHost {
     return LISTENING_STATES.has(this.state);
   }
 
+  // Both canvas layouts show a trace immediately, including with labels off.
+  public get listeningGrowth(): number {
+    return 0.2 + 0.8 * easeOutCubic(phase(this.listenElapsed, 0, 0.18));
+  }
+
   public get isPreviewTextState(): boolean {
     return PREVIEW_TEXT_STATES.has(this.state);
   }
@@ -737,7 +742,6 @@ export class OverlayStateMachine implements VisualHost {
           drawEdgeFlash(ctx, bounds, this.listenElapsed, 0, tone, this.theme);
         }
 
-        const grow = easeOutCubic(phase(this.listenElapsed, 0.05, 0.4));
         ctx.save();
         if (topOffset > 0) {
           ctx.beginPath();
@@ -745,7 +749,7 @@ export class OverlayStateMachine implements VisualHost {
           ctx.clip();
           ctx.translate(0, topOffset);
         }
-        this.visual.draw(ctx, grow);
+        this.visual.draw(ctx, this.listeningGrowth);
         if (this.visual.usesParticles && this.look !== "classic") {
           this.particles.drawParticles(ctx, this.theme);
         }
@@ -944,7 +948,6 @@ export class OverlayStateMachine implements VisualHost {
       area,
       this.overlayWidth
     );
-    const grow = easeOutCubic(phase(this.listenElapsed, 0.05, 0.4));
 
     ctx.save();
     ctx.beginPath();
@@ -956,7 +959,7 @@ export class OverlayStateMachine implements VisualHost {
     const prevBandWidth = this.visual.bandWidth;
     this.visual.bandWidth = transform.bandWidth;
     try {
-      this.visual.draw(ctx, grow);
+      this.visual.draw(ctx, this.listeningGrowth);
     } finally {
       this.visual.bandWidth = prevBandWidth;
       ctx.restore();

@@ -11,7 +11,7 @@
 use crate::icons;
 use crate::looks::BAND_H;
 use crate::state::{AppState, CANCEL_STRIP, OVERLAY_PILL_W, OverlayPhase};
-use crate::theme::{MORPH, Theme, font};
+use crate::theme::{MOTION_SNAP, Theme, font};
 use crate::widgets::fmt_clock;
 use ow_app::controller::UiAppSettingsPatch;
 use rune::{
@@ -155,7 +155,7 @@ fn overlay_spot() -> Option<(i32, i32)> {
 
 /// Move the open overlay when Windows Search or Start opens over it, and back afterwards.
 pub fn keep_overlay_clear(s: &mut AppState) {
-    if !cfg!(windows) || rune::is_headless() {
+    if !cfg!(windows) || rune::is_headless() || s.overlay_visibility != Visibility::Visible {
         return;
     }
     let (Some(window), Some((at, checked))) = (&s.overlay_window, s.overlay_spot) else {
@@ -171,15 +171,55 @@ pub fn keep_overlay_clear(s: &mut AppState) {
     s.overlay_spot = Some((spot, Instant::now()));
 }
 
+// The native window outlives the pill. Prepare its renderer once, then
+// keep it hidden and unscheduled between recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Prepared,
+    Visible,
+    Fading(Instant),
+    Hidden,
+}
+
+impl Visibility {
+    pub(crate) fn needs_frame(self) -> bool {
+        matches!(self, Self::Visible | Self::Fading(_))
+    }
+}
+
+pub(crate) fn prepare_overlay(s: &mut AppState, tx: &mut Tx) {
+    if !rune::is_headless() && s.settings.overlay_look != "hidden" && s.overlay_window.is_none() {
+        create_overlay(s, tx, true);
+    }
+}
+
 pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
     if rune::is_headless() || s.settings.overlay_look == "hidden" {
         return;
     }
-    if s.overlay_window.as_ref().is_some_and(|w| !w.is_closed()) {
+    let Some(window) = s.overlay_window.as_ref().filter(|w| !w.is_closed()) else {
+        create_overlay(s, tx, false);
         return;
+    };
+    if !s.overlay_visibility.needs_frame() {
+        if let Some(spot) = overlay_spot() {
+            window.set_position(spot);
+            s.overlay_spot = Some((spot, Instant::now()));
+        }
+        window.set_exclude_from_capture(!s.captures_own_windows());
+        if s.overlay_visibility == Visibility::Prepared {
+            window.release_first_present();
+        } else {
+            window.show();
+        }
     }
-    s.overlay_window = None;
+    // A new take during the exit animation cancels the pending hide.
+    s.overlay_visibility = Visibility::Visible;
+}
+
+fn create_overlay(s: &mut AppState, tx: &mut Tx, deferred: bool) {
     let mut options = WindowOptions::default()
+        .defer_first_present(deferred)
         .transparent(true)
         .borderless(true)
         .always_on_top(true)
@@ -216,13 +256,31 @@ pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
     );
     handle.set_exclude_from_capture(!s.captures_own_windows());
     s.overlay_window = Some(handle);
+    s.overlay_visibility = if deferred {
+        Visibility::Prepared
+    } else {
+        Visibility::Visible
+    };
 }
 
-pub fn close_overlay_when_idle(s: &mut AppState) {
-    if s.overlay_phase == OverlayPhase::Idle
-        && let Some(window) = s.overlay_window.take()
-    {
-        window.close();
+pub(crate) fn hide_overlay_when_idle(s: &mut AppState) {
+    let Some(window) = &s.overlay_window else {
+        s.overlay_visibility = Visibility::Hidden;
+        return;
+    };
+    if s.overlay_phase != OverlayPhase::Idle && s.settings.overlay_look != "hidden" {
+        return;
+    }
+    // The view has already removed the pill. Let Rune finish its exit
+    // transition before hiding the native surface.
+    match s.overlay_visibility {
+        Visibility::Visible => s.overlay_visibility = Visibility::Fading(Instant::now()),
+        Visibility::Fading(since) if since.elapsed() >= Duration::from_millis(120) => {
+            window.hide();
+            s.overlay_visibility = Visibility::Hidden;
+            s.pill_hover = false;
+        }
+        _ => {}
     }
 }
 
@@ -310,8 +368,8 @@ pub fn overlay_pill(s: &AppState, t: &Theme) -> El {
         .fill(t.pill)
         .border(1.0, if accented { t.accent } else { t.pill_border })
         .shadow(12.0, 28.0, t.shadow)
-        .motion(MORPH)
-        .transition(Transition::offset(0.0, 14.0))
+        .motion(MOTION_SNAP)
+        .transition(Transition::offset(0.0, 6.0).springs(rune::tok::motion::pair::INSTANT))
         .on_hover_change(|s: &mut AppState, over, _| s.pill_hover = over);
     let divider = || el().h(1.0).mx(12.0).fill(t.pill_border);
 

@@ -3465,6 +3465,27 @@ impl BackendBridge {
     }
 }
 
+// The overlay signal can arrive before the general recording notification.
+// Initialize the waveform and badges only once, whichever arrives first.
+fn begin_recording_overlay(s: &mut AppState, tx: &mut rune::Tx) {
+    if s.overlay_phase == OverlayPhase::Recording {
+        return;
+    }
+    s.overlay_phase = OverlayPhase::Recording;
+    s.overlay_age = 0.0;
+    s.recording_secs = 0;
+    s.hands_free_active = false;
+    s.overlay_notice = None;
+    s.overlay_error_text = None;
+    s.overlay_destination = None;
+    s.last_result = None;
+    s.quick_extra.recording_profile = None;
+    s.live_preview_text.clear();
+    s.voice = Voice::new();
+    s.repaint_live_shapes(s.painted_dark.get());
+    overlay::open_overlay(s, tx);
+}
+
 /// Translate controller events into state updates on Rune's UI thread.
 pub(crate) fn apply_backend_event(
     s: &mut AppState,
@@ -3493,18 +3514,7 @@ pub(crate) fn apply_backend_event(
             match raw {
                 "recording" | "listening" => {
                     s.dictation_state = DictationState::Recording;
-                    s.overlay_phase = OverlayPhase::Recording;
-                    s.overlay_age = 0.0;
-                    s.recording_secs = 0;
-                    s.hands_free_active = false;
-                    s.overlay_notice = None;
-                    s.overlay_error_text = None;
-                    s.overlay_destination = None;
-                    s.last_result = None;
-                    s.quick_extra.recording_profile = None;
-                    s.live_preview_text.clear();
-                    s.voice = Voice::new();
-                    overlay::open_overlay(s, tx);
+                    begin_recording_overlay(s, tx);
                     if let Some(b) = s.backend.clone() {
                         b.refresh_recording_profile();
                     }
@@ -3512,8 +3522,10 @@ pub(crate) fn apply_backend_event(
                 "transcribing" | "processing" => {
                     s.overlay_notice = None;
                     s.dictation_state = DictationState::Transcribing;
-                    s.overlay_phase = OverlayPhase::Transcribing;
-                    s.overlay_age = 0.0;
+                    if s.overlay_phase != OverlayPhase::Transcribing {
+                        s.overlay_phase = OverlayPhase::Transcribing;
+                        s.overlay_age = 0.0;
+                    }
                     s.hands_free_active = false;
                 }
                 "cleaning_up" | "cleaning" | "cleanup" => {
@@ -3587,6 +3599,12 @@ pub(crate) fn apply_backend_event(
             }
         }
         "overlay:state" => {
+            if matches!(
+                payload["state"].as_str(),
+                Some("Recording" | "recording" | "CommandMode")
+            ) {
+                begin_recording_overlay(s, tx);
+            }
             if let Some(hf) = payload.get("handsFree").and_then(Value::as_bool) {
                 s.hands_free_active = hf;
             }
@@ -3600,18 +3618,16 @@ pub(crate) fn apply_backend_event(
             {
                 s.overlay_error_text = (!err.trim().is_empty()).then(|| err.to_string());
             }
-            if let Some(dest) = payload.get("destinationLabel").and_then(Value::as_str) {
+            if let Some(dest) = payload
+                .get("recordingDestination")
+                .or_else(|| payload.get("destinationLabel"))
+                .and_then(Value::as_str)
+            {
                 s.overlay_destination = (!dest.trim().is_empty()).then(|| dest.to_string());
             }
             if let Some(st) = payload.get("state").and_then(Value::as_str) {
                 match st {
-                    "CommandMode" | "Recording" | "recording" => {
-                        if st == "CommandMode" {
-                            s.overlay_notice = Some("Command Mode".into());
-                        }
-                        s.overlay_phase = OverlayPhase::Recording;
-                        overlay::open_overlay(s, tx);
-                    }
+                    "CommandMode" => s.overlay_notice = Some("Command Mode".into()),
                     "Processing" | "Transcribing" | "transcribing" | "MomentLargeFileSplit" => {
                         s.transcription_percent = None;
                         s.overlay_notice = if st == "MomentLargeFileSplit" {
@@ -3621,7 +3637,10 @@ pub(crate) fn apply_backend_event(
                         } else {
                             None
                         };
-                        s.overlay_phase = OverlayPhase::Transcribing;
+                        if s.overlay_phase != OverlayPhase::Transcribing {
+                            s.overlay_phase = OverlayPhase::Transcribing;
+                            s.overlay_age = 0.0;
+                        }
                         overlay::open_overlay(s, tx);
                     }
                     "CleaningUp" | "Cleaning" | "cleaning" => {

@@ -354,6 +354,7 @@ pub struct AppState {
     pub meter_voice: Arc<Mutex<Voice>>,
     pub meter_rev: LiveRev,
     pub overlay_window: Option<rune::WindowHandle>,
+    pub(crate) overlay_visibility: crate::overlay::Visibility,
     /// Where the overlay was last put, and when that was last checked.
     pub overlay_spot: Option<((i32, i32), std::time::Instant)>,
     pub tray_available: bool,
@@ -604,6 +605,7 @@ impl AppState {
             meter_voice: Arc::new(Mutex::new(Voice::new())),
             meter_rev: LiveRev::new(),
             overlay_window: None,
+            overlay_visibility: crate::overlay::Visibility::Hidden,
             overlay_spot: None,
             tray_available: false,
             upload_jobs: Vec::new(),
@@ -835,6 +837,7 @@ impl AppState {
                 b.take_startup_invite();
             }
         }
+        crate::overlay::prepare_overlay(self, tx);
         if let Some(card) = snap.walkthrough_ready {
             self.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
             crate::windows::walkthrough_ready::open(self, tx);
@@ -2106,6 +2109,7 @@ impl AppState {
     #[must_use]
     pub fn next_wake_interval(&self) -> Option<Duration> {
         if self.overlay_phase != OverlayPhase::Idle
+            || self.overlay_visibility.needs_frame()
             || self.mic_test_active
             || (self.settings_open && self.settings_page == SettingsPage::Appearance)
         {
@@ -2375,7 +2379,8 @@ impl AppState {
             _ => w - CANCEL_STRIP,
         };
         self.band.update(|s| match self.overlay_phase {
-            OverlayPhase::Recording => listen(s, look, v, w, smooth(age / 0.35), dark),
+            // Keep a trace on the very first frame, even with labels off.
+            OverlayPhase::Recording => listen(s, look, v, w, 0.2 + 0.8 * smooth(age / 0.18), dark),
             OverlayPhase::Transcribing => work(s, look, v, content, smooth(age / 0.5), age, dark),
             OverlayPhase::Cleaning => tidy(s, content, age, t.text, t.purple),
             OverlayPhase::Done => verdict(s, w, age, true, t.green, [t.accent, t.amber, t.purple]),

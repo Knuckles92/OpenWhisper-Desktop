@@ -81,6 +81,7 @@ pub(super) struct FinishingDictation {
     cleanup: AiCancelToken,
     action: ActionRun,
     cancel_notice: std::sync::Once,
+    overlay_dismissed: std::sync::Once,
 }
 
 /// Keep meeting audio silent from before the dictation stream opens until it
@@ -354,8 +355,14 @@ impl AppController {
     }
 
     pub(crate) fn input_priority(&self) -> Vec<ow_audio::DeviceKey> {
-        let devices = self.audio_backend.list_input_devices().unwrap_or_default();
-        self.input_priority_for(&devices)
+        let preferences = input_preferences(
+            &self
+                .settings
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        preferences
+            .into_capture_keys(|| self.audio_backend.list_input_devices().unwrap_or_default())
     }
 
     pub(crate) fn input_priority_for(
@@ -706,6 +713,13 @@ impl AppController {
             sm.cancel();
             return Err(ControllerError::Audio(err));
         }
+        // The mic is live. Signal both immediately, before incremental
+        // transcription setup and recording event subscribers.
+        let mut overlay = json!({"state":if command_mode { "CommandMode" } else { "Recording" }});
+        if let Some(label) = destination {
+            overlay["recordingDestination"] = json!(label);
+        }
+        self.emit_overlay(overlay);
         self.play_cue(Cue::Start);
         let incremental = if can_follow {
             let reader = self
@@ -791,11 +805,6 @@ impl AppController {
         };
         self.publish_event(ev, None);
         self.emit_dictation_state(DictationState::Recording);
-        let mut overlay = json!({"state":if command_mode { "CommandMode" } else { "Recording" }});
-        if let Some(label) = destination {
-            overlay["recordingDestination"] = json!(label);
-        }
-        self.emit_overlay(overlay);
         Ok(DictationState::Recording)
     }
 
@@ -842,12 +851,15 @@ impl AppController {
                 cleanup: AiCancelToken::new(),
                 action: ActionRun::default(),
                 cancel_notice: std::sync::Once::new(),
+                overlay_dismissed: std::sync::Once::new(),
             });
             slot.finishing = Some(finish.clone());
+            // Acknowledge the accepted Stop before post-roll and export.
+            // Queue both signals before a concurrent Cancel can take over.
+            self.emit_overlay(json!({"state":"Processing", "processingStage":"processing"}));
+            self.play_cue(Cue::Finish);
             (active, finish)
         };
-
-        self.emit_overlay(json!({"state":"Processing", "processingStage":"processing"}));
 
         let wav = self
             .save_folders()
@@ -902,6 +914,7 @@ impl AppController {
                 json!({"action":"updated","entryId":job_id.as_str()}),
             );
         }
+        self.dismiss_dictation_overlay(&finish);
         self.finish_dictation_idle();
         if let Some(started) = finish.cancel_started.get() {
             self.diagnostics
@@ -926,19 +939,19 @@ impl AppController {
     // listeners. Whichever arrives first announces cancellation before failure.
     fn announce_dictation_cancel(&self, finish: &FinishingDictation) {
         finish.cancel_notice.call_once(|| {
+            self.emit_overlay_moment("MomentCanceled", None, None);
+            self.play_cue(Cue::Cancel);
             self.dictation
                 .preview
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .cancel_recording(finish.job_id.as_str());
-            self.play_cue(Cue::Cancel);
             self.publish_event(
                 AppEvent::RecordingCanceled {
                     job_id: finish.job_id.clone(),
                 },
                 None,
             );
-            self.emit_overlay_moment("MomentCanceled", None, None);
         });
     }
 
@@ -1045,7 +1058,6 @@ impl AppController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take_native(active.job_id.as_str());
-        self.play_cue(Cue::Finish);
         // Overlap the opt-in accessibility request with speech inference.
         let read = active
             .focus
@@ -1725,6 +1737,7 @@ impl AppController {
             );
             Ok(())
         } else if self.event_emitter.insert_into_scratchpad(&final_text) {
+            self.confirm_delivery(&final_text);
             self.emit_overlay_moment("MomentNotice", Some("Added to Scratchpad"), None);
             Ok(())
         } else if auto_paste_enabled {
@@ -1736,6 +1749,12 @@ impl AppController {
                 finish.requested_at,
                 result_at,
             )
+            .map(|pasted| {
+                if pasted {
+                    self.play_cue(Cue::Landed);
+                    self.dismiss_dictation_overlay(finish);
+                }
+            })
         } else if copy_to_clipboard {
             let result = self
                 .dictation
@@ -1747,6 +1766,7 @@ impl AppController {
                 .write_rich_text(&final_text, html, None)
                 .map_err(ControllerError::Delivery);
             if result.is_ok() {
+                self.confirm_delivery(&final_text);
                 self.emit_overlay_moment("MomentCopied", Some("Copied!"), None);
             }
             result
@@ -1917,12 +1937,29 @@ impl AppController {
     /// Say what the recording just did, if the user wants to hear it. Silent during a meeting,
     /// which records this computer's sound.
     fn play_cue(&self, cue: Cue) {
-        if !self.core_settings_snapshot().audio.recording_sounds || self.meetings.engine.is_active()
-        {
-            return;
+        let enabled = self
+            .settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audio
+            .recording_sounds;
+        if enabled && !self.meetings.engine.is_active() {
+            self.cues.play(cue);
         }
-        let cues = Arc::clone(&self.cues);
-        std::thread::spawn(move || cues.play(cue));
+    }
+
+    fn confirm_delivery(&self, text: &str) {
+        if !text.trim().is_empty() {
+            self.play_cue(Cue::Landed);
+        }
+    }
+
+    // Close at successful paste, before the history write. All other paths
+    // still dismiss once at teardown without interrupting a new recording.
+    fn dismiss_dictation_overlay(&self, finish: &FinishingDictation) {
+        finish
+            .overlay_dismissed
+            .call_once(|| self.emit_overlay(json!({"state":"Hidden"})));
     }
 
     // The hold state machine already owns its lock when a short press is discarded.
@@ -1953,6 +1990,8 @@ impl AppController {
             };
             active
         };
+        self.emit_overlay_moment("MomentCanceled", None, None);
+        self.play_cue(Cue::Cancel);
         *self
             .dictation
             .recording_id
@@ -1967,7 +2006,6 @@ impl AppController {
             let _ = recorder.cancel();
         }
         drop(active.private_mic);
-        self.play_cue(Cue::Cancel);
 
         self.dictation
             .preview
@@ -1984,7 +2022,7 @@ impl AppController {
         );
 
         drop(active.remote);
-        self.emit_overlay_moment("MomentCanceled", None, None);
+        self.emit_overlay(json!({"state":"Hidden"}));
         self.finish_dictation_idle();
         self.diagnostics
             .record(&[("cancel_s", started.elapsed().as_secs_f64())]);
@@ -2169,7 +2207,6 @@ impl AppController {
             });
         }
         self.emit_dictation_state(DictationState::Idle);
-        self.emit_overlay(json!({"state":"Hidden"}));
     }
 
     fn emit_dictation_state(&self, state: DictationState) {

@@ -240,6 +240,10 @@ async fn private_dictation_works_in_a_meeting_and_stays_out_of_it() {
         }
     }
     assert!(c.meeting_engine().is_active());
+    assert!(
+        h.playback.records().is_empty(),
+        "meeting recorded a dictation cue"
+    );
     c.stop_meeting(&meeting.id).await.unwrap();
 }
 

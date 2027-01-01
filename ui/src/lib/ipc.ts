@@ -1750,7 +1750,7 @@ export interface CoreSettings {
   meeting_report_signal: boolean;
   typesafe_enabled: boolean;
   typesafe_provider: "typesafe" | "openrouter" | "openai" | "text_model" | "remote_host";
-  /** A short sound when a recording starts, stops or is canceled. */
+  /** Sounds for recording start, stop, cancellation and successful text delivery. */
   recording_sounds: boolean;
   show_transcription_progress: boolean;
   remote_host_agent_ask: boolean;

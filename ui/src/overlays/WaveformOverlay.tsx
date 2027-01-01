@@ -265,7 +265,7 @@ export function WaveformOverlay({
   }, [state]);
 
   // Sync theme, look, dimensions, and label parts into the state machine
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = machineRef.current;
     if (!m) return;
     m.overlayWidth = width;
@@ -291,7 +291,7 @@ export function WaveformOverlay({
   }, [languageCode, state]);
 
   // Sync state & payload transitions
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = machineRef.current;
     if (!m) return;
     if (state === "Hidden") {
@@ -326,7 +326,7 @@ export function WaveformOverlay({
     largeFileSizeMb,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const machine = machineRef.current;
     if (!machine || !startup) return;
     if (startup.feedback) machine.resumeFeedback(startup);
@@ -335,13 +335,13 @@ export function WaveformOverlay({
 
   // Apply these after entering a new state. The machine clears badges
   // from the previous recording as part of the transition.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = machineRef.current;
     if (!m) return;
     m.handsFree = handsFree;
     m.recordingDestination = recordingDestination;
   }, [state, handsFree, recordingDestination]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (caption) machineRef.current?.showCaption(caption);
   }, [caption]);
 
@@ -408,7 +408,7 @@ export function WaveformOverlay({
   const acknowledged = useRef<number | undefined>(undefined);
   // Match the desktop recording timer. Keep requestAnimationFrame for visibility
   // throttling and present at most 30 frames per second on high refresh displays.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (state === "Hidden") return;
 
     let rafId = 0;
@@ -497,9 +497,11 @@ export function WaveformOverlay({
       rafId = window.requestAnimationFrame(frame);
     };
 
-    rafId = window.requestAnimationFrame(frame);
+    // Paint the new state before the pill becomes visible. The next animation
+    // frame acknowledges the canvas and continues the usual 30 fps cadence.
+    frame(lastTs);
     return () => window.cancelAnimationFrame(rafId);
-  }, [state, width, baseHeight, useCompactHeaderCanvas, mode, audioLevelRef, paintGeneration, onPainted]);
+  }, [state, processingStage, momentId, width, baseHeight, useCompactHeaderCanvas, mode, audioLevelRef, paintGeneration, onPainted]);
 
   // Drag-to-reposition pointer handling
   const dragStateRef = useRef<{

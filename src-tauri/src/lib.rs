@@ -287,6 +287,7 @@ pub fn run() {
             // This is native visibility, independent of WebView2 loading React.
             windows::measure_main_window(app.handle(), &mut startup, &diagnostics);
             let emitter = Arc::new(TauriEventEmitter::new(app.handle().clone()));
+            let prepare_overlay = controller::overlay_look(&bootstrap_ctx.settings) != "hidden";
             let controller = Arc::new(
                 AppController::production(bootstrap_ctx, emitter)
                     .with_diagnostics(diagnostics.clone()),
@@ -313,10 +314,7 @@ pub fn run() {
                 warn!("Single-instance wake IPC listener unavailable");
             }
 
-            #[cfg(windows)]
-            if controller.get_settings().overlay_look != "hidden"
-                && let Err(err) = windows::prepare_overlay(app.handle())
-            {
+            if prepare_overlay && let Err(err) = windows::prepare_overlay(app.handle()) {
                 warn!("Could not prepare recording overlay, will retry on demand: {err}");
             }
 

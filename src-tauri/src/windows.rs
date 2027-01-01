@@ -376,7 +376,7 @@ pub fn measure_main_window(
 }
 
 /// Prepare the webview early so the first short recording doesn't finish while
-/// WebView2 is still loading the frontend. The hidden view runs no animation.
+/// the webview is still loading the frontend. The hidden view runs no animation.
 pub fn prepare_overlay(app: &AppHandle) -> Result<WebviewWindow, String> {
     let kind = SecondaryWindowKind::Overlay;
     if let Some(window) = app.get_webview_window(kind.label()) {

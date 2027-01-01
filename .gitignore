@@ -39,6 +39,7 @@ src-tauri/target/
 *.wav
 !/crates/ow-audio/assets/start.wav
 !/crates/ow-audio/assets/finish.wav
+!/crates/ow-audio/assets/landed.wav
 !/crates/ow-audio/assets/cancel.wav
 *.gguf
 *.onnx

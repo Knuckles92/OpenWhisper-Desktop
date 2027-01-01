@@ -307,7 +307,7 @@ export function RecordingPage({ ctx }: { ctx: SettingsSharedContext }) {
           <SettingTile
             icon={<Bell size={17} className="ow-ic-amber" />}
             title="Recording sounds"
-            description="Play a sound when a recording starts, stops or is canceled. Silent during meetings."
+            description="Hear when recording starts, stops, or is canceled. A separate sound confirms a paste or copy. Silent during meetings."
             checked={ctx.core.recording_sounds}
             onCheckedChange={(v) => void ctx.onPatchCore({ recording_sounds: v })}
           />

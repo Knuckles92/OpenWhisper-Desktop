@@ -311,6 +311,15 @@ missing local coding agent and verify the local action fails without a remote re
 
 ## Live dictation
 
+- With **Recording sounds** on, start with the shortcut. The waveform and start
+  sound should arrive together once the mic opens. Stop or release Hold while
+  finishing a word. Listen for the falling sound as Processing appears, then a
+  short paper flick as the text is pasted and the overlay fades. Check the
+  last word and listen to the saved recording for speaker bleed.
+- Try copy-only delivery, Scratchpad, a blocked paste, Cancel, and another
+  recording during fade-out. The paper flick should play only for a successful
+  paste, intentional copy, or Scratchpad insertion. Meetings and **Recording
+  sounds** off should silence all recording cues.
 - With app awareness on and a matching automatic profile, choose Plain dictation.
   Verify that no cleanup request is sent. An explicit profile shortcut should still work.
 - During a meeting, start private dictation. The microphone must remain private while

@@ -558,13 +558,17 @@ pub(crate) struct ParticleField {
 
 impl ParticleField {
     fn new() -> Self {
-        Self {
+        // Classic consists entirely of particles. Seed the first frame
+        // without advancing the recording clock or simulating microphone input.
+        let mut field = Self {
             particles: [SimParticle::default(); MAX_PARTICLES],
             count: 0,
-            emit_carry: 0.0,
+            emit_carry: 4.0,
             vortex_arm: 0,
             rng: SeededRng::new(42),
-        }
+        };
+        field.step_listen(0.0, 0.0, 0.0, &[0.0; SAMPLES]);
+        field
     }
 
     fn push(&mut self, p: SimParticle) {
