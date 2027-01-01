@@ -64,9 +64,9 @@ pub use quick_record::UiRecordingProfile;
 pub(crate) use remote::PeerSessions;
 pub(crate) use remote::lan_interfaces;
 pub use rules::RuleProgress;
+use settings::core_settings_to_ui;
 pub(crate) use settings::meeting_mode_notice;
-pub use settings::parse_recording_overlay_look;
-use settings::{core_settings_to_ui, overlay_look};
+pub use settings::{overlay_look, parse_recording_overlay_look};
 use speech::{build_recorder_config, map_core_backend_to_ui};
 pub(crate) use updates::Updates;
 pub(crate) use walkthroughs::Walkthroughs;
@@ -367,7 +367,7 @@ pub struct AppController {
     pub(crate) mic_test_stream: Mutex<Option<Box<dyn CaptureStream>>>,
     pub(crate) audio_player: AudioPlayer,
     pub(crate) playback_backend: Arc<dyn AudioPlaybackBackend>,
-    cues: Arc<CuePlayer>,
+    cues: CuePlayer,
     pub(crate) speech_router: Arc<SwitchableSpeechBackend>,
     pub(crate) speech_backend: Arc<dyn SpeechBackend>,
     pub(crate) speech_scheduler: Arc<SpeechScheduler>,
@@ -761,7 +761,7 @@ impl AppController {
         let recorder_config = build_recorder_config(&deps.paths, &initial_settings_snap);
         let recorder = AudioRecorder::new(Arc::clone(&deps.audio_backend), recorder_config)
             .with_callbacks(recorder_callbacks.clone());
-        let cues = Arc::new(CuePlayer::new(Arc::clone(&deps.playback_backend)));
+        let cues = CuePlayer::new(Arc::clone(&deps.playback_backend));
         let audio_player = AudioPlayer::with_backend(deps.playback_backend.clone());
 
         let desktop_consent_gate = deps

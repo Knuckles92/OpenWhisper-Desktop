@@ -443,7 +443,7 @@ fn recording(kit: &Kit) -> El {
                 &icons::VOLUME,
                 [
                     "Recording sounds",
-                    "Play a sound when you start, stop, or cancel a recording. Silent during meetings.",
+                    "Hear when recording starts, stops, or is canceled. A separate sound confirms delivery. Silent during meetings.",
                 ],
             )
             .el(),

@@ -281,7 +281,7 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             b.set_walkthrough_review_dirty(dirty_wt);
         }
     }
-    overlay::close_overlay_when_idle(s);
+    overlay::hide_overlay_when_idle(s);
     overlay::keep_overlay_clear(s);
     windows::sync_secondary_windows(s);
     windows::ink::sync(s, tx);

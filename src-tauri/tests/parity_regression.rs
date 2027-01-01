@@ -1012,6 +1012,7 @@ async fn windows_record_cancel_rebind_and_short_hold_use_the_desktop_dispatcher(
     assert!(!key("kp +", true, 3.).swallow);
     key("kp +", false, 3.1);
     runtime.stop(&ctrl);
+    assert_cues(&h.playback, &["start", "cancel", "start", "cancel"]);
 }
 
 #[test]
@@ -3022,6 +3023,82 @@ fn cancel_after_stop_num_minus_interrupts_decode_and_does_not_poison_next_record
     assert_eq!(metrics["stop_to_paste_s"].as_array().unwrap().len(), 1);
 }
 
+fn assert_cues(playback: &ow_audio::FakePlaybackBackend, names: &[&str]) {
+    let expected: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../crates/ow-audio/assets")
+                .join(format!("{name}.wav"));
+            ow_audio::probe_wav_header(&path).unwrap().num_frames
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let played: Vec<_> = playback.records().iter().map(|s| s.total_frames).collect();
+        if played.len() >= expected.len() || std::time::Instant::now() >= deadline {
+            assert_eq!(played, expected, "expected {names:?}");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn recording_feedback_follows_delivery_before_history_and_skips_failed_pastes() {
+    let h = common::build_harness(vec![]);
+    let c = &h.controller;
+    let take = |paste, copy| {
+        c.update_settings(UiAppSettingsPatch {
+            auto_paste: Some(paste),
+            copy_to_clipboard: Some(copy),
+            cleanup_enabled: Some(false),
+            streaming_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        h.speech.push_response(Ok(Transcript {
+            text: "Hello".into(),
+            ..Default::default()
+        }));
+        c.start_dictation().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(c.stop_dictation().unwrap().entry.is_some());
+    };
+
+    take(true, true);
+    assert_cues(&h.playback, &["start", "finish", "landed"]);
+    let events = h.emitter.events();
+    let overlay = |state| {
+        events
+            .iter()
+            .position(|(name, p)| name == "overlay:state" && p["state"] == state)
+            .unwrap()
+    };
+    let event = |kind| events.iter().position(|(_, p)| p["type"] == kind).unwrap();
+    assert!(overlay("Recording") < event("recording.started"));
+    assert!(overlay("Hidden") < event("history.saved"));
+
+    take(false, true);
+    let mut expected = vec!["start", "finish", "landed", "start", "finish", "landed"];
+    assert_cues(&h.playback, &expected);
+    // Let the stop sound finish so a rapid restart can't mask a spurious
+    // delivery cue on either of the next two takes.
+    h.speech.set_latency(Duration::from_millis(200));
+    h.keys.fail_next("paste blocked");
+    take(true, true);
+    take(false, false);
+    expected.extend(["start", "finish", "start", "finish"]);
+    c.patch_core_settings(
+        serde_json::json!({"recording_sounds":false})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
+    take(true, true);
+    assert_cues(&h.playback, &expected);
+}
+
 #[test]
 fn cancel_after_stop_during_post_roll_discards_audio_and_preview() {
     let (backend, injector) = ow_audio::FakeAudioBackend::manual(16_000, 1);
@@ -3031,20 +3108,20 @@ fn cancel_after_stop_during_post_roll_discards_audio_and_preview() {
     assert!(injector.push_frames(vec![0.2; 3200]));
     std::thread::scope(|s| {
         let worker = s.spawn(|| ctrl.stop_dictation());
-        for _ in 0..400 {
-            if h.emitter
+        assert_cues(&h.playback, &["start", "finish"]);
+        assert!(!worker.is_finished(), "stop cue waited for post-roll");
+        assert!(
+            h.emitter
                 .events()
                 .iter()
                 .any(|(e, p)| e == "overlay:state" && p["processingStage"] == "processing")
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        );
+        assert!(ctrl.stop_dictation().unwrap().entry.is_none());
         ctrl.cancel_dictation().unwrap();
         ctrl.cancel_dictation().unwrap();
         assert!(worker.join().unwrap().unwrap().entry.is_none());
     });
+    assert_cues(&h.playback, &["start", "finish", "cancel"]);
     assert_eq!(ctrl.get_dictation_state(), DictationState::Idle);
     assert_eq!(h.speech.transcribe_calls(), 0);
     assert!(ctrl.query_history(Default::default()).unwrap().is_empty());

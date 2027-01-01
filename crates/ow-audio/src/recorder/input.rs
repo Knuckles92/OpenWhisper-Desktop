@@ -96,6 +96,18 @@ impl Capture {
     }
 
     fn open(&mut self, initial: bool) -> AudioResult<Input> {
+        // Opening the system mic directly avoids enumerating every endpoint
+        // on each press. Replacements must still exclude the failed device.
+        let mut last_error = None;
+        if initial
+            && self.config.device_kind == DeviceKind::Input
+            && self.config.device_priority.is_empty()
+        {
+            match self.open_device(None) {
+                Ok(input) => return Ok(input),
+                Err(err) => last_error = Some(err),
+            }
+        }
         let devices = match self.config.device_kind {
             DeviceKind::Input => self.backend.list_input_devices()?,
             DeviceKind::Loopback => self.backend.list_loopback_devices()?,
@@ -105,8 +117,7 @@ impl Capture {
         } else {
             ranked_replacements(&self.config.device_priority, &devices, &self.failed)
         };
-        let mut last_error = AudioError::DeviceNotFound("No audio device available".into());
-        if initial && candidates.is_empty() {
+        if initial && candidates.is_empty() && last_error.is_none() {
             return self.open_device(None);
         }
         for device in candidates {
@@ -118,11 +129,12 @@ impl Capture {
                 Err(err) => {
                     self.failed.push(device.key());
                     tracing::warn!("Failed to open audio capture candidate: {err}");
-                    last_error = err;
+                    last_error = Some(err);
                 }
             }
         }
-        Err(last_error)
+        Err(last_error
+            .unwrap_or_else(|| AudioError::DeviceNotFound("No audio device available".into())))
     }
 
     fn open_device(&self, device_id: Option<String>) -> AudioResult<Input> {

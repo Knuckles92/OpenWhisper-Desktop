@@ -3,7 +3,7 @@
 .ow-overlay-pill {
   position: relative;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   border-radius: 12px;
   overflow: hidden;
   user-select: none;
@@ -11,6 +11,14 @@
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   transition: box-shadow 160ms ease, border-color 160ms ease, transform 120ms ease;
+}
+
+.ow-overlay-pill__content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .ow-overlay-pill--dark {
@@ -32,6 +40,11 @@
   box-shadow: 0 0 0 1px rgba(var(--ow-accent-rgb), 0.55), 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 
+.ow-overlay-pill--paused {
+  border-color: rgba(var(--ow-warning-rgb), 0.65);
+  box-shadow: 0 0 0 1px rgba(var(--ow-warning-rgb), 0.35), 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
 .ow-overlay-pill--error {
   border-color: var(--ow-danger);
   box-shadow: 0 0 0 1px rgba(var(--ow-danger-rgb), 0.5), 0 12px 30px rgba(0, 0, 0, 0.4);
@@ -43,6 +56,93 @@
 
 .ow-overlay-pill--dragging {
   cursor: grabbing;
+}
+
+/* Unified 44px right-side action rail */
+.ow-overlay-rail {
+  box-sizing: border-box;
+  width: 44px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgba(84, 84, 86, 0.67);
+  border-top-right-radius: 11px;
+  border-bottom-right-radius: 11px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.ow-overlay-pill--light .ow-overlay-rail {
+  border-left-color: rgba(0, 0, 0, 0.14);
+  background: rgba(0, 0, 0, 0.015);
+}
+
+.ow-overlay-rail__btn {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, transform 90ms ease;
+}
+
+.ow-overlay-rail__btn + .ow-overlay-rail__btn {
+  border-top: 1px solid rgba(84, 84, 86, 0.55);
+}
+
+.ow-overlay-pill--light .ow-overlay-rail__btn + .ow-overlay-rail__btn {
+  border-top-color: rgba(0, 0, 0, 0.12);
+}
+
+.ow-overlay-rail__btn:hover {
+  background: rgba(128, 128, 134, 0.22);
+}
+
+.ow-overlay-rail__btn:active svg {
+  transform: scale(0.88);
+}
+
+.ow-overlay-rail__btn--stop {
+  color: var(--ow-danger-text, #ff6961);
+}
+
+.ow-overlay-rail__btn--stop:hover,
+.ow-overlay-rail__btn--cancel:hover {
+  background: rgba(var(--ow-danger-rgb, 255, 69, 58), 0.24);
+  color: var(--ow-danger-text, #ff6961);
+}
+
+.ow-overlay-rail__btn--snap {
+  color: var(--ow-accent-soft, #6fb1ff);
+  background: rgba(var(--ow-accent-rgb, 10, 132, 255), 0.14);
+}
+
+.ow-overlay-pill--light .ow-overlay-rail__btn--snap {
+  color: var(--ow-accent, #007aff);
+}
+
+.ow-overlay-rail__btn--snap:hover {
+  background: rgba(var(--ow-accent-rgb, 10, 132, 255), 0.30);
+  color: var(--ow-on-accent, #ffffff);
+}
+
+.ow-overlay-rail__btn--done {
+  color: var(--ow-success-text, #30d158);
+  background: rgba(var(--ow-success-rgb, 48, 209, 88), 0.12);
+}
+
+.ow-overlay-rail__btn--done:hover {
+  background: rgba(var(--ow-success-rgb, 48, 209, 88), 0.28);
+}
+
+.ow-overlay-rail__btn--copied {
+  color: var(--ow-success-text, #30d158);
 }
 
 .ow-overlay-pill__top {
@@ -102,6 +202,7 @@
 .ow-overlay-pill__canvas {
   display: block;
   flex-shrink: 0;
+  max-width: 100%;
 }
 
 .ow-overlay-pill__divider {
@@ -169,6 +270,11 @@
 .ow-overlay-chip--warning {
   background: rgba(var(--ow-warning-rgb), 0.2);
   color: var(--ow-warning-text);
+}
+
+.ow-overlay-chip--success {
+  background: rgba(var(--ow-success-rgb, 48, 209, 88), 0.18);
+  color: var(--ow-success-text, #30d158);
 }
 
 .ow-overlay-chip--btn,

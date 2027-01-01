@@ -323,6 +323,63 @@ fn decode_positions_only_update_a_live_transcription() {
 }
 
 #[test]
+fn every_look_paints_on_the_first_recording_event_without_audio_or_labels() {
+    let mut rt = desktop((1220.0, 760.0));
+    for (look, name, _) in crate::looks::ALL_LOOKS {
+        rt.state.look = look;
+        rt.state.settings.overlay_show_labels = false;
+        send(&mut rt, "overlay:state", json!({"state":"Recording"}));
+        assert!(
+            !rt.state.band.get().is_empty(),
+            "blank first frame for {name}"
+        );
+        send(&mut rt, "overlay:state", json!({"state":"Hidden"}));
+    }
+}
+
+#[test]
+fn early_overlay_signals_keep_one_clock_and_clear_the_previous_take() {
+    let mut rt = desktop((1220.0, 760.0));
+    send(&mut rt, "overlay:state", json!({"state":"MomentCanceled"}));
+    send(
+        &mut rt,
+        "overlay:state",
+        json!({
+            "state":"CommandMode", "recordingDestination":"Editor", "handsFree":true
+        }),
+    );
+    assert_eq!(rt.state.overlay_phase, OverlayPhase::Recording);
+    rt.update(|s, _| {
+        s.step(0.12);
+    });
+    send(&mut rt, "dictation:state", json!({"state":"recording"}));
+    assert_eq!(rt.state.overlay_age, 0.12);
+    assert_eq!(rt.state.overlay_destination.as_deref(), Some("Editor"));
+    assert_eq!(rt.state.overlay_notice.as_deref(), Some("Command Mode"));
+    assert!(rt.state.hands_free_active);
+
+    send(
+        &mut rt,
+        "overlay:state",
+        json!({"state":"Processing","processingStage":"processing"}),
+    );
+    assert_eq!(rt.state.overlay_age, 0.0);
+    rt.update(|s, _| {
+        s.step(0.08);
+    });
+    send(&mut rt, "dictation:state", json!({"state":"transcribing"}));
+    assert_eq!(rt.state.overlay_age, 0.08);
+    send(&mut rt, "overlay:state", json!({"state":"Hidden"}));
+    send(&mut rt, "dictation:state", json!({"state":"idle"}));
+    assert_eq!(rt.state.overlay_phase, OverlayPhase::Idle);
+    send(&mut rt, "overlay:state", json!({"state":"Recording"}));
+    assert!(rt.state.overlay_destination.is_none());
+    assert!(rt.state.overlay_notice.is_none());
+    assert!(!rt.state.hands_free_active);
+    assert_eq!(rt.state.overlay_age, 0.0);
+}
+
+#[test]
 fn hotkey_take_survives_device_notice_cleanup_and_filtered_history() {
     let mut rt = desktop((1220.0, 760.0));
     send(

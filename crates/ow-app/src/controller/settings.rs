@@ -295,7 +295,7 @@ pub(super) fn show_transcription_progress(settings: &RwLock<AppSettings>) -> boo
         .show_transcription_progress
 }
 
-pub(super) fn overlay_look(s: &AppSettings) -> &str {
+pub fn overlay_look(s: &AppSettings) -> &str {
     if s.extra
         .get("ui_overlay_hidden")
         .and_then(Value::as_bool)

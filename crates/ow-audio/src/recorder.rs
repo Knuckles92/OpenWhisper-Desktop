@@ -1240,6 +1240,55 @@ mod tests {
     }
 
     #[test]
+    fn system_mic_opens_without_a_device_scan_and_falls_back_if_needed() {
+        use crate::backend::{FrameCallback, StreamErrorCallback};
+
+        struct DefaultMic {
+            backend: Arc<FakeAudioBackend>,
+            fail_default: bool,
+        }
+        impl AudioBackend for DefaultMic {
+            fn list_input_devices(&self) -> AudioResult<Vec<AudioDevice>> {
+                assert!(
+                    self.fail_default,
+                    "scanned devices before opening the default"
+                );
+                self.backend.list_input_devices()
+            }
+
+            fn list_loopback_devices(&self) -> AudioResult<Vec<AudioDevice>> {
+                unreachable!()
+            }
+
+            fn open_capture(
+                &self,
+                config: &StreamConfig,
+                frames: FrameCallback,
+                error: StreamErrorCallback,
+            ) -> AudioResult<Box<dyn CaptureStream>> {
+                if config.device_id.is_none() && self.fail_default {
+                    return Err(AudioError::DeviceNotFound("no system default".into()));
+                }
+                self.backend.open_capture(config, frames, error)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        for fail_default in [false, true] {
+            let (backend, _) = FakeAudioBackend::manual(16_000, 1);
+            let mut recorder = AudioRecorder::new(
+                Arc::new(DefaultMic {
+                    backend,
+                    fail_default,
+                }),
+                RecorderConfig::new(tmp.path().join("take.wav")),
+            );
+            assert_eq!(recorder.start().unwrap().id, "fake-mic-0");
+            recorder.cancel().unwrap();
+        }
+    }
+
+    #[test]
     fn recorder_falls_back_when_first_priority_device_fails_to_open() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let output_wav = tmp.path().join("fallback.wav");
