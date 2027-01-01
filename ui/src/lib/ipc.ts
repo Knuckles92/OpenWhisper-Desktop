@@ -3746,6 +3746,7 @@ export interface WalkthroughUpdatedEvent {
   walkthroughId: string;
   shotCount?: number;
   status?: WalkthroughSummary["status"];
+  discarded?: boolean;
 }
 
 // One-time continuation of Windows startup drawing. The live IPC path
@@ -3965,7 +3966,7 @@ export interface AppEventMap {
   "walkthrough:shot-kept": { id: string; shotId: string };
   "walkthrough:ready": WalkthroughReady | null;
   "walkthrough:writing": WalkthroughWriting | null;
-  "walkthrough:removed": { ids: string[] };
+  "walkthrough:removed": { ids: string[]; discarded?: boolean };
   "overlay:state": OverlayStateEvent;
   "download:progress": DownloadProgressEvent;
   "speech:hub-progress": {sha256: string; percent: number; verifying: boolean};

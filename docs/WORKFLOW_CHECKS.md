@@ -119,6 +119,11 @@ produce both examples without a screen recording.
   Resume appends audio with the original timing. Cancel restores the previous draft.
   A failed transcription keeps the recording available for retry. Recover draft runs
   local transcription and publishes the original without copying or requesting a write-up.
+- In Rune, enable **Minimize to tray** and start a walkthrough with the main window
+  visible. Focus another app, then choose **Cancel > Discard** in the floating
+  column. The main window should come to the front. Repeat with a resumed draft.
+  **Finish** should leave the paste target focused. A window already hidden before
+  recording should stay hidden on either path.
 - Hold for note in the recording panel or floating column captures instructions for the
   writer. The audio splitter removes those intervals from spoken sections before decoding,
   even with an engine that only returns plain text. Review shows notes separately.

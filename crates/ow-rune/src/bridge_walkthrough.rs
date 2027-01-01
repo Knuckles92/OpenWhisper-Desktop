@@ -325,7 +325,24 @@ fn begin_recording(s: &mut AppState, id: &str, status: &str, tx: &mut rune::Tx) 
     s.walkthrough_paused = status == "paused";
 }
 
-fn stop_recording(s: &mut AppState, id: &str, finishing: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordingEnd {
+    Finishing,
+    Discarded,
+    Closed,
+}
+
+impl RecordingEnd {
+    fn from_update(payload: &Value) -> Self {
+        if payload["discarded"] == true {
+            Self::Discarded
+        } else {
+            Self::Closed
+        }
+    }
+}
+
+fn stop_recording(s: &mut AppState, id: &str, end: RecordingEnd) {
     if s.active_walkthrough.as_ref().is_none_or(|d| d.id != id) {
         return;
     }
@@ -333,13 +350,13 @@ fn stop_recording(s: &mut AppState, id: &str, finishing: bool) {
     s.walkthrough_paused = false;
     s.walkthrough_ui.note_held = false;
     s.walkthrough_ui.cancel_confirming = false;
-    s.wt_deep.finishing = finishing;
+    s.wt_deep.finishing = end == RecordingEnd::Finishing;
     s.wt_deep.saving_snap_for = None;
     crate::windows::snap::discard_for(s, id);
     if s.wt_deep.snap_countdown_id.as_deref() == Some(id) {
         SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
     }
-    if !finishing {
+    if !s.wt_deep.finishing {
         s.active_walkthrough = None;
     }
     crate::windows::walkthrough_column::close(s);
@@ -348,7 +365,7 @@ fn stop_recording(s: &mut AppState, id: &str, finishing: bool) {
     }
     s.wt_deep.snap_countdown_secs = 0;
     s.wt_deep.snap_countdown_id = None;
-    crate::windows::main_window::walkthrough_stopped(s, id);
+    crate::windows::main_window::walkthrough_stopped(s, id, end == RecordingEnd::Discarded);
 }
 
 pub(crate) fn apply_live_detail(s: &mut AppState, detail: UiWalkthroughDetail) {
@@ -417,7 +434,7 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     .map(str::to_owned)
                     .collect();
                 for id in &removed {
-                    stop_recording(s, id, false);
+                    stop_recording(s, id, RecordingEnd::from_update(payload));
                 }
                 s.walkthroughs.retain(|w| !removed.contains(&w.id));
                 if s.selected_walkthrough
@@ -454,7 +471,7 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
             if matches!(status, "capturing" | "paused") {
                 begin_recording(s, id, status, tx);
             } else if matches!(status, "ready" | "completed" | "interrupted") {
-                stop_recording(s, id, false);
+                stop_recording(s, id, RecordingEnd::from_update(payload));
             }
             if let Some(b) = s.backend.clone() {
                 b.refresh_walkthroughs();
@@ -493,7 +510,7 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
         }
         "walkthrough:stopped" => {
             if let Some(id) = payload["walkthroughId"].as_str() {
-                stop_recording(s, id, true);
+                stop_recording(s, id, RecordingEnd::Finishing);
             }
         }
         "snap:requested" => {
@@ -581,7 +598,7 @@ impl BackendBridge {
                 s.wt_deep.finishing = false;
                 match res {
                     Ok(detail_opt) => {
-                        stop_recording(s, &finished_id, false);
+                        stop_recording(s, &finished_id, RecordingEnd::Closed);
                         if let Some(detail) = detail_opt {
                             let wid = detail.id.clone();
                             let ver = active_writeup_version(&detail);
