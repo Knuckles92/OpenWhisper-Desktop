@@ -816,6 +816,11 @@ impl AppState {
             b.sync_meeting_tab_state();
             b.walkthrough_styles();
             if let Some(detail) = &self.selected_walkthrough {
+                b.load_walkthrough_annotation(detail.id.clone());
+                let version = crate::state_walkthrough::active_writeup_version(detail);
+                if version > 1 {
+                    b.get_walkthrough_writeup_screenshots(detail.id.clone(), version);
+                }
                 b.load_walkthrough_shot_thumbnails(
                     detail.id.clone(),
                     detail.shots.iter().map(|shot| shot.id.clone()).collect(),
@@ -1420,6 +1425,10 @@ impl AppState {
         if let Some(b) = self.backend.clone() {
             b.set_hotkey_capture(false);
         }
+    }
+
+    pub(crate) fn is_recording_walkthrough(&self, id: &str) -> bool {
+        self.walkthrough_recording && self.active_walkthrough.as_ref().is_some_and(|d| d.id == id)
     }
 
     #[must_use]
@@ -2099,7 +2108,7 @@ impl AppState {
         {
             return Some(Duration::from_millis(16));
         }
-        if self.walkthrough_recording && !self.walkthrough_paused {
+        if self.walkthrough_recording && !self.walkthrough_paused && !self.wt_deep.finishing {
             return Some(Duration::from_millis(90));
         }
         if self.toast.is_some()
@@ -2196,7 +2205,7 @@ impl AppState {
         }
 
         // Advance live Walkthrough Column voice-tick ribbon & elapsed clock.
-        if self.walkthrough_recording && !self.walkthrough_paused {
+        if self.walkthrough_recording && !self.walkthrough_paused && !self.wt_deep.finishing {
             self.walkthrough_ui.elapsed_secs += dt;
             self.walkthrough_ui.voice_tick_accum += dt;
             if self.walkthrough_ui.voice_tick_accum >= 0.09 {

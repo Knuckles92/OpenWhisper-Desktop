@@ -17,7 +17,7 @@ use ow_core::settings::SnapRedactStyle;
 use ow_core::{WalkthroughCopyFormat, WalkthroughSnapMode};
 use ow_meeting::screenshots::ScreenshotTarget;
 use ow_platform::capture::CaptureRect;
-use ow_walkthrough::desktop::WalkthroughDocumentAction;
+use ow_walkthrough::desktop::{UiWalkthroughDetail, WalkthroughDocumentAction};
 use ow_walkthrough::library::{PromptEdit, RetentionPolicy, load_styles};
 use ow_walkthrough::live::{Action as LiveDrawingAction, Display};
 use ow_walkthrough::snap::{
@@ -300,20 +300,83 @@ fn show_drawing_bar(s: &AppState, id: &str, auto: bool) {
     }
 }
 
-/// Show what became of a screenshot the live drawing took.
+// Hotkeys and automation start captures without a button callback. Bind the controls
+// to the event ID immediately, before the full storyboard comes back from the worker.
+fn begin_recording(s: &mut AppState, id: &str, status: &str, tx: &mut rune::Tx) {
+    if !s.is_recording_walkthrough(id) {
+        s.active_walkthrough = Some(UiWalkthroughDetail {
+            id: id.to_owned(),
+            status: status.to_owned(),
+            ..Default::default()
+        });
+        if !s.has_unsaved_walkthrough_edits() {
+            s.wt_deep.library_selected_id = Some(id.to_owned());
+        }
+        s.walkthrough_ui.elapsed_secs = 0.0;
+        s.walkthrough_ui.voice_ticks.clear();
+        s.walkthrough_ui.cancel_confirming = false;
+        s.walkthrough_ui.note_held = false;
+        s.wt_deep.finishing = false;
+        s.walkthrough_recording = true;
+        if s.backend.is_some() {
+            crate::windows::walkthrough_column::open(s, tx);
+        }
+    }
+    s.walkthrough_paused = status == "paused";
+}
+
+fn stop_recording(s: &mut AppState, id: &str, finishing: bool) {
+    if s.active_walkthrough.as_ref().is_none_or(|d| d.id != id) {
+        return;
+    }
+    s.walkthrough_recording = false;
+    s.walkthrough_paused = false;
+    s.walkthrough_ui.note_held = false;
+    s.walkthrough_ui.cancel_confirming = false;
+    s.wt_deep.finishing = finishing;
+    s.wt_deep.saving_snap_for = None;
+    crate::windows::snap::discard_for(s, id);
+    if s.wt_deep.snap_countdown_id.as_deref() == Some(id) {
+        SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
+    }
+    if !finishing {
+        s.active_walkthrough = None;
+    }
+    crate::windows::walkthrough_column::close(s);
+    if s.ink_session.as_ref().is_some_and(|ink| ink.live.id == id) {
+        crate::windows::ink::end(s);
+    }
+    s.wt_deep.snap_countdown_secs = 0;
+    s.wt_deep.snap_countdown_id = None;
+    crate::windows::main_window::walkthrough_stopped(s, id);
+}
+
+pub(crate) fn apply_live_detail(s: &mut AppState, detail: UiWalkthroughDetail) {
+    if !s.is_recording_walkthrough(&detail.id) {
+        return;
+    }
+    if !s.has_unsaved_walkthrough_edits() {
+        s.wt_deep.sync_from_detail(&detail, false);
+        s.selected_walkthrough = Some(detail.clone());
+    }
+    s.active_walkthrough = Some(detail);
+}
+
+pub(crate) fn captured(s: &mut AppState, detail: UiWalkthroughDetail, tx: &mut rune::Tx) {
+    if !s.is_recording_walkthrough(&detail.id) {
+        return;
+    }
+    if let Some(b) = s.backend.clone() {
+        let ids = detail.shots.iter().map(|shot| shot.id.clone()).collect();
+        b.load_walkthrough_shot_thumbnails(detail.id.clone(), ids);
+    }
+    apply_live_detail(s, detail);
+    s.walkthrough_toast("Captured walkthrough step", tx);
+}
+
 fn apply_taken(s: &mut AppState, taken: Taken, tx: &mut rune::Tx) {
     match taken {
-        Ok(Some(detail)) => {
-            let ids = detail.shots.iter().map(|shot| shot.id.clone()).collect();
-            let id = detail.id.clone();
-            s.active_walkthrough = Some(detail.clone());
-            s.selected_walkthrough = Some(detail.clone());
-            s.wt_deep.sync_from_detail(&detail, false);
-            if let Some(b) = s.backend.clone() {
-                b.load_walkthrough_shot_thumbnails(id, ids);
-            }
-            s.walkthrough_toast("Captured walkthrough step", tx);
-        }
+        Ok(Some(detail)) => captured(s, detail, tx),
         Ok(None) => s.toast("Screenshot copied", ToastTone::Success, tx),
         Err(error) => {
             s.wt_deep.ink_error = Some(error.clone());
@@ -332,31 +395,11 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                 s.wt_deep.writing_error = None;
                 s.walkthrough_writing = false;
                 s.walkthrough_ui.writing_label = None;
-            } else if let (Some(id), Some(op)) = (
-                payload.get("id").and_then(Value::as_str),
-                payload.get("operation").and_then(Value::as_str),
-            ) {
-                let automatic = payload
-                    .get("automatic")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let stopping = payload
-                    .get("stopping")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                s.wt_deep.writing_job = Some(WalkthroughWriting {
-                    id: id.to_owned(),
-                    operation: op.to_owned(),
-                    automatic,
-                    stopping,
-                    section: None,
-                });
+            } else if let Ok(job) = serde_json::from_value::<WalkthroughWriting>(payload.clone()) {
                 s.walkthrough_writing = true;
-                s.walkthrough_ui.writing_label = Some(if stopping {
-                    "Stopping the write-up…".to_owned()
-                } else {
-                    "Writing your walkthrough…".to_owned()
-                });
+                s.walkthrough_ui.writing_label =
+                    Some(crate::state_walkthrough::writing_label(&job));
+                s.wt_deep.writing_job = Some(job);
             }
             tx.wake_after(Duration::ZERO);
         }
@@ -373,6 +416,9 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect();
+                for id in &removed {
+                    stop_recording(s, id, false);
+                }
                 s.walkthroughs.retain(|w| !removed.contains(&w.id));
                 if s.selected_walkthrough
                     .as_ref()
@@ -400,48 +446,54 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
             }
         }
         "walkthrough:updated" => {
-            let status = payload
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if matches!(status, "ready" | "completed" | "interrupted")
-                && s.active_walkthrough
-                    .as_ref()
-                    .is_none_or(|d| payload["walkthroughId"] == d.id)
-            {
-                s.wt_deep.finishing = false;
-                s.wt_deep.snap_countdown_secs = 0;
-                s.wt_deep.snap_countdown_id = None;
+            let Some(id) = payload["walkthroughId"].as_str() else {
+                return;
+            };
+            let status = payload["status"].as_str().unwrap_or_default();
+            let was_active = s.active_walkthrough.as_ref().is_some_and(|d| d.id == id);
+            if matches!(status, "capturing" | "paused") {
+                begin_recording(s, id, status, tx);
+            } else if matches!(status, "ready" | "completed" | "interrupted") {
+                stop_recording(s, id, false);
             }
-            if let Some(id) = payload.get("walkthroughId").and_then(Value::as_str)
-                && let Some(b) = s.backend.clone()
-            {
-                let should_reload = s
-                    .selected_walkthrough
-                    .as_ref()
-                    .is_some_and(|d| d.id == id && !s.wt_deep.is_dirty(d))
-                    || s.active_walkthrough.as_ref().is_some_and(|d| d.id == id);
-                if should_reload {
+            if let Some(b) = s.backend.clone() {
+                b.refresh_walkthroughs();
+                if was_active
+                    || s.is_recording_walkthrough(id)
+                    || s.selected_walkthrough
+                        .as_ref()
+                        .is_some_and(|d| d.id == id && !s.wt_deep.is_dirty(d))
+                {
                     b.load_walkthrough_detail_full(id.to_owned());
                 }
             }
         }
+        "walkthrough:note" => {
+            if let Some(id) = payload["walkthroughId"].as_str()
+                && s.is_recording_walkthrough(id)
+                && let Some(held) = payload["held"].as_bool()
+            {
+                s.walkthrough_ui.note_held = held;
+                tx.wake_after(Duration::ZERO);
+            }
+        }
         "walkthrough:panel" => {
-            if let Some(id) = payload.get("walkthroughId").and_then(Value::as_str) {
-                let auto_mode = payload
-                    .get("autoMode")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                crate::windows::walkthrough_column::open(s, tx);
-                show_drawing_bar(s, id, auto_mode);
+            if let Some(id) = payload["walkthroughId"].as_str()
+                && s.is_recording_walkthrough(id)
+            {
+                let auto = payload["autoMode"].as_bool().unwrap_or(false);
+                if let Some(detail) = &mut s.active_walkthrough {
+                    detail.auto_mode = auto;
+                }
+                show_drawing_bar(s, id, auto);
                 if payload["minimize"] == true {
                     crate::windows::main_window::put_away(s, id);
                 }
             }
         }
         "walkthrough:stopped" => {
-            if let Some(id) = payload.get("walkthroughId").and_then(Value::as_str) {
-                crate::windows::main_window::walkthrough_stopped(s, id);
+            if let Some(id) = payload["walkthroughId"].as_str() {
+                stop_recording(s, id, true);
             }
         }
         "snap:requested" => {
@@ -502,18 +554,7 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(detail) => {
-                    let wid = detail.id.clone();
-                    let auto = detail.auto_mode;
-                    s.walkthrough_recording = true;
-                    s.walkthrough_paused = false;
-                    s.wt_deep.finishing = false;
-                    s.walkthrough_ui.elapsed_secs = detail.duration_sec as f32;
-                    s.walkthrough_ui.cancel_confirming = false;
-                    s.active_walkthrough = Some(detail.clone());
-                    s.selected_walkthrough = Some(detail.clone());
-                    s.wt_deep.sync_from_detail(&detail, false);
-                    crate::windows::walkthrough_column::open(s, tx);
-                    show_drawing_bar(s, &wid, auto);
+                    apply_live_detail(s, detail);
                     s.walkthrough_toast("Walkthrough capture started", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -524,23 +565,23 @@ impl BackendBridge {
     /// Interactive finish (`stop_interactive_walkthrough`): transcribes narration, runs AI write-up
     /// if enabled, copies/pastes according to settings, and presents the Walkthrough Ready card.
     pub fn finish_walkthrough(self: &Arc<Self>, id: String) {
+        let finished_id = id.clone();
         self.run_blocking(
             move |ctrl| {
                 ctrl.stop_interactive_walkthrough(&id)
                     .map_err(|e| e.to_string())
             },
-            |s, tx, res| {
+            move |s, tx, res| {
+                if s.active_walkthrough
+                    .as_ref()
+                    .is_some_and(|d| d.id != finished_id)
+                {
+                    return;
+                }
                 s.wt_deep.finishing = false;
                 match res {
                     Ok(detail_opt) => {
-                        s.walkthrough_recording = false;
-                        s.walkthrough_paused = false;
-                        s.active_walkthrough = None;
-                        s.walkthrough_ui.cancel_confirming = false;
-                        s.wt_deep.snap_countdown_secs = 0;
-                        s.wt_deep.snap_countdown_id = None;
-                        crate::windows::walkthrough_column::close(s);
-                        crate::windows::ink::end(s);
+                        stop_recording(s, &finished_id, false);
                         if let Some(detail) = detail_opt {
                             let wid = detail.id.clone();
                             let ver = active_writeup_version(&detail);
@@ -548,8 +589,10 @@ impl BackendBridge {
                                 detail.shots.iter().map(|sh| sh.id.clone()).collect();
                             let copied = detail.copied;
                             let fmt = detail.export_format.clone();
-                            s.selected_walkthrough = Some(detail.clone());
-                            s.wt_deep.sync_from_detail(&detail, true);
+                            if !s.has_unsaved_walkthrough_edits() {
+                                s.selected_walkthrough = Some(detail.clone());
+                                s.wt_deep.sync_from_detail(&detail, true);
+                            }
                             if let Some(b) = s.backend.clone() {
                                 b.load_walkthrough_shot_thumbnails(wid.clone(), ids);
                                 if ver > 1 {
@@ -717,9 +760,8 @@ impl BackendBridge {
                         s.selected_walkthrough = Some(detail.clone());
                         s.wt_deep.sync_from_detail(&detail, status == "ready");
                         if status == "capturing" {
-                            s.walkthrough_recording = true;
-                            s.walkthrough_paused = false;
-                            s.active_walkthrough = Some(detail);
+                            s.walkthrough_ui.elapsed_secs = detail.duration_sec as f32;
+                            apply_live_detail(s, detail);
                             s.wt_deep.library_open = false;
                             s.page = Page::Walkthrough;
                             crate::windows::walkthrough_column::open(s, tx);
@@ -812,12 +854,11 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| ctrl.cancel_walkthrough_writeup(&id, &operation),
             |s, tx, accepted| {
-                if accepted {
-                    if let Some(job) = &mut s.wt_deep.writing_job {
-                        job.stopping = true;
-                    }
-                    s.walkthrough_ui.writing_label = Some("Stopping the write-up…".to_owned());
-                    s.toast("Stopping AI write-up…", ToastTone::Info, tx);
+                if accepted && let Some(job) = &mut s.wt_deep.writing_job {
+                    job.stopping = true;
+                    let label = crate::state_walkthrough::writing_label(job);
+                    s.walkthrough_ui.writing_label = Some(label.clone());
+                    s.toast(label, ToastTone::Info, tx);
                 }
             },
         );
@@ -829,13 +870,8 @@ impl BackendBridge {
             |ctrl| ctrl.walkthrough_writing(),
             |s, _tx, job| {
                 s.walkthrough_writing = job.is_some();
-                s.walkthrough_ui.writing_label = job.as_ref().map(|j| {
-                    if j.stopping {
-                        "Stopping the write-up…".to_owned()
-                    } else {
-                        "Writing your walkthrough…".to_owned()
-                    }
-                });
+                s.walkthrough_ui.writing_label =
+                    job.as_ref().map(crate::state_walkthrough::writing_label);
                 s.wt_deep.writing_job = job;
             },
         );
@@ -1417,11 +1453,13 @@ impl BackendBridge {
         self.run_blocking(
             move |ctrl| ctrl.get_walkthrough_detail(&id),
             move |s, tx, detail_opt| {
-                if s.active_walkthrough
-                    .as_ref()
-                    .is_some_and(|d| d.id == requested)
-                    && let Some(detail) = &detail_opt
+                if let Some(detail) = &detail_opt
+                    && matches!(detail.status.as_str(), "capturing" | "paused")
                 {
+                    // A completed or discarded capture must not reappear after a slow load.
+                    if !s.is_recording_walkthrough(&requested) {
+                        return;
+                    }
                     s.active_walkthrough = Some(detail.clone());
                 }
                 // A later click or recording may have taken over while the disk read ran.
@@ -1646,6 +1684,12 @@ impl BackendBridge {
         req: SnapRequest,
         tx: &mut rune::Tx,
     ) {
+        if s.snap_session.is_some() {
+            if let Some(id) = &req.walkthrough_id {
+                crate::windows::snap::keep_for_guide(s, id, tx);
+            }
+            return;
+        }
         if crate::windows::ink::route(s, &req, tx) {
             SNAP_COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
         } else {
@@ -1728,18 +1772,7 @@ impl BackendBridge {
                     .and_then(|r| r);
 
                     bridge.update_ui(move |s, tx| match result {
-                        Ok(detail) => {
-                            let ids: Vec<String> =
-                                detail.shots.iter().map(|sh| sh.id.clone()).collect();
-                            let wid_load = detail.id.clone();
-                            s.active_walkthrough = Some(detail.clone());
-                            s.selected_walkthrough = Some(detail.clone());
-                            s.wt_deep.sync_from_detail(&detail, false);
-                            if let Some(b) = s.backend.clone() {
-                                b.load_walkthrough_shot_thumbnails(wid_load, ids);
-                            }
-                            s.walkthrough_toast("Captured walkthrough step", tx);
-                        }
+                        Ok(detail) => captured(s, detail, tx),
                         Err(err) => s.toast(err, ToastTone::Warning, tx),
                     });
                     return;
@@ -1779,6 +1812,11 @@ impl BackendBridge {
                 };
                 bridge.update_ui(move |s, tx| match captured {
                     Ok((w, h, rgba, displays, targets, snap_to_edges)) => {
+                        if SNAP_COUNTDOWN_GEN.load(Ordering::SeqCst) != gen_token
+                            || matches!(&destination, SnapDestination::WalkthroughShot {walkthrough_id, ..}
+                                if !s.is_recording_walkthrough(walkthrough_id) || s.wt_deep.finishing) {
+                            return;
+                        }
                         let cached = CachedImage::from_rgba(w, h, rgba);
                         let mut session = SnapSessionState::new(destination, cached, false);
                         session.snapping = snap_to_edges;
@@ -1891,6 +1929,7 @@ impl BackendBridge {
                 Ok((idx, w, h, rgba, displays, targets)) => {
                     let cached = CachedImage::from_rgba(w, h, rgba);
                     if let Some(sn) = &mut s.snap_session {
+                        sn.original_frame = cached.clone();
                         sn.frame = cached;
                         sn.has_selection = false;
                         sn.selection = [0.12, 0.12, 0.76, 0.74];
@@ -1946,30 +1985,7 @@ impl BackendBridge {
                 walkthrough_id,
                 shot_id: None,
             }) => {
-                self.run_blocking(
-                    move |ctrl| {
-                        ctrl.keep_snap(&walkthrough_id, &url)
-                            .map_err(|e| e.to_string())
-                    },
-                    |s, tx, res| {
-                        s.wt_deep.snap_ready_emitted = false;
-                        match res {
-                            Ok(detail) => {
-                                let ids: Vec<String> =
-                                    detail.shots.iter().map(|sh| sh.id.clone()).collect();
-                                let wid = detail.id.clone();
-                                s.active_walkthrough = Some(detail.clone());
-                                s.selected_walkthrough = Some(detail.clone());
-                                s.wt_deep.sync_from_detail(&detail, false);
-                                if let Some(b) = s.backend.clone() {
-                                    b.load_walkthrough_shot_thumbnails(wid, ids);
-                                }
-                                s.walkthrough_toast("Kept walkthrough screenshot", tx);
-                            }
-                            Err(err) => s.toast(err, ToastTone::Danger, tx),
-                        }
-                    },
-                );
+                self.capture_walkthrough_shot_from_png(walkthrough_id, url);
             }
             Some(SnapDestination::MeetingScreenshot { meeting_id }) => {
                 self.run_blocking(
@@ -2052,7 +2068,7 @@ impl BackendBridge {
                     s.toast("No screen is available to draw on.", ToastTone::Warning, tx);
                     return;
                 };
-                let over = !live.standalone() && !s.walkthrough_recording;
+                let over = !live.standalone() && !s.is_recording_walkthrough(&live.id);
                 let shown = s
                     .ink_session
                     .as_ref()

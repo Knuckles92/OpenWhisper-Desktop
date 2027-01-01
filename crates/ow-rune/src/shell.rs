@@ -248,7 +248,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
         return attach_global_overlays(attach_modals(root, s, t, size), s, t, size);
     }
 
-    let [w, _h] = size;
+    let [w, h] = size;
     let wide = w >= WIDE_BREAKPOINT;
     let beside = if wide && s.history_open {
         HISTORY_WIDTH
@@ -261,7 +261,13 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
     let columns = content_w >= 760.0;
     let main_page = match s.page {
         Page::QuickRecord => pages::quick_record::view(s, t, columns, content_w),
-        Page::Walkthrough => pages::walkthrough::view(s, t, columns, content_w),
+        Page::Walkthrough => pages::walkthrough::view(
+            s,
+            t,
+            columns,
+            content_w,
+            h - chrome.height.max(TITLEBAR_HEIGHT),
+        ),
         Page::Meeting => pages::meeting::view(s, t, columns, content_w),
     };
 

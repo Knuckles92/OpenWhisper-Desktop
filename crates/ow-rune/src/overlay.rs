@@ -721,12 +721,8 @@ fn walkthrough_overlay_pill(s: &AppState, t: &Theme) -> El {
                 .fill(t.green.alpha(0.24))
                 .hover_fill(t.green.alpha(0.4))
                 .press_scale(0.94)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(b) = s.backend.clone() {
-                        b.stop_walkthrough(finish_id.clone());
-                    } else {
-                        s.walkthrough_recording = false;
-                    }
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    crate::pages::walkthrough::finish_walkthrough(s, finish_id.clone(), tx);
                 })
                 .child(icon(&icons::CHECK, 12.0).color(t.green_text)),
         )

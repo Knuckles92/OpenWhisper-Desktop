@@ -358,6 +358,7 @@ pub struct WalkthroughDeepState {
     pub snap_displays: Vec<SnapDisplayInfo>,
     pub snap_selected_display: usize,
     pub snap_ready_emitted: bool,
+    pub saving_snap_for: Option<String>,
     pub ink_error: Option<String>,
 
     // Walkthrough Ready hydration & popover state
@@ -432,6 +433,7 @@ impl Default for WalkthroughDeepState {
             snap_displays: Vec::new(),
             snap_selected_display: 0,
             snap_ready_emitted: false,
+            saving_snap_for: None,
             ink_error: None,
             ready_hydrated_key: None,
             ready_send_target: None,
@@ -781,6 +783,35 @@ impl WalkthroughDeepState {
         }
         None
     }
+}
+
+pub(crate) fn parse_snap_mode(mode: &str) -> ow_core::WalkthroughSnapMode {
+    match mode {
+        "window" => ow_core::WalkthroughSnapMode::Window,
+        "screen" | "full" => ow_core::WalkthroughSnapMode::Screen,
+        "delayed" => ow_core::WalkthroughSnapMode::Delayed,
+        _ => ow_core::WalkthroughSnapMode::Region,
+    }
+}
+
+pub(crate) fn writing_label(job: &WalkthroughWriting) -> String {
+    if job.stopping {
+        return if job.section.is_some() {
+            "Stopping transcription…"
+        } else {
+            "Stopping the write-up…"
+        }
+        .into();
+    }
+    if let Some(section) = &job.section {
+        let stage = if section.cleaning {
+            "Cleaning up"
+        } else {
+            "Transcribing"
+        };
+        return format!("{stage} section {} of {}…", section.index, section.total);
+    }
+    "Writing your walkthrough…".into()
 }
 
 #[cfg(test)]

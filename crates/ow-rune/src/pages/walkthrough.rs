@@ -8,6 +8,7 @@ use crate::icons;
 use crate::live_ink::{InkSession, STANDALONE};
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, DropdownMenu, SettingsPage, ToastTone};
+use crate::state_walkthrough::parse_snap_mode;
 use crate::state_walkthrough::{
     PendingLibraryAction, PromptModalMode, RETENTION_PRESETS, ReviewViewMode,
     WalkthroughDraftAction, ZoomShotState, active_writeup_version, parse_copy_format,
@@ -81,7 +82,7 @@ pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
 // ---------------------------------------------------------------------------
 
 #[must_use]
-pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
+pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32, content_h: f32) -> El {
     if wide {
         row()
             .key("walkthrough-wide")
@@ -105,7 +106,14 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
                             .grow(1.0)
                             .min_h(0.0)
                             .scroll(ScrollSpec::default())
-                            .child(col().w_full().px(16.0).pt(16.0).child(options_column(s, t))),
+                            .child(
+                                col()
+                                    .w_full()
+                                    .px(16.0)
+                                    .pt(16.0)
+                                    .child(start_controls(s, t))
+                                    .child(options_column(s, t)),
+                            ),
                     )
                     .child(settings_link(t).px(16.0).pt(10.0).pb(12.0)),
             )
@@ -116,39 +124,37 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
                     .h_full(),
             )
     } else {
+        // Keep live actions and the finished guide directly below Start on one-column
+        // windows. Only the shots should scroll inside the recording panel.
+        let show_stage = s.walkthrough_recording
+            || s.wt_deep.finishing
+            || s.walkthrough_writing
+            || s.selected_walkthrough.is_some();
+        let stage = storyboard_pane(s, t, content_w - 48.0).w_full();
+        let options = card(t)
+            .gap(10.0)
+            .child(options_column(s, t))
+            .child(settings_link(t));
+        let mut body = col()
+            .w_full()
+            .pl(16.0)
+            .pr(32.0)
+            .py(12.0)
+            .gap(12.0)
+            .child(start_controls(s, t));
+        body = if show_stage {
+            // 116 points for Start and its shortcuts, 24 of padding and a 12 point gap.
+            body.child(stage.h((content_h - 152.0).max(320.0)).min_h(0.0))
+                .child(options)
+        } else {
+            body.child(options).child(stage.min_h(520.0))
+        };
         col()
             .key("wt-narrow-scroll")
             .w_full()
             .h_full()
             .scroll(ScrollSpec::default())
-            .child(
-                col()
-                    .w_full()
-                    .pl(16.0)
-                    .pr(32.0)
-                    .py(16.0)
-                    .gap(12.0)
-                    .child(
-                        card(t)
-                            .gap(10.0)
-                            .child(options_column(s, t))
-                            .child(settings_link(t)),
-                    )
-                    .child(
-                        storyboard_pane(s, t, content_w - 48.0)
-                            .w_full()
-                            .min_h(520.0),
-                    ),
-            )
-    }
-}
-
-fn parse_snap_mode(mode: &str) -> WalkthroughSnapMode {
-    match mode {
-        "window" => WalkthroughSnapMode::Window,
-        "screen" | "full" => WalkthroughSnapMode::Screen,
-        "delayed" => WalkthroughSnapMode::Delayed,
-        _ => WalkthroughSnapMode::Region,
+            .child(body)
     }
 }
 
@@ -428,13 +434,18 @@ fn start_walkthrough(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-fn finish_walkthrough(s: &mut AppState, id: String) {
-    if s.wt_deep.finishing {
+pub(crate) fn finish_walkthrough(s: &mut AppState, id: String, tx: &mut Tx) {
+    if s.wt_deep.finishing
+        || !s.walkthrough_recording
+        || (s.backend.is_some() && !s.is_recording_walkthrough(&id))
+    {
         return;
     }
     if let Some(b) = s.backend.clone() {
         s.wt_deep.finishing = true;
-        b.finish_walkthrough(id);
+        if !crate::windows::snap::keep_for_guide(s, &id, tx) {
+            b.finish_walkthrough(id);
+        }
     } else {
         s.walkthrough_recording = false;
         crate::windows::walkthrough_column::close(s);
@@ -466,11 +477,7 @@ fn options_column(s: &AppState, t: &Theme) -> El {
     let write_up = s.settings.walkthrough_ai_writeup;
     let ui = &s.walkthrough_ui;
 
-    let mut body = col()
-        .w_full()
-        .gap(2.0)
-        .child(start_controls(s, t))
-        .child(section(t, "Capture"));
+    let mut body = col().w_full().gap(2.0).child(section(t, "Capture"));
     if AUTO_MODE_HERE {
         body = body
             .child(
@@ -633,6 +640,11 @@ fn section(t: &Theme, name: &str) -> El {
 
 /// Start with its shortcuts under it, or Finish and Cancel while a walkthrough records.
 fn start_controls(s: &AppState, t: &Theme) -> El {
+    if s.wt_deep.finishing {
+        return big_button(t, "wt-finishing", "Finishing…", t.green)
+            .h(48.0)
+            .w_full();
+    }
     let slot = col().w_full().h(68.0).pt(8.0);
     if !s.walkthrough_recording {
         let keys = slot
@@ -696,18 +708,15 @@ fn start_controls(s: &AppState, t: &Theme) -> El {
                 .on_press(|s: &mut AppState| s.walkthrough_ui.cancel_confirming = true),
         )
     };
-    let label = if s.wt_deep.finishing {
-        "Finishing…"
-    } else {
-        "Finish Walkthrough"
-    };
     col()
         .w_full()
         .child(
-            big_button(t, "wt-finish-btn", label, t.green)
+            big_button(t, "wt-finish-btn", "Finish Walkthrough", t.green)
                 .h(48.0)
                 .w_full()
-                .on_press(move |s: &mut AppState| finish_walkthrough(s, finish_id.clone())),
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    finish_walkthrough(s, finish_id.clone(), tx)
+                }),
         )
         .child(under)
 }
@@ -922,7 +931,14 @@ fn storyboard_pane(s: &AppState, t: &Theme, width: f32) -> El {
             .key("wt-auto-writing-panel")
             .center()
             .padding(28.0)
-            .child(writing_status_banner(s, t, job).w(460.0));
+            .child(writing_status_banner(s, t, job).w_full().max_w(520.0));
+    }
+
+    if s.wt_deep.finishing {
+        return panel(t)
+            .key("wt-finishing-panel")
+            .center()
+            .child(heading(t, "Finishing walkthrough…"));
     }
 
     // 2. Active live recording stage
@@ -975,22 +991,26 @@ pub(super) fn writing_status_banner(
                 .child(
                     col()
                         .gap(2.0)
+                        .grow(1.0)
+                        .min_w(0.0)
                         .child(
-                            text(if stopping {
-                                "Stopping the write-up…"
-                            } else {
-                                "Writing your walkthrough…"
-                            })
-                            .font(font(13.5, 650.0))
-                            .color(t.text),
+                            text(crate::state_walkthrough::writing_label(job))
+                                .wrap()
+                                .w_full()
+                                .font(font(13.5, 650.0))
+                                .color(t.text),
                         )
                         .child(
-                            text(if job.automatic {
+                            text(if job.section.is_some() {
+                                "If you stop, the recording will stay in Drafts."
+                            } else if job.automatic {
                                 "Your as-spoken walkthrough is already saved."
                             } else {
                                 "Your saved versions are safe while the new write-up runs."
                             })
                             .font(font(11.5, 420.0))
+                            .wrap()
+                            .w_full()
                             .color(t.muted),
                         ),
                 ),
@@ -1001,6 +1021,8 @@ pub(super) fn writing_status_banner(
                 "wt-cancel-writeup-btn",
                 if stopping {
                     "Stopping…"
+                } else if job.section.is_some() {
+                    "Stop transcription"
                 } else {
                     "Cancel write-up"
                 },
@@ -1013,6 +1035,19 @@ pub(super) fn writing_status_banner(
                 }
             }),
         )
+}
+
+pub(crate) fn live_shortcuts(finish: &str, screenshot: &str) -> String {
+    let finish = finish.trim();
+    let screenshot = screenshot.trim();
+    match (finish.is_empty(), screenshot.is_empty()) {
+        (true, true) => {
+            "Use Take screenshot to add a step, then Finish Walkthrough to save.".into()
+        }
+        (true, false) => format!("Screenshot with {screenshot}"),
+        (false, true) => format!("Finish with {finish}"),
+        (false, false) => format!("Finish with {finish} · Screenshot with {screenshot}"),
+    }
 }
 
 fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, width: f32) -> El {
@@ -1036,25 +1071,10 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, widt
         ));
     let tools = live_tools(s, t, detail);
     if detail.shots.is_empty() {
-        let key = |name: &str| {
-            let name = name.trim();
-            if name.is_empty() { "Not set" } else { name }.to_owned()
-        };
-        let words = font(14.0, 420.0).lh(19.0);
-        let keys = row()
-            .gap(5.0)
-            .child(text("Finish with").font(words).color(t.text))
-            .child(
-                text(key(&s.settings.walkthrough_hotkey))
-                    .font(font(14.0, 700.0).lh(19.0))
-                    .color(t.text),
-            )
-            .child(text("·  Screenshot with").font(words).color(t.text))
-            .child(
-                text(key(&s.settings.screenshot_hotkey))
-                    .font(font(14.0, 700.0).lh(19.0))
-                    .color(t.text),
-            );
+        let keys = live_shortcuts(
+            &s.settings.walkthrough_hotkey,
+            &s.settings.screenshot_hotkey,
+        );
         return panel(t)
             .key("wt-live-panel")
             .child(
@@ -1063,11 +1083,20 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, widt
                     .grow(1.0)
                     .center()
                     .gap(8.0)
-                    .padding(32.0)
+                    .min_h(0.0)
+                    .padding(if width < 400.0 { 10.0 } else { 24.0 })
                     .child(title)
-                    .child(keys)
+                    .child(
+                        text(keys)
+                            .w_full()
+                            .font(font(14.0, 480.0).lh(19.0))
+                            .wrap()
+                            .color(t.text),
+                    )
                     .child(
                         text("It opens here as a storyboard when you finish.")
+                            .wrap()
+                            .w_full()
                             .font(font(12.0, 420.0).lh(16.0))
                             .color(t.muted),
                     ),

@@ -205,12 +205,11 @@ pub fn install_tray(handle: AppHandle<AppState>) -> Option<Arc<Mutex<Tray>>> {
                     });
                 }
                 ID_WALKTHROUGH => {
-                    handle.update(|s, _| {
+                    handle.update(|s, tx| {
                         if s.walkthrough_recording
                             && let Some(active) = s.active_walkthrough.as_ref()
-                            && let Some(b) = s.backend.clone()
                         {
-                            b.stop_walkthrough(active.id.clone());
+                            crate::pages::walkthrough::finish_walkthrough(s, active.id.clone(), tx);
                             return;
                         }
                         if let Some(h) = &s.main_handle {

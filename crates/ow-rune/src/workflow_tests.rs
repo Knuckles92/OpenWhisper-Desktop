@@ -908,6 +908,9 @@ fn snap_actions_fit_narrow_displays_and_escape_restores_the_full_image() {
         Env::new(true, 1.0),
     );
     rt.frame(0.0);
+    // Fit an 800 by 600 shot on a squarer monitor. Hit testing must exclude both bars.
+    assert_eq!(place(&rt, "snap-hit-surface"), [0.0, 30.0, 720.0, 540.0]);
+    assert_eq!(place(&rt, "snap-backdrop"), place(&rt, "snap-hit-surface"));
     for (tool, key) in [
         (SnapTool::Text, "snap-callout-text"),
         (SnapTool::Redact, "snap-redact-blur"),
@@ -1109,4 +1112,241 @@ fn meeting_deletes_follow_the_ask_first_switch() {
         assert!(s.mtg_deep.delete_confirm_id.is_none());
         assert!(s.selected_meeting.is_none() && s.meetings.iter().all(|m| m.id != id));
     });
+}
+
+#[test]
+fn hotkey_capture_owns_controls_until_its_own_finish_event() {
+    let mut rt = scene("walkthrough-writeup", (1040.0, 680.0));
+    let old = rt.state.selected_walkthrough.clone().unwrap();
+    rt.update(|s, _| {
+        s.walkthrough_recording = false;
+        s.active_walkthrough = Some(old.clone());
+        s.walkthrough_ui.note_held = true;
+        s.walkthrough_ui.cancel_confirming = true;
+    });
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"capturing"}),
+    );
+    send(
+        &mut rt,
+        "walkthrough:panel",
+        json!({"walkthroughId":"live","autoMode":true}),
+    );
+    assert!(rt.state.is_recording_walkthrough("live"));
+    assert!(rt.state.active_walkthrough.as_ref().unwrap().auto_mode);
+    assert!(!rt.state.walkthrough_ui.note_held);
+    assert!(!rt.state.walkthrough_ui.cancel_confirming);
+    assert_eq!(rt.state.walkthrough_ui.elapsed_secs, 0.0);
+    send(
+        &mut rt,
+        "walkthrough:note",
+        json!({"walkthroughId":"live","held":true}),
+    );
+    assert!(rt.state.walkthrough_ui.note_held);
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"paused"}),
+    );
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":old.id,"status":"ready"}),
+    );
+    send(
+        &mut rt,
+        "walkthrough:stopped",
+        json!({"walkthroughId":old.id}),
+    );
+    rt.update(|s, _| bridge_walkthrough::apply_live_detail(s, old));
+    assert!(rt.state.is_recording_walkthrough("live"));
+    assert!(rt.state.walkthrough_paused);
+    rt.frame(1.1);
+    assert!(rt.find("wt-finish-btn").is_some());
+    send(
+        &mut rt,
+        "walkthrough:stopped",
+        json!({"walkthroughId":"live"}),
+    );
+    rt.frame(1.2);
+    assert!(rt.state.wt_deep.finishing);
+    assert!(!rt.state.walkthrough_ui.note_held);
+    assert!(!rt.state.walkthrough_recording);
+    assert!(rt.find("wt-cancel-btn").is_none());
+    assert!(rt.find("wt-snap-btn").is_none());
+    assert!(rt.find("wt-finishing-panel").is_some());
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"ready"}),
+    );
+    assert!(rt.state.active_walkthrough.is_none());
+    assert!(!rt.state.wt_deep.finishing);
+    assert!(!rt.state.walkthrough_paused);
+}
+
+#[test]
+fn background_capture_does_not_replace_a_review_in_progress() {
+    let mut rt = scene("pop-walkthrough-library", (900.0, 680.0));
+    let saved = rt.state.selected_walkthrough.clone().unwrap();
+    rt.update(|s, _| {
+        s.wt_deep.sync_from_detail(&saved, true);
+        s.wt_deep.review_mode = crate::state_walkthrough::ReviewViewMode::Spoken;
+        s.wt_deep.draft_tail = TextEdit::new("Unsaved narration");
+    });
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"capture","status":"capturing"}),
+    );
+    let mut shot = saved.clone();
+    shot.id = "capture".into();
+    rt.update(|s, _| bridge_walkthrough::apply_live_detail(s, shot.clone()));
+    assert!(rt.state.is_recording_walkthrough("capture"));
+    send(&mut rt, "walkthrough:removed", json!({"ids":["capture"]}));
+    rt.update(|s, _| bridge_walkthrough::apply_live_detail(s, shot));
+    assert!(rt.state.active_walkthrough.is_none());
+    assert!(!rt.state.walkthrough_recording);
+    assert_eq!(rt.state.selected_walkthrough.as_ref().unwrap().id, saved.id);
+    assert_eq!(rt.state.wt_deep.draft_tail.text, "Unsaved narration");
+    assert!(rt.state.has_unsaved_walkthrough_edits());
+}
+
+#[test]
+fn section_progress_distinguishes_transcription_from_ai_and_fits_small_windows() {
+    let mut rt = scene("walkthrough-writeup", (420.0, 520.0));
+    let mut job =
+        ow_walkthrough::write_up::WriteUpOperation::new("guide".into(), "finish".into(), true);
+    for (cleaning, stage) in [(false, "Transcribing"), (true, "Cleaning up")] {
+        job.section(2, 3, cleaning);
+        send(&mut rt, "walkthrough:writing", json!(job.state()));
+        rt.frame(2.0);
+        assert_eq!(
+            rt.state.walkthrough_ui.writing_label,
+            Some(format!("{stage} section 2 of 3…"))
+        );
+        let (left, right) = span(&rt, "wt-cancel-writeup-btn");
+        assert!(left >= 0.0 && right <= 420.5, "stop at {left}–{right}");
+    }
+    send(&mut rt, "walkthrough:writing", Value::Null);
+    assert!(!rt.state.walkthrough_writing);
+    assert!(rt.state.wt_deep.writing_job.is_none());
+}
+
+#[test]
+fn live_recording_hints_only_advertise_bound_shortcuts() {
+    use pages::walkthrough::live_shortcuts;
+    assert!(live_shortcuts("", " ").contains("Take screenshot"));
+    assert_eq!(live_shortcuts(" F5 ", ""), "Finish with F5");
+    assert_eq!(live_shortcuts("", "F6"), "Screenshot with F6");
+    assert_eq!(
+        live_shortcuts("F5", "F6"),
+        "Finish with F5 · Screenshot with F6"
+    );
+}
+
+#[test]
+fn narrow_walkthrough_keeps_recording_actions_and_review_above_options() {
+    for (w, h) in [(420.0, 520.0), (740.0, 570.0)] {
+        let mut rt = scene("walkthrough-writeup", (w, h));
+        let [_, top, _, _] = place(&rt, "wt-rev-header");
+        assert!(top < h, "review starts at {top}");
+        send(
+            &mut rt,
+            "walkthrough:updated",
+            json!({"walkthroughId":"test","status":"capturing"}),
+        );
+        for shots in [false, true] {
+            if shots {
+                rt.update(|s, _| {
+                    let guide = s.selected_walkthrough.as_ref().unwrap();
+                    s.active_walkthrough
+                        .as_mut()
+                        .unwrap()
+                        .shots
+                        .clone_from(&guide.shots);
+                });
+            }
+            rt.frame(1.1);
+            rt.frame(1.4);
+            for key in [
+                "wt-snap-btn",
+                "wt-pause-btn",
+                "wt-pop-column",
+                "wt-finish-btn",
+                "wt-cancel-btn",
+            ] {
+                let [x, y, width, height] = place(&rt, key);
+                assert!(
+                    x >= 0.0 && x + width <= w + 0.5 && y >= 0.0 && y + height <= h + 0.5,
+                    "{key} in {w}x{h} with shots={shots} at {x},{y} ({width}x{height})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn finish_keeps_only_the_current_guides_snap_and_waits_for_an_ongoing_save() {
+    let mut rt = desktop((900.0, 680.0));
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"capturing"}),
+    );
+    rt.update(|s, tx| {
+        s.snap_session = Some(SnapSessionState::new(
+            SnapDestination::WalkthroughShot {
+                walkthrough_id: "live".into(),
+                shot_id: None,
+            },
+            make_demo_screenshot(0, 320, 200),
+            true,
+        ));
+        assert!(!windows::snap::keep_for_guide(s, "other", tx));
+        assert!(s.snap_session.is_some());
+        assert!(windows::snap::keep_for_guide(s, "live", tx));
+        assert!(s.snap_session.is_none());
+        assert!(s.media.contains("shot-new"));
+
+        s.wt_deep.saving_snap_for = Some("live".into());
+        s.wt_deep.finishing = true;
+        assert!(windows::snap::keep_for_guide(s, "live", tx));
+        windows::snap::saved(s, "other", true);
+        assert!(s.wt_deep.finishing);
+        windows::snap::saved(s, "live", false);
+        assert!(!s.wt_deep.finishing);
+        assert!(s.is_recording_walkthrough("live"));
+    });
+}
+
+#[test]
+fn discard_closes_only_the_matching_picker_and_all_snap_modes_round_trip() {
+    use ow_core::WalkthroughSnapMode::*;
+    for mode in [Region, Window, Screen, Delayed] {
+        let key = format!("{mode:?}").to_ascii_lowercase();
+        assert_eq!(crate::state_walkthrough::parse_snap_mode(&key), mode);
+    }
+    let mut rt = desktop((900.0, 680.0));
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"a","status":"capturing"}),
+    );
+    rt.update(|s, _| {
+        s.snap_session = Some(SnapSessionState::new(
+            SnapDestination::WalkthroughShot {
+                walkthrough_id: "a".into(),
+                shot_id: None,
+            },
+            make_demo_screenshot(0, 320, 200),
+            false,
+        ));
+    });
+    send(&mut rt, "walkthrough:removed", json!({"ids":["b"]}));
+    assert!(rt.state.snap_session.is_some());
+    send(&mut rt, "walkthrough:removed", json!({"ids":["a"]}));
+    assert!(rt.state.snap_session.is_none());
 }

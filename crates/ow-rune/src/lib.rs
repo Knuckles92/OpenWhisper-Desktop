@@ -187,7 +187,9 @@ fn poll_main(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
-    let dt = if rune::is_headless() {
+    // The live backend shares one clock across all windows. Offscreen preview scenes
+    // alone follow the scripted timeline, which can restart for each new window.
+    let dt = if rune::is_headless() && s.backend.is_none() {
         let delta = if s.clock == 0.0 {
             1.0 / 60.0
         } else {

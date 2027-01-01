@@ -311,14 +311,24 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
 
     let editing = snap.editing_markup;
     let sel = snap.selection;
-    let px_w = (sel[2] * snap.frame.width as f32).round() as u32;
-    let px_h = (sel[3] * snap.frame.height as f32).round() as u32;
+    let (px_w, px_h) = if snap.has_selection && !editing {
+        (
+            (sel[2] * snap.frame.width as f32).round() as u32,
+            (sel[3] * snap.frame.height as f32).round() as u32,
+        )
+    } else {
+        (snap.frame.width, snap.frame.height)
+    };
 
     let marks = snap.marks.clone();
     let draft = snap.draft.clone();
     let has_sel = snap.has_selection;
-    let canvas_w = vw.max(320.0);
-    let canvas_h = vh.max(240.0);
+    // A saved screenshot or a cropped region can have a different aspect ratio
+    // from this display. Give the texture, marks and pointer the same fitted bounds.
+    let image_w = snap.frame.width.max(1) as f32;
+    let image_h = snap.frame.height.max(1) as f32;
+    let scale = (vw / image_w).min(vh / image_h);
+    let (canvas_w, canvas_h) = (image_w * scale, image_h * scale);
 
     // Background frozen screenshot texture
     let backdrop = el()
@@ -856,10 +866,20 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(backdrop)
-        .child(vector_layer)
-        .child(text_overlay)
-        .child(hit_layer)
+        .child(
+            el().key("snap-canvas")
+                .pin(
+                    Some((vw - canvas_w) * 0.5),
+                    Some((vh - canvas_h) * 0.5),
+                    None,
+                    None,
+                )
+                .size(canvas_w, canvas_h)
+                .child(backdrop)
+                .child(vector_layer)
+                .child(text_overlay)
+                .child(hit_layer),
+        )
         .child(top_banner)
         .child(bottom_bar)
 }
@@ -1098,16 +1118,61 @@ fn markup_toolbar(s: &AppState, t: &Theme, vw: f32) -> El {
         .child(bar)
 }
 
+pub(crate) fn belongs_to(s: &AppState, id: &str) -> bool {
+    matches!(s.snap_session.as_ref().map(|sn| &sn.destination),
+        Some(SnapDestination::WalkthroughShot {walkthrough_id, ..}) if walkthrough_id == id)
+}
+
+pub(crate) fn discard_for(s: &mut AppState, id: &str) {
+    if belongs_to(s, id) {
+        cancel(s);
+    }
+}
+
+/// Finish has the same effect as Keep followed by Finish, including while Keep is saving.
+pub(crate) fn keep_for_guide(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
+    if s.wt_deep.saving_snap_for.as_deref() == Some(id) {
+        return true;
+    }
+    if !belongs_to(s, id) {
+        return false;
+    }
+    commit_snap_session(s, tx);
+    true
+}
+
+pub(crate) fn saved(s: &mut AppState, id: &str, success: bool) {
+    if s.wt_deep.saving_snap_for.as_deref() != Some(id) {
+        return;
+    }
+    s.wt_deep.saving_snap_for = None;
+    if s.wt_deep.finishing && s.is_recording_walkthrough(id) {
+        if success && let Some(b) = &s.backend {
+            b.finish_walkthrough(id.to_owned());
+        } else {
+            s.wt_deep.finishing = false;
+        }
+    }
+}
+
 fn commit_snap_session(s: &mut AppState, tx: &mut Tx) {
-    let Some(snap) = s.snap_session.take() else {
+    let Some(mut snap) = s.snap_session.take() else {
         return;
     };
+    if let Some(draft) = snap.draft.take() {
+        snap.marks.push(draft);
+    }
     let meeting_target = s.wt_deep.snap_meeting_target.take();
     let composited = snap.export_composited();
     let summary = snap.markup_summary();
     let png_url = composited.to_png_data_url();
 
     if let Some(b) = s.backend.clone() {
+        if let SnapDestination::WalkthroughShot { walkthrough_id, .. } = &snap.destination
+            && s.is_recording_walkthrough(walkthrough_id)
+        {
+            s.wt_deep.saving_snap_for = Some(walkthrough_id.clone());
+        }
         match (&snap.destination, png_url) {
             (_, Ok(url)) => {
                 if let SnapDestination::MeetingScreenshot { meeting_id } = &snap.destination {
@@ -1120,6 +1185,9 @@ fn commit_snap_session(s: &mut AppState, tx: &mut Tx) {
                 b.close_snap(Some(snap.destination), Some(url), summary, meeting_target);
             }
             (_, Err(err)) => {
+                if let SnapDestination::WalkthroughShot { walkthrough_id, .. } = &snap.destination {
+                    saved(s, walkthrough_id, false);
+                }
                 b.close_snap(None, None, String::new(), meeting_target);
                 s.toast(err, ToastTone::Danger, tx);
             }

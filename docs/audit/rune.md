@@ -41,6 +41,23 @@ The local layout scan used the Rune scene catalog with populated preview data at
 
 All 80 Rune library tests and eight integration tests passed locally, along with Rune formatting and workspace Clippy. The final bounds scan found no additional clipped actions. These checks use the renderer and simulated inputs. They do not exercise the live Windows desktop or external devices.
 
+## Walkthrough on Windev
+
+The next pass combined `5ee05d4` and `fde4729`. The Python reference for finishing with an open screenshot was `services/runtime/walkthrough.py` and `ui_qt/snap/session.py` at `59407954`.
+
+I drove the Windows executable through Rune's live inspector with an isolated data directory, real application services, auto-paste off and AI write-up off. The SSH session could not capture the visible desktop. For the offscreen run a temporary test build supplied a 2440 × 1520 render of RustyWhisper at the screen capture boundary and allowed the auxiliary windows to open on Rune's virtual display. The test overrides are excluded from the application.
+
+| Interaction | Result |
+| --- | --- |
+| Start, pause, resume, cancel and keep recording | Finishing an empty take returned to the page without creating an empty guide. Discard closed the recording's picker, column and drawing bar. |
+| Capture twice, undo, capture again, finish and edit | After a restart the review had two screenshots and the edited narration. Markdown linked the first and third PNGs. The Word archive passed its integrity check and contained the edited text and two images. The PDF had two image objects. |
+| Draw a box, undo and redo, save, finish from the column | The exported guide referenced the marked PNG. Review opened from the Ready card. Finishing directly with the editor open also kept the marked image. |
+| Select a region, annotate and finish | The saved PNG measured 1098 × 619, matching the selection. The editor preserved the image aspect ratio. |
+| Select 3s and cancel the countdown | The saved mode stayed `delayed`. No step or picker appeared when the timer expired. |
+| Resize while recording | At 740 × 570 the screenshot button moved from y = 1156 to y = 514. At 420 × 520 the recording controls and the top of the finished review were visible without scrolling through settings. |
+
+Windows tests passed for `openwhisper-rune` and `ow-walkthrough` (157 total), along with workspace Clippy. The tests simulate hotkey events, delayed callbacks, transcription progress and scaled work areas. The offscreen run leaves native desktop capture and exclusion, physical keyboard hooks, speech recognition, cross-app paste and tray focus to verify on a signed-in desktop.
+
 ## Repeat the Windows checks
 
 Run from the repository root. The [workflow tests](../../crates/ow-rune/src/workflow_tests.rs) use a Rune runtime with sample data and simulated controller events. [Process tests](../../crates/ow-rune/tests/rune_ui_unit.rs) use temporary profiles and closed input pipes.
