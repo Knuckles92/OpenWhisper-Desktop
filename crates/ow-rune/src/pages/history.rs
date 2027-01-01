@@ -388,11 +388,15 @@ fn actions(s: &AppState, t: &Theme, entry: &UiHistoryEntry, failed: bool) -> El 
 }
 
 fn delete_button(t: &Theme, entry: &UiHistoryEntry) -> El {
-    let id = entry.id.clone();
+    let entry = entry.clone();
     let has_audio = entry.audio_path.is_some();
     let optional_audio = has_audio && entry.origin_device_id.is_none();
     dialog_button(t, "viewer-del-btn", "Delete", DialogButton::Delete).on_press(
-        move |s: &mut AppState| {
+        move |s: &mut AppState, tx: &mut Tx| {
+            if !s.asks_before_deleting_entry(&entry) {
+                s.delete_history_entry(&entry.id, false, false, tx);
+                return;
+            }
             s.confirm_dialog = Some(crate::state::ConfirmDialogState {
                 title: "Delete recording?".into(),
                 message: if optional_audio || !has_audio {
@@ -403,7 +407,7 @@ fn delete_button(t: &Theme, entry: &UiHistoryEntry) -> El {
                 confirm_label: "Delete Recording".into(),
                 danger: true,
                 action: crate::state::ConfirmAction::DeleteHistoryEntry {
-                    id: id.clone(),
+                    id: entry.id.clone(),
                     delete_audio: optional_audio.then_some(false),
                     failed_only: false,
                 },

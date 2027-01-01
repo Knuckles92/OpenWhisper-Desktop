@@ -1688,10 +1688,10 @@ impl BackendBridge {
         );
     }
 
-    pub fn delete_meeting(self: &Arc<Self>, id: String) {
+    pub fn delete_meeting(self: &Arc<Self>, id: String, recordings: bool) {
         self.run_blocking(
             move |ctrl| {
-                ctrl.delete_meeting(&id)
+                ctrl.delete_meeting_with_recordings(&id, recordings)
                     .map(|_| id)
                     .map_err(|e| e.to_string())
             },
