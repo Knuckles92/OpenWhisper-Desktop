@@ -159,12 +159,91 @@ pub fn header_lines(
     lines
 }
 
+/// Return whether `text` is a generic auto-generated step placeholder like `"Step 1"` or `"Step 12"`.
+#[must_use]
+pub fn is_placeholder_step_title(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some(prefix) = trimmed.get(..4) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("step") {
+        return false;
+    }
+    let rest = &trimmed[4..];
+    if !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let digits = rest.trim_start();
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// If `text` begins with `"Step {step_number}"` (case-insensitive, on a number
+/// boundary), return the remainder when `text` is either just that label or
+/// followed by a heading separator (`—`, `–`, `-`, `:`).
+fn strip_leading_step_prefix(text: &str, step_number: usize) -> Option<&str> {
+    if step_number == 0 {
+        return None;
+    }
+    let trimmed = text.trim();
+    let prefix = trimmed.get(..4)?;
+    if !prefix.eq_ignore_ascii_case("step") {
+        return None;
+    }
+    let rest = &trimmed[4..];
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let num_str = step_number.to_string();
+    let rest = rest.strip_prefix(&num_str)?;
+    // Ensure we don't match "Step 1" inside "Step 10".
+    if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let after = rest.trim_start();
+    if after.is_empty() {
+        return Some("");
+    }
+    let after_sep = after
+        .strip_prefix('—')
+        .or_else(|| after.strip_prefix('–'))
+        .or_else(|| after.strip_prefix('-'))
+        .or_else(|| after.strip_prefix(':'))?;
+    Some(after_sep.trim())
+}
+
+/// Return whether `caption` is just the auto-generated default placeholder
+/// (such as `"Step 1"` or `"step 1"`) for `step_number`.
+#[must_use]
+pub fn is_default_step_caption(caption: &str, step_number: usize) -> bool {
+    strip_leading_step_prefix(caption, step_number).is_some_and(str::is_empty)
+}
+
+/// Format the step heading for PDF/DOCX exports without duplicating `"Step N"`.
+#[must_use]
+pub fn format_step_heading(part: &RenderPart) -> String {
+    if let Some(ref custom) = part.caption {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            if let Some(rest) = strip_leading_step_prefix(trimmed, part.number) {
+                return if rest.is_empty() {
+                    format!("Step {}", part.number)
+                } else {
+                    format!("Step {} — {}", part.number, rest)
+                };
+            }
+            return format!("Step {} — {}", part.number, trimmed);
+        }
+    }
+    format!("Step {}", part.number)
+}
+
 /// Format a screenshot's label/caption (honoring custom `part.caption` when set).
 #[must_use]
 pub fn format_label(part: &RenderPart, before_time: &str, after_time: &str) -> String {
     if let Some(ref custom) = part.caption {
         let trimmed = custom.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && !is_default_step_caption(trimmed, part.number) {
             return match part.kept_at_s {
                 Some(t) => format!("{trimmed}{before_time}{}{after_time}", clock(t)),
                 None => trimmed.to_owned(),

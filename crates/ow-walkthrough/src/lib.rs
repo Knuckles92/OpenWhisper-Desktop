@@ -40,7 +40,8 @@ pub use library::{
 };
 pub use markdown::{
     ABOUT_LINE, MarkdownBlock, ORDER_LINE, RenderPart, clock, escape_block_markers, format_about,
-    format_label, format_meta, format_when, header_lines, image_target, marked_text, paragraphs,
+    format_label, format_meta, format_step_heading, format_when, header_lines, image_target,
+    is_default_step_caption, is_placeholder_step_title, marked_text, paragraphs,
     parse_markdown_blocks, part_shot_count, render_markdown, strip_inline_markdown,
     walkthrough_parts, write_markdown,
 };

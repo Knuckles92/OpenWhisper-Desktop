@@ -23,8 +23,8 @@ use zip::write::SimpleFileOptions;
 use crate::document::{page_dimensions_pt, parse_css_color};
 use crate::error::{Result, WalkthroughError};
 use crate::markdown::{
-    MarkdownBlock, format_label, format_when, header_lines, paragraphs, parse_markdown_blocks,
-    part_shot_count, strip_inline_markdown, walkthrough_parts,
+    MarkdownBlock, format_label, format_step_heading, format_when, header_lines, paragraphs,
+    parse_markdown_blocks, part_shot_count, strip_inline_markdown, walkthrough_parts,
 };
 use crate::snap::RgbaImage;
 use crate::storage::{DOCX_NAME, DocumentFormat, Look, TITLE, Walkthrough};
@@ -121,15 +121,7 @@ pub fn render_docx_bytes(
     for part in &parts {
         let has_shot = part.shot.as_deref().is_some_and(Path::is_file);
         if part.number > 0 {
-            let step_text = if let Some(ref custom) = part.caption {
-                if !custom.trim().is_empty() {
-                    format!("Step {} — {}", part.number, custom.trim())
-                } else {
-                    format!("Step {}", part.number)
-                }
-            } else {
-                format!("Step {}", part.number)
-            };
+            let step_text = format_step_heading(part);
             builder.add_paragraph(ParagraphOpts {
                 text: &step_text,
                 size_pt: 11.5,

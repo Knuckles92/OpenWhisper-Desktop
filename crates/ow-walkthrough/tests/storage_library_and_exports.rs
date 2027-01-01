@@ -1025,3 +1025,217 @@ fn restored_spoken_edits_cannot_overwrite_changes_to_omitted_or_reordered_rows()
     assert_eq!(live.trailing_narration, "Revised ending");
     assert_eq!(live.shots[1].annotation_summary, "New markup");
 }
+
+#[test]
+fn step_headings_never_duplicate_default_step_titles_in_exports_or_review() {
+    use ow_walkthrough::desktop::{UiWalkthroughDetail, UiWalkthroughShot};
+    use ow_walkthrough::{
+        RenderPart, format_label, format_step_heading, is_default_step_caption,
+        is_placeholder_step_title,
+    };
+    use serde_json::json;
+
+    let part_with = |number: usize, caption: Option<&str>| RenderPart {
+        words: String::new(),
+        shot: None,
+        number,
+        kept_at_s: Some(21.0),
+        caption: caption.map(str::to_owned),
+    };
+
+    // Unit edge cases for heading + caption formatting
+    assert_eq!(format_step_heading(&part_with(1, None)), "Step 1");
+    assert_eq!(format_step_heading(&part_with(1, Some(""))), "Step 1");
+    assert_eq!(format_step_heading(&part_with(1, Some("   "))), "Step 1");
+    assert_eq!(format_step_heading(&part_with(1, Some("Step 1"))), "Step 1");
+    assert_eq!(
+        format_step_heading(&part_with(2, Some("  step 2  "))),
+        "Step 2"
+    );
+    assert_eq!(
+        format_step_heading(&part_with(1, Some("Step 1: Open Settings"))),
+        "Step 1 — Open Settings"
+    );
+    assert_eq!(
+        format_step_heading(&part_with(1, Some("Step 1 — Open Settings"))),
+        "Step 1 — Open Settings"
+    );
+    assert_eq!(
+        format_step_heading(&part_with(1, Some("Step 1 - Open Settings"))),
+        "Step 1 — Open Settings"
+    );
+    assert_eq!(
+        format_step_heading(&part_with(1, Some("Step 1 of 3"))),
+        "Step 1 — Step 1 of 3"
+    );
+    assert_eq!(
+        format_step_heading(&part_with(1, Some("Step 10"))),
+        "Step 1 — Step 10"
+    );
+    assert_eq!(
+        format_step_heading(&part_with(2, Some("Audio panel"))),
+        "Step 2 — Audio panel"
+    );
+    assert_eq!(
+        format_label(&part_with(2, Some("Step 2")), " · ", ""),
+        "Screenshot 2 · 0:21"
+    );
+    assert_eq!(
+        format_label(&part_with(2, Some("Audio panel")), " · ", ""),
+        "Audio panel · 0:21"
+    );
+    assert!(is_default_step_caption("Step 2", 2));
+    assert!(!is_default_step_caption("Step 20", 2));
+    assert!(is_placeholder_step_title("Step 12"));
+    assert!(!is_placeholder_step_title("Step 12 — Details"));
+
+    // Desktop UiWalkthroughDetail::publish with default "Step N" titles + one custom title
+    let tmp = tempdir().unwrap();
+    let folder = tmp.path().join("2026-10-20_14-32-05");
+    fs::create_dir_all(&folder).unwrap();
+    let shot1 = folder.join("shot-1.png");
+    let shot2 = folder.join("shot-2.png");
+    let shot3 = folder.join("shot-3.png");
+    make_png_file(&shot1, 64, 48, Color::rgb(60, 120, 200));
+    make_png_file(&shot2, 64, 48, Color::rgb(200, 100, 50));
+    make_png_file(&shot3, 64, 48, Color::rgb(50, 180, 100));
+
+    let mut detail = UiWalkthroughDetail {
+        id: "2026-10-20_14-32-05".into(),
+        title: "Walkthrough".into(),
+        created_at: sample_time().to_rfc3339(),
+        duration_sec: 45,
+        status: "ready".into(),
+        export_format: "docx".into(),
+        shot_count: 3,
+        shots: vec![
+            UiWalkthroughShot {
+                id: "shot-1".into(),
+                step_number: 1,
+                timestamp_sec: 10.0,
+                title: "Step 1".into(),
+                narration: "First screen.".into(),
+                agent_notes: vec![],
+                window_title: "Desktop Capture".into(),
+                annotation_summary: String::new(),
+                aspect_color: String::new(),
+                included: true,
+                image_data_url: None,
+                image_path: Some(shot1.display().to_string()),
+            },
+            UiWalkthroughShot {
+                id: "shot-2".into(),
+                step_number: 2,
+                timestamp_sec: 21.0,
+                title: "Step 2".into(),
+                narration: "Second screen.".into(),
+                agent_notes: vec![],
+                window_title: "Desktop Capture".into(),
+                annotation_summary: String::new(),
+                aspect_color: String::new(),
+                included: true,
+                image_data_url: None,
+                image_path: Some(shot2.display().to_string()),
+            },
+            UiWalkthroughShot {
+                id: "shot-3".into(),
+                step_number: 3,
+                timestamp_sec: 35.0,
+                title: "Custom panel".into(),
+                narration: "Third screen.".into(),
+                agent_notes: vec![],
+                window_title: "Desktop Capture".into(),
+                annotation_summary: String::new(),
+                aspect_color: String::new(),
+                included: true,
+                image_data_url: None,
+                image_path: Some(shot3.display().to_string()),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let prefs = WalkthroughSettings::default();
+    let published = detail.publish(&folder, &prefs).unwrap();
+
+    // Manifest omits placeholder captions and keeps custom captions.
+    let loaded = load_document(&folder).unwrap();
+    assert_eq!(loaded.sections[0].caption, None);
+    assert_eq!(loaded.sections[1].caption, None);
+    assert_eq!(loaded.sections[2].caption.as_deref(), Some("Custom panel"));
+
+    // DOCX never repeats "Step N — Step N" and uses "Screenshot N · M:SS".
+    let docx_bytes = fs::read(published.docx_path()).unwrap();
+    let doc_xml = assert_valid_docx_archive(&docx_bytes, 3);
+    assert!(!doc_xml.contains("Step 1 — Step 1"));
+    assert!(!doc_xml.contains("Step 2 — Step 2"));
+    assert!(doc_xml.contains(">Step 1<"));
+    assert!(doc_xml.contains(">Step 2<"));
+    assert!(doc_xml.contains(">Step 3 — Custom panel<"));
+    assert!(doc_xml.contains("Screenshot 1 · 0:10"));
+    assert!(doc_xml.contains("Screenshot 2 · 0:21"));
+    assert!(doc_xml.contains("Custom panel · 0:35"));
+
+    // PDF never repeats "Step N — Step N" (WinAnsi 0x97 = \227).
+    let pdf_bytes = fs::read(&published.pdf).unwrap();
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(!pdf_text.contains("Step 1 \\227 Step 1"));
+    assert!(!pdf_text.contains("Step 2 \\227 Step 2"));
+    assert!(pdf_text.contains("(Step 1)"));
+    assert!(pdf_text.contains("(Step 2)"));
+    assert!(pdf_text.contains("(Step 3 \\227 Custom panel)"));
+    assert!(pdf_text.contains("(Screenshot 2 \\267 0:21)"));
+
+    // Markdown uses "Screenshot N (M:SS)" for default shots.
+    let md_text = fs::read_to_string(&published.markdown).unwrap();
+    assert!(md_text.contains("![Screenshot 1 (0:10)](shot-1.png)"));
+    assert!(md_text.contains("![Screenshot 2 (0:21)](shot-2.png)"));
+    assert!(md_text.contains("![Custom panel (0:35)](shot-3.png)"));
+
+    // Legacy Walkthrough with stored `"caption": "Step 1"` also avoids duplication.
+    let legacy_wt = Walkthrough {
+        started_at: sample_time(),
+        duration_s: 30.0,
+        number: None,
+        title: Some("Legacy Guide".into()),
+        sections: vec![Section {
+            text: "Legacy narration.".into(),
+            shot: Some(shot1.clone()),
+            kept_at_s: Some(10.0),
+            omitted: None,
+            notes: vec![],
+            caption: Some("Step 1".into()),
+        }],
+    };
+    let legacy_docx = render_docx_bytes(
+        &legacy_wt,
+        WalkthroughPageSize::Letter,
+        &DocumentFormat::default(),
+    )
+    .unwrap();
+    let legacy_xml = assert_valid_docx_archive(&legacy_docx, 1);
+    assert!(!legacy_xml.contains("Step 1 — Step 1"));
+    assert!(legacy_xml.contains(">Step 1<"));
+    assert!(legacy_xml.contains("Screenshot 1 · 0:10"));
+    let (legacy_pdf, _) = render_pdf_bytes(
+        &legacy_wt,
+        WalkthroughPageSize::Letter,
+        &DocumentFormat::default(),
+    )
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&legacy_pdf).contains("Step 1 \\227 Step 1"));
+
+    // Review omitting Step 1 keeps default titles in sync with renumbered steps.
+    let review_patch = json!({
+        "shots": [
+            { "id": "shot-1", "narration": "First screen.", "included": false },
+            { "id": "shot-2", "narration": "Second screen.", "included": true },
+            { "id": "shot-3", "narration": "Third screen.", "included": true }
+        ]
+    });
+    assert!(detail.review(&review_patch).unwrap());
+    assert_eq!(detail.shots[1].step_number, 1);
+    assert_eq!(detail.shots[1].title, "Step 1");
+    assert_eq!(detail.shots[2].step_number, 2);
+    assert_eq!(detail.shots[2].title, "Custom panel");
+}

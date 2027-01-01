@@ -17,8 +17,8 @@ use ow_core::WalkthroughPageSize;
 
 use crate::error::{Result, WalkthroughError};
 use crate::markdown::{
-    MarkdownBlock, format_label, format_when, header_lines, paragraphs, parse_markdown_blocks,
-    part_shot_count, strip_inline_markdown, walkthrough_parts,
+    MarkdownBlock, format_label, format_step_heading, format_when, header_lines, paragraphs,
+    parse_markdown_blocks, part_shot_count, strip_inline_markdown, walkthrough_parts,
 };
 use crate::snap::{Color, RgbaImage};
 use crate::storage::{DocumentFormat, Look, PDF_NAME, TITLE, Walkthrough};
@@ -217,15 +217,7 @@ pub fn render_pdf_bytes(
 
         // Step badge row when screenshot is present
         if part.number > 0 {
-            let step_heading = if let Some(ref custom) = part.caption {
-                if !custom.trim().is_empty() {
-                    format!("Step {} — {}", part.number, custom.trim())
-                } else {
-                    format!("Step {}", part.number)
-                }
-            } else {
-                format!("Step {}", part.number)
-            };
+            let step_heading = format_step_heading(part);
             builder.draw_step_badge_row(part.number, &step_heading)?;
         }
 

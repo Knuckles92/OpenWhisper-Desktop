@@ -353,6 +353,7 @@ impl UiWalkthroughDetail {
                     included,
                     title: part
                         .caption
+                        .filter(|c| !c.trim().is_empty())
                         .unwrap_or_else(|| format!("Step {step_number}")),
                     timestamp_sec: part.kept_at_s.unwrap_or_default(),
                     narration: std::mem::take(&mut trailing),
@@ -574,7 +575,8 @@ impl UiWalkthroughDetail {
             }
         }
         for (i, shot) in self.shots.iter_mut().enumerate() {
-            let default_title = shot.title == format!("Step {}", shot.step_number);
+            let default_title = shot.title.trim().is_empty()
+                || crate::markdown::is_default_step_caption(&shot.title, shot.step_number as usize);
             shot.step_number = i as u32 + 1;
             if default_title {
                 shot.title = format!("Step {}", shot.step_number);
@@ -706,11 +708,19 @@ impl UiWalkthroughDetail {
                 let mut shot = known
                     .remove(item["id"].as_str().ok_or_else(stale)?)
                     .ok_or_else(stale)?;
+                let default_title = shot.title.trim().is_empty()
+                    || crate::markdown::is_default_step_caption(
+                        &shot.title,
+                        shot.step_number as usize,
+                    );
                 shot.narration = item["narration"].as_str().ok_or_else(stale)?.into();
                 shot.included = item["included"].as_bool().unwrap_or(true);
                 if shot.included {
                     self.shot_count += 1;
                     shot.step_number = self.shot_count as u32;
+                    if default_title {
+                        shot.title = format!("Step {}", shot.step_number);
+                    }
                 }
                 if item.get("imageDataUrl").is_none() && shot.image_path.is_some() {
                     shot.image_data_url = None;
@@ -902,12 +912,20 @@ impl UiWalkthroughDetail {
             } else {
                 shot.agent_notes.clone()
             };
+            let trimmed_title = shot.title.trim();
+            let caption = if trimmed_title.is_empty()
+                || crate::markdown::is_placeholder_step_title(trimmed_title)
+            {
+                None
+            } else {
+                Some(trimmed_title.to_owned())
+            };
             sections.push(Section {
                 text: shot.narration.clone(),
                 kept_at_s: Some(shot.timestamp_sec),
                 shot: if shot.included { image.clone() } else { None },
                 omitted: if shot.included { None } else { image },
-                caption: Some(shot.title.clone()),
+                caption,
                 notes,
             });
         }
