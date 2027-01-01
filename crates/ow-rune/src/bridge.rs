@@ -18,11 +18,12 @@ use ow_app::bootstrap::{BootstrapOptions, run_bootstrap_with_invite};
 use ow_app::call_watch::{CallAppRule, CallCard};
 use ow_app::controller::{
     ApiKeyStatus, AppController, AudioPlaybackState, AutomationActionInput, AutomationActionItem,
-    CleanupProfileLibrary, EventEmitter, UiAppSettings, UiAppSettingsPatch, UiAppStyleRule,
-    UiAppStyleRuleInput, UiAudioDevice, UiBackupStatus, UiCleanupRule, UiCleanupRuleInput,
-    UiDictionaryEntry, UiDictionaryEntryInput, UiHistoryEntry, UiHistoryEntryPatch, UiHistoryQuery,
-    UiMeetingDetail, UiMeetingSummary, UiRuntimeStatus, UiSnippetEntry, UiSnippetEntryInput,
-    UiSpeechModelInfo, UiStatsSummary, UiUploadFileInput, UiUploadJob, WalkthroughReady,
+    CleanupProfileLibrary, EventEmitter, ShotStamp, UiAppSettings, UiAppSettingsPatch,
+    UiAppStyleRule, UiAppStyleRuleInput, UiAudioDevice, UiBackupStatus, UiCleanupRule,
+    UiCleanupRuleInput, UiDictionaryEntry, UiDictionaryEntryInput, UiHistoryEntry,
+    UiHistoryEntryPatch, UiHistoryQuery, UiMeetingDetail, UiMeetingSummary, UiRuntimeStatus,
+    UiSnippetEntry, UiSnippetEntryInput, UiSpeechModelInfo, UiStatsSummary, UiUploadFileInput,
+    UiUploadJob, WalkthroughReady,
 };
 use ow_app::controller_hooks::HooksState;
 use ow_app::controller_plugins::PluginsState;
@@ -45,7 +46,7 @@ use rune::AppHandle;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -228,9 +229,7 @@ impl EventEmitter for RuneEventEmitter {
             return;
         };
         let name = event_name.to_string();
-        handle.update(move |state, tx| {
-            apply_backend_event(state, &name, &payload, tx);
-        });
+        handle.update_if(move |state, tx| apply_backend_event(state, &name, &payload, tx));
     }
 }
 
@@ -254,6 +253,8 @@ pub struct BackendBridge {
     log_reviews: Mutex<ReviewStore>,
     probed_uploads: Mutex<std::collections::HashMap<String, ProbedUploadInfo>>,
     last_probed_upload: Mutex<Option<ProbedUploadInfo>>,
+    /// The file behind each walkthrough thumbnail in the media cache, by screenshot.
+    read_thumbnails: Arc<Mutex<std::collections::HashMap<String, ShotStamp>>>,
 }
 
 // --data-dir relocates user data only, just like OPENWHISPER_DATA_DIR.
@@ -323,6 +324,7 @@ impl BackendBridge {
             log_reviews: Mutex::new(ReviewStore::default()),
             probed_uploads: Mutex::new(std::collections::HashMap::new()),
             last_probed_upload: Mutex::new(None),
+            read_thumbnails: Arc::default(),
         }))
     }
 
@@ -419,6 +421,24 @@ impl BackendBridge {
         self.runtime.spawn_blocking(move || {
             let result = work(ctrl);
             bridge.update_ui(move |state, tx| on_ui(state, tx, result));
+        });
+    }
+
+    /// [`Self::run_blocking`] for a check that often finds nothing new: `on_ui` returns whether
+    /// it changed something the windows show. If not, none of them is drawn again.
+    pub fn run_check<T, W, U>(self: &Arc<Self>, work: W, on_ui: U)
+    where
+        T: Send + 'static,
+        W: FnOnce(Arc<AppController>) -> T + Send + 'static,
+        U: FnOnce(&mut AppState, &mut rune::Tx, T) -> bool + Send + 'static,
+    {
+        let ctrl = Arc::clone(&self.controller);
+        let bridge = Arc::clone(self);
+        self.runtime.spawn_blocking(move || {
+            let result = work(ctrl);
+            if let Some(handle) = bridge.app_handle.get() {
+                handle.update_if(move |state, tx| on_ui(state, tx, result));
+            }
         });
     }
 
@@ -2316,6 +2336,7 @@ impl BackendBridge {
         shot_ids: Vec<String>,
     ) {
         let ctrl = Arc::clone(&self.controller);
+        let read = Arc::clone(&self.read_thumbnails);
         self.run_async(
             async move {
                 let mut decoded = Vec::new();
@@ -2323,26 +2344,44 @@ impl BackendBridge {
                     let wt = walkthrough_id.clone();
                     let sid_clone = sid.clone();
                     let c = Arc::clone(&ctrl);
-                    let shot_opt = tokio::task::spawn_blocking(move || {
-                        c.walkthrough_preview_for_display(&wt, Some(&sid_clone), true)
+                    let read = Arc::clone(&read);
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        // Every screenshot taken asks for the whole storyboard again. Reading a
+                        // full-size PNG is slow, so leave out the ones that are already shown.
+                        let stamp = c.walkthrough_shot_stamp(&wt, &sid_clone);
+                        let read = read.lock().unwrap_or_else(PoisonError::into_inner);
+                        if stamp.is_some() && read.get(&sid_clone) == stamp.as_ref() {
+                            return None;
+                        }
+                        drop(read);
+                        let shot = c.walkthrough_preview_for_display(&wt, Some(&sid_clone), true);
+                        Some((shot?, stamp))
                     })
                     .await
                     .ok()
                     .flatten();
-                    if let Some(shot) = shot_opt
+                    if let Some((shot, stamp)) = loaded
                         && let Some(url) = shot.image_data_url
                         && let Some(bytes) = decode_data_url(&url)
                         && let Ok((w, h, rgba)) =
                             rune::decode_rgba_scaled(bytes, 640, rune::ImageLimits::new()).await
                     {
-                        decoded.push((sid, w, h, rgba));
+                        decoded.push((sid, w, h, rgba, stamp));
                     }
                 }
                 decoded
             },
-            |s, _tx, items| {
-                for (sid, w, h, rgba) in items {
-                    s.media.insert_rgba(sid, w, h, rgba);
+            {
+                let read = Arc::clone(&self.read_thumbnails);
+                move |s, _tx, items| {
+                    for (sid, w, h, rgba, stamp) in items {
+                        if let Some(stamp) = stamp {
+                            read.lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(sid.clone(), stamp);
+                        }
+                        s.media.insert_rgba(sid, w, h, rgba);
+                    }
                 }
             },
         );
@@ -3486,13 +3525,14 @@ fn begin_recording_overlay(s: &mut AppState, tx: &mut rune::Tx) {
     overlay::open_overlay(s, tx);
 }
 
-/// Translate controller events into state updates on Rune's UI thread.
+/// Translate controller events into state updates on Rune's UI thread. Returns whether the
+/// windows need to be drawn again, which the 30 microphone levels a second usually don't.
 pub(crate) fn apply_backend_event(
     s: &mut AppState,
     event_name: &str,
     payload: &Value,
     tx: &mut rune::Tx,
-) {
+) -> bool {
     match event_name {
         "audio:level" => {
             if payload["source"] != "loopback"
@@ -3502,7 +3542,6 @@ pub(crate) fn apply_backend_event(
                     .and_then(Value::as_f64)
             {
                 s.live_audio_level = (level as f32).clamp(0.0, 1.0);
-                tx.wake_after(Duration::ZERO);
             }
         }
         "dictation:state" | "openwhisper://dictation-state" => {
@@ -3570,7 +3609,7 @@ pub(crate) fn apply_backend_event(
                         s.overlay_age = 0.0;
                     }
                 }
-                _ => return,
+                _ => return false,
             }
             s.transcription_percent = None;
             tx.wake_after(Duration::ZERO);
@@ -3792,7 +3831,7 @@ pub(crate) fn apply_backend_event(
                         "quick_record" | "upload" => crate::state::Page::QuickRecord,
                         "walkthrough" | "show_walkthrough" => crate::state::Page::Walkthrough,
                         "meeting" => crate::state::Page::Meeting,
-                        _ => return,
+                        _ => return false,
                     };
                     s.navigate_to_page(page);
                     if tab == "upload" && s.page == page {
@@ -3967,12 +4006,12 @@ pub(crate) fn apply_backend_event(
                     .to_string();
                 if id == "app-update" {
                     let Some(transaction_id) = payload["transactionId"].as_str() else {
-                        return;
+                        return false;
                     };
                     if let Some(current) = &s.update_modal.transaction_id
                         && current != transaction_id
                     {
-                        return;
+                        return false;
                     }
                     s.update_modal.transaction_id = Some(transaction_id.to_owned());
                     s.update_needs_restart = matches!(status.as_str(), "applying" | "opened");
@@ -3994,7 +4033,7 @@ pub(crate) fn apply_backend_event(
                         s.toast(message, tone, tx);
                     }
                     tx.wake_after(Duration::ZERO);
-                    return;
+                    return true;
                 }
                 let finished = matches!(
                     status.as_str(),
@@ -4126,6 +4165,7 @@ pub(crate) fn apply_backend_event(
     crate::bridge_meeting::on_event(s, event_name, payload, tx);
     crate::bridge_settings::on_event(s, event_name, payload, tx);
     crate::bridge_remote::on_event(s, event_name, payload, tx);
+    event_name != "audio:level" || s.shows_audio_level()
 }
 
 fn format_probed_upload_summary(info: &ProbedUploadInfo) -> String {
