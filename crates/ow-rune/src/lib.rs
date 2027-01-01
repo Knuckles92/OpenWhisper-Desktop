@@ -17,7 +17,6 @@ mod menus;
 pub mod overlay;
 pub mod pages;
 mod preview_scenes;
-mod probe;
 pub mod shell;
 pub mod state;
 pub mod state_meeting;
@@ -1169,7 +1168,6 @@ pub fn run(config: LaunchConfig) {
     .on_quit(on_quit);
 
     let handle = app.handle();
-    probe::start(handle.clone());
     let main_handle_for_state = handle.clone();
     handle.update(move |s, _| s.main_handle = Some(main_handle_for_state));
     let _tray_guard = if !offline {

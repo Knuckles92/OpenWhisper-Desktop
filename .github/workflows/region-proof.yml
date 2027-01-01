@@ -1,0 +1,48 @@
+name: Region Proof
+on:
+  push:
+    branches: [claude/project-thread-9ei36l]
+    paths: [.proof/region.ps1, .github/workflows/region-proof.yml]
+permissions:
+  contents: write
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [before, after]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: matrix.kind == 'before'
+        shell: bash
+        run: git checkout 4b66914 -- crates
+      - shell: bash
+        run: |
+          sed -i 's/Arc::new(CpalAudioBackend::new());/{ let _ = CpalAudioBackend::new; let f = ow_audio::backend::FakeAudioBackend::scripted(ow_audio::backend::FakeAudioSource::SpeechThenSilence { speech_freq_hz: 220.0, speech_amp: 0.3, speech_ms: 590_000, silence_ms: 1_000, sample_rate: 16_000, channels: 1 }); f.set_scripted_pacing(320, std::time::Duration::from_millis(20)); Arc::new(f) };/' crates/ow-app/src/controller.rs
+          grep -c FakeAudioBackend crates/ow-app/src/controller.rs
+          sed -i 's/snap-tooling = \["rune\/tooling"\]/snap-tooling = ["rune\/tooling"]\nframe-log = ["rune\/frame-profile"]/' crates/ow-rune/Cargo.toml
+      - run: cargo build --release -p openwhisper-rune --features frame-log
+      - shell: powershell
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { $_ }
+          Start-Sleep 3
+          New-Item -ItemType Directory -Force out | Out-Null
+          & .\.proof\region.ps1 -Exe "$PWD\target\release\openwhisper.exe" -Out "$PWD\out\${{ matrix.kind }}" -Kind ${{ matrix.kind }} *>&1 | Tee-Object -FilePath "$PWD\out\${{ matrix.kind }}.txt"
+      - if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pics" && cp -r out/. "$RUNNER_TEMP/pics/"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for i in 1 2 3; do
+            git fetch origin "$GITHUB_REF_NAME"
+            git checkout -f -B pics "origin/$GITHUB_REF_NAME"
+            mkdir -p .proof/out && cp -r "$RUNNER_TEMP/pics/." .proof/out/
+            git add -f .proof/out && git commit -qm "Temporary: region timings (${{ matrix.kind }})"
+            git push origin "pics:$GITHUB_REF_NAME" && break
+          done
