@@ -1397,7 +1397,7 @@ fn discard_closes_only_the_matching_picker_and_all_snap_modes_round_trip() {
 #[test]
 fn microphone_levels_redraw_only_the_windows_that_show_them() {
     let mut s = default_offline_state();
-    let mut redraws = |s: &mut AppState, name: &str| {
+    let redraws = |s: &mut AppState, name: &str| {
         let value = json!({"level": 0.5, "source": "mic"});
         apply_backend_event(s, name, &value, &mut rune::Tx::default())
     };
