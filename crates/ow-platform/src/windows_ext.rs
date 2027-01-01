@@ -240,6 +240,41 @@ pub fn overlay_axis(anchor: i32, origin: i32, extent: i32, size: i32, scale: f64
     preferred.clamp(first, last)
 }
 
+/// Windows panels that open over every ordinary window, always-on-top ones included.
+/// Only a signed program with UI Access, installed for all users, can draw above them.
+#[cfg(any(windows, test))]
+fn is_shell_panel(exe: &str) -> bool {
+    [
+        "searchhost.exe",
+        "searchapp.exe",
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "shellhost.exe",
+    ]
+    .iter()
+    .any(|panel| exe.eq_ignore_ascii_case(panel))
+}
+
+/// `[left, top, right, bottom]` in desktop pixels of the Windows panel being used, such as
+/// Search or Start. `None` when another window has the keyboard, and on other systems.
+#[must_use]
+pub fn open_shell_panel() -> Option<[i32; 4]> {
+    #[cfg(windows)]
+    {
+        use crate::focus::{RealWin32Desktop, Win32Desktop};
+        let hwnd = win32::foreground_handle()?;
+        let desktop = RealWin32Desktop;
+        let exe = desktop.image_name(desktop.window_pid(hwnd as usize));
+        if is_shell_panel(&exe) {
+            win32::visible_rect(hwnd)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 #[cfg(windows)]
 pub use win32::{
     foreground_handle, pointer_position, restore_drawing_focus, restore_window_without_focus,
@@ -389,6 +424,34 @@ mod win32 {
         // SAFETY: GetForegroundWindow returns an opaque, borrowed handle.
         let hwnd = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         (!hwnd.is_null()).then_some(hwnd as isize)
+    }
+
+    /// The window's `[left, top, right, bottom]`, unless it is hidden. Windows keeps a closed
+    /// Search panel around as a "cloaked" window that still counts as visible.
+    pub fn visible_rect(raw_hwnd: isize) -> Option<[i32; 4]> {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+        let hwnd = raw_hwnd as HWND;
+        let mut cloaked = 0u32;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: Windows validates the borrowed handle. Both out pointers are valid for the
+        // length of their calls, and the attribute's size matches `cloaked`.
+        let found = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+            IsWindowVisible(hwnd) != 0 && GetWindowRect(hwnd, &raw mut rect) != 0
+        };
+        (found && cloaked == 0).then_some([rect.left, rect.top, rect.right, rect.bottom])
     }
 
     /// The pointer in desktop pixels.
@@ -557,6 +620,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_windows_own_panels_count_as_shell_panels() {
+        assert!(is_shell_panel("SearchHost.exe"));
+        assert!(is_shell_panel("startmenuexperiencehost.exe"));
+        assert!(!is_shell_panel("explorer.exe"));
+        assert!(!is_shell_panel(""));
+    }
 
     #[test]
     fn with_non_activating_flags_preserves_existing_bits() {

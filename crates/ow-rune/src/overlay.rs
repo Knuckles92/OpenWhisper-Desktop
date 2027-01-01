@@ -18,10 +18,14 @@ use rune::{
     Color, Cx, Cycle, El, SharedWindowSpec, Transition, Tx, WindowOptions, canvas_live, col, el,
     icon, row, text,
 };
+use std::time::{Duration, Instant};
 
 /// Generous transparent window size so pill shadows (28px blur) and live preview bubbles never clip.
 const OVERLAY_SIZE: (f32, f32) = (420.0, 268.0);
 const WORK_AREA_MARGIN_LOGICAL: f64 = 10.0;
+
+/// How often an open overlay looks for a Windows panel over it.
+const PANEL_CHECK: Duration = Duration::from_millis(200);
 
 const BREATHE: Cycle = Cycle {
     period: 1.5,
@@ -93,6 +97,80 @@ pub(crate) fn compute_overlay_position(
     (x, y)
 }
 
+/// The nearest spot to `usual` that a panel covers least: beside it, or above it.
+///
+/// Windows Search and Start draw over always-on-top windows, so the overlay has to move aside.
+fn spot_clear_of(
+    panel: [i32; 4],
+    usual: (i32, i32),
+    size: (i32, i32),
+    work: [i32; 4],
+) -> (i32, i32) {
+    let [left, top, right, bottom] = panel;
+    let covered = |(x, y): (i32, i32)| {
+        let w = ((x + size.0).min(right) - x.max(left)).max(0);
+        let h = ((y + size.1).min(bottom) - y.max(top)).max(0);
+        i64::from(w) * i64::from(h)
+    };
+    let moved = |(x, y): (i32, i32)| (x - usual.0).abs() + (y - usual.1).abs();
+    [
+        usual,
+        (left - size.0, usual.1),
+        (right, usual.1),
+        (usual.0, top - size.1),
+    ]
+    .into_iter()
+    .map(|(x, y)| {
+        (
+            x.clamp(work[0], (work[2] - size.0).max(work[0])),
+            y.clamp(work[1], (work[3] - size.1).max(work[1])),
+        )
+    })
+    .min_by_key(|spot| (covered(*spot), moved(*spot)))
+    .unwrap_or(usual)
+}
+
+/// Where the overlay belongs now: bottom center, or clear of an open Windows panel.
+fn overlay_spot() -> Option<(i32, i32)> {
+    let displays = rune::displays();
+    let d = displays.iter().find(|d| d.primary).or(displays.first())?;
+    let (origin, area) = d.work_area();
+    let usual = compute_overlay_position(origin, area, d.scale, OVERLAY_SIZE);
+    let Some(panel) = ow_platform::windows_ext::open_shell_panel() else {
+        return Some(usual);
+    };
+    let scale = if d.scale > 0.0 { d.scale } else { 1.0 };
+    let size = (
+        (f64::from(OVERLAY_SIZE.0) * scale).round() as i32,
+        (f64::from(OVERLAY_SIZE.1) * scale).round() as i32,
+    );
+    let work = [
+        origin.0,
+        origin.1,
+        origin.0.saturating_add_unsigned(area.0),
+        origin.1.saturating_add_unsigned(area.1),
+    ];
+    Some(spot_clear_of(panel, usual, size, work))
+}
+
+/// Move the open overlay when Windows Search or Start opens over it, and back afterwards.
+pub fn keep_overlay_clear(s: &mut AppState) {
+    if !cfg!(windows) || rune::is_headless() {
+        return;
+    }
+    let (Some(window), Some((at, checked))) = (&s.overlay_window, s.overlay_spot) else {
+        return;
+    };
+    if checked.elapsed() < PANEL_CHECK {
+        return;
+    }
+    let spot = overlay_spot().unwrap_or(at);
+    if spot != at {
+        window.set_position(spot);
+    }
+    s.overlay_spot = Some((spot, Instant::now()));
+}
+
 pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
     if rune::is_headless() || s.settings.overlay_look == "hidden" {
         return;
@@ -116,12 +194,11 @@ pub fn open_overlay(s: &mut AppState, tx: &mut Tx) {
                 .undecorated_shadow(false)
         });
 
-    let displays = rune::displays();
-    if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
-        let (work_origin, work_size) = d.work_area();
-        let pos = compute_overlay_position(work_origin, work_size, d.scale, OVERLAY_SIZE);
-        options = options.position(pos);
+    let spot = overlay_spot();
+    if let Some(spot) = spot {
+        options = options.position(spot);
     }
+    s.overlay_spot = spot.map(|spot| (spot, Instant::now()));
 
     let handle = tx.open_shared_window(
         SharedWindowSpec::new(
@@ -749,6 +826,25 @@ mod tests {
         assert!(lx + (420.0 * 1.5) as i32 <= -15);
         assert!(ly >= -100 + 15);
         assert!(ly + (268.0 * 1.5) as i32 <= 940 - 15);
+    }
+
+    #[test]
+    fn overlay_moves_clear_of_windows_search_by_the_shortest_way() {
+        let size = (420, 268);
+        let work = [0, 0, 1920, 1032];
+        let usual = compute_overlay_position((0, 0), (1920, 1032), 1.0, OVERLAY_SIZE);
+        // Search and Start as measured on Windows at 1920x1080.
+        let search = [751, 282, 1551, 1080];
+        assert_eq!(spot_clear_of(search, usual, size, work), (331, usual.1));
+        let start = [560, 282, 1360, 1032];
+        assert_eq!(spot_clear_of(start, usual, size, work), (140, usual.1));
+        // No room beside it, so above.
+        let wide = [200, 400, 1700, 1032];
+        assert_eq!(spot_clear_of(wide, usual, size, work), (usual.0, 132));
+        // Open on another display, or over everything: stay.
+        let elsewhere = [-1200, 282, -400, 1080];
+        assert_eq!(spot_clear_of(elsewhere, usual, size, work), usual);
+        assert_eq!(spot_clear_of([0, 0, 1920, 1080], usual, size, work), usual);
     }
 
     #[test]

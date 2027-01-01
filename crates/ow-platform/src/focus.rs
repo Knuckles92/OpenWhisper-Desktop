@@ -2200,6 +2200,8 @@ mod win32 {
 }
 
 #[cfg(windows)]
+pub(crate) use win32::RealWin32Desktop;
+#[cfg(windows)]
 pub use win32::WindowsFocusContext;
 
 // ---------------------------------------------------------------------------
