@@ -2353,6 +2353,18 @@ impl AppState {
                 _ => {}
             }
             self.repaint_live_shapes(self.painted_dark.get());
+        } else if self.walkthrough_recording {
+            if self.walkthrough_paused {
+                self.voice.advance(dt * 0.25, 0.0);
+            } else {
+                let level = if self.backend.is_some() {
+                    self.live_audio_level
+                } else {
+                    voice::sample_level(self.walkthrough_ui.elapsed_secs)
+                };
+                self.voice.advance(dt, level);
+            }
+            self.repaint_live_shapes(self.painted_dark.get());
         }
 
         rebuild
@@ -2372,21 +2384,17 @@ impl AppState {
         let look = self.look;
         let v = &self.voice;
         let age = self.overlay_age;
-        let w = OVERLAY_PILL_W;
-        // The cancel strip slides in from the right when the work starts.
-        let content = match self.overlay_phase {
-            OverlayPhase::Transcribing => w - CANCEL_STRIP * smooth(age / 0.25),
-            _ => w - CANCEL_STRIP,
-        };
+        let w = crate::overlay::overlay_content_width(self);
         self.band.update(|s| match self.overlay_phase {
             // Keep a trace on the very first frame, even with labels off.
             OverlayPhase::Recording => listen(s, look, v, w, 0.2 + 0.8 * smooth(age / 0.18), dark),
-            OverlayPhase::Transcribing => work(s, look, v, content, smooth(age / 0.5), age, dark),
-            OverlayPhase::Cleaning => tidy(s, content, age, t.text, t.purple),
+            OverlayPhase::Transcribing => work(s, look, v, w, smooth(age / 0.5), age, dark),
+            OverlayPhase::Cleaning => tidy(s, w, age, t.text, t.purple),
             OverlayPhase::Done => verdict(s, w, age, true, t.green, [t.accent, t.amber, t.purple]),
             OverlayPhase::Canceled | OverlayPhase::Error => {
                 verdict(s, w, age, false, t.red, [t.red; 3])
             }
+            OverlayPhase::Idle if self.walkthrough_recording => listen(s, look, v, w, 1.0, dark),
             OverlayPhase::Idle => s,
         });
         if self.overlay_phase == OverlayPhase::Recording || self.mic_test_active {

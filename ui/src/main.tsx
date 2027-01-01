@@ -14,10 +14,12 @@ import {
   type OverlayState,
   type StreamingTranscript,
 } from "./overlays";
+import { shortcutLabel } from "./lib/format";
 import {
   alignDesktopViewport,
   DEFAULT_OVERLAY_LABEL_PARTS,
   DEFAULT_SETTINGS,
+  cancelDictation,
   cancelWalkthrough,
   requestWalkthroughSnap,
   dragFloatingWindow,
@@ -34,6 +36,7 @@ import {
   getSettings,
   hideWindow,
   pauseWalkthrough,
+  stopDictation,
   stopWalkthrough,
   subscribeEvent,
   updateSettings,
@@ -103,6 +106,7 @@ export function StandaloneOverlayWindow() {
     stable: "",
     tail: "",
   });
+  const [completedTranscript, setCompletedTranscript] = useState("");
   const audioLevelRef = useRef(0);
 
   const languageChoices = useMemo(
@@ -157,6 +161,9 @@ export function StandaloneOverlayWindow() {
         receivedLevel = false;
         setTranscript({ stable: "", tail: "" });
       }
+      if (receivedState && generation !== ev.recordingGeneration && ev.recordingGeneration != null) {
+        setCompletedTranscript("");
+      }
       generation = ev.recordingGeneration;
       receivedState = true;
       setPresentation(ev);
@@ -198,6 +205,11 @@ export function StandaloneOverlayWindow() {
     };
     void Promise.all([
       subscribeEvent("overlay:state", applyOverlay),
+      subscribeEvent("openwhisper://history-added", (entry) => {
+        if (active && entry?.text?.trim()) {
+          setCompletedTranscript(entry.text.trim());
+        }
+      }),
       subscribeEvent("openwhisper://settings-updated", (updated) => {
         if (active && updated) applyLoadedSettings({ ...settingsRef.current, ...updated });
       }),
@@ -258,6 +270,33 @@ export function StandaloneOverlayWindow() {
     void handleSelectLanguage(nextCode);
   }, [handleSelectLanguage, languageChoices, languageCode, settings.language]);
 
+  const handleStopDictation = useCallback(async () => {
+    try {
+      const res = await stopDictation();
+      if (res.entry?.text?.trim()) {
+        setCompletedTranscript(res.entry.text.trim());
+      }
+    } catch (err) {
+      console.warn("Could not stop dictation from overlay", err);
+    }
+  }, []);
+
+  const handleCancelDictation = useCallback(async () => {
+    try {
+      await cancelDictation();
+    } catch (err) {
+      console.warn("Could not cancel dictation from overlay", err);
+    }
+  }, []);
+
+  const handleCopyOverlay = useCallback(async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      console.warn("Could not copy overlay text", err);
+    }
+  }, []);
+
   const handleWalkthroughSnap = useCallback(async () => {
     try {
       if (activeWalkthroughId) await requestWalkthroughSnap(activeWalkthroughId);
@@ -305,6 +344,14 @@ export function StandaloneOverlayWindow() {
     [resolvedParts.dot, resolvedParts.status, resolvedParts.timer, settings.overlayShowLabels]
   );
 
+  const controlHotkeys = useMemo(
+    () => ({
+      stop: settings.globalHotkeysEnabled ? shortcutLabel(settings.recordToggleHotkey) : "",
+      cancel: settings.globalHotkeysEnabled ? shortcutLabel(settings.cancelHotkey) : "",
+    }),
+    [settings.globalHotkeysEnabled, settings.recordToggleHotkey, settings.cancelHotkey]
+  );
+
   return (
     <ThemeProvider
       initialThemeMode={settings.themeMode}
@@ -329,6 +376,7 @@ export function StandaloneOverlayWindow() {
           previewLayout={settings.previewLayout === "bottom_bar" ? "footer" : "header"}
           previewFontSizePt={settings.previewFontSizePt}
           transcript={transcript}
+          completedTranscript={completedTranscript}
           processingStage={presentation?.processingStage}
           processingLabel={presentation?.processingLabel}
           cleaningLabel={presentation?.cleaningLabel}
@@ -348,6 +396,10 @@ export function StandaloneOverlayWindow() {
           labelParts={labelParts}
           showWalkthroughControls={Boolean(activeWalkthroughId)}
           walkthroughHotkeys={{ snap: settings.screenshotHotkey, finish: settings.walkthroughHotkey }}
+          controlHotkeys={controlHotkeys}
+          onStop={() => void handleStopDictation()}
+          onCancel={() => void handleCancelDictation()}
+          onCopy={(text) => void handleCopyOverlay(text)}
           onWalkthroughSnap={() => void handleWalkthroughSnap()}
           onWalkthroughFinish={() => void handleWalkthroughFinish()}
           onWalkthroughTogglePause={() => void handleWalkthroughTogglePause()}

@@ -25,13 +25,15 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Camera, Check, Lock, Pause, Play } from "lucide-react";
+import { Camera, Check, Copy, Lock, Pause, Play, Square, X } from "lucide-react";
 import type { AccentPreset, OverlayStateEvent } from "../lib/ipc";
 import { clampRectToAvailable, liveSharesTopRow } from "./overlayPosition";
 import { OverlayStateMachine, type ProcessingStage } from "./stateMachine";
 import {
+  CANCELABLE_STATES,
   DEFAULT_OVERLAY_LOOK,
   LISTENING_STATES,
+  OVERLAY_ACTION_RAIL_WIDTH,
   OVERLAY_BASE_HEIGHT,
   OVERLAY_HEADER_LOOK_HEIGHT,
   OVERLAY_STREAMING_MAX_HEIGHT,
@@ -49,6 +51,8 @@ import {
 } from "./types";
 import { wordlessLabelWidth, type MomentKind } from "./moments";
 import "./overlays.css";
+
+export type OverlayRailKind = "recording" | "working" | "done" | "walkthrough" | null;
 
 export interface WaveformOverlayProps {
   /** Current state in the overlay machine. */
@@ -84,6 +88,8 @@ export interface WaveformOverlayProps {
   previewFontSizePt?: number;
   /** Live transcript (either string or { stable, tail }). */
   transcript?: string | StreamingTranscript;
+  /** Finished transcript text available to copy from the Done right rail. */
+  completedTranscript?: string;
   /** Sub-stage while in Processing state. */
   processingStage?: ProcessingStage;
   /** Custom Processing label override. */
@@ -118,10 +124,15 @@ export interface WaveformOverlayProps {
   recordingDestination?: string;
   /** Short warning caption displayed in the label row. */
   caption?: string;
-  /** Show Walkthrough Snap/Done quick controls. */
+  /** Show Walkthrough Snap/Pause/Done controls in the unified right rail. */
   showWalkthroughControls?: boolean;
   /** Shortcut hints shown on hover over Walkthrough Snap/Done buttons. */
   walkthroughHotkeys?: { snap?: string; finish?: string };
+  /** Shortcut hints shown on hover over Stop/Cancel rail buttons. */
+  controlHotkeys?: { stop?: string; cancel?: string };
+  onStop?: () => void;
+  onCancel?: () => void;
+  onCopy?: (text: string) => void | Promise<void>;
   onWalkthroughSnap?: () => void;
   onWalkthroughFinish?: () => void;
   onWalkthroughTogglePause?: () => void;
@@ -140,6 +151,33 @@ export interface WaveformOverlayProps {
   className?: string;
   /** Optional inline styles. */
   style?: CSSProperties;
+}
+
+/** Resolve which unified 44 px right-side rail configuration applies to the current overlay state. */
+export function resolveOverlayRailKind(options: {
+  mode: OverlayMode;
+  state: OverlayState;
+  showWalkthroughControls: boolean;
+  noticeDone: boolean;
+  momentKind?: MomentKind;
+  completedTranscript?: string;
+}): OverlayRailKind {
+  const { mode, state, showWalkthroughControls, noticeDone, momentKind, completedTranscript } = options;
+  if (mode === "preview" || state === "Hidden") return null;
+  const isListening = LISTENING_STATES.has(state);
+  if (isListening && (showWalkthroughControls || state === "Walkthrough" || state === "WalkthroughPaused")) {
+    return "walkthrough";
+  }
+  if (isListening) return "recording";
+  if (CANCELABLE_STATES.has(state)) return "working";
+  if (
+    state === "MomentNotice" &&
+    (noticeDone || momentKind === "done") &&
+    Boolean(completedTranscript?.trim())
+  ) {
+    return "done";
+  }
+  return null;
 }
 
 function normalizeTranscript(
@@ -173,6 +211,7 @@ export function WaveformOverlay({
   previewLayout = "header",
   previewFontSizePt = 16,
   transcript,
+  completedTranscript = "",
   processingStage = "processing",
   processingLabel = "",
   cleaningLabel = "Cleaning up...",
@@ -193,6 +232,10 @@ export function WaveformOverlay({
   caption = "",
   showWalkthroughControls = false,
   walkthroughHotkeys,
+  controlHotkeys,
+  onStop,
+  onCancel,
+  onCopy,
   onWalkthroughSnap,
   onWalkthroughFinish,
   onWalkthroughTogglePause,
@@ -224,10 +267,21 @@ export function WaveformOverlay({
   const onAutoHideRef = useRef(onAutoHide);
   onAutoHideRef.current = onAutoHide;
 
+  const railKind = resolveOverlayRailKind({
+    mode,
+    state,
+    showWalkthroughControls,
+    noticeDone,
+    momentKind,
+    completedTranscript,
+  });
+  const hasRail = railKind !== null;
+  const contentWidth = hasRail ? Math.max(120, width - OVERLAY_ACTION_RAIL_WIDTH) : width;
+
   const machineRef = useRef<OverlayStateMachine | null>(null);
   if (!machineRef.current) {
     machineRef.current = new OverlayStateMachine({
-      width,
+      width: contentWidth,
       baseHeight,
       look,
       theme,
@@ -239,7 +293,38 @@ export function WaveformOverlay({
 
   const [langFlashActive, setLangFlashActive] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [copiedFlash, setCopiedFlash] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const prevLangRef = useRef(languageCode);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerCopy = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      if (onCopy) {
+        void onCopy(clean);
+      } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(clean).catch(() => undefined);
+      }
+      setCopiedFlash(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedFlash(false);
+        copyTimerRef.current = null;
+      }, 1300);
+    },
+    [onCopy]
+  );
 
   // Close popup LanguageMenu on outside click or Escape
   useEffect(() => {
@@ -261,21 +346,24 @@ export function WaveformOverlay({
   }, [langMenuOpen]);
 
   useEffect(() => {
-    if (state === "Hidden") setLangMenuOpen(false);
+    if (state === "Hidden") {
+      setLangMenuOpen(false);
+      setCopiedFlash(false);
+    }
   }, [state]);
 
   // Sync theme, look, dimensions, and label parts into the state machine
   useLayoutEffect(() => {
     const m = machineRef.current;
     if (!m) return;
-    m.overlayWidth = width;
+    m.overlayWidth = contentWidth;
     m.baseHeight = baseHeight;
     m.setTheme(theme);
     m.setLook(look);
     if (labelParts) {
       m.setLabelParts(labelParts);
     }
-  }, [width, baseHeight, theme, look, labelParts]);
+  }, [contentWidth, baseHeight, theme, look, labelParts]);
 
   // Language flash feedback when code changes while visible
   useEffect(() => {
@@ -346,9 +434,12 @@ export function WaveformOverlay({
   }, [caption]);
 
   const parsedTranscript = useMemo(() => normalizeTranscript(transcript), [transcript]);
+  const liveTranscriptText = useMemo(
+    () => [parsedTranscript.stable, parsedTranscript.tail].filter(Boolean).join(" ").trim(),
+    [parsedTranscript.stable, parsedTranscript.tail]
+  );
   const hasPreviewWords =
-    PREVIEW_TEXT_STATES.has(state) &&
-    (parsedTranscript.stable.length > 0 || parsedTranscript.tail.length > 0);
+    PREVIEW_TEXT_STATES.has(state) && liveTranscriptText.length > 0;
 
   // Keep streaming transcript scrolled to the newest bottom line.
   useEffect(() => {
@@ -358,25 +449,24 @@ export function WaveformOverlay({
   }, [hasPreviewWords, parsedTranscript.stable, parsedTranscript.tail, previewLayout, previewFontSizePt]);
 
   const isListening = LISTENING_STATES.has(state);
-  const showWalkthroughRow =
-    isListening &&
-    (showWalkthroughControls || state === "Walkthrough" || state === "WalkthroughPaused");
+  const isWalkthrough =
+    isListening && (showWalkthroughControls || state === "Walkthrough" || state === "WalkthroughPaused");
   const showLanguageChip =
-    isListening && Boolean(languageCode) && languageChoices.length >= 2;
+    isListening && !isWalkthrough && Boolean(languageCode) && languageChoices.length >= 2;
 
   const badgeLabel = useMemo(() => {
     if (state === "CommandMode") return "Command Mode";
-    if (state === "WalkthroughPaused") return "Paused";
+    if (state === "WalkthroughPaused") return "Walkthrough · Paused";
+    if (isWalkthrough) return "Walkthrough";
     if (recordingDestination) return recordingDestination;
     if (isListening && handsFree) return "Hands-free";
     return "";
-  }, [state, recordingDestination, isListening, handsFree]);
+  }, [state, isWalkthrough, recordingDestination, isListening, handsFree]);
 
-  const hasTopRow = Boolean(badgeLabel) || showLanguageChip || showWalkthroughRow;
+  const hasTopRow = Boolean(badgeLabel) || showLanguageChip;
   const accented =
     state === "CommandMode" ||
-    Boolean(recordingDestination) ||
-    state === "Walkthrough";
+    Boolean(recordingDestination);
 
   const clampedFontSize = Math.max(10, Math.min(48, Math.round(previewFontSizePt || 16)));
   const useCompactHeaderCanvas = hasPreviewWords && previewLayout === "header";
@@ -392,10 +482,10 @@ export function WaveformOverlay({
     const measure = () => {
       const label = wordlessLabelWidth(ctx, 0, labelParts?.dot ?? true, labelParts?.clock ?? true);
       setSeparateHeader(!liveSharesTopRow({
-        width, listening: true,
+        width: contentWidth, listening: true,
         badgeShown: Boolean(badgeLabel), badgeWidth: left.offsetWidth,
         chipVisible: showLanguageChip, chipWidth: right.offsetWidth,
-        controlsClickable: showWalkthroughRow, controlsLeft: width - 9 - right.offsetWidth,
+        controlsClickable: false, controlsLeft: contentWidth - 9 - right.offsetWidth,
       }, label || null));
     };
     measure();
@@ -403,7 +493,7 @@ export function WaveformOverlay({
     observer.observe(left);
     observer.observe(right);
     return () => observer.disconnect();
-  }, [useCompactHeaderCanvas, badgeLabel, showLanguageChip, showWalkthroughRow, width, labelParts]);
+  }, [useCompactHeaderCanvas, badgeLabel, showLanguageChip, contentWidth, labelParts]);
 
   const acknowledged = useRef<number | undefined>(undefined);
   // Match the desktop recording timer. Keep requestAnimationFrame for visibility
@@ -472,7 +562,7 @@ export function WaveformOverlay({
       } else {
         const canvas = canvasRef.current;
         if (canvas) {
-          const cssW = width;
+          const cssW = contentWidth;
           const cssH = baseHeight;
           const targetW = Math.round(cssW * dpr);
           const targetH = Math.round(cssH * dpr);
@@ -501,7 +591,7 @@ export function WaveformOverlay({
     // frame acknowledges the canvas and continues the usual 30 fps cadence.
     frame(lastTs);
     return () => window.cancelAnimationFrame(rafId);
-  }, [state, processingStage, momentId, width, baseHeight, useCompactHeaderCanvas, mode, audioLevelRef, paintGeneration, onPainted]);
+  }, [state, processingStage, momentId, contentWidth, baseHeight, useCompactHeaderCanvas, mode, audioLevelRef, paintGeneration, onPainted]);
 
   // Drag-to-reposition pointer handling
   const dragStateRef = useRef<{
@@ -586,6 +676,19 @@ export function WaveformOverlay({
     maxStreamingHeight - (previewLayout === "footer" ? baseHeight + (hasTopRow ? 28 : 1) : separateHeader ? 65 : 37)
   );
 
+  const stopTitle = controlHotkeys?.stop
+    ? `Stop recording (${controlHotkeys.stop})`
+    : "Stop recording";
+  const cancelTitle = controlHotkeys?.cancel
+    ? `Cancel dictation (${controlHotkeys.cancel})`
+    : "Cancel dictation";
+  const snapTitle = walkthroughHotkeys?.snap
+    ? `Snap screenshot (${walkthroughHotkeys.snap})`
+    : "Snap screenshot";
+  const finishTitle = walkthroughHotkeys?.finish
+    ? `Finish walkthrough (${walkthroughHotkeys.finish})`
+    : "Finish walkthrough";
+
   return (
     <div
       ref={pillRef}
@@ -594,11 +697,13 @@ export function WaveformOverlay({
       data-overlay-theme={isDark ? "dark" : "light"}
       data-overlay-state={state}
       data-overlay-look={look}
+      data-overlay-rail={railKind ?? undefined}
       data-preview={hasPreviewWords ? previewLayout : undefined}
       className={[
         "ow-overlay-pill",
         isDark ? "ow-overlay-pill--dark" : "ow-overlay-pill--light",
         accented ? "ow-overlay-pill--accented" : "",
+        state === "WalkthroughPaused" ? "ow-overlay-pill--paused" : "",
         state === "Error" ? "ow-overlay-pill--error" : "",
         draggable ? "ow-overlay-pill--draggable" : "",
         dragging ? "ow-overlay-pill--dragging" : "",
@@ -613,217 +718,306 @@ export function WaveformOverlay({
       onPointerUp={handleDragPointerUp}
       onPointerCancel={handleDragPointerUp}
     >
-      {/* Top chrome row: drag handle, mode badge, compact header look, walkthrough controls, language chip */}
-      {(hasTopRow || useCompactHeaderCanvas) && (
-        <div className="ow-overlay-pill__top" data-stacked={(useCompactHeaderCanvas && separateHeader) || undefined}>
-          <div ref={topLeft} className="ow-overlay-pill__top-left">
-            {badgeLabel && (
-              <span
-                className={`ow-overlay-chip ow-overlay-chip--badge ${
-                  state === "WalkthroughPaused" ? "ow-overlay-chip--warning" : ""
-                }`}
-              >
-                {handsFree && state !== "CommandMode" && state !== "WalkthroughPaused" && (
-                  <Lock size={10} />
-                )}
-                <span>{badgeLabel}</span>
-              </span>
+      <div className="ow-overlay-pill__content">
+        {/* Top chrome row: mode badge, compact header look, language chip */}
+        {(hasTopRow || useCompactHeaderCanvas) && (
+          <div className="ow-overlay-pill__top" data-stacked={(useCompactHeaderCanvas && separateHeader) || undefined}>
+            <div ref={topLeft} className="ow-overlay-pill__top-left">
+              {badgeLabel && (
+                <span
+                  className={`ow-overlay-chip ow-overlay-chip--badge ${
+                    state === "WalkthroughPaused"
+                      ? "ow-overlay-chip--warning"
+                      : isWalkthrough
+                        ? "ow-overlay-chip--success"
+                        : ""
+                  }`}
+                >
+                  {handsFree && state !== "CommandMode" && !isWalkthrough && (
+                    <Lock size={10} />
+                  )}
+                  <span>{badgeLabel}</span>
+                </span>
+              )}
+            </div>
+            {useCompactHeaderCanvas && (
+              <canvas
+                ref={headerCanvasRef}
+                className="ow-overlay-pill__header-canvas"
+                style={{ height: `${OVERLAY_HEADER_LOOK_HEIGHT}px` }}
+              />
             )}
-          </div>
-          {useCompactHeaderCanvas && (
-            <canvas
-              ref={headerCanvasRef}
-              className="ow-overlay-pill__header-canvas"
-              style={{ height: `${OVERLAY_HEADER_LOOK_HEIGHT}px` }}
-            />
-          )}
-          <div ref={topRight} className="ow-overlay-pill__top-right">
-            {showWalkthroughRow && (
-              <>
-                {onWalkthroughTogglePause && (
+            <div ref={topRight} className="ow-overlay-pill__top-right">
+              {showLanguageChip && (
+                <div className="ow-overlay-lang-wrap" ref={langMenuRef}>
                   <button
                     type="button"
-                    className="ow-overlay-chip ow-overlay-chip--btn"
-                    title={
-                      state === "WalkthroughPaused"
-                        ? "Resume walkthrough"
-                        : "Pause walkthrough"
-                    }
-                    onClick={onWalkthroughTogglePause}
-                  >
-                    {state === "WalkthroughPaused" ? (
-                      <Play size={10} />
-                    ) : (
-                      <Pause size={10} />
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ow-overlay-chip ow-overlay-chip--primary"
-                  title={
-                    walkthroughHotkeys?.snap
-                      ? `Snap screenshot (${walkthroughHotkeys.snap})`
-                      : "Snap screenshot"
-                  }
-                  onClick={onWalkthroughSnap}
-                >
-                  <Camera size={11} />
-                  <span>Snap</span>
-                </button>
-                <button
-                  type="button"
-                  className="ow-overlay-chip ow-overlay-chip--btn"
-                  title={
-                    walkthroughHotkeys?.finish
-                      ? `Finish walkthrough (${walkthroughHotkeys.finish})`
-                      : "Finish walkthrough"
-                  }
-                  onClick={onWalkthroughFinish}
-                >
-                  <Check size={11} />
-                  <span>Done</span>
-                </button>
-              </>
-            )}
-
-            {showLanguageChip && (
-              <div className="ow-overlay-lang-wrap" ref={langMenuRef}>
-                <button
-                  type="button"
-                  className={`ow-overlay-chip ow-overlay-chip--lang ${
-                    langFlashActive ? "ow-overlay-chip--flash" : ""
-                  }`}
-                  title={`Dictation language: ${languageName} (click to choose, Shift+click to cycle)`}
-                  aria-haspopup="menu"
-                  aria-expanded={langMenuOpen}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (e.shiftKey && onCycleLanguage) {
-                      onCycleLanguage();
-                      setLangMenuOpen(false);
-                      return;
-                    }
-                    setLangMenuOpen((open) => !open);
-                  }}
-                >
-                  {languageCode.toUpperCase()}
-                </button>
-                {langMenuOpen && (
-                  <div
-                    className={`ow-overlay-lang-menu ${
-                      isDark ? "ow-overlay-lang-menu--dark" : "ow-overlay-lang-menu--light"
+                    className={`ow-overlay-chip ow-overlay-chip--lang ${
+                      langFlashActive ? "ow-overlay-chip--flash" : ""
                     }`}
-                    role="menu"
-                    aria-label="Dictation language menu"
-                    onPointerDown={(e) => e.stopPropagation()}
+                    title={`Dictation language: ${languageName} (click to choose, Shift+click to cycle)`}
+                    aria-haspopup="menu"
+                    aria-expanded={langMenuOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (e.shiftKey && onCycleLanguage) {
+                        onCycleLanguage();
+                        setLangMenuOpen(false);
+                        return;
+                      }
+                      setLangMenuOpen((open) => !open);
+                    }}
                   >
-                    {languageChoices.map((code) => {
-                      const active = code.toLowerCase() === languageCode.toLowerCase();
-                      return (
+                    {languageCode.toUpperCase()}
+                  </button>
+                  {langMenuOpen && (
+                    <div
+                      className={`ow-overlay-lang-menu ${
+                        isDark ? "ow-overlay-lang-menu--dark" : "ow-overlay-lang-menu--light"
+                      }`}
+                      role="menu"
+                      aria-label="Dictation language menu"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      {languageChoices.map((code) => {
+                        const active = code.toLowerCase() === languageCode.toLowerCase();
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`ow-overlay-lang-menu__item ${
+                              active ? "ow-overlay-lang-menu__item--active" : ""
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onSelectLanguage) {
+                                onSelectLanguage(code);
+                              } else if (onCycleLanguage && !active) {
+                                onCycleLanguage();
+                              }
+                              setLangMenuOpen(false);
+                            }}
+                          >
+                            <span className="ow-overlay-lang-menu__code">
+                              {code.toUpperCase()}
+                            </span>
+                            <span className="ow-overlay-lang-menu__name">
+                              {formatLanguageLabel(code)}
+                            </span>
+                            {active && <Check size={11} />}
+                          </button>
+                        );
+                      })}
+                      {onCycleLanguage && (
                         <button
-                          key={code}
                           type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          className={`ow-overlay-lang-menu__item ${
-                            active ? "ow-overlay-lang-menu__item--active" : ""
-                          }`}
+                          role="menuitem"
+                          className="ow-overlay-lang-menu__cycle"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (onSelectLanguage) {
-                              onSelectLanguage(code);
-                            } else if (onCycleLanguage && !active) {
-                              onCycleLanguage();
-                            }
+                            onCycleLanguage();
                             setLangMenuOpen(false);
                           }}
                         >
-                          <span className="ow-overlay-lang-menu__code">
-                            {code.toUpperCase()}
-                          </span>
-                          <span className="ow-overlay-lang-menu__name">
-                            {formatLanguageLabel(code)}
-                          </span>
-                          {active && <Check size={11} />}
+                          Cycle next language
                         </button>
-                      );
-                    })}
-                    {onCycleLanguage && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="ow-overlay-lang-menu__cycle"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCycleLanguage();
-                          setLangMenuOpen(false);
-                        }}
-                      >
-                        Cycle next language
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+        )}
+
+        {/* Streaming live preview transcript (Header layout: words below header) */}
+        {hasPreviewWords && previewLayout === "header" && (
+          <>
+            <div className="ow-overlay-pill__divider" />
+            <div
+              ref={transcriptBoxRef}
+              className="ow-overlay-pill__transcript"
+              style={{
+                fontSize: `${clampedFontSize}pt`,
+                maxHeight: `${maxTranscriptHeight}px`,
+              }}
+            >
+              {parsedTranscript.stable && (
+                <span className="ow-overlay-pill__stable">{parsedTranscript.stable}</span>
+              )}
+              {parsedTranscript.stable && parsedTranscript.tail && " "}
+              {parsedTranscript.tail && (
+                <span className="ow-overlay-pill__tail">{parsedTranscript.tail}</span>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Streaming live preview transcript (Footer layout: words above full look band) */}
+        {hasPreviewWords && previewLayout === "footer" && (
+          <>
+            <div
+              ref={transcriptBoxRef}
+              className="ow-overlay-pill__transcript"
+              style={{
+                fontSize: `${clampedFontSize}pt`,
+                maxHeight: `${maxTranscriptHeight}px`,
+              }}
+            >
+              {parsedTranscript.stable && (
+                <span className="ow-overlay-pill__stable">{parsedTranscript.stable}</span>
+              )}
+              {parsedTranscript.stable && parsedTranscript.tail && " "}
+              {parsedTranscript.tail && (
+                <span className="ow-overlay-pill__tail">{parsedTranscript.tail}</span>
+              )}
+            </div>
+            <div className="ow-overlay-pill__divider" />
+          </>
+        )}
+
+        {/* Primary full-size Canvas2D band (looks, TidyLines, moments, live label) */}
+        {!useCompactHeaderCanvas && (
+          <canvas
+            ref={canvasRef}
+            className="ow-overlay-pill__canvas"
+            style={{ width: `${contentWidth}px`, height: `${baseHeight}px` }}
+          />
+        )}
+      </div>
+
+      {/* Unified 44px right-side action rail across Recording, Working, Done, and Walkthrough */}
+      {hasRail && (
+        <div
+          className="ow-overlay-rail"
+          role="group"
+          aria-label="Overlay actions"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {railKind === "recording" && (
+            <>
+              <button
+                type="button"
+                data-rail-action="stop"
+                className="ow-overlay-rail__btn ow-overlay-rail__btn--stop"
+                title={stopTitle}
+                aria-label="Stop recording"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStop?.();
+                }}
+              >
+                <Square size={12} fill="currentColor" />
+              </button>
+              {liveTranscriptText && (
+                <button
+                  type="button"
+                  data-rail-action="copy"
+                  className={`ow-overlay-rail__btn ${copiedFlash ? "ow-overlay-rail__btn--copied" : ""}`}
+                  title={copiedFlash ? "Copied" : "Copy live preview"}
+                  aria-label={copiedFlash ? "Copied" : "Copy live preview"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerCopy(liveTranscriptText);
+                  }}
+                >
+                  {copiedFlash ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              )}
+              <button
+                type="button"
+                data-rail-action="cancel"
+                className="ow-overlay-rail__btn ow-overlay-rail__btn--cancel"
+                title={cancelTitle}
+                aria-label="Cancel dictation"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancel?.();
+                }}
+              >
+                <X size={15} />
+              </button>
+            </>
+          )}
+
+          {railKind === "working" && (
+            <button
+              type="button"
+              data-rail-action="cancel"
+              className="ow-overlay-rail__btn ow-overlay-rail__btn--cancel"
+              title={cancelTitle}
+              aria-label="Cancel dictation"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCancel?.();
+              }}
+            >
+              <X size={18} />
+            </button>
+          )}
+
+          {railKind === "done" && (
+            <button
+              type="button"
+              data-rail-action="copy"
+              className="ow-overlay-rail__btn ow-overlay-rail__btn--done"
+              title={copiedFlash ? "Copied" : "Copy transcript"}
+              aria-label={copiedFlash ? "Copied" : "Copy transcript"}
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerCopy(completedTranscript);
+              }}
+            >
+              {copiedFlash ? <Check size={15} /> : <Copy size={15} />}
+            </button>
+          )}
+
+          {railKind === "walkthrough" && (
+            <>
+              <button
+                type="button"
+                data-rail-action="snap"
+                className="ow-overlay-rail__btn ow-overlay-rail__btn--snap"
+                title={snapTitle}
+                aria-label="Snap screenshot"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onWalkthroughSnap?.();
+                }}
+              >
+                <Camera size={13} />
+              </button>
+              <button
+                type="button"
+                data-rail-action="pause"
+                className="ow-overlay-rail__btn"
+                title={state === "WalkthroughPaused" ? "Resume walkthrough" : "Pause walkthrough"}
+                aria-label={state === "WalkthroughPaused" ? "Resume walkthrough" : "Pause walkthrough"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onWalkthroughTogglePause?.();
+                }}
+              >
+                {state === "WalkthroughPaused" ? <Play size={12} fill="currentColor" /> : <Pause size={12} fill="currentColor" />}
+              </button>
+              <button
+                type="button"
+                data-rail-action="finish"
+                className="ow-overlay-rail__btn ow-overlay-rail__btn--done"
+                title={finishTitle}
+                aria-label="Finish walkthrough"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onWalkthroughFinish?.();
+                }}
+              >
+                <Check size={14} />
+              </button>
+            </>
+          )}
         </div>
-      )}
-
-      {/* Streaming live preview transcript (Header layout: words below header) */}
-      {hasPreviewWords && previewLayout === "header" && (
-        <>
-          <div className="ow-overlay-pill__divider" />
-          <div
-            ref={transcriptBoxRef}
-            className="ow-overlay-pill__transcript"
-            style={{
-              fontSize: `${clampedFontSize}pt`,
-              maxHeight: `${maxTranscriptHeight}px`,
-            }}
-          >
-            {parsedTranscript.stable && (
-              <span className="ow-overlay-pill__stable">{parsedTranscript.stable}</span>
-            )}
-            {parsedTranscript.stable && parsedTranscript.tail && " "}
-            {parsedTranscript.tail && (
-              <span className="ow-overlay-pill__tail">{parsedTranscript.tail}</span>
-            )}
-          </div>
-        </>
-      )}
-
-      {/* Streaming live preview transcript (Footer layout: words above full look band) */}
-      {hasPreviewWords && previewLayout === "footer" && (
-        <>
-          <div
-            ref={transcriptBoxRef}
-            className="ow-overlay-pill__transcript"
-            style={{
-              fontSize: `${clampedFontSize}pt`,
-              maxHeight: `${maxTranscriptHeight}px`,
-            }}
-          >
-            {parsedTranscript.stable && (
-              <span className="ow-overlay-pill__stable">{parsedTranscript.stable}</span>
-            )}
-            {parsedTranscript.stable && parsedTranscript.tail && " "}
-            {parsedTranscript.tail && (
-              <span className="ow-overlay-pill__tail">{parsedTranscript.tail}</span>
-            )}
-          </div>
-          <div className="ow-overlay-pill__divider" />
-        </>
-      )}
-
-      {/* Primary full-size Canvas2D band (looks, TidyLines, moments, live label) */}
-      {!useCompactHeaderCanvas && (
-        <canvas
-          ref={canvasRef}
-          className="ow-overlay-pill__canvas"
-          style={{ width: `${width}px`, height: `${baseHeight}px` }}
-        />
       )}
     </div>
   );

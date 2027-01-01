@@ -53,6 +53,12 @@ export const FADING_STATES: ReadonlySet<OverlayState> = new Set<OverlayState>([
   "CleaningUp",
 ]);
 
+export const CANCELABLE_STATES: ReadonlySet<OverlayState> = new Set<OverlayState>([
+  "Processing",
+  "CleaningUp",
+  "MomentLargeFileSplit",
+]);
+
 export const TRANSIENT_STATES: ReadonlySet<OverlayState> = new Set<OverlayState>([
   "MomentEnabled",
   "MomentDisabled",
@@ -221,6 +227,7 @@ export function normalizeOverlayLook(value: string | null | undefined): OverlayL
 // ---------------------------------------------------------------------------
 
 export const OVERLAY_WIDTH = 300;
+export const OVERLAY_ACTION_RAIL_WIDTH = 44;
 export const OVERLAY_BASE_HEIGHT = 80;
 export const OVERLAY_STREAMING_MAX_HEIGHT = 400;
 export const OVERLAY_FRAME_DT_MAX_S = 0.1; // Amendment 17 clamp: <= 0.1s
