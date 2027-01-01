@@ -654,7 +654,9 @@ impl AppInfoDiagnostics {
 /// Unified Settings, Automation, Storage/Backups, and Stats deep UI state.
 pub struct SettingsDeepState {
     // Sync & top-level navigation
-    pub collapsed_chapters: std::collections::HashSet<&'static str>,
+    /// The chapters unfolded in the list of pages. All are folded when Settings opens, except
+    /// the one that holds the open page.
+    pub expanded_chapters: std::collections::HashSet<&'static str>,
     /// The page the list of pages last scrolled to.
     pub revealed_page: Option<crate::state::SettingsPage>,
     /// The number fields being typed in, by key. The saved value shows when there is none.
@@ -808,7 +810,7 @@ impl Default for SettingsDeepState {
             meeting_model_input: TextEdit::new(""),
             meeting_agent_model_input: TextEdit::new(""),
             meeting_backup_model_input: TextEdit::new(""),
-            collapsed_chapters: std::collections::HashSet::new(),
+            expanded_chapters: std::collections::HashSet::new(),
             revealed_page: None,
             whats_new_dismissed: false,
             core: Map::new(),

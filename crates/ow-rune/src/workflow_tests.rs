@@ -1025,6 +1025,45 @@ fn settings_scrolls_its_list_to_the_open_page() {
     }
 }
 
+#[test]
+fn settings_chapters_start_folded_except_the_open_page() {
+    let mut rt = desktop((1170.0, 710.0));
+    let show = |rt: &mut Runtime<AppState>, page| {
+        rt.update(|s, tx| {
+            pages::settings::open_page(s, page);
+            poll(s, 1.0, tx);
+        });
+        rt.frame(0.25);
+    };
+    show(&mut rt, SettingsPage::Home);
+    assert!(rt.find("set-chap-Dictation").is_some());
+    for key in ["set-nav-Recording", "set-nav-Hotkeys"] {
+        assert!(rt.find(key).is_none(), "{key} shows before it is unfolded");
+    }
+
+    press(&mut rt, "set-chap-Dictation");
+    assert!(rt.find("set-nav-Recording").is_some());
+    press(&mut rt, "set-chap-Dictation");
+    assert!(rt.find("set-nav-Recording").is_none());
+
+    // A page opened from elsewhere unfolds its own chapter, also when it was open already.
+    show(&mut rt, SettingsPage::Hotkeys);
+    assert!(rt.find("set-nav-Hotkeys").is_some());
+    assert!(rt.find("set-nav-Recording").is_none());
+    press(&mut rt, "set-chap-App");
+    assert!(rt.find("set-nav-Hotkeys").is_none());
+    show(&mut rt, SettingsPage::Hotkeys);
+    assert!(rt.find("set-nav-Hotkeys").is_some());
+
+    // Closing Settings folds them all again.
+    rt.update(|s, tx| {
+        s.settings_open = false;
+        poll(s, 1.0, tx);
+    });
+    show(&mut rt, SettingsPage::Home);
+    assert!(rt.find("set-nav-Hotkeys").is_none());
+}
+
 /// Left and right edges of the element with this key.
 fn span(rt: &Runtime<AppState>, key: &str) -> (f32, f32) {
     let found = rt
