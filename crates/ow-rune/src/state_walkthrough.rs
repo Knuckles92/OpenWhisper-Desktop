@@ -41,6 +41,264 @@ pub enum WriteupDisplayMode {
     Raw,
 }
 
+/// Vertical gap between storyboard cards in Walkthrough Review (points).
+pub const STORYBOARD_ROW_GAP: f32 = 12.0;
+/// Fallback height for a storyboard card before layout measurement completes (points).
+pub const STORYBOARD_DEFAULT_ROW_HEIGHT: f32 = 170.0;
+/// Pointer travel before a grip press lifts a storyboard card into an active drag (points).
+pub const STORYBOARD_DRAG_SLOP: f32 = 3.0;
+/// Maximum rubber-band overscroll past the first or last movable storyboard slot (points).
+const STORYBOARD_RUBBER_BAND_LIMIT: f32 = 22.0;
+
+fn rubber_band_clamp(val: f32, min: f32, max: f32, limit: f32) -> f32 {
+    if val < min {
+        let excess = min - val;
+        min - (excess * limit) / (excess + limit)
+    } else if val > max {
+        let excess = val - max;
+        max + (excess * limit) / (excess + limit)
+    } else {
+        val
+    }
+}
+
+/// Which storyboard list owns an active drag-and-drop reorder gesture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StoryboardListKind {
+    Spoken,
+    Writeup,
+}
+
+/// Identifies the specific storyboard list instance (walkthrough, mode, and main vs library pane).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryboardDragScope {
+    pub walkthrough_id: String,
+    pub list_kind: StoryboardListKind,
+    pub in_library: bool,
+}
+
+/// Live pointer drag-and-drop reorder state for Walkthrough Review storyboard rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoryboardDrag {
+    pub scope: StoryboardDragScope,
+    pub row_key: String,
+    pub from: usize,
+    pub to: usize,
+    pub count: usize,
+    pub dy: f32,
+    pub last_pointer_dy: f32,
+    pub active: bool,
+    pub heights: Vec<f32>,
+    pub start_scroll_y: f32,
+    pub current_scroll_y: f32,
+}
+
+impl StoryboardDrag {
+    #[must_use]
+    pub fn new(
+        scope: StoryboardDragScope,
+        row_key: String,
+        from: usize,
+        count: usize,
+        start_scroll_y: f32,
+    ) -> Self {
+        let scroll = if start_scroll_y.is_finite() {
+            start_scroll_y
+        } else {
+            0.0
+        };
+        Self {
+            scope,
+            row_key,
+            from,
+            to: from,
+            count,
+            dy: 0.0,
+            last_pointer_dy: 0.0,
+            active: false,
+            heights: vec![STORYBOARD_DEFAULT_ROW_HEIGHT; count],
+            start_scroll_y: scroll,
+            current_scroll_y: scroll,
+        }
+    }
+
+    #[must_use]
+    pub fn matches(
+        &self,
+        walkthrough_id: &str,
+        list_kind: StoryboardListKind,
+        in_library: bool,
+        count: usize,
+    ) -> bool {
+        self.scope.walkthrough_id == walkthrough_id
+            && self.scope.list_kind == list_kind
+            && self.scope.in_library == in_library
+            && self.count == count
+            && self.from < count
+    }
+
+    #[must_use]
+    pub fn height(&self, idx: usize) -> f32 {
+        self.heights
+            .get(idx)
+            .copied()
+            .filter(|h| h.is_finite() && *h > 1.0)
+            .unwrap_or(STORYBOARD_DEFAULT_ROW_HEIGHT)
+    }
+
+    #[must_use]
+    pub fn pitch(&self, idx: usize) -> f32 {
+        self.height(idx) + STORYBOARD_ROW_GAP
+    }
+
+    /// Records the measured layout height for movable row `idx` and refreshes target/offset if active.
+    pub fn update_height(&mut self, idx: usize, height: f32) -> bool {
+        if idx >= self.heights.len() || !height.is_finite() || height <= 1.0 {
+            return false;
+        }
+        if (self.heights[idx] - height).abs() < 0.25 {
+            return false;
+        }
+        self.heights[idx] = height;
+        if self.active { self.recompute() } else { false }
+    }
+
+    /// Advances the drag from an `on_drag` pointer update. Returns whether visible drag state changed.
+    pub fn follow(&mut self, pointer_dy: f32, scroll_y: f32) -> bool {
+        if !pointer_dy.is_finite() {
+            return false;
+        }
+        self.last_pointer_dy = pointer_dy;
+        if scroll_y.is_finite() {
+            self.current_scroll_y = scroll_y;
+        }
+        let raw_dy = self.effective_dy();
+        if !self.active {
+            if raw_dy.abs() < STORYBOARD_DRAG_SLOP {
+                return false;
+            }
+            self.active = true;
+            self.recompute();
+            return true;
+        }
+        self.recompute()
+    }
+
+    /// Compensates for viewport auto-scrolling during a held drag.
+    pub fn sync_scroll(&mut self, scroll_y: f32) -> bool {
+        if !scroll_y.is_finite() || (self.current_scroll_y - scroll_y).abs() < 0.1 {
+            return false;
+        }
+        self.current_scroll_y = scroll_y;
+        if self.active { self.recompute() } else { false }
+    }
+
+    #[must_use]
+    fn effective_dy(&self) -> f32 {
+        self.last_pointer_dy + (self.current_scroll_y - self.start_scroll_y)
+    }
+
+    #[must_use]
+    fn slot_bounds(&self) -> (f32, f32) {
+        let min_dy: f32 = (0..self.from).map(|i| self.pitch(i)).sum();
+        let max_dy: f32 = (self.from + 1..self.count).map(|i| self.pitch(i)).sum();
+        (if min_dy == 0.0 { 0.0 } else { -min_dy }, max_dy)
+    }
+
+    fn recompute(&mut self) -> bool {
+        let prev = (self.to, self.dy.to_bits());
+        let raw_dy = self.effective_dy();
+        let (min_dy, max_dy) = self.slot_bounds();
+        self.dy = rubber_band_clamp(raw_dy, min_dy, max_dy, STORYBOARD_RUBBER_BAND_LIMIT);
+
+        let clamped = raw_dy.clamp(min_dy, max_dy);
+        let mut to = self.from;
+        if clamped > 0.0 {
+            let mut acc = 0.0;
+            for j in (self.from + 1)..self.count {
+                let p = self.pitch(j);
+                if clamped >= acc + p * 0.5 {
+                    acc += p;
+                    to = j;
+                } else {
+                    break;
+                }
+            }
+        } else if clamped < 0.0 {
+            let mut acc = 0.0;
+            for j in (0..self.from).rev() {
+                let p = self.pitch(j);
+                if clamped <= -(acc + p * 0.5) {
+                    acc += p;
+                    to = j;
+                } else {
+                    break;
+                }
+            }
+        }
+        self.to = to;
+        (self.to, self.dy.to_bits()) != prev
+    }
+
+    /// Vertical visual offset for movable row `index` during this drag (points).
+    #[must_use]
+    pub fn shift(&self, index: usize) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        if index == self.from {
+            self.dy
+        } else if self.from < index && index <= self.to {
+            -self.pitch(self.from)
+        } else if self.to <= index && index < self.from {
+            self.pitch(self.from)
+        } else {
+            0.0
+        }
+    }
+
+    /// 1-based step number previewed on row `index` while dragging.
+    #[must_use]
+    pub fn display_number(&self, index: usize) -> usize {
+        if !self.active {
+            return index + 1;
+        }
+        if index == self.from {
+            self.to + 1
+        } else if self.from < index && index <= self.to {
+            index
+        } else if self.to <= index && index < self.from {
+            index + 2
+        } else {
+            index + 1
+        }
+    }
+
+    /// Top Y coordinate (inside the storyboard row list) of the target landing slot.
+    #[must_use]
+    pub fn target_slot_top(&self) -> f32 {
+        let mut y = 0.0;
+        if self.to <= self.from {
+            for i in 0..self.to {
+                y += self.pitch(i);
+            }
+        } else {
+            for i in 0..=self.to {
+                if i != self.from {
+                    y += self.pitch(i);
+                }
+            }
+        }
+        y
+    }
+
+    /// Height of the target landing slot (matches the dragged card's height).
+    #[must_use]
+    pub fn target_slot_height(&self) -> f32 {
+        self.height(self.from)
+    }
+}
+
 /// Mode for the Walkthrough Prompt & Write-up Styles modal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PromptModalMode {
@@ -311,6 +569,10 @@ pub struct WalkthroughDeepState {
     pub last_export: Option<WalkthroughExportOutcome>,
     pub writeup_screenshots: HashMap<(String, u32), Vec<WriteupScreenshot>>,
     pub writeup_screenshots_error: Option<String>,
+    pub storyboard_drag: Option<StoryboardDrag>,
+    pub last_reordered_row_key: Option<String>,
+    pub storyboard_scroll_y: f32,
+    pub library_review_scroll_y: f32,
 
     // Active AI Write-up operation state
     pub writing_job: Option<WalkthroughWriting>,
@@ -400,6 +662,10 @@ impl Default for WalkthroughDeepState {
             last_export: None,
             writeup_screenshots: HashMap::new(),
             writeup_screenshots_error: None,
+            storyboard_drag: None,
+            last_reordered_row_key: None,
+            storyboard_scroll_y: 0.0,
+            library_review_scroll_y: 0.0,
             writing_job: None,
             local_writeup_op: None,
             writing_error: None,
@@ -474,6 +740,8 @@ impl WalkthroughDeepState {
     /// Synchronize editable review buffers from `detail`.
     /// When `switch_mode` is true, picks `Writeup` if multiple versions exist else `Spoken`.
     pub fn sync_from_detail(&mut self, detail: &UiWalkthroughDetail, switch_mode: bool) {
+        self.storyboard_drag = None;
+        self.last_reordered_row_key = None;
         let new_id = self.synced_detail_id.as_deref() != Some(detail.id.as_str());
         if new_id {
             self.library_selected_id = Some(detail.id.clone());
@@ -651,6 +919,7 @@ impl WalkthroughDeepState {
         if self.writeup_view_mode == mode {
             return;
         }
+        self.storyboard_drag = None;
         match (self.writeup_raw_mode, mode) {
             (true, WriteupDisplayMode::Preview | WriteupDisplayMode::Storyboard) => {
                 let md = self.draft_writeup_raw.text.clone();
@@ -770,6 +1039,43 @@ impl WalkthroughDeepState {
             error: None,
             redo_walkthrough_id,
         });
+    }
+
+    #[must_use]
+    pub fn scroll_y(&self, in_library: bool) -> f32 {
+        if in_library {
+            self.library_review_scroll_y
+        } else {
+            self.storyboard_scroll_y
+        }
+    }
+
+    /// Stores the storyboard scroll viewport's current vertical offset and updates any active drag
+    /// in that viewport. Returns `true` when the active drag's visual offset or slot changed.
+    pub fn set_scroll_y(&mut self, in_library: bool, y: f32) -> bool {
+        let y = if y.is_finite() { y } else { 0.0 };
+        if in_library {
+            self.library_review_scroll_y = y;
+        } else {
+            self.storyboard_scroll_y = y;
+        }
+        self.storyboard_drag
+            .as_mut()
+            .filter(|drag| drag.scope.in_library == in_library)
+            .is_some_and(|drag| drag.sync_scroll(y))
+    }
+
+    /// Clears an active storyboard drag if it belongs to the given viewport and row key.
+    pub fn clear_drag_for_row(&mut self, in_library: bool, row_key: &str) -> bool {
+        if self
+            .storyboard_drag
+            .as_ref()
+            .is_some_and(|d| d.scope.in_library == in_library && d.row_key == row_key)
+        {
+            self.storyboard_drag = None;
+            return true;
+        }
+        false
     }
 
     /// Active cancellation target if a write-up is currently running for `walkthrough_id` (or automatic).
@@ -985,5 +1291,102 @@ mod tests {
         let pm = deep.prompt_modal.as_ref().expect("prompt modal open");
         assert_eq!(pm.selected_style_id.as_deref(), Some("walkthrough"));
         assert!(!pm.naming);
+    }
+
+    #[test]
+    fn storyboard_drag_handles_variable_heights_scroll_and_stale_release() {
+        let mut drag = StoryboardDrag::new(
+            StoryboardDragScope {
+                walkthrough_id: "wt-1".into(),
+                list_kind: StoryboardListKind::Spoken,
+                in_library: false,
+            },
+            "wt-shot-card-1".into(),
+            0,
+            3,
+            0.0,
+        );
+        // Three cards with very different heights: pitches [192, 102, 252].
+        drag.update_height(0, 180.0);
+        drag.update_height(1, 90.0);
+        drag.update_height(2, 240.0);
+
+        // Travel below slop keeps the card seated.
+        assert!(!drag.follow(2.0, 0.0));
+        assert!(!drag.active);
+        assert_eq!(drag.shift(0), 0.0);
+        assert_eq!(drag.display_number(0), 1);
+
+        // Travel past slop lifts the card and follows the pointer 1:1.
+        assert!(drag.follow(6.0, 0.0));
+        assert!(drag.active);
+        assert_eq!(drag.to, 0);
+        assert!((drag.shift(0) - 6.0).abs() < 1e-4);
+        assert_eq!(drag.target_slot_top(), 0.0);
+        assert_eq!(drag.target_slot_height(), 180.0);
+
+        // Just before row 1's midpoint (102 / 2 = 51): row 1 stays put.
+        assert!(drag.follow(50.0, 0.0));
+        assert_eq!(drag.to, 0);
+        assert_eq!(drag.shift(1), 0.0);
+
+        // Crossing row 1's midpoint shifts row 1 up by dragged row 0's exact pitch (192).
+        assert!(drag.follow(52.0, 0.0));
+        assert_eq!(drag.to, 1);
+        assert_eq!(drag.shift(1), -192.0);
+        assert_eq!(drag.shift(2), 0.0);
+        assert_eq!(drag.display_number(0), 2);
+        assert_eq!(drag.display_number(1), 1);
+        assert_eq!(drag.target_slot_top(), 102.0);
+
+        // Auto-scrolling downward advances effective travel and crosses row 2's midpoint (102 + 126 = 228).
+        assert!(drag.sync_scroll(180.0));
+        assert_eq!(drag.to, 2);
+        assert_eq!(drag.shift(1), -192.0);
+        assert_eq!(drag.shift(2), -192.0);
+        assert_eq!(drag.target_slot_top(), 354.0);
+
+        // Dragging past bounds rubber-bands gently without escaping.
+        assert!(drag.follow(700.0, 180.0));
+        assert!(drag.dy > 354.0 && drag.dy < 354.0 + STORYBOARD_RUBBER_BAND_LIMIT);
+        assert!(drag.follow(-400.0, 0.0));
+        assert!(drag.dy < 0.0 && drag.dy > -STORYBOARD_RUBBER_BAND_LIMIT);
+        assert_eq!(drag.to, 0);
+
+        // Dragging upward from row 2 past row 1 (half = 51) and row 0 (102 + 96 = 198).
+        let mut up = StoryboardDrag::new(
+            StoryboardDragScope {
+                walkthrough_id: "wt-1".into(),
+                list_kind: StoryboardListKind::Writeup,
+                in_library: true,
+            },
+            "wu-row-3".into(),
+            2,
+            3,
+            0.0,
+        );
+        up.update_height(0, 180.0);
+        up.update_height(1, 90.0);
+        up.update_height(2, 240.0);
+        assert!(up.follow(-60.0, 0.0));
+        assert_eq!(up.to, 1);
+        assert_eq!(up.shift(1), 252.0);
+        assert_eq!(up.target_slot_top(), 192.0);
+        assert!(up.follow(-210.0, 0.0));
+        assert_eq!(up.to, 0);
+        assert_eq!(up.shift(0), 252.0);
+        assert_eq!(up.shift(1), 252.0);
+        assert_eq!(up.target_slot_top(), 0.0);
+
+        // Row-unmount cleanup only clears matching drags.
+        let mut deep = WalkthroughDeepState {
+            storyboard_drag: Some(up),
+            ..Default::default()
+        };
+        assert!(!deep.clear_drag_for_row(false, "wu-row-3"));
+        assert!(!deep.clear_drag_for_row(true, "wu-row-1"));
+        assert!(deep.storyboard_drag.is_some());
+        assert!(deep.clear_drag_for_row(true, "wu-row-3"));
+        assert!(deep.storyboard_drag.is_none());
     }
 }

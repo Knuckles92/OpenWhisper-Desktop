@@ -10,20 +10,22 @@ use crate::bridge_walkthrough::{
 use crate::icons;
 use crate::state::{AppState, DropdownMenu, ToastTone};
 use crate::state_walkthrough::{
-    PromptModalMode, ReviewViewMode, WriteupDisplayMode, active_writeup_version,
-    copy_confirmation_message, detail_versions, format_bytes, markdown_preview_text,
-    parse_copy_format, split_writeup_rows, style_for_instructions,
+    PromptModalMode, ReviewViewMode, STORYBOARD_ROW_GAP, StoryboardDrag, StoryboardDragScope,
+    StoryboardListKind, WriteupDisplayMode, active_writeup_version, copy_confirmation_message,
+    detail_versions, format_bytes, markdown_preview_text, parse_copy_format, split_writeup_rows,
+    style_for_instructions,
 };
-use crate::theme::{Theme, blend, font};
+use crate::theme::{MOTION_INSTANT, MOTION_SNAP, Theme, blend, font};
 use crate::widgets::{
     fmt_clock, icon_button, markdown_view, pill_button, ref_chip, segment, switch,
 };
 use ow_core::WalkthroughCopyFormat;
 use ow_walkthrough::desktop::{UiWalkthroughDetail, WalkthroughDocumentAction};
 use rune::{
-    Color, Cursor, DragItem, El, Phase, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row,
-    text, text_input,
+    Anim, Color, Cursor, DragAutoScroll, DragItem, El, Phase, ScrollSpec, SurfaceFit, TextEdit,
+    Transition, Tx, col, el, icon, row, text, text_input,
 };
+use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // What the menus and buttons do with the walkthrough on show
@@ -185,6 +187,7 @@ pub(crate) fn show_version(s: &mut AppState, version: u32) {
     let Some(on) = shown(s).filter(|on| !on.dirty && !on.busy) else {
         return;
     };
+    s.wt_deep.storyboard_drag = None;
     if let Some(b) = s.backend.clone() {
         let patch = active_version_patch(version);
         b.update_walkthrough(on.id, patch, None, AfterWalkthroughSave::None);
@@ -203,6 +206,7 @@ fn show_mode(s: &mut AppState, mode: ReviewViewMode) {
         return;
     };
     s.wt_deep.ensure_synced(&detail);
+    s.wt_deep.storyboard_drag = None;
     s.wt_deep.review_mode = mode;
     s.wt_deep.last_export = None;
     let version = active_writeup_version(&detail);
@@ -220,6 +224,8 @@ fn close(s: &mut AppState) {
         return;
     }
     s.selected_walkthrough = None;
+    s.wt_deep.storyboard_drag = None;
+    s.wt_deep.last_reordered_row_key = None;
     s.wt_deep.library_selected_id = None;
     s.walkthrough_ui.send_menu_open = false;
     if let Some(b) = s.backend.clone() {
@@ -284,9 +290,35 @@ pub(super) fn view(
     }
 
     let rows = match mode {
-        ReviewViewMode::Spoken => spoken_rows(s, t, detail, width),
-        ReviewViewMode::Writeup => writeup_rows(s, t, detail, on.version, width),
+        ReviewViewMode::Spoken => spoken_rows(s, t, detail, in_library, width),
+        ReviewViewMode::Writeup => writeup_rows(s, t, detail, on.version, in_library, width),
     };
+    let scroll_key = if in_library {
+        "wt-lib-review-scroll"
+    } else {
+        "wt-storyboard-scroll"
+    };
+    let dragging_here = s.wt_deep.storyboard_drag.as_ref().is_some_and(|d| {
+        d.active && d.scope.in_library == in_library && d.scope.walkthrough_id == detail.id
+    });
+    let mut scroller = col()
+        .key(scroll_key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(move |s: &mut AppState, pos, tx| {
+            if s.wt_deep.set_scroll_y(in_library, pos.offset[1]) {
+                tx.animated();
+            } else {
+                tx.live_only();
+            }
+        })
+        .child(rows);
+    if dragging_here {
+        scroller = scroller
+            .scroll_drag_auto_scroll(DragAutoScroll::new(56.0, 640.0).on_pointer_drag(true));
+    }
     let root = col()
         .key(if in_library {
             "wt-lib-review-panel"
@@ -298,19 +330,7 @@ pub(super) fn view(
         .min_h(0.0)
         .gap(10.0)
         .child(head)
-        .child(
-            col()
-                .key(if in_library {
-                    "wt-lib-review-scroll"
-                } else {
-                    "wt-storyboard-scroll"
-                })
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(rows),
-        );
+        .child(scroller);
     let root = if on.dirty {
         root.child(save_bar(s, t, mode, on.written))
     } else {
@@ -783,7 +803,52 @@ struct Section<'a> {
 
 type Move = fn(&mut AppState, usize, isize);
 
-fn section_row(t: &Theme, section: Section, count: usize, width: f32, move_row: Move) -> El {
+/// Shared drag-and-drop reorder context for one storyboard list.
+struct DragListCtx<'a> {
+    walkthrough_id: &'a str,
+    list_kind: StoryboardListKind,
+    in_library: bool,
+    scroll_key: &'static str,
+    list_key: &'static str,
+    count: usize,
+    row_keys: Rc<[String]>,
+    drag: Option<&'a StoryboardDrag>,
+    last_reordered_key: Option<&'a str>,
+    move_row: Move,
+}
+
+fn moved_row_key(s: &AppState, kind: StoryboardListKind, index: usize) -> Option<String> {
+    match kind {
+        StoryboardListKind::Spoken => s
+            .wt_deep
+            .draft_shots
+            .get(index)
+            .map(|row| format!("wt-shot-card-{}", row.shot.id)),
+        StoryboardListKind::Writeup => s
+            .wt_deep
+            .draft_writeup_rows
+            .get(index)
+            .map(|row| format!("wu-row-{}", row.key)),
+    }
+}
+
+fn drop_slot_placeholder(t: &Theme, drag: &StoryboardDrag) -> El {
+    el().key("wt-drag-drop-slot")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(drag.target_slot_height())
+        .offset(0.0, drag.target_slot_top())
+        .offset_motion(MOTION_SNAP)
+        .paint_order(-1)
+        .radius(14.0)
+        .fill(t.tint.alpha(if t.dark { 0.26 } else { 0.45 }))
+        .border(1.5, t.accent.alpha(if t.dark { 0.50 } else { 0.42 }))
+        .border_dash(6.0, 4.0)
+        .transition(Transition::opacity())
+        .transition_motion(MOTION_INSTANT, MOTION_INSTANT)
+        .a11y_hidden()
+}
+
+fn section_row(t: &Theme, section: Section, width: f32, list: &DragListCtx<'_>) -> El {
     let Section {
         key,
         place,
@@ -794,13 +859,21 @@ fn section_row(t: &Theme, section: Section, count: usize, width: f32, move_row: 
         notes,
         editor,
     } = section;
+    let grabbed = place.is_some_and(|p| list.drag.is_some_and(|d| d.from == p));
+    let lifted = place.is_some_and(|p| list.drag.is_some_and(|d| d.active && d.from == p));
+    let settling = !grabbed && list.drag.is_none() && list.last_reordered_key == Some(key.as_str());
+    let shift = place.map_or(0.0, |p| list.drag.map_or(0.0, |d| d.shift(p)));
+    let display_number = place.map_or(number, |p| {
+        list.drag.map_or(number, |d| d.display_number(p))
+    });
+
     let mut lead = row().w_full().h(24.0).gap(8.0).center_y().child(
         el().size(22.0, 22.0)
             .center()
             .radius(11.0)
             .fill(t.accent)
             .child(
-                text(number.to_string())
+                text(display_number.to_string())
                     .font(font(11.0, 700.0).lh(15.0))
                     .color(Color::WHITE),
             ),
@@ -844,7 +917,19 @@ fn section_row(t: &Theme, section: Section, count: usize, width: f32, move_row: 
             .child(el().w(picture_width).child(picture))
             .child(words.grow(1.0))
     };
-    row()
+    let surface = if lifted && t.dark {
+        blend(t.surface, Color::WHITE, 0.045)
+    } else {
+        t.surface
+    };
+    let (border_width, border_color) = if lifted {
+        (1.5, t.accent.alpha(if t.dark { 0.75 } else { 0.65 }))
+    } else if grabbed {
+        (1.5, t.accent.alpha(0.45))
+    } else {
+        (1.0, t.border_subtle())
+    };
+    let mut card = row()
         .key(key.clone())
         .w_full()
         .pl(8.0)
@@ -853,52 +938,192 @@ fn section_row(t: &Theme, section: Section, count: usize, width: f32, move_row: 
         .gap(10.0)
         .center_y()
         .radius(14.0)
-        .fill(t.surface)
-        .border(1.0, t.border_subtle())
-        .child(grip(t, &key, place, count, move_row))
-        .child(content)
+        .fill(surface)
+        .border(border_width, border_color)
+        .motion(MOTION_SNAP)
+        .offset(0.0, shift)
+        .child(grip(t, &key, place, grabbed, lifted, list))
+        .child(content);
+    if lifted {
+        card = card
+            .offset_motion(Anim::INSTANT)
+            .paint_order(10)
+            .shadow(10.0, 24.0, t.shadow)
+            .cursor(Cursor::Grabbing);
+    } else if grabbed {
+        card = card
+            .paint_order(10)
+            .shadow(4.0, 12.0, t.shadow)
+            .cursor(Cursor::Grabbing);
+    } else if settling {
+        card = card.paint_order(2);
+    }
+    card
 }
 
 /// The dots a row is dragged by. Up and Down move it from the keyboard.
-fn grip(t: &Theme, key: &str, place: Option<usize>, count: usize, move_row: Move) -> El {
+fn grip(
+    t: &Theme,
+    key: &str,
+    place: Option<usize>,
+    grabbed: bool,
+    lifted: bool,
+    list: &DragListCtx<'_>,
+) -> El {
     let Some(place) = place else {
-        return el().w(14.0);
+        return el().w(18.0);
     };
-    /// About one row's height: how far a drag must go to pass a neighbour.
-    const ROW_PITCH: f32 = 170.0;
-    el().key(format!("{key}-grip"))
+    let can_move = list.count > 1;
+    let count = list.count;
+    let move_row = list.move_row;
+    let list_kind = list.list_kind;
+    let in_library = list.in_library;
+    let wid = list.walkthrough_id.to_owned();
+    let scroll_key = list.scroll_key;
+    let list_key = list.list_key;
+    let row_key = key.to_owned();
+    let key_row_key = row_key.clone();
+    let row_keys = Rc::clone(&list.row_keys);
+
+    let mut handle = el()
+        .key(format!("{key}-grip"))
         .role("button")
         .label(format!("Move section {}", place + 1))
-        .help("Drag to move. Up and Down move it too.")
+        .help(if can_move {
+            "Drag to move. Up and Down move it too."
+        } else {
+            "Only one section"
+        })
         .focusable(true)
-        .cursor(Cursor::Grab)
-        .w(14.0)
-        .h(48.0)
+        .cursor(if grabbed {
+            Cursor::Grabbing
+        } else if can_move {
+            Cursor::Grab
+        } else {
+            Cursor::Default
+        })
+        .w(18.0)
+        .h(52.0)
         .center()
-        .radius(4.0)
+        .radius(6.0)
+        .fill(if lifted {
+            t.tint
+        } else if grabbed {
+            t.tint.alpha(0.7)
+        } else {
+            Color::TRANSPARENT
+        })
         .focus_ring(1.5, 0.0, t.focus_ring_color())
-        .child(icon(&icons::GRIP, 16.0).color(t.faint).a11y_hidden())
-        .on_key(move |s: &mut AppState, event: &rune::KeyEvent, _| {
-            let step = match event.key {
-                rune::Key::Up if place > 0 => -1,
-                rune::Key::Down if place + 1 < count => 1,
-                _ => return false,
-            };
-            edit_draft(s, |s| move_row(s, place, step));
-            true
-        })
-        .on_drag(move |s: &mut AppState, drag: &mut rune::Drag, _| {
-            if drag.phase != Phase::Up || drag.escaped {
-                return;
+        .child(
+            icon(&icons::GRIP, 16.0)
+                .color(if grabbed {
+                    t.accent_soft
+                } else if can_move {
+                    t.muted
+                } else {
+                    t.faint.alpha(0.45)
+                })
+                .a11y_hidden(),
+        );
+    if can_move && !grabbed {
+        handle = handle.hover_fill(t.hover_overlay());
+    }
+    if grabbed {
+        let unmount_row_key = row_key.clone();
+        handle = handle.on_unmount(move |s: &mut AppState, tx: &mut Tx| {
+            if s.wt_deep.clear_drag_for_row(in_library, &unmount_row_key) {
+                tx.animated();
+            } else {
+                tx.live_only();
             }
-            let last = count.saturating_sub(1) as isize;
-            let steps = (drag.dy / ROW_PITCH).round() as isize;
-            let target = (place as isize + steps).clamp(0, last);
-            let step = target - place as isize;
-            if step != 0 {
+        });
+    }
+    handle
+        .on_key(
+            move |s: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx| {
+                let step = match event.key {
+                    rune::Key::Up if place > 0 => -1,
+                    rune::Key::Down if place + 1 < count => 1,
+                    _ => return false,
+                };
+                s.wt_deep.storyboard_drag = None;
                 edit_draft(s, |s| move_row(s, place, step));
-            }
-        })
+                s.wt_deep.last_reordered_row_key = Some(key_row_key.clone());
+                tx.animated();
+                true
+            },
+        )
+        .on_drag(
+            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| match drag.phase {
+                Phase::Down => {
+                    if count <= 1 || shown(s).is_none_or(|on| on.busy) {
+                        return;
+                    }
+                    let scroll_y = s.wt_deep.scroll_y(in_library);
+                    s.wt_deep.storyboard_drag = Some(StoryboardDrag::new(
+                        StoryboardDragScope {
+                            walkthrough_id: wid.clone(),
+                            list_kind,
+                            in_library,
+                        },
+                        row_key.clone(),
+                        place,
+                        count,
+                        scroll_y,
+                    ));
+                    for (idx, rk) in row_keys.iter().enumerate() {
+                        let path = format!("{scroll_key}/{list_key}/{rk}");
+                        tx.read_layout(path, move |s: &mut AppState, rect, tx| {
+                            let changed = rect
+                                .and_then(|[_, _, _, h]| {
+                                    s.wt_deep
+                                        .storyboard_drag
+                                        .as_mut()
+                                        .map(|d| d.update_height(idx, h))
+                                })
+                                .unwrap_or(false);
+                            if changed {
+                                tx.animated();
+                            } else {
+                                tx.live_only();
+                            }
+                        });
+                    }
+                    tx.animated();
+                }
+                Phase::Move => {
+                    let scroll_y = s.wt_deep.scroll_y(in_library);
+                    let changed = s
+                        .wt_deep
+                        .storyboard_drag
+                        .as_mut()
+                        .is_some_and(|d| d.follow(drag.dy, scroll_y));
+                    if changed {
+                        tx.animated();
+                    } else {
+                        tx.live_only();
+                    }
+                }
+                Phase::Up => {
+                    let Some(mut d) = s.wt_deep.storyboard_drag.take() else {
+                        return;
+                    };
+                    if drag.cancelled() || drag.escaped() {
+                        tx.animated();
+                        return;
+                    }
+                    let scroll_y = s.wt_deep.scroll_y(in_library);
+                    d.follow(drag.dy, scroll_y);
+                    if d.active && d.from != d.to && d.to < count {
+                        let step = d.to as isize - d.from as isize;
+                        edit_draft(s, |s| move_row(s, d.from, step));
+                        s.wt_deep.last_reordered_row_key =
+                            moved_row_key(s, list_kind, d.to).or(Some(d.row_key));
+                    }
+                    tx.animated();
+                }
+            },
+        )
 }
 
 fn note_box(t: &Theme, key: String, note: &str) -> El {
@@ -1039,19 +1264,62 @@ fn no_picture(t: &Theme, words: &str) -> El {
         )
 }
 
-fn row_list(key: &'static str) -> El {
-    col().key(key).w_full().gap(12.0).pb(12.0)
+fn row_list(key: &'static str, t: &Theme, drag: Option<&StoryboardDrag>) -> El {
+    let mut list = col().key(key).w_full().gap(STORYBOARD_ROW_GAP).pb(12.0);
+    if let Some(active_drag) = drag.filter(|d| d.active) {
+        list = list.child(drop_slot_placeholder(t, active_drag));
+    }
+    list
 }
 
-fn spoken_rows(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, width: f32) -> El {
+fn spoken_rows(
+    s: &AppState,
+    t: &Theme,
+    detail: &UiWalkthroughDetail,
+    in_library: bool,
+    width: f32,
+) -> El {
     let synced = s.wt_deep.is_synced_with(detail);
     let count = if synced {
         s.wt_deep.draft_shots.len()
     } else {
         detail.shots.len()
     };
-    let move_row: Move = |s, place, step| s.wt_deep.move_draft_shot(place, step);
-    let mut list = row_list("wt-spoken-body");
+    let row_keys: Rc<[String]> = (0..count)
+        .map(|place| {
+            let id = if synced {
+                &s.wt_deep.draft_shots[place].shot.id
+            } else {
+                &detail.shots[place].id
+            };
+            format!("wt-shot-card-{id}")
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let drag = s
+        .wt_deep
+        .storyboard_drag
+        .as_ref()
+        .filter(|d| d.matches(&detail.id, StoryboardListKind::Spoken, in_library, count));
+    let scroll_key = if in_library {
+        "wt-lib-review-scroll"
+    } else {
+        "wt-storyboard-scroll"
+    };
+    let list_key = "wt-spoken-body";
+    let list_ctx = DragListCtx {
+        walkthrough_id: &detail.id,
+        list_kind: StoryboardListKind::Spoken,
+        in_library,
+        scroll_key,
+        list_key,
+        count,
+        row_keys,
+        drag,
+        last_reordered_key: s.wt_deep.last_reordered_row_key.as_deref(),
+        move_row: |s, place, step| s.wt_deep.move_draft_shot(place, step),
+    };
+    let mut list = row_list(list_key, t, drag);
     for place in 0..count {
         let saved;
         let (shot, narration) = if synced {
@@ -1106,7 +1374,7 @@ fn spoken_rows(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, width: f32
             notes: &shot.agent_notes,
             editor: words_box(t, input),
         };
-        list = list.child(section_row(t, section, count, width, move_row));
+        list = list.child(section_row(t, section, width, &list_ctx));
     }
 
     let saved_tail = TextEdit::new(&detail.trailing_narration);
@@ -1135,7 +1403,7 @@ fn spoken_rows(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, width: f32
         notes: &detail.trailing_agent_notes,
         editor: words_box(t, input),
     };
-    list.child(section_row(t, section, count, width, move_row))
+    list.child(section_row(t, section, width, &list_ctx))
 }
 
 fn writeup_rows(
@@ -1143,27 +1411,29 @@ fn writeup_rows(
     t: &Theme,
     detail: &UiWalkthroughDetail,
     version: u32,
+    in_library: bool,
     width: f32,
 ) -> El {
+    let list_key = "wt-writeup-body";
     let versions = detail_versions(detail);
     let Some(current) = versions.iter().find(|each| each.version == version) else {
-        return row_list("wt-writeup-body");
+        return row_list(list_key, t, None);
     };
     let synced =
         s.wt_deep.is_synced_with(detail) && s.wt_deep.synced_writeup_version == Some(version);
-    let mut list = row_list("wt-writeup-body");
-    if let Some(error) = &s.wt_deep.writeup_screenshots_error {
-        list = list.child(
-            text(format!("Couldn't load screenshots: {error}"))
-                .font(font(12.0, 420.0))
-                .color(t.red_text)
-                .wrap()
-                .w_full(),
-        );
-    }
 
     let display = writeup_display(s);
     if display == WriteupDisplayMode::Raw {
+        let mut list = row_list(list_key, t, None);
+        if let Some(error) = &s.wt_deep.writeup_screenshots_error {
+            list = list.child(
+                text(format!("Couldn't load screenshots: {error}"))
+                    .font(font(12.0, 420.0))
+                    .color(t.red_text)
+                    .wrap()
+                    .w_full(),
+            );
+        }
         let saved = TextEdit::new(&current.markdown);
         let source = if synced {
             &s.wt_deep.draft_writeup_raw
@@ -1192,12 +1462,46 @@ fn writeup_rows(
         saved_rows = split_writeup_rows(&current.markdown, &mut 900_000);
         saved_rows.as_slice()
     };
+    let preview = display == WriteupDisplayMode::Preview;
+    let drag = (!preview)
+        .then(|| {
+            s.wt_deep.storyboard_drag.as_ref().filter(|d| {
+                d.matches(
+                    &detail.id,
+                    StoryboardListKind::Writeup,
+                    in_library,
+                    rows.len(),
+                )
+            })
+        })
+        .flatten();
+    let row_keys: Rc<[String]> = rows
+        .iter()
+        .map(|part| format!("wu-row-{}", part.key))
+        .collect::<Vec<_>>()
+        .into();
+    let scroll_key = if in_library {
+        "wt-lib-review-scroll"
+    } else {
+        "wt-storyboard-scroll"
+    };
+    let list_ctx = DragListCtx {
+        walkthrough_id: &detail.id,
+        list_kind: StoryboardListKind::Writeup,
+        in_library,
+        scroll_key,
+        list_key,
+        count: rows.len(),
+        row_keys,
+        drag,
+        last_reordered_key: s.wt_deep.last_reordered_row_key.as_deref(),
+        move_row: |s, place, step| s.wt_deep.move_writeup_row(place, step),
+    };
+    let mut list = row_list(list_key, t, drag);
     let shots = s
         .wt_deep
         .writeup_screenshots
         .get(&(detail.id.clone(), version));
-    let move_row: Move = |s, place, step| s.wt_deep.move_writeup_row(place, step);
-    let preview = display == WriteupDisplayMode::Preview;
     let mut page = col().w_full().padding(18.0).gap(12.0);
     for (place, part) in rows.iter().enumerate() {
         let key = part.key;
@@ -1277,10 +1581,24 @@ fn writeup_rows(
             notes: &[],
             editor: words_box(t, input),
         };
-        list = list.child(section_row(t, section, rows.len(), width, move_row));
+        list = list.child(section_row(t, section, width, &list_ctx));
     }
     if preview {
         list = list.child(page.radius(14.0).fill(t.surface));
     }
-    list
+    if let Some(error) = &s.wt_deep.writeup_screenshots_error {
+        col()
+            .w_full()
+            .gap(STORYBOARD_ROW_GAP)
+            .child(
+                text(format!("Couldn't load screenshots: {error}"))
+                    .font(font(12.0, 420.0))
+                    .color(t.red_text)
+                    .wrap()
+                    .w_full(),
+            )
+            .child(list)
+    } else {
+        list
+    }
 }

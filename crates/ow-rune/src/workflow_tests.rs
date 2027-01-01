@@ -1474,3 +1474,299 @@ fn microphone_levels_redraw_only_the_windows_that_show_them() {
     s.mic_test_active = true;
     assert!(redraws(&mut s, "audio:level"));
 }
+
+#[test]
+fn walkthrough_storyboard_drag_animates_card_neighbors_drop_slot_and_settle() {
+    let mut rt = scene("walkthrough-spoken", (1167.0, 860.0));
+    let id0 = rt.state.wt_deep.draft_shots[0].shot.id.clone();
+    let id1 = rt.state.wt_deep.draft_shots[1].shot.id.clone();
+    let card0_key = format!("wt-shot-card-{id0}");
+    let card1_key = format!("wt-shot-card-{id1}");
+    let grip0_key = format!("{card0_key}-grip");
+
+    let rect0_before = rt
+        .presented(&card0_key)
+        .expect("card 0 presented before drag")
+        .0;
+    let rect1_before = rt
+        .presented(&card1_key)
+        .expect("card 1 presented before drag")
+        .0;
+    let (gx, gy) = rt.find(&grip0_key).expect("grip 0 position");
+
+    // Pressing the grip starts a drag and measures exact card heights from layout.
+    rt.pointer_move(gx, gy);
+    rt.pointer_down(gx, gy);
+    rt.frame(1.0 / 60.0);
+    {
+        let drag = rt
+            .state
+            .wt_deep
+            .storyboard_drag
+            .as_ref()
+            .expect("storyboard drag started on grip press");
+        assert_eq!(drag.from, 0);
+        assert!(!drag.active);
+        assert!((drag.height(0) - rect0_before[3]).abs() < 1.5);
+        assert!((drag.height(1) - rect1_before[3]).abs() < 1.5);
+    }
+
+    // Dragging down past card 1's midpoint lifts card 0, mounts the drop-slot placeholder,
+    // moves card 0 immediately with the cursor, and springs card 1 upward into slot 0.
+    let travel = rect1_before[3] * 0.72 + 12.0;
+    rt.pointer_move(gx, gy + travel);
+    rt.frame(1.0 / 60.0);
+    {
+        let drag = rt
+            .state
+            .wt_deep
+            .storyboard_drag
+            .as_ref()
+            .expect("active storyboard drag");
+        assert!(drag.active);
+        assert_eq!(drag.to, 1);
+    }
+    assert!(
+        rt.find("wt-drag-drop-slot").is_some(),
+        "drop-slot indicator should appear while actively dragging"
+    );
+
+    let card0_lifted = rt.presented(&card0_key).expect("card 0 while dragging").0;
+    assert!(
+        (card0_lifted[1] - (rect0_before[1] + travel)).abs() < 2.0,
+        "dragged card should track cursor immediately: before={}, lifted={}, travel={travel}",
+        rect0_before[1],
+        card0_lifted[1]
+    );
+
+    // Mid-spring check: card 1 should be animating upward (not teleported and not stuck).
+    rt.frame(1.0 / 60.0);
+    let card1_mid = rt.presented(&card1_key).expect("card 1 mid-spring").0;
+    assert!(
+        card1_mid[1] < rect1_before[1] - 2.0 && card1_mid[1] > rect0_before[1] + 2.0,
+        "neighbor card should animate smoothly upward: before={}, mid={}, target={}",
+        rect1_before[1],
+        card1_mid[1],
+        rect0_before[1]
+    );
+
+    // Let neighbor spring finish settling into slot 0 while drag is still held.
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    let card1_shifted = rt.presented(&card1_key).expect("card 1 shifted").0;
+    assert!(
+        (card1_shifted[1] - rect0_before[1]).abs() < 1.5,
+        "neighbor card should arrive at slot 0: got {}, expected {}",
+        card1_shifted[1],
+        rect0_before[1]
+    );
+
+    // Releasing commits the reorder and smoothly settles card 0 from its release point
+    // without jumping away from where it was released.
+    let card0_at_release = rt.presented(&card0_key).expect("card 0 before release").0;
+    rt.pointer_up(gx, gy + travel);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.wt_deep.storyboard_drag.is_none());
+    assert_eq!(rt.state.wt_deep.draft_shots[0].shot.id, id1);
+    assert_eq!(rt.state.wt_deep.draft_shots[1].shot.id, id0);
+    assert_eq!(
+        rt.state.wt_deep.last_reordered_row_key.as_deref(),
+        Some(card0_key.as_str())
+    );
+    let expected_card0_rest = rect0_before[1] + rect1_before[3] + 12.0;
+    let card0_after_one_frame = rt.presented(&card0_key).expect("card 0 settling frame 1").0;
+    let lo = card0_at_release[1].min(expected_card0_rest) - 2.0;
+    let hi = card0_at_release[1].max(expected_card0_rest) + 2.0;
+    assert!(
+        (lo..=hi).contains(&card0_after_one_frame[1]),
+        "dropped card should glide smoothly without jumping: release={}, frame1={}, target={expected_card0_rest}",
+        card0_at_release[1],
+        card0_after_one_frame[1]
+    );
+
+    // After settling, both cards rest cleanly at their reordered positions.
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    let card0_settled = rt.presented(&card0_key).expect("card 0 settled").0;
+    let card1_settled = rt.presented(&card1_key).expect("card 1 settled").0;
+    assert!((card1_settled[1] - rect0_before[1]).abs() < 1.5);
+    assert!((card0_settled[1] - expected_card0_rest).abs() < 1.5);
+    assert!(rt.find("wt-drag-drop-slot").is_none());
+
+    // Dragging slot 1 back up into slot 0 restores the original order cleanly.
+    let (gx_back, gy_back) = rt
+        .find(&format!("{card0_key}-grip"))
+        .expect("reordered slot 1 grip");
+    rt.pointer_move(gx_back, gy_back);
+    rt.pointer_down(gx_back, gy_back);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(gx_back, gy_back - travel);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state
+            .wt_deep
+            .storyboard_drag
+            .as_ref()
+            .map(|d| (d.from, d.to)),
+        Some((1, 0))
+    );
+    rt.pointer_up(gx_back, gy_back - travel);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.wt_deep.storyboard_drag.is_none());
+    assert_eq!(rt.state.wt_deep.draft_shots[0].shot.id, id0);
+    assert_eq!(rt.state.wt_deep.draft_shots[1].shot.id, id1);
+
+    // Pressing Escape mid-drag cancels without changing order and restores positions.
+    // Also send multiple pointer_move events inside a single frame (simulating high-polling-rate mice)
+    // to verify the drag never cancels prematurely while the button is still pressed.
+    let (gx1, gy1) = rt
+        .find(&format!("{card0_key}-grip"))
+        .expect("restored slot 0 grip");
+    rt.pointer_move(gx1, gy1);
+    rt.pointer_down(gx1, gy1);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(gx1, gy1 + travel * 0.35);
+    rt.pointer_move(gx1, gy1 + travel * 0.70);
+    rt.pointer_move(gx1, gy1 + travel);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.wt_deep.storyboard_drag.as_ref().map(|d| d.to),
+        Some(1)
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    rt.pointer_up(gx1, gy1 + travel);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.wt_deep.storyboard_drag.is_none());
+    assert_eq!(
+        rt.state.wt_deep.draft_shots[0].shot.id, id0,
+        "Escape should cancel the drag without reordering"
+    );
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    let card0_after_escape = rt.presented(&card0_key).expect("card 0 after Escape").0;
+    assert!((card0_after_escape[1] - rect0_before[1]).abs() < 1.5);
+
+    // Unmounting the dragged card mid-drag cleanly clears drag state via on_unmount / cancel_drag.
+    rt.pointer_move(gx1, gy1);
+    rt.pointer_down(gx1, gy1);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(gx1, gy1 + travel);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.wt_deep.storyboard_drag.is_some());
+    rt.update(|s, _| s.selected_walkthrough = None);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.wt_deep.storyboard_drag.is_none(),
+        "unmounting the storyboard mid-drag should clear active drag state"
+    );
+}
+
+#[test]
+fn walkthrough_writeup_storyboard_drag_animates_and_reorders() {
+    let mut rt = scene("walkthrough-writeup", (1167.0, 860.0));
+    rt.update(|s, _| {
+        let md = "Open settings.\n\n![Settings](shot-1.png)\n\nPick CUDA.\n\n![CUDA](shot-2.png)";
+        if let Some(detail) = &mut s.selected_walkthrough {
+            detail.writeup_markdown = md.into();
+            if let Some(v) = detail.writeup_versions.last_mut() {
+                v.markdown = md.into();
+            }
+            let detail = detail.clone();
+            s.wt_deep.sync_from_detail(&detail, true);
+            s.wt_deep
+                .set_writeup_view_mode(crate::state_walkthrough::WriteupDisplayMode::Storyboard);
+        }
+    });
+    rt.frame(0.25);
+
+    assert!(rt.state.wt_deep.draft_writeup_rows.len() >= 2);
+    let key0 = rt.state.wt_deep.draft_writeup_rows[0].key;
+    let key1 = rt.state.wt_deep.draft_writeup_rows[1].key;
+    let row0 = format!("wu-row-{key0}");
+    let row1 = format!("wu-row-{key1}");
+    let rect0 = rt.presented(&row0).expect("writeup row 0").0;
+    let rect1 = rt.presented(&row1).expect("writeup row 1").0;
+    let (gx, gy) = rt.find(&format!("{row0}-grip")).expect("writeup grip 0");
+
+    rt.pointer_move(gx, gy);
+    rt.pointer_down(gx, gy);
+    rt.frame(1.0 / 60.0);
+    let travel = rect1[3] * 0.75 + 12.0;
+    rt.pointer_move(gx, gy + travel);
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("wt-drag-drop-slot").is_some());
+    let lifted = rt.presented(&row0).expect("lifted writeup row 0").0;
+    assert!((lifted[1] - (rect0[1] + travel)).abs() < 2.0);
+
+    rt.pointer_up(gx, gy + travel);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.wt_deep.storyboard_drag.is_none());
+    assert_eq!(rt.state.wt_deep.draft_writeup_rows[0].key, key1);
+    assert_eq!(rt.state.wt_deep.draft_writeup_rows[1].key, key0);
+}
+
+#[test]
+fn walkthrough_library_modal_drag_animates_independently_of_background_stage() {
+    let mut rt = scene("pop-walkthrough-library", (1167.0, 860.0));
+    rt.update(|s, _| {
+        s.wt_deep.review_mode = crate::state_walkthrough::ReviewViewMode::Spoken;
+    });
+    rt.frame(0.25);
+
+    let id0 = rt.state.wt_deep.draft_shots[0].shot.id.clone();
+    let id1 = rt.state.wt_deep.draft_shots[1].shot.id.clone();
+    let card0_path = format!("wt-lib-review-scroll/wt-spoken-body/wt-shot-card-{id0}");
+    let card1_path = format!("wt-lib-review-scroll/wt-spoken-body/wt-shot-card-{id1}");
+    let grip0_path = format!("{card0_path}/wt-shot-card-{id0}-grip");
+
+    let rect0 = rt.presented(&card0_path).expect("library card 0").0;
+    let rect1 = rt.presented(&card1_path).expect("library card 1").0;
+    let (gx, gy) = rt.find(&grip0_path).expect("library grip 0");
+
+    rt.pointer_move(gx, gy);
+    rt.pointer_down(gx, gy);
+    rt.frame(1.0 / 60.0);
+    let drag = rt
+        .state
+        .wt_deep
+        .storyboard_drag
+        .as_ref()
+        .expect("library drag started");
+    assert!(drag.scope.in_library);
+    assert!((drag.height(0) - rect0[3]).abs() < 1.5);
+    assert!((drag.height(1) - rect1[3]).abs() < 1.5);
+
+    let travel = rect1[3] * 0.72 + 12.0;
+    rt.pointer_move(gx, gy + travel);
+    rt.frame(1.0 / 60.0);
+    let lifted = rt.presented(&card0_path).expect("library lifted card 0").0;
+    assert!((lifted[1] - (rect0[1] + travel)).abs() < 2.0);
+    assert!(
+        rt.find("wt-lib-review-scroll/wt-spoken-body/wt-drag-drop-slot")
+            .is_some()
+    );
+    assert!(
+        rt.find("wt-storyboard-scroll/wt-spoken-body/wt-drag-drop-slot")
+            .is_none(),
+        "background stage should not show a drop slot during a library modal drag"
+    );
+
+    rt.pointer_up(gx, gy + travel);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.wt_deep.storyboard_drag.is_none());
+    assert_eq!(rt.state.wt_deep.draft_shots[0].shot.id, id1);
+    assert_eq!(rt.state.wt_deep.draft_shots[1].shot.id, id0);
+}
