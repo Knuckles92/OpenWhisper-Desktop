@@ -541,7 +541,7 @@ fn startup_fits_updates_above_the_taskbar_on_a_small_display() {
         (1167.0, 710.0)
     );
     let mut rt = desktop(size);
-    assert_eq!(rt.state.last_applied_window_mode, None);
+    assert_eq!(rt.state.last_window_layout, None);
     rt.update(|s, _| {
         s.update_modal.open = true;
         s.update_modal.rollback_error = Some("The startup check failed".into());
@@ -591,6 +591,82 @@ fn app_update_progress_is_scoped_to_its_transaction() {
         }),
     );
     assert!(!rt.state.update_modal.downloading);
+}
+
+#[test]
+fn file_menu_opens_hotkeys_and_loads_the_export_picker() {
+    let mut rt = desktop((1167.0, 710.0));
+    press(&mut rt, "menu-file");
+    press(&mut rt, "file-hotkeys");
+    assert_eq!(rt.state.settings_page, SettingsPage::Hotkeys);
+    shortcut(&mut rt, Key::Escape, false);
+    press(&mut rt, "menu-file");
+    press(&mut rt, "file-export");
+    assert!(matches!(rt.state.archive, Some(Ok(_))));
+    press(&mut rt, "exp-choose");
+    assert!(rt.find("exp-row-sample-1").is_some());
+}
+
+#[test]
+fn opening_another_workspace_does_not_leave_settings_in_front() {
+    let mut rt = desktop((1167.0, 710.0));
+    press(&mut rt, "rail-settings");
+    shortcut(&mut rt, Key::Command('f'), false);
+    assert!(rt.find("settings-search").is_some());
+    send(&mut rt, "window:control", json!({"action":"stats"}));
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(!rt.state.stats_open);
+    assert!(rt.state.settings_open);
+    press(&mut rt, "hdr-host");
+    assert!(rt.find("host-dashboard-root").is_some());
+    send(&mut rt, "window:control", json!({"action":"stats"}));
+    rt.frame(0.5);
+    assert!(rt.find("stats-modal").is_some());
+    shortcut(&mut rt, Key::Escape, false);
+    send(&mut rt, "window:control", json!({"action":"history"}));
+    rt.frame(0.75);
+    assert!(rt.find("history-sidebar").is_some());
+    assert_eq!(rt.state.window_mode, WindowMode::Normal);
+}
+
+#[test]
+fn history_only_gives_back_the_width_it_added() {
+    let area = Some((1366.0, 720.0));
+    assert_eq!(panel_growth(1167.0, 100, area), 167.0);
+    assert_eq!(panel_growth(1334.0, 100, area), 0.0);
+    assert_eq!(panel_growth(800.0, 100, area), shell::HISTORY_WIDTH);
+    let mut rt = desktop((420.0, 520.0));
+    shortcut(&mut rt, Key::Command('h'), false);
+    rt.frame(1.0);
+    let [_, y, _, h] = place(&rt, "history-sidebar");
+    assert!(y + h <= 520.0);
+}
+
+#[test]
+fn appearance_controls_transcription_progress_immediately() {
+    let mut rt = desktop((1220.0, 2600.0));
+    rt.update(|s, _| {
+        pages::settings::open_page(s, SettingsPage::Appearance);
+        s.transcription_percent = Some(42);
+    });
+    for expected in [false, true] {
+        press(&mut rt, "set-show-transcription-progress");
+        assert_eq!(rt.state.transcription_label().contains("42%"), expected);
+    }
+}
+
+#[test]
+fn closing_setup_ends_the_device_and_shortcut_checks() {
+    let mut rt = desktop((1167.0, 710.0));
+    rt.update(|s, _| {
+        s.setup_wizard_open = true;
+        s.setup_wizard.record_check_active = true;
+        s.mic_test_active = true;
+    });
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(!rt.state.setup_wizard_open);
+    assert!(!rt.state.mic_test_active);
+    assert!(!rt.state.setup_wizard.record_check_active);
 }
 
 #[test]
@@ -661,6 +737,216 @@ fn scene(name: &str, size: (f32, f32)) -> Runtime<AppState> {
     rt.frame(0.5);
     rt.frame(1.0);
     rt
+}
+
+#[test]
+fn minimum_window_keeps_actions_accessible_with_populated_data() {
+    let spec = make_spec();
+    for (scene, keys) in [
+        ("export", &["exp-run", "exp-close", "exp-save-disk"][..]),
+        (
+            "reader",
+            &["viewer-close", "viewer-del-btn", "viewer-scroll"],
+        ),
+        ("calendar", &["cal-month", "cal-today", "cal-next"]),
+        ("setup", &["wiz-step-Ready", "wiz-next", "wiz-all-settings"]),
+        ("hotkey-capture", &["hk-cancel", "hk-save"]),
+        ("pop-walkthrough-zoom", &["wt-zoom-close"]),
+        ("pop-walkthrough-prompt", &["pm-body-scroll"]),
+        ("pop-action-editor", &["ra-cancel", "ra-save"]),
+        ("scratchpad", &["sp-restore-btn"]),
+        ("settings-remote-engine", &["set-open-host-dash"]),
+        ("settings-backup", &["bk-save-as"]),
+    ] {
+        let mut state = default_offline_state();
+        preview_scenes::seed_busy(&mut state);
+        let (_, setup) = spec.scenes.iter().find(|(name, _)| *name == scene).unwrap();
+        setup(&mut state);
+        let mut rt = Runtime::new(state, view, (420.0, 520.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0);
+        for key in keys {
+            let [x, y, w, h] = place(&rt, key);
+            assert!(
+                w > 0.0 && h > 0.0 && x >= 0.0 && x + w <= 420.5,
+                "{scene} clips {key} horizontally at {x} + {w}"
+            );
+            if !scene.starts_with("settings-") {
+                assert!(
+                    y >= 0.0 && y + h <= 520.5,
+                    "{scene} clips {key} vertically at {y} + {h}"
+                );
+            }
+            if key.ends_with("scroll") {
+                assert!(h >= 80.0, "{scene} leaves only {h} for the content");
+            }
+        }
+    }
+}
+
+#[test]
+fn larger_text_keeps_the_minimum_usable_without_exceeding_the_work_area() {
+    assert_eq!(
+        scaled_min_size(WindowMode::Normal, 130, None),
+        (546.0, 676.0)
+    );
+    assert_eq!(
+        scaled_min_size(WindowMode::Normal, 130, Some((1024.0, 620.0))),
+        (546.0, 588.0)
+    );
+    assert_eq!(
+        scaled_min_size(WindowMode::Compact, 130, None),
+        (546.0, 325.0)
+    );
+}
+
+#[test]
+fn escape_dismisses_the_active_step_before_its_parent() {
+    let mut rt = desktop((1167.0, 860.0));
+    rt.update(|s, _| s.setup_wizard_open = true);
+    press(&mut rt, "wiz-step-Record");
+    press(&mut rt, "wiz-rebind-hotkey");
+    assert!(rt.state.hotkey_capture.is_some());
+    press(&mut rt, "hk-cancel");
+    assert!(rt.state.hotkey_capture.is_none());
+    assert!(rt.state.setup_wizard_open);
+    shortcut(&mut rt, Key::Escape, false);
+    shortcut(&mut rt, Key::Command('d'), true);
+    press(&mut rt, "cal-month");
+    assert!(rt.state.history_calendar.unwrap().picking_month);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(!rt.state.history_calendar.unwrap().picking_month);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(rt.state.history_calendar.is_none());
+
+    let mut rt = scene("pop-pair", (720.0, 620.0));
+    rt.update(|s, _| s.rem_deep.pair_busy = true);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(!rt.state.remote_extra.pair_modal_open && !rt.state.rem_deep.pair_busy);
+
+    let mut rt = scene("pop-meeting-edit", (720.0, 620.0));
+    rt.update(|s, _| s.mtg_deep.reader_editor.as_mut().unwrap().saving = true);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(rt.state.mtg_deep.reader_editor.is_some());
+}
+
+#[test]
+fn review_drag_paths_track_the_visible_version() {
+    let mut rt = scene("walkthrough-writeup", (1167.0, 710.0));
+    rt.update(|s, _| {
+        pages::walkthrough_review::refresh_documents(s);
+        assert_eq!(s.wt_deep.review_doc_key.as_ref().unwrap().1, 3);
+        s.wt_deep.review_pdf_path = Some("version-three.pdf".into());
+    });
+    press(&mut rt, "wt-mode-spoken");
+    rt.update(|s, _| {
+        pages::walkthrough_review::refresh_documents(s);
+        assert_eq!(s.wt_deep.review_doc_key.as_ref().unwrap().1, 1);
+        assert!(s.wt_deep.review_pdf_path.is_none());
+    });
+    press(&mut rt, "wt-mode-writeup");
+    press(&mut rt, "wt-wu-mode-raw");
+    assert!(rt.find("wt-wu-raw-3").is_some());
+    let rt = scene("walkthrough-writeup-raw", (420.0, 520.0));
+    for key in [
+        "wt-version-picker",
+        "wt-wu-mode-raw",
+        "wt-wu-mode-preview",
+        "wt-wu-mode-storyboard",
+    ] {
+        let (left, right) = span(&rt, key);
+        assert!(left >= 0.0 && right <= 420.5, "{key} at {left}–{right}");
+    }
+}
+
+#[test]
+fn library_cancellation_and_retention_preserve_unsaved_narration() {
+    use crate::state_walkthrough::{PendingLibraryAction as Pending, ReviewViewMode};
+    let mut rt = scene("pop-walkthrough-library", (900.0, 680.0));
+    rt.update(|s, _| {
+        let detail = s.selected_walkthrough.as_ref().unwrap();
+        s.wt_deep.sync_from_detail(detail, true);
+        s.wt_deep.review_mode = ReviewViewMode::Spoken;
+        s.wt_deep.draft_tail = TextEdit::new("Unpublished instructions");
+    });
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(rt.state.wt_deep.library_open);
+    assert!(matches!(
+        rt.state.wt_deep.pending_library_action,
+        Some(Pending::Close)
+    ));
+    shortcut(&mut rt, Key::Escape, false);
+    rt.update(|s, _| pages::walkthrough::select_walkthrough(s, "different-guide"));
+    assert!(
+        matches!(&rt.state.wt_deep.pending_library_action, Some(Pending::Select(id)) if id == "different-guide")
+    );
+    press(&mut rt, "wt-lib-cfm-cancel");
+    rt.update(|s, _| {
+        s.wt_deep.pending_library_action = Some(Pending::Retention {
+            days: 30,
+            label: "30 days".into(),
+        })
+    });
+    press(&mut rt, "wt-lib-cfm-ok");
+    assert!(rt.state.wt_deep.pending_library_action.is_none());
+    assert!(rt.state.has_unsaved_walkthrough_edits());
+    assert_eq!(rt.state.wt_deep.draft_tail.text, "Unpublished instructions");
+}
+
+#[test]
+fn snap_actions_fit_narrow_displays_and_escape_restores_the_full_image() {
+    let mut state = default_offline_state();
+    state.snap_session = Some(SnapSessionState::new(
+        SnapDestination::Standalone,
+        make_demo_screenshot(0, 800, 600),
+        true,
+    ));
+    let mut rt = Runtime::new(
+        state,
+        |s, cx| windows::snap::snap_surface(s, &theme_for_state(s, true), cx.window_size().into()),
+        (720.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    // Fit an 800 by 600 shot on a squarer monitor. Hit testing must exclude both bars.
+    assert_eq!(place(&rt, "snap-hit-surface"), [0.0, 30.0, 720.0, 540.0]);
+    assert_eq!(place(&rt, "snap-backdrop"), place(&rt, "snap-hit-surface"));
+    for (tool, key) in [
+        (SnapTool::Text, "snap-callout-text"),
+        (SnapTool::Redact, "snap-redact-blur"),
+    ] {
+        rt.update(|s, _| s.snap_session.as_mut().unwrap().tool = tool);
+        rt.frame(0.25);
+        rt.frame(1.0);
+        for button in [key, "snap-clear", "snap-save", "snap-cancel"] {
+            let [x, y, w, h] = place(&rt, button);
+            assert!(
+                x >= 0.0 && x + w <= 720.5 && y >= 0.0 && y + h <= 600.5,
+                "{button} at {x},{y} size {w},{h}"
+            );
+        }
+    }
+    shortcut(&mut rt, Key::Escape, false);
+    let sn = rt.state.snap_session.as_ref().unwrap();
+    assert!(!sn.editing_markup);
+    assert_eq!(sn.selection, [0.0, 0.0, 1.0, 1.0]);
+    shortcut(&mut rt, Key::Escape, false);
+    assert!(rt.state.snap_session.is_none());
+}
+
+#[test]
+fn missing_screenshot_does_not_start_a_replacement_capture() {
+    let mut rt = desktop((800.0, 600.0));
+    rt.update(|s, tx| bridge_walkthrough::annotate_shot(s, tx, "guide", "missing"));
+    assert!(rt.state.snap_session.is_none());
+    assert!(
+        rt.state
+            .toast
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("unavailable")
+    );
 }
 
 #[test]
@@ -737,6 +1023,45 @@ fn settings_scrolls_its_list_to_the_open_page() {
             "{key} is out of sight at {size:?}"
         );
     }
+}
+
+#[test]
+fn settings_chapters_start_folded_except_the_open_page() {
+    let mut rt = desktop((1170.0, 710.0));
+    let show = |rt: &mut Runtime<AppState>, page| {
+        rt.update(|s, tx| {
+            pages::settings::open_page(s, page);
+            poll(s, 1.0, tx);
+        });
+        rt.frame(0.25);
+    };
+    show(&mut rt, SettingsPage::Home);
+    assert!(rt.find("set-chap-Dictation").is_some());
+    for key in ["set-nav-Recording", "set-nav-Hotkeys"] {
+        assert!(rt.find(key).is_none(), "{key} shows before it is unfolded");
+    }
+
+    press(&mut rt, "set-chap-Dictation");
+    assert!(rt.find("set-nav-Recording").is_some());
+    press(&mut rt, "set-chap-Dictation");
+    assert!(rt.find("set-nav-Recording").is_none());
+
+    // A page opened from elsewhere unfolds its own chapter, also when it was open already.
+    show(&mut rt, SettingsPage::Hotkeys);
+    assert!(rt.find("set-nav-Hotkeys").is_some());
+    assert!(rt.find("set-nav-Recording").is_none());
+    press(&mut rt, "set-chap-App");
+    assert!(rt.find("set-nav-Hotkeys").is_none());
+    show(&mut rt, SettingsPage::Hotkeys);
+    assert!(rt.find("set-nav-Hotkeys").is_some());
+
+    // Closing Settings folds them all again.
+    rt.update(|s, tx| {
+        s.settings_open = false;
+        poll(s, 1.0, tx);
+    });
+    show(&mut rt, SettingsPage::Home);
+    assert!(rt.find("set-nav-Hotkeys").is_none());
 }
 
 /// Left and right edges of the element with this key.
@@ -826,4 +1151,241 @@ fn meeting_deletes_follow_the_ask_first_switch() {
         assert!(s.mtg_deep.delete_confirm_id.is_none());
         assert!(s.selected_meeting.is_none() && s.meetings.iter().all(|m| m.id != id));
     });
+}
+
+#[test]
+fn hotkey_capture_owns_controls_until_its_own_finish_event() {
+    let mut rt = scene("walkthrough-writeup", (1040.0, 680.0));
+    let old = rt.state.selected_walkthrough.clone().unwrap();
+    rt.update(|s, _| {
+        s.walkthrough_recording = false;
+        s.active_walkthrough = Some(old.clone());
+        s.walkthrough_ui.note_held = true;
+        s.walkthrough_ui.cancel_confirming = true;
+    });
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"capturing"}),
+    );
+    send(
+        &mut rt,
+        "walkthrough:panel",
+        json!({"walkthroughId":"live","autoMode":true}),
+    );
+    assert!(rt.state.is_recording_walkthrough("live"));
+    assert!(rt.state.active_walkthrough.as_ref().unwrap().auto_mode);
+    assert!(!rt.state.walkthrough_ui.note_held);
+    assert!(!rt.state.walkthrough_ui.cancel_confirming);
+    assert_eq!(rt.state.walkthrough_ui.elapsed_secs, 0.0);
+    send(
+        &mut rt,
+        "walkthrough:note",
+        json!({"walkthroughId":"live","held":true}),
+    );
+    assert!(rt.state.walkthrough_ui.note_held);
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"paused"}),
+    );
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":old.id,"status":"ready"}),
+    );
+    send(
+        &mut rt,
+        "walkthrough:stopped",
+        json!({"walkthroughId":old.id}),
+    );
+    rt.update(|s, _| bridge_walkthrough::apply_live_detail(s, old));
+    assert!(rt.state.is_recording_walkthrough("live"));
+    assert!(rt.state.walkthrough_paused);
+    rt.frame(1.1);
+    assert!(rt.find("wt-finish-btn").is_some());
+    send(
+        &mut rt,
+        "walkthrough:stopped",
+        json!({"walkthroughId":"live"}),
+    );
+    rt.frame(1.2);
+    assert!(rt.state.wt_deep.finishing);
+    assert!(!rt.state.walkthrough_ui.note_held);
+    assert!(!rt.state.walkthrough_recording);
+    assert!(rt.find("wt-cancel-btn").is_none());
+    assert!(rt.find("wt-snap-btn").is_none());
+    assert!(rt.find("wt-finishing-panel").is_some());
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"ready"}),
+    );
+    assert!(rt.state.active_walkthrough.is_none());
+    assert!(!rt.state.wt_deep.finishing);
+    assert!(!rt.state.walkthrough_paused);
+}
+
+#[test]
+fn background_capture_does_not_replace_a_review_in_progress() {
+    let mut rt = scene("pop-walkthrough-library", (900.0, 680.0));
+    let saved = rt.state.selected_walkthrough.clone().unwrap();
+    rt.update(|s, _| {
+        s.wt_deep.sync_from_detail(&saved, true);
+        s.wt_deep.review_mode = crate::state_walkthrough::ReviewViewMode::Spoken;
+        s.wt_deep.draft_tail = TextEdit::new("Unsaved narration");
+    });
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"capture","status":"capturing"}),
+    );
+    let mut shot = saved.clone();
+    shot.id = "capture".into();
+    rt.update(|s, _| bridge_walkthrough::apply_live_detail(s, shot.clone()));
+    assert!(rt.state.is_recording_walkthrough("capture"));
+    send(&mut rt, "walkthrough:removed", json!({"ids":["capture"]}));
+    rt.update(|s, _| bridge_walkthrough::apply_live_detail(s, shot));
+    assert!(rt.state.active_walkthrough.is_none());
+    assert!(!rt.state.walkthrough_recording);
+    assert_eq!(rt.state.selected_walkthrough.as_ref().unwrap().id, saved.id);
+    assert_eq!(rt.state.wt_deep.draft_tail.text, "Unsaved narration");
+    assert!(rt.state.has_unsaved_walkthrough_edits());
+}
+
+#[test]
+fn section_progress_distinguishes_transcription_from_ai_and_fits_small_windows() {
+    let mut rt = scene("walkthrough-writeup", (420.0, 520.0));
+    let mut job =
+        ow_walkthrough::write_up::WriteUpOperation::new("guide".into(), "finish".into(), true);
+    for (cleaning, stage) in [(false, "Transcribing"), (true, "Cleaning up")] {
+        job.section(2, 3, cleaning);
+        send(&mut rt, "walkthrough:writing", json!(job.state()));
+        rt.frame(2.0);
+        assert_eq!(
+            rt.state.walkthrough_ui.writing_label,
+            Some(format!("{stage} section 2 of 3…"))
+        );
+        let (left, right) = span(&rt, "wt-cancel-writeup-btn");
+        assert!(left >= 0.0 && right <= 420.5, "stop at {left}–{right}");
+    }
+    send(&mut rt, "walkthrough:writing", Value::Null);
+    assert!(!rt.state.walkthrough_writing);
+    assert!(rt.state.wt_deep.writing_job.is_none());
+}
+
+#[test]
+fn live_recording_hints_only_advertise_bound_shortcuts() {
+    use pages::walkthrough::live_shortcuts;
+    assert!(live_shortcuts("", " ").contains("Take screenshot"));
+    assert_eq!(live_shortcuts(" F5 ", ""), "Finish with F5");
+    assert_eq!(live_shortcuts("", "F6"), "Screenshot with F6");
+    assert_eq!(
+        live_shortcuts("F5", "F6"),
+        "Finish with F5 · Screenshot with F6"
+    );
+}
+
+#[test]
+fn narrow_walkthrough_keeps_recording_actions_and_review_above_options() {
+    for (w, h) in [(420.0, 520.0), (740.0, 570.0)] {
+        let mut rt = scene("walkthrough-writeup", (w, h));
+        let [_, top, _, _] = place(&rt, "wt-rev-header");
+        assert!(top < h, "review starts at {top}");
+        send(
+            &mut rt,
+            "walkthrough:updated",
+            json!({"walkthroughId":"test","status":"capturing"}),
+        );
+        for shots in [false, true] {
+            if shots {
+                rt.update(|s, _| {
+                    let guide = s.selected_walkthrough.as_ref().unwrap();
+                    s.active_walkthrough
+                        .as_mut()
+                        .unwrap()
+                        .shots
+                        .clone_from(&guide.shots);
+                });
+            }
+            rt.frame(1.1);
+            rt.frame(1.4);
+            for key in [
+                "wt-snap-btn",
+                "wt-pause-btn",
+                "wt-pop-column",
+                "wt-finish-btn",
+                "wt-cancel-btn",
+            ] {
+                let [x, y, width, height] = place(&rt, key);
+                assert!(
+                    x >= 0.0 && x + width <= w + 0.5 && y >= 0.0 && y + height <= h + 0.5,
+                    "{key} in {w}x{h} with shots={shots} at {x},{y} ({width}x{height})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn finish_keeps_only_the_current_guides_snap_and_waits_for_an_ongoing_save() {
+    let mut rt = desktop((900.0, 680.0));
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"live","status":"capturing"}),
+    );
+    rt.update(|s, tx| {
+        s.snap_session = Some(SnapSessionState::new(
+            SnapDestination::WalkthroughShot {
+                walkthrough_id: "live".into(),
+                shot_id: None,
+            },
+            make_demo_screenshot(0, 320, 200),
+            true,
+        ));
+        assert!(!windows::snap::keep_for_guide(s, "other", tx));
+        assert!(s.snap_session.is_some());
+        assert!(windows::snap::keep_for_guide(s, "live", tx));
+        assert!(s.snap_session.is_none());
+        assert!(s.media.contains("shot-new"));
+
+        s.wt_deep.saving_snap_for = Some("live".into());
+        s.wt_deep.finishing = true;
+        assert!(windows::snap::keep_for_guide(s, "live", tx));
+        windows::snap::saved(s, "other", true);
+        assert!(s.wt_deep.finishing);
+        windows::snap::saved(s, "live", false);
+        assert!(!s.wt_deep.finishing);
+        assert!(s.is_recording_walkthrough("live"));
+    });
+}
+
+#[test]
+fn discard_closes_only_the_matching_picker_and_all_snap_modes_round_trip() {
+    use ow_core::WalkthroughSnapMode::*;
+    for mode in [Region, Window, Screen, Delayed] {
+        let key = format!("{mode:?}").to_ascii_lowercase();
+        assert_eq!(crate::state_walkthrough::parse_snap_mode(&key), mode);
+    }
+    let mut rt = desktop((900.0, 680.0));
+    send(
+        &mut rt,
+        "walkthrough:updated",
+        json!({"walkthroughId":"a","status":"capturing"}),
+    );
+    rt.update(|s, _| {
+        s.snap_session = Some(SnapSessionState::new(
+            SnapDestination::WalkthroughShot {
+                walkthrough_id: "a".into(),
+                shot_id: None,
+            },
+            make_demo_screenshot(0, 320, 200),
+            false,
+        ));
+    });
+    send(&mut rt, "walkthrough:removed", json!({"ids":["b"]}));
+    assert!(rt.state.snap_session.is_some());
+    send(&mut rt, "walkthrough:removed", json!({"ids":["a"]}));
+    assert!(rt.state.snap_session.is_none());
 }

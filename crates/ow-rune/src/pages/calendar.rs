@@ -216,7 +216,15 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let day = chosen_day(cal, archive);
     let stacked = size.0 < 800.0;
 
-    let grid = month_grid(t, cal, archive, day, if stacked { 520.0 } else { size.1 });
+    let grid_width = size.0 - 44.0 - if stacked { 0.0 } else { 364.0 };
+    let grid = month_grid(
+        t,
+        cal,
+        archive,
+        day,
+        grid_width,
+        if stacked { 520.0 } else { size.1 },
+    );
     let side = col()
         .gap(8.0)
         .child(months_strip(t, cal, archive))
@@ -249,7 +257,7 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         .pt(20.0)
         .pb(12.0)
         .on_key(on_key)
-        .child(header(t, cal, archive))
+        .child(header(t, cal, archive, size.0))
         .child(body)
         .child(
             text("Arrow keys move between days · Page Up and Page Down change the month · T goes to today · Enter opens the day's first recording")
@@ -259,7 +267,7 @@ pub fn modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .w_full()
                 .pt(10.0),
         )
-        .children(cal.picking_month.then(|| month_picker(t, cal, archive)));
+        .children(cal.picking_month.then(|| month_picker(t, cal, archive, size.0)));
     window_dialog(t, "history-calendar", "Calendar", size, close, content)
 }
 
@@ -289,7 +297,8 @@ fn round_button(t: &Theme, key: &'static str, label: &'static str, back: bool) -
         )
 }
 
-fn header(t: &Theme, cal: HistoryCalendarState, archive: &Archive) -> El {
+fn header(t: &Theme, cal: HistoryCalendarState, archive: &Archive, width: f32) -> El {
+    let compact = width < 460.0;
     let month = (cal.year, cal.month);
     let mut counts = [0; 3];
     for (day, record) in records(archive, [false; 3]) {
@@ -393,19 +402,23 @@ fn header(t: &Theme, cal: HistoryCalendarState, archive: &Archive) -> El {
                             }
                         })
                         .child(
-                            text(first_day(cal.year, cal.month).format("%B %Y").to_string())
-                                .font(font(24.0, 700.0).lh(36.0))
-                                .color(t.text)
-                                .nowrap(),
+                            text(
+                                first_day(cal.year, cal.month)
+                                    .format(if compact { "%b %Y" } else { "%B %Y" })
+                                    .to_string(),
+                            )
+                            .font(font(if compact { 18.0 } else { 24.0 }, 700.0).lh(36.0))
+                            .color(t.text)
+                            .nowrap(),
                         )
                         .child(icon(&icons::CHEVRON_DOWN, 14.0).color(t.faint)),
                 ),
         )
-        .child(row().gap(8.0).children(chips))
+        .child(row().gap(8.0).flex_wrap().children(chips))
 }
 
 /// A year at a time, each month tinted by how much was recorded in it.
-fn month_picker(t: &Theme, cal: HistoryCalendarState, archive: &Archive) -> El {
+fn month_picker(t: &Theme, cal: HistoryCalendarState, archive: &Archive, width: f32) -> El {
     let mut counts = [0_usize; 12];
     for (day, _) in records(archive, cal.hidden_kinds) {
         if day.year() == cal.year {
@@ -458,7 +471,7 @@ fn month_picker(t: &Theme, cal: HistoryCalendarState, archive: &Archive) -> El {
     };
     col()
         .key("cal-picker")
-        .absolute(150.0, 62.0)
+        .absolute((width - 314.0).clamp(0.0, 150.0), 62.0)
         .w(292.0)
         .padding(12.0)
         .gap(6.0)
@@ -492,6 +505,7 @@ fn month_grid(
     cal: HistoryCalendarState,
     archive: &Archive,
     chosen: NaiveDate,
+    width: f32,
     height: f32,
 ) -> El {
     let first = first_day(cal.year, cal.month);
@@ -546,6 +560,8 @@ fn month_grid(
 
     // Header, count line, weekday names and the hint take 172 points around the cells.
     let cell_height = (height - 172.0) / weeks as f32 - 6.0;
+    // Small cells show the date, milestone and total instead of one-letter previews.
+    let compact = width < 550.0;
     let room = ((cell_height - 36.0) / 16.0).max(0.0) as usize;
     let start = first - Days::new(lead as u64);
     let cells = (0..weeks).map(|week| {
@@ -564,7 +580,17 @@ fn month_grid(
                 } else {
                     &[]
                 };
-                day_cell(t, archive, day, inside, found, busiest, room, day == chosen)
+                day_cell(
+                    t,
+                    archive,
+                    day,
+                    inside,
+                    found,
+                    busiest,
+                    room,
+                    compact,
+                    day == chosen,
+                )
             }))
     });
     col()
@@ -600,6 +626,7 @@ fn day_cell(
     found: &[Record<'_>],
     busiest: usize,
     room: usize,
+    compact: bool,
     chosen: bool,
 ) -> El {
     let today = day == chrono::Local::now().date_naive();
@@ -623,7 +650,9 @@ fn day_cell(
     let starred = found
         .iter()
         .any(|r| archive.milestones.contains_key(r.id()));
-    let shown = if found.len() > room {
+    let shown = if compact {
+        0
+    } else if found.len() > room {
         room.saturating_sub(1)
     } else {
         found.len()
@@ -708,7 +737,7 @@ fn day_cell(
             col()
                 .w_full()
                 .h_full()
-                .px(6.0)
+                .px(if compact { 2.0 } else { 6.0 })
                 .pt(5.0)
                 .gap(3.0)
                 .fill(heat)
@@ -722,17 +751,23 @@ fn day_cell(
                             text("✦")
                                 .font(font(12.0, 700.0).lh(16.0))
                                 .color(t.amber)
-                                .pl(4.0)
+                                .pl(if compact { 0.0 } else { 4.0 })
                         }))
                         .child(el().grow(1.0))
-                        .children((!found.is_empty()).then(|| {
+                        .children((!compact && !found.is_empty()).then(|| {
                             text(found.len().to_string())
                                 .font(font(10.5, 650.0).lh(14.0))
                                 .color(t.muted)
                         })),
                 )
+                .children((compact && !found.is_empty() && room > 0).then(|| {
+                    text(found.len().to_string())
+                        .font(font(11.0, 650.0).lh(14.0))
+                        .color(t.muted)
+                        .pl(7.0)
+                }))
                 .children(lines)
-                .children((found.len() > shown && room > 0).then(|| {
+                .children((!compact && found.len() > shown && room > 0).then(|| {
                     text(format!("+{} more", found.len() - shown))
                         .font(font(10.5, 650.0).lh(16.0))
                         .color(t.muted)
@@ -930,6 +965,7 @@ fn agenda(
         .child(scroll_area("cal-agenda-scroll", list))
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(

@@ -957,9 +957,7 @@ fn walkthrough_card(s: &AppState, t: &Theme, w: &UiWalkthroughSummary) -> El {
     card(t, format!("sb-wt-{id}"), format!("Open {named}"), selected)
         .gap(6.0)
         .on_press(move |s: &mut AppState| {
-            if let Some(b) = s.backend.clone() {
-                b.load_walkthrough_detail_full(id.clone());
-            }
+            super::walkthrough::select_walkthrough(s, &id);
         })
         .child(
             row()

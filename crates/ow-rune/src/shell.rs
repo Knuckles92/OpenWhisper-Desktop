@@ -60,6 +60,7 @@ fn attach_global_overlays(mut root: El, s: &AppState, t: &Theme, size: [f32; 2])
                         .child(icon(&icons::UPLOAD, 32.0).color(t.accent_soft))
                         .child(
                             text("Drop audio/video to transcribe, .py to install plugin, or .owbackup to restore")
+                                .wrap().w_full()
                                 .font(font(14.5, 620.0))
                                 .color(t.text),
                         ),
@@ -89,9 +90,6 @@ fn attach_modals(mut root: El, s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     if s.profile_editor.is_some() {
         root = root.child(pages::extra_modals::profile_editor_modal(s, t, size));
     }
-    if s.hotkey_capture.is_some() {
-        root = root.child(pages::extra_modals::hotkey_capture_modal(s, t, size));
-    }
     if s.update_modal.open {
         root = root.child(pages::extra_modals::app_update_modal(s, t, size));
     }
@@ -106,6 +104,9 @@ fn attach_modals(mut root: El, s: &AppState, t: &Theme, size: [f32; 2]) -> El {
     }
     if s.setup_wizard_open {
         root = root.child(pages::modals::setup_wizard_modal(s, t, size));
+    }
+    if s.hotkey_capture.is_some() {
+        root = root.child(pages::extra_modals::hotkey_capture_modal(s, t, size));
     }
     if let Some(el) = pages::walkthrough::overlay_modal(s, t, size) {
         root = root.child(el);
@@ -221,7 +222,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     .min_h(0.0)
                     .w_full(),
             );
-        return attach_global_overlays(root, s, t, size);
+        return attach_global_overlays(attach_modals(root, s, t, size), s, t, size);
     }
     if s.window_mode == WindowMode::Host {
         let root = col()
@@ -244,10 +245,10 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                             .h_full(),
                     ),
             );
-        return attach_global_overlays(root, s, t, size);
+        return attach_global_overlays(attach_modals(root, s, t, size), s, t, size);
     }
 
-    let [w, _h] = size;
+    let [w, h] = size;
     let wide = w >= WIDE_BREAKPOINT;
     let beside = if wide && s.history_open {
         HISTORY_WIDTH
@@ -260,7 +261,13 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
     let columns = content_w >= 760.0;
     let main_page = match s.page {
         Page::QuickRecord => pages::quick_record::view(s, t, columns, content_w),
-        Page::Walkthrough => pages::walkthrough::view(s, t, columns, content_w),
+        Page::Walkthrough => pages::walkthrough::view(
+            s,
+            t,
+            columns,
+            content_w,
+            h - chrome.height.max(TITLEBAR_HEIGHT),
+        ),
         Page::Meeting => pages::meeting::view(s, t, columns, content_w),
     };
 
@@ -358,7 +365,6 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
 
     let history_drawer = |shift: f32| {
         el().key("history-drawer")
-            .h_full()
             .transition(Transition::offset(shift, 0.0))
             .transition_motion(MORPH, MOTION_SNAP)
             .child(pages::history_panel::sidebar(s, t))
@@ -375,7 +381,7 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                 .child(pages::history_panel::edge_tab(s, t, 0.0)),
         );
         if s.history_open {
-            workspace = workspace.child(history_drawer(60.0));
+            workspace = workspace.child(history_drawer(60.0).h_full());
         }
         root = root.child(workspace);
     } else {

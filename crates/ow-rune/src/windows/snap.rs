@@ -65,10 +65,30 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
             .on_key_capture(on_snap_key)
             .on_close(|s, _| {
                 s.snap_window = None;
-                s.snap_session = None;
+                cancel(s);
             }),
     );
     s.snap_window = Some(handle);
+}
+
+fn cancel(s: &mut AppState) {
+    s.snap_session = None;
+    s.wt_deep.snap_meeting_target = None;
+    s.wt_deep.snap_ready_emitted = false;
+    close(s);
+}
+
+pub(crate) fn escape(s: &mut AppState) -> bool {
+    let Some(sn) = &mut s.snap_session else {
+        return false;
+    };
+    if sn.editing_markup {
+        sn.frame = sn.original_frame.clone();
+        sn.editing_markup = false;
+    } else {
+        cancel(s);
+    }
+    true
 }
 
 fn on_snap_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -77,22 +97,7 @@ fn on_snap_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let ctrl = ev.mods.ctrl || ev.mods.cmd;
     match &ev.key {
-        Key::Escape => {
-            if let Some(sn) = &mut s.snap_session
-                && sn.editing_markup
-            {
-                sn.frame = sn.original_frame.clone();
-                sn.editing_markup = false;
-                return true;
-            }
-            s.snap_session = None;
-            let target = s.wt_deep.snap_meeting_target.take();
-            if let Some(b) = s.backend.clone() {
-                b.close_snap(None, None, String::new(), target);
-            }
-            close(s);
-            return true;
-        }
+        Key::Escape => return escape(s),
         Key::Enter if !tx.text_focused() => {
             commit_snap_session(s, tx);
             return true;
@@ -306,14 +311,24 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
 
     let editing = snap.editing_markup;
     let sel = snap.selection;
-    let px_w = (sel[2] * snap.frame.width as f32).round() as u32;
-    let px_h = (sel[3] * snap.frame.height as f32).round() as u32;
+    let (px_w, px_h) = if snap.has_selection && !editing {
+        (
+            (sel[2] * snap.frame.width as f32).round() as u32,
+            (sel[3] * snap.frame.height as f32).round() as u32,
+        )
+    } else {
+        (snap.frame.width, snap.frame.height)
+    };
 
     let marks = snap.marks.clone();
     let draft = snap.draft.clone();
     let has_sel = snap.has_selection;
-    let canvas_w = vw.max(320.0);
-    let canvas_h = vh.max(240.0);
+    // A saved screenshot or a cropped region can have a different aspect ratio
+    // from this display. Give the texture, marks and pointer the same fitted bounds.
+    let image_w = snap.frame.width.max(1) as f32;
+    let image_h = snap.frame.height.max(1) as f32;
+    let scale = (vw / image_w).min(vh / image_h);
+    let (canvas_w, canvas_h) = (image_w * scale, image_h * scale);
 
     // Background frozen screenshot texture
     let backdrop = el()
@@ -620,8 +635,12 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
         };
 
         let mut pill = row()
+            .max_w((vw - 24.0).max(300.0))
+            .flex_wrap()
+            .justify_center()
             .px(14.0)
-            .h(38.0)
+            .py(7.0)
+            .min_h(38.0)
             .gap(10.0)
             .center_y()
             .radius(19.0)
@@ -629,7 +648,12 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
             .border(1.0, t.pill_border)
             .shadow(10.0, 28.0, t.shadow)
             .child(icon(&icons::CROP, 15.0).color(t.accent_soft))
-            .child(text(context_text).font(font(12.5, 550.0)).color(t.text))
+            .child(
+                text(context_text)
+                    .font(font(12.5, 550.0))
+                    .color(t.text)
+                    .wrap(),
+            )
             .child(badge(format!("{px_w} × {px_h} px"), t.accent_soft, t.tint));
 
         // Multi-monitor screen selector (`choose_snap_screen`)
@@ -674,7 +698,7 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
             .justify_center()
             .child(pill)
     } else {
-        markup_toolbar(s, t)
+        markup_toolbar(s, t, vw)
     };
 
     let bottom_bar = row()
@@ -683,6 +707,9 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
         .justify_center()
         .child(
             row()
+                .max_w((vw - 24.0).max(300.0))
+                .flex_wrap()
+                .justify_center()
                 .px(12.0)
                 .py(8.0)
                 .gap(8.0)
@@ -694,6 +721,8 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                 .child(if !editing {
                     row()
                         .key("snap-picker-actions")
+                        .flex_wrap()
+                        .max_w((vw - 48.0).max(280.0))
                         .gap(6.0)
                         .center_y()
                         .child(
@@ -768,7 +797,15 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                         .gap(6.0)
                         .center_y()
                         .child(badge(
-                            format!("{} mark(s)", snap.marks.len()),
+                            format!(
+                                "{} {}",
+                                snap.marks.len(),
+                                if snap.marks.len() == 1 {
+                                    "mark"
+                                } else {
+                                    "marks"
+                                }
+                            ),
                             t.muted,
                             t.field,
                         ))
@@ -821,14 +858,7 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                 )
                 .child(
                     icon_button(t, "snap-cancel", "Cancel (Esc)", &icons::X, t.muted, 32.0)
-                        .on_press(|s: &mut AppState| {
-                            s.snap_session = None;
-                            let target = s.wt_deep.snap_meeting_target.take();
-                            if let Some(b) = s.backend.clone() {
-                                b.close_snap(None, None, String::new(), target);
-                            }
-                            close(s);
-                        }),
+                        .on_press(cancel),
                 ),
         );
 
@@ -836,15 +866,25 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(backdrop)
-        .child(vector_layer)
-        .child(text_overlay)
-        .child(hit_layer)
+        .child(
+            el().key("snap-canvas")
+                .pin(
+                    Some((vw - canvas_w) * 0.5),
+                    Some((vh - canvas_h) * 0.5),
+                    None,
+                    None,
+                )
+                .size(canvas_w, canvas_h)
+                .child(backdrop)
+                .child(vector_layer)
+                .child(text_overlay)
+                .child(hit_layer),
+        )
         .child(top_banner)
         .child(bottom_bar)
 }
 
-fn markup_toolbar(s: &AppState, t: &Theme) -> El {
+fn markup_toolbar(s: &AppState, t: &Theme, vw: f32) -> El {
     let Some(snap) = &s.snap_session else {
         return el();
     };
@@ -923,6 +963,9 @@ fn markup_toolbar(s: &AppState, t: &Theme) -> El {
     };
 
     let mut bar = row()
+        .flex_wrap()
+        .max_w((vw - 24.0).max(300.0))
+        .justify_center()
         .px(12.0)
         .py(8.0)
         .gap(10.0)
@@ -1075,27 +1118,62 @@ fn markup_toolbar(s: &AppState, t: &Theme) -> El {
         .child(bar)
 }
 
+pub(crate) fn belongs_to(s: &AppState, id: &str) -> bool {
+    matches!(s.snap_session.as_ref().map(|sn| &sn.destination),
+        Some(SnapDestination::WalkthroughShot {walkthrough_id, ..}) if walkthrough_id == id)
+}
+
+pub(crate) fn discard_for(s: &mut AppState, id: &str) {
+    if belongs_to(s, id) {
+        cancel(s);
+    }
+}
+
+/// Finish has the same effect as Keep followed by Finish, including while Keep is saving.
+pub(crate) fn keep_for_guide(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
+    if s.wt_deep.saving_snap_for.as_deref() == Some(id) {
+        return true;
+    }
+    if !belongs_to(s, id) {
+        return false;
+    }
+    commit_snap_session(s, tx);
+    true
+}
+
+pub(crate) fn saved(s: &mut AppState, id: &str, success: bool) {
+    if s.wt_deep.saving_snap_for.as_deref() != Some(id) {
+        return;
+    }
+    s.wt_deep.saving_snap_for = None;
+    if s.wt_deep.finishing && s.is_recording_walkthrough(id) {
+        if success && let Some(b) = &s.backend {
+            b.finish_walkthrough(id.to_owned());
+        } else {
+            s.wt_deep.finishing = false;
+        }
+    }
+}
+
 fn commit_snap_session(s: &mut AppState, tx: &mut Tx) {
-    let Some(snap) = s.snap_session.take() else {
+    let Some(mut snap) = s.snap_session.take() else {
         return;
     };
+    if let Some(draft) = snap.draft.take() {
+        snap.marks.push(draft);
+    }
     let meeting_target = s.wt_deep.snap_meeting_target.take();
     let composited = snap.export_composited();
     let summary = snap.markup_summary();
     let png_url = composited.to_png_data_url();
 
     if let Some(b) = s.backend.clone() {
+        if let SnapDestination::WalkthroughShot { walkthrough_id, .. } = &snap.destination
+            && s.is_recording_walkthrough(walkthrough_id)
+        {
+            s.wt_deep.saving_snap_for = Some(walkthrough_id.clone());
+        }
         match (&snap.destination, png_url) {
-            (
-                SnapDestination::WalkthroughShot {
-                    shot_id: Some(shot_id),
-                    ..
-                },
-                Ok(url),
-            ) => {
-                s.media.insert(shot_id.clone(), composited);
-                b.close_snap(Some(snap.destination), Some(url), summary, meeting_target);
-            }
             (_, Ok(url)) => {
                 if let SnapDestination::MeetingScreenshot { meeting_id } = &snap.destination {
                     let key = format!("mtg-shot-{}", s.meeting_extra.screenshots.len() + 1);
@@ -1107,6 +1185,9 @@ fn commit_snap_session(s: &mut AppState, tx: &mut Tx) {
                 b.close_snap(Some(snap.destination), Some(url), summary, meeting_target);
             }
             (_, Err(err)) => {
+                if let SnapDestination::WalkthroughShot { walkthrough_id, .. } = &snap.destination {
+                    saved(s, walkthrough_id, false);
+                }
                 b.close_snap(None, None, String::new(), meeting_target);
                 s.toast(err, ToastTone::Danger, tx);
             }

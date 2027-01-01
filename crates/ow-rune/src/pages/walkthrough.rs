@@ -8,6 +8,7 @@ use crate::icons;
 use crate::live_ink::{InkSession, STANDALONE};
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, DropdownMenu, SettingsPage, ToastTone};
+use crate::state_walkthrough::parse_snap_mode;
 use crate::state_walkthrough::{
     PendingLibraryAction, PromptModalMode, RETENTION_PRESETS, ReviewViewMode,
     WalkthroughDraftAction, ZoomShotState, active_writeup_version, parse_copy_format,
@@ -34,10 +35,10 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, 
 #[must_use]
 pub fn overlay_modal(s: &AppState, t: &Theme, size: [f32; 2]) -> Option<El> {
     if let Some(del_id) = &s.wt_deep.delete_confirm_id {
-        return Some(delete_confirm_modal(s, t, del_id));
+        return Some(delete_confirm_modal(t, del_id, size[0]));
     }
     if let Some(pending) = &s.wt_deep.pending_library_action {
-        return Some(library_confirm_modal(s, t, pending));
+        return Some(library_confirm_modal(s, t, pending, size[0]));
     }
     if let Some(zoom) = &s.wt_deep.zoom_shot {
         return Some(screenshot_zoom_modal(s, t, zoom, size));
@@ -70,7 +71,7 @@ pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
         return true;
     }
     if s.wt_deep.library_open {
-        s.wt_deep.library_open = false;
+        close_library(s);
         return true;
     }
     false
@@ -81,7 +82,7 @@ pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
 // ---------------------------------------------------------------------------
 
 #[must_use]
-pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
+pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32, content_h: f32) -> El {
     if wide {
         row()
             .key("walkthrough-wide")
@@ -105,7 +106,14 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
                             .grow(1.0)
                             .min_h(0.0)
                             .scroll(ScrollSpec::default())
-                            .child(col().w_full().px(16.0).pt(16.0).child(options_column(s, t))),
+                            .child(
+                                col()
+                                    .w_full()
+                                    .px(16.0)
+                                    .pt(16.0)
+                                    .child(start_controls(s, t))
+                                    .child(options_column(s, t)),
+                            ),
                     )
                     .child(settings_link(t).px(16.0).pt(10.0).pb(12.0)),
             )
@@ -116,39 +124,37 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32) -> El {
                     .h_full(),
             )
     } else {
+        // Keep live actions and the finished guide directly below Start on one-column
+        // windows. Only the shots should scroll inside the recording panel.
+        let show_stage = s.walkthrough_recording
+            || s.wt_deep.finishing
+            || s.walkthrough_writing
+            || s.selected_walkthrough.is_some();
+        let stage = storyboard_pane(s, t, content_w - 48.0).w_full();
+        let options = card(t)
+            .gap(10.0)
+            .child(options_column(s, t))
+            .child(settings_link(t));
+        let mut body = col()
+            .w_full()
+            .pl(16.0)
+            .pr(32.0)
+            .py(12.0)
+            .gap(12.0)
+            .child(start_controls(s, t));
+        body = if show_stage {
+            // 116 points for Start and its shortcuts, 24 of padding and a 12 point gap.
+            body.child(stage.h((content_h - 152.0).max(320.0)).min_h(0.0))
+                .child(options)
+        } else {
+            body.child(options).child(stage.min_h(520.0))
+        };
         col()
             .key("wt-narrow-scroll")
             .w_full()
             .h_full()
             .scroll(ScrollSpec::default())
-            .child(
-                col()
-                    .w_full()
-                    .pl(16.0)
-                    .pr(32.0)
-                    .py(16.0)
-                    .gap(12.0)
-                    .child(
-                        card(t)
-                            .gap(10.0)
-                            .child(options_column(s, t))
-                            .child(settings_link(t)),
-                    )
-                    .child(
-                        storyboard_pane(s, t, content_w - 48.0)
-                            .w_full()
-                            .min_h(520.0),
-                    ),
-            )
-    }
-}
-
-fn parse_snap_mode(mode: &str) -> WalkthroughSnapMode {
-    match mode {
-        "window" => WalkthroughSnapMode::Window,
-        "screen" | "full" => WalkthroughSnapMode::Screen,
-        "delayed" => WalkthroughSnapMode::Delayed,
-        _ => WalkthroughSnapMode::Region,
+            .child(body)
     }
 }
 
@@ -177,16 +183,37 @@ pub(crate) fn persist_walkthrough_prefs(s: &AppState) {
     }
 }
 
+fn close_library(s: &mut AppState) {
+    if s.has_unsaved_walkthrough_edits() {
+        s.wt_deep.pending_library_action = Some(PendingLibraryAction::Close);
+    } else {
+        s.wt_deep.library_open = false;
+    }
+}
+
+pub(crate) fn select_walkthrough(s: &mut AppState, id: &str) {
+    if s.selected_walkthrough.as_ref().is_some_and(|d| d.id != id)
+        && s.has_unsaved_walkthrough_edits()
+    {
+        s.wt_deep.pending_library_action = Some(PendingLibraryAction::Select(id.to_owned()));
+    } else if s.wt_deep.library_selected_id.as_deref() != Some(id)
+        || s.selected_walkthrough.as_ref().is_none_or(|d| d.id != id)
+    {
+        s.wt_deep.library_selected_id = Some(id.to_owned());
+        if let Some(b) = &s.backend {
+            b.load_walkthrough_detail_full(id.to_owned());
+        }
+    }
+}
+
 pub(crate) fn open_library(s: &mut AppState) {
     s.wt_deep.library_open = true;
     s.wt_deep.pending_library_action = None;
-    if s.wt_deep.library_selected_id.is_none() {
-        s.wt_deep.library_selected_id = s
-            .selected_walkthrough
-            .as_ref()
-            .map(|d| d.id.clone())
-            .or_else(|| s.walkthroughs.first().map(|w| w.id.clone()));
-    }
+    s.wt_deep.library_selected_id = s
+        .selected_walkthrough
+        .as_ref()
+        .map(|d| d.id.clone())
+        .or_else(|| s.walkthroughs.first().map(|w| w.id.clone()));
     if let Some(b) = s.backend.clone() {
         b.refresh_walkthroughs();
         b.walkthrough_retention();
@@ -407,13 +434,18 @@ fn start_walkthrough(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-fn finish_walkthrough(s: &mut AppState, id: String) {
-    if s.wt_deep.finishing {
+pub(crate) fn finish_walkthrough(s: &mut AppState, id: String, tx: &mut Tx) {
+    if s.wt_deep.finishing
+        || !s.walkthrough_recording
+        || (s.backend.is_some() && !s.is_recording_walkthrough(&id))
+    {
         return;
     }
     if let Some(b) = s.backend.clone() {
         s.wt_deep.finishing = true;
-        b.finish_walkthrough(id);
+        if !crate::windows::snap::keep_for_guide(s, &id, tx) {
+            b.finish_walkthrough(id);
+        }
     } else {
         s.walkthrough_recording = false;
         crate::windows::walkthrough_column::close(s);
@@ -445,11 +477,7 @@ fn options_column(s: &AppState, t: &Theme) -> El {
     let write_up = s.settings.walkthrough_ai_writeup;
     let ui = &s.walkthrough_ui;
 
-    let mut body = col()
-        .w_full()
-        .gap(2.0)
-        .child(start_controls(s, t))
-        .child(section(t, "Capture"));
+    let mut body = col().w_full().gap(2.0).child(section(t, "Capture"));
     if AUTO_MODE_HERE {
         body = body
             .child(
@@ -612,6 +640,11 @@ fn section(t: &Theme, name: &str) -> El {
 
 /// Start with its shortcuts under it, or Finish and Cancel while a walkthrough records.
 fn start_controls(s: &AppState, t: &Theme) -> El {
+    if s.wt_deep.finishing {
+        return big_button(t, "wt-finishing", "Finishing…", t.green)
+            .h(48.0)
+            .w_full();
+    }
     let slot = col().w_full().h(68.0).pt(8.0);
     if !s.walkthrough_recording {
         let keys = slot
@@ -675,18 +708,15 @@ fn start_controls(s: &AppState, t: &Theme) -> El {
                 .on_press(|s: &mut AppState| s.walkthrough_ui.cancel_confirming = true),
         )
     };
-    let label = if s.wt_deep.finishing {
-        "Finishing…"
-    } else {
-        "Finish Walkthrough"
-    };
     col()
         .w_full()
         .child(
-            big_button(t, "wt-finish-btn", label, t.green)
+            big_button(t, "wt-finish-btn", "Finish Walkthrough", t.green)
                 .h(48.0)
                 .w_full()
-                .on_press(move |s: &mut AppState| finish_walkthrough(s, finish_id.clone())),
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    finish_walkthrough(s, finish_id.clone(), tx)
+                }),
         )
         .child(under)
 }
@@ -755,11 +785,13 @@ fn empty_stage(s: &AppState, t: &Theme) -> El {
         .child(heading(t, "No walkthrough open"))
         .child(
             text(if recent.is_empty() {
-                "Start one on the left."
+                "Start a walkthrough."
             } else {
-                "Start one on the left, or open a recent one below."
+                "Start a walkthrough, or open a recent one below."
             })
             .font(font(12.0, 420.0).lh(16.0))
+            .wrap()
+            .w_full()
             .color(t.muted)
             .pt(4.0)
             .pb(22.0),
@@ -882,9 +914,7 @@ fn recent_walkthrough(s: &AppState, t: &Theme, item: &UiWalkthroughSummary) -> E
         line = line.child(badge("Written up", t.accent_soft, t.tint));
     }
     line.on_press(move |s: &mut AppState| {
-        if let Some(b) = s.backend.clone() {
-            b.load_walkthrough_detail_full(id.clone());
-        }
+        select_walkthrough(s, &id);
     })
 }
 
@@ -901,14 +931,21 @@ fn storyboard_pane(s: &AppState, t: &Theme, width: f32) -> El {
             .key("wt-auto-writing-panel")
             .center()
             .padding(28.0)
-            .child(writing_status_banner(s, t, job).w(460.0));
+            .child(writing_status_banner(s, t, job).w_full().max_w(520.0));
+    }
+
+    if s.wt_deep.finishing {
+        return panel(t)
+            .key("wt-finishing-panel")
+            .center()
+            .child(heading(t, "Finishing walkthrough…"));
     }
 
     // 2. Active live recording stage
     if s.walkthrough_recording
         && let Some(active) = &s.active_walkthrough
     {
-        return live_capture_pane(s, t, active);
+        return live_capture_pane(s, t, active, width);
     }
 
     // 3. Selected walkthrough (Interrupted Draft OR Completed Review)
@@ -954,22 +991,26 @@ pub(super) fn writing_status_banner(
                 .child(
                     col()
                         .gap(2.0)
+                        .grow(1.0)
+                        .min_w(0.0)
                         .child(
-                            text(if stopping {
-                                "Stopping the write-up…"
-                            } else {
-                                "Writing your walkthrough…"
-                            })
-                            .font(font(13.5, 650.0))
-                            .color(t.text),
+                            text(crate::state_walkthrough::writing_label(job))
+                                .wrap()
+                                .w_full()
+                                .font(font(13.5, 650.0))
+                                .color(t.text),
                         )
                         .child(
-                            text(if job.automatic {
+                            text(if job.section.is_some() {
+                                "If you stop, the recording will stay in Drafts."
+                            } else if job.automatic {
                                 "Your as-spoken walkthrough is already saved."
                             } else {
                                 "Your saved versions are safe while the new write-up runs."
                             })
                             .font(font(11.5, 420.0))
+                            .wrap()
+                            .w_full()
                             .color(t.muted),
                         ),
                 ),
@@ -980,6 +1021,8 @@ pub(super) fn writing_status_banner(
                 "wt-cancel-writeup-btn",
                 if stopping {
                     "Stopping…"
+                } else if job.section.is_some() {
+                    "Stop transcription"
                 } else {
                     "Cancel write-up"
                 },
@@ -994,7 +1037,20 @@ pub(super) fn writing_status_banner(
         )
 }
 
-fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail) -> El {
+pub(crate) fn live_shortcuts(finish: &str, screenshot: &str) -> String {
+    let finish = finish.trim();
+    let screenshot = screenshot.trim();
+    match (finish.is_empty(), screenshot.is_empty()) {
+        (true, true) => {
+            "Use Take screenshot to add a step, then Finish Walkthrough to save.".into()
+        }
+        (true, false) => format!("Screenshot with {screenshot}"),
+        (false, true) => format!("Finish with {finish}"),
+        (false, false) => format!("Finish with {finish} · Screenshot with {screenshot}"),
+    }
+}
+
+fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail, width: f32) -> El {
     let paused = s.walkthrough_paused;
     let wid = detail.id.clone();
     let title = row()
@@ -1015,25 +1071,10 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail) -> E
         ));
     let tools = live_tools(s, t, detail);
     if detail.shots.is_empty() {
-        let key = |name: &str| {
-            let name = name.trim();
-            if name.is_empty() { "Not set" } else { name }.to_owned()
-        };
-        let words = font(14.0, 420.0).lh(19.0);
-        let keys = row()
-            .gap(5.0)
-            .child(text("Finish with").font(words).color(t.text))
-            .child(
-                text(key(&s.settings.walkthrough_hotkey))
-                    .font(font(14.0, 700.0).lh(19.0))
-                    .color(t.text),
-            )
-            .child(text("·  Screenshot with").font(words).color(t.text))
-            .child(
-                text(key(&s.settings.screenshot_hotkey))
-                    .font(font(14.0, 700.0).lh(19.0))
-                    .color(t.text),
-            );
+        let keys = live_shortcuts(
+            &s.settings.walkthrough_hotkey,
+            &s.settings.screenshot_hotkey,
+        );
         return panel(t)
             .key("wt-live-panel")
             .child(
@@ -1042,11 +1083,20 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail) -> E
                     .grow(1.0)
                     .center()
                     .gap(8.0)
-                    .padding(32.0)
+                    .min_h(0.0)
+                    .padding(if width < 400.0 { 10.0 } else { 24.0 })
                     .child(title)
-                    .child(keys)
+                    .child(
+                        text(keys)
+                            .w_full()
+                            .font(font(14.0, 480.0).lh(19.0))
+                            .wrap()
+                            .color(t.text),
+                    )
                     .child(
                         text("It opens here as a storyboard when you finish.")
+                            .wrap()
+                            .w_full()
                             .font(font(12.0, 420.0).lh(16.0))
                             .color(t.muted),
                     ),
@@ -1069,6 +1119,8 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail) -> E
                 if detail.shots.len() == 1 { "" } else { "s" }
             ))
             .font(font(12.0, 420.0).lh(16.0))
+            .wrap()
+            .w_full()
             .color(t.muted),
         );
 
@@ -1098,146 +1150,153 @@ fn live_capture_pane(s: &AppState, t: &Theme, detail: &UiWalkthroughDetail) -> E
                 .border(1.0, t.border)
                 .child(icon(&icons::CAMERA, 18.0).color(t.faint))
         };
-        body =
-            body.child(
-                card(t).key(format!("wt-live-shot-{}", shot.id)).child(
-                    row().w_full().gap(12.0).center_y().child(thumb).child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
+        body = body.child(
+            card(t).key(format!("wt-live-shot-{}", shot.id)).child(
+                (if width < 590.0 {
+                    col().items_center()
+                } else {
+                    row().center_y()
+                })
+                .w_full()
+                .gap(12.0)
+                .child(thumb)
+                .child(
+                    (if width < 590.0 {
+                        col().w_full()
+                    } else {
+                        col().grow(1.0)
+                    })
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .flex_wrap()
                             .gap(6.0)
+                            .justify_between()
+                            .center_y()
                             .child(
                                 row()
-                                    .w_full()
-                                    .justify_between()
+                                    .gap(8.0)
                                     .center_y()
+                                    .child(badge(
+                                        format!("Step {}", shot.step_number),
+                                        Color::WHITE,
+                                        t.accent,
+                                    ))
                                     .child(
-                                        row()
-                                            .gap(8.0)
-                                            .center_y()
-                                            .child(badge(
-                                                format!("Step {}", shot.step_number),
-                                                Color::WHITE,
-                                                t.accent,
-                                            ))
-                                            .child(
-                                                text(format!(
-                                                    "Captured at {}",
-                                                    fmt_clock(shot.timestamp_sec as u64)
-                                                ))
-                                                .font(font(12.0, 500.0))
-                                                .color(t.muted),
-                                            ),
-                                    )
-                                    .child(
-                                        row()
-                                            .gap(4.0)
-                                            .child(
-                                                icon_button(
-                                                    t,
-                                                    format!("live-ed-{sid}"),
-                                                    "Annotate",
-                                                    &icons::EDIT,
-                                                    t.accent_soft,
-                                                    26.0,
-                                                )
-                                                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                                                    let frame = s
-                                                        .media
-                                                        .get(&sid_edit)
-                                                        .cloned()
-                                                        .unwrap_or_else(|| {
-                                                            make_demo_screenshot(
-                                                                idx as u8, 960, 600,
-                                                            )
-                                                        });
-                                                    s.snap_session = Some(SnapSessionState::new(
-                                                        SnapDestination::WalkthroughShot {
-                                                            walkthrough_id: wid_edit.clone(),
-                                                            shot_id: Some(sid_edit.clone()),
-                                                        },
-                                                        frame,
-                                                        true,
-                                                    ));
-                                                    crate::windows::snap::open(s, tx);
-                                                }),
-                                            )
-                                            .child(
-                                                icon_button(
-                                                    t,
-                                                    format!("live-up-{sid}"),
-                                                    "Move up",
-                                                    &icons::ARROW_UP,
-                                                    t.muted,
-                                                    26.0,
-                                                )
-                                                .on_press(move |s: &mut AppState| {
-                                                    if idx > 0
-                                                        && let Some(b) = s.backend.clone()
-                                                    {
-                                                        b.edit_walkthrough_board(
-                                                            wid_up.clone(),
-                                                            LiveBoardEdit::Up {
-                                                                shot_id: sid_up.clone(),
-                                                            },
-                                                        );
-                                                    }
-                                                }),
-                                            )
-                                            .child(
-                                                icon_button(
-                                                    t,
-                                                    format!("live-dn-{sid}"),
-                                                    "Move down",
-                                                    &icons::ARROW_DOWN,
-                                                    t.muted,
-                                                    26.0,
-                                                )
-                                                .on_press(move |s: &mut AppState| {
-                                                    if let Some(b) = s.backend.clone() {
-                                                        b.edit_walkthrough_board(
-                                                            wid_dn.clone(),
-                                                            LiveBoardEdit::Down {
-                                                                shot_id: sid_dn.clone(),
-                                                            },
-                                                        );
-                                                    }
-                                                }),
-                                            )
-                                            .child(
-                                                icon_button(
-                                                    t,
-                                                    format!("live-rm-{sid}"),
-                                                    "Remove",
-                                                    &icons::TRASH,
-                                                    t.red_text,
-                                                    26.0,
-                                                )
-                                                .on_press(move |s: &mut AppState| {
-                                                    if let Some(b) = s.backend.clone() {
-                                                        b.edit_walkthrough_board(
-                                                            wid_rm.clone(),
-                                                            LiveBoardEdit::Remove {
-                                                                shot_id: sid_rm.clone(),
-                                                            },
-                                                        );
-                                                    }
-                                                }),
-                                            ),
+                                        text(format!(
+                                            "Captured at {}",
+                                            fmt_clock(shot.timestamp_sec as u64)
+                                        ))
+                                        .font(font(12.0, 500.0))
+                                        .color(t.muted),
                                     ),
                             )
                             .child(
-                                text(if shot.window_title.is_empty() {
-                                    "Desktop capture".to_owned()
-                                } else {
-                                    shot.window_title.clone()
-                                })
-                                .font(font(12.0, 440.0))
-                                .color(t.faint),
+                                row()
+                                    .gap(4.0)
+                                    .child(
+                                        icon_button(
+                                            t,
+                                            format!("live-ed-{sid}"),
+                                            "Annotate",
+                                            &icons::EDIT,
+                                            t.accent_soft,
+                                            26.0,
+                                        )
+                                        .on_press(
+                                            move |s: &mut AppState, tx: &mut Tx| {
+                                                crate::bridge_walkthrough::annotate_shot(
+                                                    s, tx, &wid_edit, &sid_edit,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            t,
+                                            format!("live-up-{sid}"),
+                                            "Move up",
+                                            &icons::ARROW_UP,
+                                            t.muted,
+                                            26.0,
+                                        )
+                                        .on_press(
+                                            move |s: &mut AppState| {
+                                                if idx > 0
+                                                    && let Some(b) = s.backend.clone()
+                                                {
+                                                    b.edit_walkthrough_board(
+                                                        wid_up.clone(),
+                                                        LiveBoardEdit::Up {
+                                                            shot_id: sid_up.clone(),
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            t,
+                                            format!("live-dn-{sid}"),
+                                            "Move down",
+                                            &icons::ARROW_DOWN,
+                                            t.muted,
+                                            26.0,
+                                        )
+                                        .on_press(
+                                            move |s: &mut AppState| {
+                                                if let Some(b) = s.backend.clone() {
+                                                    b.edit_walkthrough_board(
+                                                        wid_dn.clone(),
+                                                        LiveBoardEdit::Down {
+                                                            shot_id: sid_dn.clone(),
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            t,
+                                            format!("live-rm-{sid}"),
+                                            "Remove",
+                                            &icons::TRASH,
+                                            t.red_text,
+                                            26.0,
+                                        )
+                                        .on_press(
+                                            move |s: &mut AppState| {
+                                                if let Some(b) = s.backend.clone() {
+                                                    b.edit_walkthrough_board(
+                                                        wid_rm.clone(),
+                                                        LiveBoardEdit::Remove {
+                                                            shot_id: sid_rm.clone(),
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        ),
+                                    ),
                             ),
+                    )
+                    .child(
+                        text(if shot.window_title.is_empty() {
+                            "Desktop capture".to_owned()
+                        } else {
+                            shot.window_title.clone()
+                        })
+                        .font(font(12.0, 440.0))
+                        .truncate()
+                        .w_full()
+                        .color(t.faint),
                     ),
                 ),
-            );
+            ),
+        );
     }
 
     panel(t)
@@ -2167,18 +2226,10 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                         },
                     )
                     .hover_fill(if active { t.tint } else { t.hover })
-                    .on_press(move |s: &mut AppState| {
-                        if s.wt_deep.library_selected_id.as_deref() == Some(wid.as_str()) {
-                            return;
-                        }
-                        if cur_dirty {
-                            s.wt_deep.pending_library_action =
-                                Some(PendingLibraryAction::Select(wid.clone()));
-                        } else {
-                            s.wt_deep.library_selected_id = Some(wid.clone());
-                            if let Some(b) = s.backend.clone() {
-                                b.load_walkthrough_detail_full(wid.clone());
-                            }
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        select_walkthrough(s, &wid);
+                        if stacked && s.wt_deep.pending_library_action.is_none() {
+                            tx.scroll_into_view("wt-rev-header");
                         }
                     })
                     .child(title_line)
@@ -2310,7 +2361,16 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .child(ret_row),
         );
 
-    let right_stage = if let Some(detail) = &s.selected_walkthrough {
+    let right_stage = if s.backend.is_some()
+        && selected_id.is_some()
+        && s.selected_walkthrough.as_ref().map(|d| d.id.as_str()) != selected_id
+    {
+        col()
+            .w_full()
+            .h_full()
+            .center()
+            .child(text("Loading walkthrough…").color(t.muted))
+    } else if let Some(detail) = &s.selected_walkthrough {
         if detail.status == "interrupted" {
             draft_recovery_view(s, t, detail, true)
         } else if matches!(detail.status.as_str(), "ready" | "completed") {
@@ -2334,7 +2394,7 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             t,
             &icons::FOLDER,
             "Select a walkthrough",
-            "Choose a walkthrough from the left list to inspect, edit, or export it.",
+            "Choose a walkthrough to inspect, edit, or export it.",
         ))
     };
 
@@ -2364,17 +2424,7 @@ fn walkthrough_library_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "wt-library-modal",
         "Walkthrough Library",
         (modal_w, modal_h),
-        |s, _| {
-            let dirty = s
-                .selected_walkthrough
-                .as_ref()
-                .is_some_and(|d| s.wt_deep.is_dirty(d));
-            if dirty {
-                s.wt_deep.pending_library_action = Some(PendingLibraryAction::Close);
-            } else {
-                s.wt_deep.library_open = false;
-            }
-        },
+        |s, _| close_library(s),
         body,
     )
 }
@@ -2383,8 +2433,8 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let Some(pm) = &s.wt_deep.prompt_modal else {
         return el();
     };
-    let modal_w = (w - 80.0).clamp(460.0, 620.0);
-    let modal_h = (h - 80.0).clamp(400.0, 560.0);
+    let modal_w = (w - 32.0).min(620.0);
+    let modal_h = (h - 32.0).min(560.0);
     let styles = s.wt_deep.effective_styles();
     let current_style = style_for_instructions(&pm.instructions_input.text, styles);
     let is_default_style = current_style
@@ -2756,8 +2806,8 @@ fn prompt_styles_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 }
 
 fn screenshot_zoom_modal(s: &AppState, t: &Theme, zoom: &ZoomShotState, [w, h]: [f32; 2]) -> El {
-    let modal_w = (w - 64.0).clamp(520.0, 980.0);
-    let modal_h = (h - 64.0).clamp(400.0, 720.0);
+    let modal_w = (w - 32.0).min(980.0);
+    let modal_h = (h - 32.0).min(720.0);
     let wid = zoom.walkthrough_id.clone();
     let ver = zoom.version;
     let sid = zoom.shot_id.clone();
@@ -2807,6 +2857,9 @@ fn screenshot_zoom_modal(s: &AppState, t: &Theme, zoom: &ZoomShotState, [w, h]: 
                 .justify_between()
                 .child(
                     text(zoom.title.clone())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
                         .font(font(12.0, 500.0))
                         .color(t.muted),
                 )
@@ -2855,7 +2908,7 @@ fn screenshot_zoom_modal(s: &AppState, t: &Theme, zoom: &ZoomShotState, [w, h]: 
     )
 }
 
-fn delete_confirm_modal(_s: &AppState, t: &Theme, id: &str) -> El {
+fn delete_confirm_modal(t: &Theme, id: &str, width: f32) -> El {
     let del_id = id.to_owned();
     let body = col()
         .w_full()
@@ -2904,13 +2957,18 @@ fn delete_confirm_modal(_s: &AppState, t: &Theme, id: &str) -> El {
         t,
         "wt-delete-confirm-modal",
         "Delete walkthrough?",
-        (440.0, 400.0),
+        ((width - 24.0).min(440.0), 400.0),
         |s, _| s.wt_deep.delete_confirm_id = None,
         body,
     )
 }
 
-fn library_confirm_modal(s: &AppState, t: &Theme, pending: &PendingLibraryAction) -> El {
+fn library_confirm_modal(
+    s: &AppState,
+    t: &Theme,
+    pending: &PendingLibraryAction,
+    width: f32,
+) -> El {
     let is_retention = matches!(pending, PendingLibraryAction::Retention { .. });
     let title = if is_retention {
         "Keep walkthroughs"
@@ -2964,7 +3022,7 @@ fn library_confirm_modal(s: &AppState, t: &Theme, pending: &PendingLibraryAction
                     danger_button(t, "wt-lib-cfm-ok", confirm_lbl, None).on_press(
                         move |s: &mut AppState| {
                             s.wt_deep.pending_library_action = None;
-                            if let Some(d) = s.selected_walkthrough.clone() {
+                            if !is_retention && let Some(d) = s.selected_walkthrough.clone() {
                                 s.wt_deep.discard_draft(&d);
                             }
                             match action_clone.clone() {
@@ -3002,7 +3060,7 @@ fn library_confirm_modal(s: &AppState, t: &Theme, pending: &PendingLibraryAction
         t,
         "wt-lib-confirm-modal",
         title,
-        (460.0, 400.0),
+        ((width - 24.0).min(460.0), 400.0),
         |s, _| s.wt_deep.pending_library_action = None,
         body,
     )

@@ -272,10 +272,36 @@ pub fn dismiss_top_overlay(s: &mut AppState) -> bool {
         return true;
     }
     if s.remote_extra.pair_modal_open {
-        s.remote_extra.pair_modal_open = false;
+        close_pairing(s);
+        return true;
+    }
+    if s.window_mode != WindowMode::Host
+        && (s.rem_deep.live_pending_approval.is_some()
+            || s.remote_status
+                .as_ref()
+                .is_some_and(|r| r.pending_approval.is_some()))
+    {
+        dismiss_approval(s);
         return true;
     }
     false
+}
+
+fn dismiss_approval(s: &mut AppState) {
+    s.rem_deep.live_pending_approval = None;
+    if let Some(status) = &mut s.remote_status {
+        status.pending_approval = None;
+    }
+}
+
+fn close_pairing(s: &mut AppState) {
+    if let Some(ch) = s.rem_deep.pair_challenge.take()
+        && let Some(b) = &s.backend
+    {
+        b.confirm_remote_pair(ch.request_id, false);
+    }
+    s.rem_deep.pair_busy = false;
+    s.remote_extra.pair_modal_open = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +370,7 @@ pub fn pending_approval_banner(
         .border(1.0, t.amber.alpha(0.6))
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .center_y()
                 .justify_between()
@@ -357,6 +384,8 @@ pub fn pending_approval_banner(
                                 "Incoming pair request from {}",
                                 approval.client_name
                             ))
+                            .wrap()
+                            .w_full()
                             .font(font(13.5, 650.0))
                             .color(t.text),
                         ),
@@ -412,7 +441,7 @@ pub fn pending_approval_banner(
                         if let Some(b) = s.backend.clone() {
                             b.respond_remote_pair_approval(req_deny.clone(), false);
                         } else {
-                            s.rem_deep.live_pending_approval = None;
+                            dismiss_approval(s);
                             s.rem_deep.host_busy = false;
                         }
                     }),
@@ -437,7 +466,7 @@ pub fn pending_approval_banner(
                         if let Some(b) = s.backend.clone() {
                             b.respond_remote_pair_approval(req_allow.clone(), true);
                         } else {
-                            s.rem_deep.live_pending_approval = None;
+                            dismiss_approval(s);
                             s.rem_deep.host_busy = false;
                         }
                     }),
@@ -817,47 +846,43 @@ fn quick_actions_and_tailnet_card(s: &AppState, t: &Theme, has_paired: bool) -> 
         .gap(10.0)
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .center_y()
                 .justify_between()
                 .gap(8.0)
                 .child(
-                    row()
-                        .gap(8.0)
-                        .child(
-                            pill_button(
-                                t,
-                                "set-open-pair-modal",
-                                "Pair / Manage Remote Host…",
-                                Some(&icons::WIFI),
-                                true,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                s.remote_extra.pair_modal_open = true;
-                                s.rem_deep.pair_modal_tab = PairModalTab::Client;
-                                if let Some(b) = s.backend.clone() {
-                                    b.refresh_remote_status_async();
-                                    b.get_remote_tailnet_status();
-                                    b.get_remote_invite();
-                                    b.take_startup_invite();
-                                    s.remote_extra.scanning_hosts = true;
-                                    b.scan_remote_hosts_sweep(false);
-                                }
-                            }),
-                        )
-                        .child(
-                            pill_button(
-                                t,
-                                "set-open-host-dash",
-                                "Open Host Dashboard",
-                                Some(&icons::SERVER),
-                                false,
-                            )
-                            .on_press(|s: &mut AppState| {
-                                s.settings_open = false;
-                                s.switch_window_mode(WindowMode::Host);
-                            }),
-                        ),
+                    pill_button(
+                        t,
+                        "set-open-pair-modal",
+                        "Pair / Manage Remote Host…",
+                        Some(&icons::WIFI),
+                        true,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.remote_extra.pair_modal_open = true;
+                        s.rem_deep.pair_modal_tab = PairModalTab::Client;
+                        if let Some(b) = s.backend.clone() {
+                            b.refresh_remote_status_async();
+                            b.get_remote_tailnet_status();
+                            b.get_remote_invite();
+                            b.take_startup_invite();
+                            s.remote_extra.scanning_hosts = true;
+                            b.scan_remote_hosts_sweep(false);
+                        }
+                    }),
+                )
+                .child(
+                    pill_button(
+                        t,
+                        "set-open-host-dash",
+                        "Open Host Dashboard",
+                        Some(&icons::SERVER),
+                        false,
+                    )
+                    .on_press(|s: &mut AppState| {
+                        s.switch_window_mode(WindowMode::Host);
+                    }),
                 )
                 .child(
                     pill_button(
@@ -2736,6 +2761,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
 
     let mut c = card(t).key("remote-sharing-clients-card").gap(12.0).child(
         row()
+            .flex_wrap()
             .w_full()
             .center_y()
             .justify_between()
@@ -2857,6 +2883,8 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
             text(
                 "No paired computers yet. Generate a code or invite above to pair another device.",
             )
+            .wrap()
+            .w_full()
             .font(font(12.0, 420.0))
             .color(t.muted),
         );
@@ -3015,6 +3043,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
         .child(divider(t))
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .center_y()
                 .justify_between()
@@ -3039,6 +3068,8 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                         .gap(2.0)
                         .child(
                             text("Peer History Session (up to 20 dictations)")
+                                .wrap()
+                                .w_full()
                                 .font(font(12.5, 600.0))
                                 .color(t.text),
                         )
@@ -3099,6 +3130,8 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
                                 "Read-Only Peer MCP Session (Port {})",
                                 mcp_grant.map_or(8767, |g| g.port)
                             ))
+                            .wrap()
+                            .w_full()
                             .font(font(12.5, 600.0))
                             .color(t.text),
                         )
@@ -3218,7 +3251,7 @@ fn remote_sharing_and_clients_card(s: &AppState, t: &Theme, hosting: bool) -> El
             |p, v| p.tailscale_trust = v,
         ))
         .child(
-            row()
+            row().flex_wrap()
                 .w_full()
                 .center_y()
                 .justify_between()
@@ -3338,6 +3371,7 @@ fn remote_pair_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let rs = s.remote_status.as_ref();
 
     let role_tabs = row()
+        .flex_wrap()
         .w_full()
         .gap(8.0)
         .child(
@@ -3396,7 +3430,7 @@ fn remote_pair_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 .gap(8.0)
                 .child(
                     text("Mutually authenticated TLS WebSocket (/openwhisper/v1/engine) on LAN or Tailscale")
-                        .font(font(12.0, 440.0))
+                        .wrap().w_full().font(font(12.0, 440.0))
                         .color(t.muted),
                 )
                 .child(role_tabs),
@@ -3412,15 +3446,7 @@ fn remote_pair_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
         "remote-pair-modal",
         "Remote Engine & Host Mode",
         (dw, dh),
-        |s, _| {
-            if let Some(ch) = s.rem_deep.pair_challenge.take()
-                && let Some(b) = s.backend.clone()
-            {
-                b.confirm_remote_pair(ch.request_id, false);
-            }
-            s.rem_deep.pair_busy = false;
-            s.remote_extra.pair_modal_open = false;
-        },
+        |s, _| close_pairing(s),
         body,
     )
 }
@@ -3939,6 +3965,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
     let tn_running = tn.is_some_and(|x| x.state == "running" && x.address.is_some());
     stack = stack.child(
         row()
+            .flex_wrap()
             .key("pm-tailnet-strip")
             .w_full()
             .padding(10.0)
@@ -4005,12 +4032,14 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
     // Nearby LAN & Tailscale Discovery
     let mut nearby_card = card(t).key("pm-nearby-card").gap(10.0).child(
         row()
+            .flex_wrap()
             .w_full()
             .center_y()
             .justify_between()
             .child(section_label(t, "Nearby computers (LAN & Tailscale)"))
             .child(
                 row()
+                    .flex_wrap()
                     .gap(6.0)
                     .child(
                         pill_button(t, "pm-scan-sweep", "Check Every Address", None, false)
@@ -4054,7 +4083,7 @@ fn pair_modal_client_tab(s: &AppState, t: &Theme) -> El {
     if s.remote_extra.nearby_hosts.is_empty() {
         nearby_card = nearby_card.child(
             text("Click Search Again to discover RustyWhisper computers on your local network or Tailscale.")
-                .font(font(12.0, 420.0))
+                .wrap().w_full().font(font(12.0, 420.0))
                 .color(t.muted),
         );
     } else {
@@ -4293,12 +4322,14 @@ fn pair_modal_host_tab(s: &AppState, t: &Theme) -> El {
         // 6-digit code box
         let mut code_card = card(t).key("pm-host-code-card").gap(10.0).child(
             row()
+                .flex_wrap()
                 .w_full()
                 .center_y()
                 .justify_between()
                 .child(section_label(t, "6-digit pairing code"))
                 .child(
                     row()
+                        .flex_wrap()
                         .gap(6.0)
                         .child(if code.is_some() {
                             pill_button(
@@ -4512,9 +4543,7 @@ fn standalone_approval_modal(
         "incoming-pair-approval-modal",
         "Incoming Pairing Request",
         (dw, dh),
-        |s, _| {
-            s.rem_deep.live_pending_approval = None;
-        },
+        |s, _| dismiss_approval(s),
         body,
     )
 }
@@ -4829,7 +4858,7 @@ fn host_folder_editor_modal(
         );
     }
 
-    let mut footer = row().w_full().justify_end().gap(8.0).child(
+    let mut footer = row().flex_wrap().w_full().justify_end().gap(8.0).child(
         pill_button(t, "hf-ed-cancel", "Cancel", None, false).on_press(move |s: &mut AppState| {
             if !busy {
                 s.rem_deep.folder_editor = None;

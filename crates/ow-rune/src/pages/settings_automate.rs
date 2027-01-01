@@ -446,7 +446,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let kind = ed.kind;
     let action_id = ed.id.clone();
 
-    let mut kind_row = row().w_full().gap(6.0);
+    let mut kind_row = row().flex_wrap().w_full().gap(6.0);
     for k in [
         ActionKind::Webhook,
         ActionKind::RunProgram,
@@ -620,9 +620,14 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 )
                 .child(
                     row()
+                        .flex_wrap()
                         .w_full()
                         .gap(10.0)
-                        .child(output_target_selector(t, "ra-pr-out", &ed.output, false).grow(1.0))
+                        .child(
+                            output_target_selector(t, "ra-pr-out", &ed.output, false)
+                                .grow(1.0)
+                                .min_w(242.0),
+                        )
                         .child(
                             col()
                                 .w(110.0)
@@ -1066,7 +1071,7 @@ fn rich_action_editor_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
 }
 
 fn output_target_selector(t: &Theme, key: &'static str, current: &str, skip_none: bool) -> El {
-    let mut r = row().w_full().gap(5.0);
+    let mut r = row().flex_wrap().w_full().gap(5.0);
     for (val, lbl) in [
         ("none", "None"),
         ("paste", "Paste"),
@@ -1795,7 +1800,7 @@ fn local_mcp_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
             text(format!(
                 "Only this computer can connect at http://127.0.0.1:{port}/mcp."
             ))
-            .font(font(13.0, 560.0))
+            .wrap().w_full().font(font(13.0, 560.0))
             .color(t.text),
         )
         .child(
@@ -2067,6 +2072,7 @@ fn binding_hotkey_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
     let id_clear = id.clone();
     body = body.child(
         row()
+            .flex_wrap()
             .w_full()
             .gap(8.0)
             .child(
@@ -2266,7 +2272,7 @@ fn restore_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                 ),
         )
         .child(
-            row()
+            row().flex_wrap()
                 .w_full()
                 .justify_end()
                 .gap(8.0)

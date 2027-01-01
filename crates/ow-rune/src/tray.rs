@@ -205,12 +205,11 @@ pub fn install_tray(handle: AppHandle<AppState>) -> Option<Arc<Mutex<Tray>>> {
                     });
                 }
                 ID_WALKTHROUGH => {
-                    handle.update(|s, _| {
+                    handle.update(|s, tx| {
                         if s.walkthrough_recording
                             && let Some(active) = s.active_walkthrough.as_ref()
-                            && let Some(b) = s.backend.clone()
                         {
-                            b.stop_walkthrough(active.id.clone());
+                            crate::pages::walkthrough::finish_walkthrough(s, active.id.clone(), tx);
                             return;
                         }
                         if let Some(h) = &s.main_handle {
@@ -264,20 +263,13 @@ pub fn install_tray(handle: AppHandle<AppState>) -> Option<Arc<Mutex<Tray>>> {
                     handle.focus();
                     handle.update(|s, _| {
                         s.switch_window_mode(WindowMode::Normal);
-                        s.stats_open = true;
-                        if let Some(b) = s.backend.clone() {
-                            b.refresh_stats();
-                            b.get_usage();
-                        }
+                        s.open_stats();
                     });
                 }
                 ID_SETTINGS => {
                     handle.show();
                     handle.focus();
-                    handle.update(|s, _| {
-                        s.switch_window_mode(WindowMode::Normal);
-                        s.settings_open = true;
-                    });
+                    handle.update(|s, _| crate::menus::open_settings(s));
                 }
                 ID_UPDATES => {
                     handle.show();

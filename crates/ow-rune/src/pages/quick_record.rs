@@ -1330,7 +1330,7 @@ fn idle_stage(s: &AppState, t: &Theme, width: f32) -> El {
                 .justify_between()
                 .child(
                     heading(t, "What are you making?")
-                        .truncate()
+                        .wrap()
                         .grow(1.0)
                         .min_w(0.0),
                 )
@@ -1933,7 +1933,8 @@ fn plain_tile(t: &Theme, on: bool) -> El {
                             text("Transcription only. No AI cleanup.")
                                 .font(font(12.0, 420.0).lh(16.0))
                                 .color(t.body)
-                                .truncate(),
+                                .w_full()
+                                .wrap(),
                         ),
                 )
                 .child(check_dot(t, on)),

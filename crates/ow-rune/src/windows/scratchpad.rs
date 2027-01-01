@@ -180,66 +180,61 @@ pub fn scratchpad_body(s: &AppState, t: &Theme, in_modal: bool) -> El {
                 }),
         )
         .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(
-                    pill_button(
-                        t,
-                        "sp-transforms-btn",
-                        if busy {
-                            "Transforming…"
-                        } else {
-                            "Quick Transforms"
-                        },
-                        Some(&icons::WAND_SPARKLES),
-                        transforms_open,
-                    )
-                    .h(28.0)
-                    .px(9.0)
-                    .on_press(|s: &mut AppState| {
-                        s.scratchpad_transforms_open = !s.scratchpad_transforms_open;
-                        if s.scratchpad_transforms_open
-                            && s.set_deep.transforms.is_empty()
-                            && let Some(b) = s.backend.clone()
-                        {
-                            b.list_transforms();
-                        }
-                    }),
-                )
-                .child(
-                    pill_button(t, "sp-undo-btn", "Undo", Some(&icons::REFRESH), false)
-                        .h(28.0)
-                        .px(9.0)
-                        .opacity(if can_undo { 1.0 } else { 0.45 })
-                        .on_press(|s: &mut AppState, tx: &mut Tx| {
-                            if let Some(prev) = s.scratchpad_undo_snapshot.take() {
-                                let cur = s.scratchpad_text.text.clone();
-                                s.scratchpad_undo_snapshot = Some(cur);
-                                s.scratchpad_text = TextEdit::new(&prev);
-                                s.stage_scratchpad();
-                                s.toast("Restored previous scratchpad text", ToastTone::Info, tx);
-                            }
-                        }),
-                )
-                .child(
-                    pill_button(
-                        t,
-                        "sp-restore-btn",
-                        "Restore Saved",
-                        Some(&icons::HISTORY),
-                        false,
-                    )
-                    .h(28.0)
-                    .px(9.0)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        if let Some(b) = s.backend.clone() {
-                            b.restore_scratchpad_draft();
-                        } else {
-                            s.toast("Draft restore requires a live session", ToastTone::Info, tx);
-                        }
-                    }),
-                ),
+            pill_button(
+                t,
+                "sp-transforms-btn",
+                if busy {
+                    "Transforming…"
+                } else {
+                    "Quick Transforms"
+                },
+                Some(&icons::WAND_SPARKLES),
+                transforms_open,
+            )
+            .h(28.0)
+            .px(9.0)
+            .on_press(|s: &mut AppState| {
+                s.scratchpad_transforms_open = !s.scratchpad_transforms_open;
+                if s.scratchpad_transforms_open
+                    && s.set_deep.transforms.is_empty()
+                    && let Some(b) = s.backend.clone()
+                {
+                    b.list_transforms();
+                }
+            }),
+        )
+        .child(
+            pill_button(t, "sp-undo-btn", "Undo", Some(&icons::REFRESH), false)
+                .h(28.0)
+                .px(9.0)
+                .opacity(if can_undo { 1.0 } else { 0.45 })
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    if let Some(prev) = s.scratchpad_undo_snapshot.take() {
+                        let cur = s.scratchpad_text.text.clone();
+                        s.scratchpad_undo_snapshot = Some(cur);
+                        s.scratchpad_text = TextEdit::new(&prev);
+                        s.stage_scratchpad();
+                        s.toast("Restored previous scratchpad text", ToastTone::Info, tx);
+                    }
+                }),
+        )
+        .child(
+            pill_button(
+                t,
+                "sp-restore-btn",
+                "Restore Saved",
+                Some(&icons::HISTORY),
+                false,
+            )
+            .h(28.0)
+            .px(9.0)
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                if let Some(b) = s.backend.clone() {
+                    b.restore_scratchpad_draft();
+                } else {
+                    s.toast("Draft restore requires a live session", ToastTone::Info, tx);
+                }
+            }),
         );
 
     if in_modal {

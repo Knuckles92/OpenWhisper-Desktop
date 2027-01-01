@@ -271,7 +271,7 @@ pub struct AppState {
     pub consent_queue: VecDeque<ConsentDialogState>,
     pub confirm_dialog: Option<ConfirmDialogState>,
     pub desktop_palette: Option<ow_platform::desktop_theme::DesktopPalette>,
-    pub last_applied_window_mode: Option<WindowMode>,
+    pub last_window_layout: Option<(WindowMode, u16)>,
     pub main_handle: Option<rune::AppHandle<AppState>>,
     pub away_for_walkthrough: Option<crate::windows::main_window::Away>,
     pub tray: Option<Arc<Mutex<rune::tray::Tray>>>,
@@ -377,8 +377,8 @@ pub struct AppState {
     pub entry_menu: (String, [f32; 2]),
     /// The main window's content size in points, once the system has reported it.
     pub window_size: Option<(f32, f32)>,
-    /// Whether the window is already wider by the side panel.
-    pub widened_for_panel: bool,
+    /// Width added when opening History. A constrained display can leave no room to grow.
+    pub panel_growth: Option<f32>,
     pub viewing_entry: Option<UiHistoryEntry>,
     pub viewing_raw_tab: bool,
     pub viewer_part: crate::pages::history::ViewerPart,
@@ -520,7 +520,7 @@ impl AppState {
             consent_queue: VecDeque::new(),
             confirm_dialog: None,
             desktop_palette: None,
-            last_applied_window_mode: None,
+            last_window_layout: None,
             main_handle: None,
             away_for_walkthrough: None,
             tray: None,
@@ -620,7 +620,7 @@ impl AppState {
             meeting_query: TextEdit::new(""),
             entry_menu: (String::new(), [0.0; 2]),
             window_size: None,
-            widened_for_panel: false,
+            panel_growth: None,
             viewing_entry: None,
             viewing_raw_tab: false,
             viewer_part: Default::default(),
@@ -819,6 +819,11 @@ impl AppState {
             b.sync_meeting_tab_state();
             b.walkthrough_styles();
             if let Some(detail) = &self.selected_walkthrough {
+                b.load_walkthrough_annotation(detail.id.clone());
+                let version = crate::state_walkthrough::active_writeup_version(detail);
+                if version > 1 {
+                    b.get_walkthrough_writeup_screenshots(detail.id.clone(), version);
+                }
                 b.load_walkthrough_shot_thumbnails(
                     detail.id.clone(),
                     detail.shots.iter().map(|shot| shot.id.clone()).collect(),
@@ -1425,6 +1430,10 @@ impl AppState {
         }
     }
 
+    pub(crate) fn is_recording_walkthrough(&self, id: &str) -> bool {
+        self.walkthrough_recording && self.active_walkthrough.as_ref().is_some_and(|d| d.id == id)
+    }
+
     #[must_use]
     pub fn has_unsaved_walkthrough_edits(&self) -> bool {
         self.selected_walkthrough
@@ -1434,6 +1443,10 @@ impl AppState {
 
     /// Navigate primary workspace tabs with dirty-walkthrough protection and `last_tab_index` persistence.
     pub fn navigate_to_page(&mut self, next: Page) {
+        self.switch_window_mode(WindowMode::Normal);
+        if self.settings_open {
+            crate::pages::settings_window::close(self);
+        }
         if self.page == next {
             self.menu = None;
             return;
@@ -1506,15 +1519,18 @@ impl AppState {
     }
 
     pub fn open_stats(&mut self) {
+        if self.window_mode == WindowMode::Compact {
+            self.switch_window_mode(WindowMode::Normal);
+        }
         self.stats_open = true;
         self.menu = None;
-        if let Some(b) = self.backend.clone() {
-            b.refresh_stats();
-            b.get_usage();
-        }
+        crate::pages::stats::load(self, self.set_deep.stats_scope);
     }
 
     pub fn open_logs(&mut self) {
+        if self.window_mode == WindowMode::Compact {
+            self.switch_window_mode(WindowMode::Normal);
+        }
         self.logs_open = true;
         if let Some(b) = self.backend.clone() {
             b.read_log_page(
@@ -1615,10 +1631,13 @@ impl AppState {
         }
     }
 
-    pub fn switch_window_mode(&mut self, mode: WindowMode) {
+    pub(crate) fn apply_window_mode(&mut self, mode: WindowMode) -> bool {
         self.menu = None;
         if (mode == WindowMode::Host && self.client_only) || self.window_mode == mode {
-            return;
+            return false;
+        }
+        if self.settings_open {
+            crate::pages::settings_window::close(self);
         }
         self.window_mode = mode;
         let desktop_mode = match mode {
@@ -1627,9 +1646,15 @@ impl AppState {
             WindowMode::Host => ow_core::window_layout::DesktopMode::Host,
         };
         self.settings.desktop_mode = desktop_mode;
-        if let Some(b) = self.backend.clone() {
+        true
+    }
+
+    pub fn switch_window_mode(&mut self, mode: WindowMode) {
+        if self.apply_window_mode(mode)
+            && let Some(b) = self.backend.clone()
+        {
             b.update_settings(ow_app::controller::UiAppSettingsPatch {
-                desktop_mode: Some(desktop_mode),
+                desktop_mode: Some(self.settings.desktop_mode),
                 ..Default::default()
             });
             if mode == WindowMode::Host {
@@ -1657,8 +1682,7 @@ impl AppState {
             match ext.as_str() {
                 "py" => {
                     let p = path.to_string_lossy().into_owned();
-                    self.settings_open = true;
-                    self.settings_page = SettingsPage::Plugins;
+                    crate::pages::settings::open_page(self, SettingsPage::Plugins);
                     self.set_deep.plugin_local_path = TextEdit::new(&p);
                     if let Some(b) = self.backend.clone() {
                         self.set_deep.plugin_busy = true;
@@ -1673,8 +1697,7 @@ impl AppState {
                 }
                 "owbackup" => {
                     let p = path.to_string_lossy().into_owned();
-                    self.settings_open = true;
-                    self.settings_page = SettingsPage::Backup;
+                    crate::pages::settings::open_page(self, SettingsPage::Backup);
                     self.set_deep.restore_path_input = TextEdit::new(&p);
                     if let Some(b) = self.backend.clone() {
                         b.inspect_backup(p);
@@ -1911,6 +1934,28 @@ impl AppState {
         self.toast(message, tone, tx);
     }
 
+    pub fn show_history(&mut self) {
+        self.switch_window_mode(WindowMode::Normal);
+        if self.settings_open {
+            crate::pages::settings_window::close(self);
+        }
+        self.history_open = true;
+    }
+
+    pub fn toggle_history(&mut self) {
+        if self.history_open && self.window_mode == WindowMode::Normal && !self.settings_open {
+            self.history_open = false;
+        } else {
+            self.show_history();
+        }
+    }
+
+    pub fn open_history_export(&mut self) {
+        self.switch_window_mode(WindowMode::Normal);
+        self.history_export = Some(crate::pages::extra_modals::default_export_state());
+        self.load_archive();
+    }
+
     pub fn open_history_calendar(&mut self) {
         if self.window_mode != WindowMode::Normal {
             self.switch_window_mode(WindowMode::Normal);
@@ -2066,7 +2111,7 @@ impl AppState {
         {
             return Some(Duration::from_millis(16));
         }
-        if self.walkthrough_recording && !self.walkthrough_paused {
+        if self.walkthrough_recording && !self.walkthrough_paused && !self.wt_deep.finishing {
             return Some(Duration::from_millis(90));
         }
         if self.toast.is_some()
@@ -2163,7 +2208,7 @@ impl AppState {
         }
 
         // Advance live Walkthrough Column voice-tick ribbon & elapsed clock.
-        if self.walkthrough_recording && !self.walkthrough_paused {
+        if self.walkthrough_recording && !self.walkthrough_paused && !self.wt_deep.finishing {
             self.walkthrough_ui.elapsed_secs += dt;
             self.walkthrough_ui.voice_tick_accum += dt;
             if self.walkthrough_ui.voice_tick_accum >= 0.09 {

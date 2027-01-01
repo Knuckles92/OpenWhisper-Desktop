@@ -227,7 +227,7 @@ pub fn detail_versions(detail: &UiWalkthroughDetail) -> Vec<UiWalkthroughWriteup
 
 #[must_use]
 pub fn active_writeup_version(detail: &UiWalkthroughDetail) -> u32 {
-    let versions = detail_versions(detail);
+    let versions = &detail.writeup_versions;
     detail
         .active_writeup_version
         .filter(|v| versions.iter().any(|item| item.version == *v))
@@ -320,6 +320,7 @@ pub struct WalkthroughDeepState {
 
     // Full-size Screenshot Zoom Viewer
     pub zoom_shot: Option<ZoomShotState>,
+    pub loading_markup: bool,
 
     // Searchable Walkthrough Library modal
     pub library_open: bool,
@@ -357,6 +358,7 @@ pub struct WalkthroughDeepState {
     pub snap_displays: Vec<SnapDisplayInfo>,
     pub snap_selected_display: usize,
     pub snap_ready_emitted: bool,
+    pub saving_snap_for: Option<String>,
     pub ink_error: Option<String>,
 
     // Walkthrough Ready hydration & popover state
@@ -403,6 +405,7 @@ impl Default for WalkthroughDeepState {
             writing_error: None,
             finishing: false,
             zoom_shot: None,
+            loading_markup: false,
             library_open: false,
             library_query: TextEdit::new(""),
             library_selected_id: None,
@@ -430,6 +433,7 @@ impl Default for WalkthroughDeepState {
             snap_displays: Vec::new(),
             snap_selected_display: 0,
             snap_ready_emitted: false,
+            saving_snap_for: None,
             ink_error: None,
             ready_hydrated_key: None,
             ready_send_target: None,
@@ -457,8 +461,7 @@ impl WalkthroughDeepState {
 
     #[must_use]
     pub fn effective_review_mode(&self, detail: &UiWalkthroughDetail) -> ReviewViewMode {
-        let versions = detail_versions(detail);
-        if versions.len() <= 1 {
+        if detail.writeup_versions.len() <= 1 {
             return ReviewViewMode::Spoken;
         }
         if self.is_synced_with(detail) {
@@ -472,6 +475,11 @@ impl WalkthroughDeepState {
     /// When `switch_mode` is true, picks `Writeup` if multiple versions exist else `Spoken`.
     pub fn sync_from_detail(&mut self, detail: &UiWalkthroughDetail, switch_mode: bool) {
         let new_id = self.synced_detail_id.as_deref() != Some(detail.id.as_str());
+        if new_id {
+            self.library_selected_id = Some(detail.id.clone());
+            self.review_annotation = None;
+            self.last_export = None;
+        }
         self.synced_detail_id = Some(detail.id.clone());
         self.draft_shots = detail
             .shots
@@ -775,6 +783,35 @@ impl WalkthroughDeepState {
         }
         None
     }
+}
+
+pub(crate) fn parse_snap_mode(mode: &str) -> ow_core::WalkthroughSnapMode {
+    match mode {
+        "window" => ow_core::WalkthroughSnapMode::Window,
+        "screen" | "full" => ow_core::WalkthroughSnapMode::Screen,
+        "delayed" => ow_core::WalkthroughSnapMode::Delayed,
+        _ => ow_core::WalkthroughSnapMode::Region,
+    }
+}
+
+pub(crate) fn writing_label(job: &WalkthroughWriting) -> String {
+    if job.stopping {
+        return if job.section.is_some() {
+            "Stopping transcription…"
+        } else {
+            "Stopping the write-up…"
+        }
+        .into();
+    }
+    if let Some(section) = &job.section {
+        let stage = if section.cleaning {
+            "Cleaning up"
+        } else {
+            "Transcribing"
+        };
+        return format!("{stage} section {} of {}…", section.index, section.total);
+    }
+    "Writing your walkthrough…".into()
 }
 
 #[cfg(test)]

@@ -55,6 +55,8 @@ fn setting_row(kit: &Kit, name: &str, detail: &str, control: El) -> El {
                 .gap(1.0)
                 .child(
                     text(name.to_owned())
+                        .w_full()
+                        .wrap()
                         .font(font(13.0, 600.0).lh(18.0))
                         .color(kit.t.text),
                 )
@@ -77,10 +79,11 @@ fn place_row(kit: &Kit, place: Place) -> El {
     let t = kit.t;
     let line = |left: El, right: Vec<El>| {
         row()
+            .flex_wrap()
             .w_full()
             .gap(8.0)
             .center_y()
-            .child(left.grow(1.0).min_w(0.0).truncate())
+            .child(left.grow(1.0).min_w(142.0).truncate())
             .children(right)
     };
     row()
@@ -367,7 +370,7 @@ pub fn host_mode(kit: &Kit) -> El {
         0 => "no host limit set".to_owned(),
         gb => format!("of {gb} GB allowed"),
     };
-    let mut numbers = row().w_full().gap(8.0);
+    let mut numbers = row().flex_wrap().w_full().gap(8.0);
     for (name, value, under) in [
         (
             "Paired clients",
@@ -388,7 +391,7 @@ pub fn host_mode(kit: &Kit) -> El {
             col()
                 .flex_basis(0.0)
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(136.0)
                 .px(12.0)
                 .py(9.0)
                 .gap(1.0)
@@ -489,8 +492,7 @@ pub fn host_mode(kit: &Kit) -> El {
                     }),
                 )
                 .child(kit.button("set-host-dashboard", "Host dashboard", |s, _| {
-                    s.settings_open = false;
-                    s.switch_window_mode(crate::app_models::WindowMode::Host);
+                                        s.switch_window_mode(crate::app_models::WindowMode::Host);
                 }))
                 .child(kit.go(
                     "set-host-sharing",
@@ -981,7 +983,7 @@ pub fn api_keys(kit: &Kit) -> El {
                 ),
         )
         .below(
-            row()
+            row().flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .center_y()
@@ -1129,6 +1131,7 @@ pub fn models(kit: &Kit) -> El {
     col()
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .center_y()
@@ -1140,7 +1143,7 @@ pub fn models(kit: &Kit) -> El {
                     ))
                     .max_lines(1)
                     .grow(1.0)
-                    .min_w(0.0),
+                    .min_w(200.0),
                 )
                 .child(kit.button("set-pick-custom-speech", "Add custom…", |s, _| {
                     if let Some(b) = s.backend.clone() {
@@ -1185,6 +1188,7 @@ pub fn models(kit: &Kit) -> El {
         })
         .child(
             row()
+                .flex_wrap()
                 .w_full()
                 .gap(10.0)
                 .center_y()
@@ -1526,6 +1530,7 @@ fn download_buttons(kit: &Kit, id: &str, name: &str, have: bool) -> Vec<El> {
 fn stock_row(kit: &Kit, key: String, name: &str, detail: &str, right: Vec<El>) -> El {
     let t = kit.t;
     row()
+        .flex_wrap()
         .key(key)
         .w_full()
         .min_h(54.0)
@@ -1539,10 +1544,12 @@ fn stock_row(kit: &Kit, key: String, name: &str, detail: &str, right: Vec<El>) -
         .child(
             col()
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(158.0)
                 .gap(1.0)
                 .child(
                     text(name.to_owned())
+                        .w_full()
+                        .wrap()
                         .font(font(13.5, 600.0).lh(18.0))
                         .color(t.text)
                         .truncate()
@@ -1556,7 +1563,7 @@ fn stock_row(kit: &Kit, key: String, name: &str, detail: &str, right: Vec<El>) -
                         .w_full(),
                 ),
         )
-        .child(row().gap(8.0).center_y().shrink_by(0.0).children(right))
+        .child(row().gap(8.0).center_y().flex_wrap().children(right))
 }
 
 fn model_row(kit: &Kit, model: &UiSpeechModelInfo) -> El {
@@ -1781,27 +1788,23 @@ pub fn backup(kit: &Kit) -> El {
                                 .color(t.text),
                         ),
                 )
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(kit.button("bk-open-data", "Open data folder", |s, _| {
-                            if let Some(b) = s.backend.clone() {
-                                b.open_data_dir();
-                            }
-                        }))
-                        .child(kit.button("bk-create-now", "Back up now", move |s, _| {
-                            if let Some(b) = s.backend.clone() {
-                                s.set_deep.backup_busy = true;
-                                b.create_backup(None, Some(with_audio), Some(with_audio));
-                            }
-                        }))
-                        .child(create.on_press(move |s: &mut AppState| {
-                            if let Some(b) = s.backend.clone() {
-                                s.set_deep.backup_busy = true;
-                                b.save_backup_archive_dialog(with_audio);
-                            }
-                        })),
-                ),
+                .child(kit.button("bk-open-data", "Open data folder", |s, _| {
+                    if let Some(b) = s.backend.clone() {
+                        b.open_data_dir();
+                    }
+                }))
+                .child(kit.button("bk-create-now", "Back up now", move |s, _| {
+                    if let Some(b) = s.backend.clone() {
+                        s.set_deep.backup_busy = true;
+                        b.create_backup(None, Some(with_audio), Some(with_audio));
+                    }
+                }))
+                .child(create.on_press(move |s: &mut AppState| {
+                    if let Some(b) = s.backend.clone() {
+                        s.set_deep.backup_busy = true;
+                        b.save_backup_archive_dialog(with_audio);
+                    }
+                })),
         )
         .below(kit.note("Speech models, API keys, and paired devices are excluded."))
         .below(kit.note("Backup files are not encrypted. Keep them in a private location."))

@@ -700,85 +700,105 @@ fn transcript_body(s: &AppState, t: &Theme, detail: &UiMeetingDetail, read_only:
 
             let mut seg_col = col().grow(1.0).min_w(0.0).gap(6.0);
 
-            let mut head = row().w_full().gap(8.0).center_y().justify_between().child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(if read_only {
-                        text(seg.speaker.clone())
-                            .font(font(12.5, 620.0))
-                            .color(tone)
-                    } else {
-                        row()
-                            .key(format!("seg-sp-btn-{}", seg.id))
-                            .role("button")
-                            .label(format!("Rename speaker {}", seg.speaker))
-                            .focusable(true)
-                            .gap(4.0)
-                            .center_y()
-                            .px(4.0)
-                            .py(2.0)
-                            .radius(5.0)
-                            .hover_fill(t.hover)
-                            .on_press(move |s: &mut AppState| {
-                                s.meeting_extra.speaker_rename_key = Some(sp_click.clone());
-                                s.meeting_extra.speaker_rename_input = TextEdit::new(&sp_click);
-                            })
-                            .child(
-                                text(seg.speaker.clone())
-                                    .font(font(12.5, 620.0))
-                                    .color(tone),
-                            )
-                            .child(icon(&icons::EDIT, 10.5).color(t.faint))
-                    })
-                    .child(
-                        row()
-                            .key(format!("seg-ts-{}", seg.id))
-                            .role("button")
-                            .label(format!(
-                                "Seek audio to {}",
-                                fmt_clock(seg.start_sec.max(0.0) as u64)
-                            ))
-                            .focusable(true)
-                            .px(6.0)
-                            .h(20.0)
-                            .gap(4.0)
-                            .center()
-                            .radius(6.0)
-                            .fill(t.field)
-                            .hover_fill(t.tint)
-                            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                                if !has_audio {
-                                    s.toast(
-                                        "No saved audio available to seek",
-                                        ToastTone::Info,
-                                        tx,
-                                    );
-                                    return;
-                                }
-                                if let Some(b) = s.backend.clone() {
-                                    if let Some(p) = &seek_path {
-                                        b.play_audio_at(p.clone(), start_ms);
-                                    } else {
-                                        let same = s.mtg_deep.active_audio_meeting_id.as_deref()
-                                            == Some(seek_mid.as_str());
-                                        b.play_meeting_audio_at(seek_mid.clone(), start_ms, same);
+            let mut head = row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .justify_between()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .grow(1.0)
+                        .min_w(140.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(if read_only {
+                            text(seg.speaker.clone())
+                                .truncate()
+                                .max_w(185.0)
+                                .help(seg.speaker.clone())
+                                .font(font(12.5, 620.0))
+                                .color(tone)
+                        } else {
+                            row()
+                                .key(format!("seg-sp-btn-{}", seg.id))
+                                .role("button")
+                                .label(format!("Rename speaker {}", seg.speaker))
+                                .focusable(true)
+                                .gap(4.0)
+                                .center_y()
+                                .px(4.0)
+                                .py(2.0)
+                                .radius(5.0)
+                                .hover_fill(t.hover)
+                                .on_press(move |s: &mut AppState| {
+                                    s.meeting_extra.speaker_rename_key = Some(sp_click.clone());
+                                    s.meeting_extra.speaker_rename_input = TextEdit::new(&sp_click);
+                                })
+                                .child(
+                                    text(seg.speaker.clone())
+                                        .truncate()
+                                        .max_w(185.0)
+                                        .help(seg.speaker.clone())
+                                        .font(font(12.5, 620.0))
+                                        .color(tone),
+                                )
+                                .child(icon(&icons::EDIT, 10.5).color(t.faint))
+                        })
+                        .child(
+                            row()
+                                .key(format!("seg-ts-{}", seg.id))
+                                .role("button")
+                                .label(format!(
+                                    "Seek audio to {}",
+                                    fmt_clock(seg.start_sec.max(0.0) as u64)
+                                ))
+                                .focusable(true)
+                                .px(6.0)
+                                .h(20.0)
+                                .gap(4.0)
+                                .center()
+                                .radius(6.0)
+                                .fill(t.field)
+                                .hover_fill(t.tint)
+                                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                                    if !has_audio {
+                                        s.toast(
+                                            "No saved audio available to seek",
+                                            ToastTone::Info,
+                                            tx,
+                                        );
+                                        return;
                                     }
-                                }
-                            })
-                            .child(icon(&icons::PLAY, 9.0).color(t.accent_soft))
-                            .child(
-                                text(fmt_clock(seg.start_sec.max(0.0) as u64))
-                                    .font(font(11.2, 500.0))
-                                    .color(t.muted),
-                            ),
-                    )
-                    .child(if seg.channel_label.is_empty() {
-                        el()
-                    } else {
-                        badge(seg.channel_label.clone(), t.muted, t.field)
-                    }),
-            );
+                                    if let Some(b) = s.backend.clone() {
+                                        if let Some(p) = &seek_path {
+                                            b.play_audio_at(p.clone(), start_ms);
+                                        } else {
+                                            let same =
+                                                s.mtg_deep.active_audio_meeting_id.as_deref()
+                                                    == Some(seek_mid.as_str());
+                                            b.play_meeting_audio_at(
+                                                seek_mid.clone(),
+                                                start_ms,
+                                                same,
+                                            );
+                                        }
+                                    }
+                                })
+                                .child(icon(&icons::PLAY, 9.0).color(t.accent_soft))
+                                .child(
+                                    text(fmt_clock(seg.start_sec.max(0.0) as u64))
+                                        .font(font(11.2, 500.0))
+                                        .color(t.muted),
+                                ),
+                        )
+                        .child(if seg.channel_label.is_empty() {
+                            el()
+                        } else {
+                            badge(seg.channel_label.clone(), t.muted, t.field)
+                        }),
+                );
 
             if !read_only && !is_editing {
                 let edit_id = seg.id.clone();

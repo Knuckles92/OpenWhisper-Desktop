@@ -9,9 +9,9 @@ use crate::app_models::{SnapDestination, SnapSessionState};
 use crate::icons;
 use crate::media::make_demo_screenshot;
 use crate::state::{AppState, ToastTone};
+use crate::state_walkthrough::parse_snap_mode;
 use crate::theme::{Theme, font};
 use crate::widgets::{badge, danger_button, divider, fmt_clock, icon_button, pill_button};
-use ow_core::WalkthroughSnapMode;
 use ow_walkthrough::desktop::LiveBoardEdit;
 use rune::{
     Color, Cx, El, ScrollSpec, Shape, SharedWindowSpec, SurfaceFit, Tx, WindowOptions, canvas_with,
@@ -19,6 +19,27 @@ use rune::{
 };
 
 const COL_SIZE: (f32, f32) = (328.0, 648.0);
+
+// Keep the fixed action rows above the taskbar and give remaining space to the shot list.
+fn column_layout(origin: (i32, i32), area: (u32, u32), scale: f64) -> ((f32, f32), (i32, i32)) {
+    let scale = scale.max(0.5);
+    let width = f64::from(area.0) / scale;
+    let height = f64::from(area.1) / scale;
+    let w = COL_SIZE.0.min(width as f32);
+    let h = COL_SIZE
+        .1
+        .min((height as f32 - 36.0).max(460.0))
+        .min(height as f32);
+    let x = (width - f64::from(w) - 18.0).max(0.0);
+    let y = ((height - f64::from(h)) / 2.0).max(0.0);
+    (
+        (w, h),
+        (
+            origin.0 + (x * scale).round() as i32,
+            origin.1 + (y * scale).round() as i32,
+        ),
+    )
+}
 
 pub fn open(s: &mut AppState, tx: &mut Tx) {
     if rune::is_headless() {
@@ -46,21 +67,19 @@ pub fn open(s: &mut AppState, tx: &mut Tx) {
         });
 
     let displays = rune::displays();
+    let mut size = COL_SIZE;
     if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
-        let (work_origin, work_size) = d.work_area();
-        let w = (f64::from(COL_SIZE.0) * d.scale).round() as i32;
-        let h = (f64::from(COL_SIZE.1) * d.scale).round() as i32;
-        let margin = (18.0 * d.scale).round() as i32;
-        let x = work_origin.0 + work_size.0 as i32 - w - margin;
-        let y = work_origin.1 + ((work_size.1 as i32 - h) / 2).max(margin);
-        options = options.position((x, y));
+        let (origin, area) = d.work_area();
+        let (fitted, position) = column_layout(origin, area, d.scale);
+        size = fitted;
+        options = options.position(position).min_size(size);
     }
 
     let handle = tx.open_shared_window(
         SharedWindowSpec::new(
             "walkthrough-column",
             "RustyWhisper Walkthrough",
-            COL_SIZE,
+            size,
             window_view,
         )
         .options(options)
@@ -90,26 +109,19 @@ fn window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(column_card(s, &t).w_full().h_full())
 }
 
-fn parse_snap_mode(mode: &str) -> WalkthroughSnapMode {
-    match mode {
-        "window" => WalkthroughSnapMode::Window,
-        "screen" | "full" => WalkthroughSnapMode::Screen,
-        "delayed" => WalkthroughSnapMode::Delayed,
-        _ => WalkthroughSnapMode::Region,
-    }
-}
-
 /// Reusable Walkthrough Column surface (rendered both in the native docked window and in
 /// headless visual verification scenes).
 #[must_use]
 pub fn column_card(s: &AppState, t: &Theme) -> El {
     let paused = s.walkthrough_paused;
     let note_held = s.walkthrough_ui.note_held;
-    let detail = s
-        .active_walkthrough
-        .as_ref()
-        .or(s.selected_walkthrough.as_ref());
+    let detail = s.active_walkthrough.as_ref().or_else(|| {
+        s.selected_walkthrough
+            .as_ref()
+            .filter(|_| s.backend.is_none())
+    });
     let wt_id = detail.map(|d| d.id.clone()).unwrap_or_default();
+    let auto = detail.map_or(s.walkthrough_ui.auto_mode, |d| d.auto_mode);
     let notes_enabled = detail.is_none_or(|d| d.notes_enabled) || s.backend.is_none();
     let shots = detail.map(|d| d.shots.as_slice()).unwrap_or(&[]);
     let shot_count = shots.len();
@@ -138,7 +150,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                 .child(
                     text(if paused {
                         "Paused"
-                    } else if s.walkthrough_ui.auto_mode {
+                    } else if auto {
                         "Auto Capture"
                     } else {
                         "Walkthrough"
@@ -203,7 +215,7 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                     "Paused · Resume to narrate"
                 } else if note_held {
                     "Note for agent · excluded from doc"
-                } else if s.walkthrough_ui.auto_mode {
+                } else if auto {
                     "Auto Mode · capturing clicks & ink"
                 } else {
                     "Listening… Snap to close step"
@@ -352,11 +364,16 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                                         t.accent,
                                     ))
                                     .child(
-                                        text(if shot.title.is_empty() {
-                                            "Captured step".to_string()
-                                        } else {
-                                            shot.title.clone()
-                                        })
+                                        text(
+                                            if shot.title.trim().is_empty()
+                                                || shot.title
+                                                    == format!("Step {}", shot.step_number)
+                                            {
+                                                fmt_clock(shot.timestamp_sec as u64)
+                                            } else {
+                                                shot.title.clone()
+                                            },
+                                        )
                                         .font(font(12.0, 600.0))
                                         .color(t.text)
                                         .truncate()
@@ -377,22 +394,9 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                                         )
                                         .on_press(
                                             move |s: &mut AppState, tx: &mut Tx| {
-                                                let frame = s
-                                                    .media
-                                                    .get(&sid_edit)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| {
-                                                        make_demo_screenshot(idx as u8, 960, 600)
-                                                    });
-                                                s.snap_session = Some(SnapSessionState::new(
-                                                    SnapDestination::WalkthroughShot {
-                                                        walkthrough_id: wid_edit.clone(),
-                                                        shot_id: Some(sid_edit.clone()),
-                                                    },
-                                                    frame,
-                                                    true,
-                                                ));
-                                                crate::windows::snap::open(s, tx);
+                                                crate::bridge_walkthrough::annotate_shot(
+                                                    s, tx, &wid_edit, &sid_edit,
+                                                );
                                             },
                                         ),
                                     )
@@ -660,14 +664,8 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                     )
                     .grow(1.0)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        if s.wt_deep.finishing {
-                            return;
-                        }
-                        if let Some(b) = s.backend.clone() {
-                            s.wt_deep.finishing = true;
-                            b.finish_walkthrough(finish_wt_id.clone());
-                        } else {
-                            s.walkthrough_recording = false;
+                        crate::pages::walkthrough::finish_walkthrough(s, finish_wt_id.clone(), tx);
+                        if s.backend.is_none() {
                             s.toast("Walkthrough saved", ToastTone::Success, tx);
                         }
                     }),
@@ -711,15 +709,11 @@ pub fn column_card(s: &AppState, t: &Theme) -> El {
                 .border(1.0, t.purple.alpha(0.45))
                 .child(icon(&icons::WAND_SPARKLES, 13.0).color(t.purple))
                 .child(
-                    text(if stopping {
-                        "Stopping the write-up…"
-                    } else {
-                        "Writing your walkthrough…"
-                    })
-                    .font(font(11.5, 550.0))
-                    .color(t.purple_text)
-                    .truncate()
-                    .grow(1.0),
+                    text(crate::state_walkthrough::writing_label(job))
+                        .font(font(11.5, 550.0))
+                        .color(t.purple_text)
+                        .truncate()
+                        .grow(1.0),
                 )
                 .child(if !stopping {
                     icon_button(
@@ -813,4 +807,19 @@ fn mode_chip(t: &Theme, value: &'static str, label: &'static str, current: &str)
                 .font(font(11.0, if on { 620.0 } else { 480.0 }))
                 .color(if on { t.accent_soft } else { t.muted }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_column_fits_scaled_work_area() {
+        for (height, scale) in [(1080, 1.0), (728, 1.25), (680, 1.5), (848, 2.0)] {
+            let ((w, h), (x, y)) = column_layout((-1366, 40), (1366, height), scale);
+            assert!(x >= -1366 && y >= 40);
+            assert!(x + (f64::from(w) * scale).round() as i32 <= 0);
+            assert!(y + (f64::from(h) * scale).round() as i32 <= 40 + height as i32);
+        }
+    }
 }

@@ -35,7 +35,7 @@ use ow_app::runtime::{TokioSpawner, install_spawner};
 use ow_app::runtime_discovery::UiComponentInfo;
 use ow_app::servers::ServerStatuses;
 use ow_automation::actions::walkthrough::Destination as WalkthroughSendDestination;
-use ow_core::{AppPaths, DictationState, WalkthroughSnapMode};
+use ow_core::{AppPaths, DictationState};
 use ow_platform::diagnostics::Diagnostics;
 use ow_platform::logs::{
     Kind as PrivacyKind, KnownNames, LogFilter, LogReview, ReviewOptions, ReviewStore, save_review,
@@ -188,6 +188,17 @@ impl EventEmitter for RuneEventEmitter {
         {
             handle.update(|_, tx| tx.wake_after(Duration::ZERO));
         }
+        true
+    }
+
+    // The global shortcut can arrive while the picker owns the final screenshot.
+    // Only the Rune thread can check and commit it before the controller stops.
+    fn finish_open_snap(&self, id: &str) -> bool {
+        let Some(handle) = self.handle.get() else {
+            return false;
+        };
+        let id = id.to_owned();
+        handle.update(move |s, tx| crate::pages::walkthrough::finish_walkthrough(s, id, tx));
         true
     }
 
@@ -1801,10 +1812,7 @@ impl BackendBridge {
             move |ctrl| ctrl.start_walkthrough(title).map_err(|e| e.to_string()),
             |s, tx, res| match res {
                 Ok(detail) => {
-                    s.active_walkthrough = Some(detail.clone());
-                    s.selected_walkthrough = Some(detail);
-                    s.walkthrough_recording = true;
-                    s.walkthrough_paused = false;
+                    crate::bridge_walkthrough::apply_live_detail(s, detail);
                     s.walkthrough_toast("Walkthrough capture started", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -1820,8 +1828,7 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(detail) => {
-                    s.active_walkthrough = Some(detail.clone());
-                    s.selected_walkthrough = Some(detail);
+                    crate::bridge_walkthrough::apply_live_detail(s, detail);
                     s.walkthrough_toast("Captured walkthrough step", tx);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
@@ -1837,35 +1844,16 @@ impl BackendBridge {
             },
             move |s, tx, res| match res {
                 Ok(Some(detail)) => {
-                    s.walkthrough_paused = paused;
-                    s.active_walkthrough = Some(detail.clone());
-                    s.selected_walkthrough = Some(detail);
+                    crate::bridge_walkthrough::apply_live_detail(s, detail);
                 }
-                Ok(None) => s.walkthrough_paused = paused,
+                Ok(None) => {}
                 Err(err) => s.toast(err, ToastTone::Warning, tx),
             },
         );
     }
 
     pub fn stop_walkthrough(self: &Arc<Self>, id: String) {
-        self.run_blocking(
-            move |ctrl| ctrl.stop_walkthrough(&id).map_err(|e| e.to_string()),
-            |s, tx, res| match res {
-                Ok(detail) => {
-                    s.walkthrough_recording = false;
-                    s.walkthrough_paused = false;
-                    s.active_walkthrough = None;
-                    if let Some(d) = detail {
-                        s.selected_walkthrough = Some(d);
-                    }
-                    s.toast("Walkthrough finished", ToastTone::Success, tx);
-                    if let Some(bridge) = s.backend.clone() {
-                        bridge.refresh_walkthroughs();
-                    }
-                }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
-            },
-        );
+        self.finish_walkthrough(id);
     }
 
     pub fn edit_walkthrough_board(self: &Arc<Self>, id: String, edit: LiveBoardEdit) {
@@ -1876,10 +1864,7 @@ impl BackendBridge {
             },
             |s, tx, res| match res {
                 Ok(detail) => {
-                    if s.walkthrough_recording {
-                        s.active_walkthrough = Some(detail.clone());
-                    }
-                    s.selected_walkthrough = Some(detail);
+                    crate::bridge_walkthrough::apply_live_detail(s, detail);
                 }
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
@@ -2292,43 +2277,20 @@ impl BackendBridge {
     // -------------------------------------------------------------------------
 
     pub fn start_interactive_walkthrough(self: &Arc<Self>, title: String, auto_mode: bool) {
-        self.run_blocking(
-            move |ctrl| {
-                ctrl.start_interactive_walkthrough(title, auto_mode, None)
-                    .map_err(|e| e.to_string())
-            },
-            |s, tx, res| match res {
-                Ok(detail) => {
-                    s.walkthrough_recording = true;
-                    s.walkthrough_paused = false;
-                    s.walkthrough_ui.elapsed_secs = detail.duration_sec as f32;
-                    s.walkthrough_ui.cancel_confirming = false;
-                    s.active_walkthrough = Some(detail.clone());
-                    s.selected_walkthrough = Some(detail);
-                    crate::windows::walkthrough_column::open(s, tx);
-                    s.walkthrough_toast("Walkthrough capture started", tx);
-                }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
-            },
-        );
+        self.start_walkthrough_with_style(title, auto_mode, None);
     }
 
     pub fn cancel_walkthrough(self: &Arc<Self>, id: String) {
         self.run_blocking(
             move |ctrl| ctrl.cancel_walkthrough(&id).map_err(|e| e.to_string()),
             |s, tx, res| match res {
-                Ok(_) => {
-                    s.walkthrough_recording = false;
-                    s.walkthrough_paused = false;
-                    s.active_walkthrough = None;
-                    s.walkthrough_ui.cancel_confirming = false;
-                    crate::windows::walkthrough_column::close(s);
-                    crate::windows::ink::end(s);
+                Ok(true) => {
                     if let Some(b) = s.backend.clone() {
                         b.refresh_walkthroughs();
                     }
                     s.toast("Walkthrough discarded", ToastTone::Info, tx);
                 }
+                Ok(false) => {}
                 Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
         );
@@ -2343,8 +2305,6 @@ impl BackendBridge {
             move |s, tx, res| {
                 if let Err(err) = res {
                     s.toast(err, ToastTone::Warning, tx);
-                } else {
-                    s.walkthrough_ui.note_held = held;
                 }
             },
         );
@@ -2424,23 +2384,38 @@ impl BackendBridge {
         data_url: String,
         summary: String,
     ) {
+        let saved_guide = walkthrough_id.clone();
+        let saved_shot = shot_id.clone();
         self.run_blocking(
             move |ctrl| {
                 ctrl.save_walkthrough_shot_markup(&walkthrough_id, &shot_id, data_url, summary)
                     .map_err(|e| e.to_string())
             },
-            |s, tx, res| match res {
-                Ok(detail) => {
-                    if s.active_walkthrough
-                        .as_ref()
-                        .is_some_and(|w| w.id == detail.id)
-                    {
-                        s.active_walkthrough = Some(detail.clone());
+            move |s, tx, res| {
+                crate::windows::snap::saved(s, &saved_guide, res.is_ok());
+                match res {
+                    Ok(detail) => {
+                        if s.active_walkthrough
+                            .as_ref()
+                            .is_some_and(|w| w.id == detail.id)
+                        {
+                            s.active_walkthrough = Some(detail.clone());
+                        }
+                        s.media
+                            .remove(&format!("full:{}:1:{saved_shot}", detail.id));
+                        if let Some(b) = &s.backend {
+                            b.load_walkthrough_shot_thumbnails(detail.id.clone(), vec![saved_shot]);
+                        }
+                        if s.selected_walkthrough
+                            .as_ref()
+                            .is_some_and(|w| w.id == detail.id)
+                        {
+                            s.selected_walkthrough = Some(detail);
+                        }
+                        s.toast("Saved screenshot markup", ToastTone::Success, tx);
                     }
-                    s.selected_walkthrough = Some(detail);
-                    s.toast("Saved screenshot markup", ToastTone::Success, tx);
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
                 }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
         );
     }
@@ -2448,25 +2423,21 @@ impl BackendBridge {
     pub fn capture_walkthrough_shot_from_png(
         self: &Arc<Self>,
         walkthrough_id: String,
-        _data_url: String,
+        data_url: String,
     ) {
+        let saved_guide = walkthrough_id.clone();
         self.run_blocking(
             move |ctrl| {
-                ctrl.capture_walkthrough_shot(&walkthrough_id, None)
+                ctrl.keep_snap(&walkthrough_id, &data_url)
                     .map_err(|e| e.to_string())
             },
-            |s, tx, res| match res {
-                Ok(detail) => {
-                    let ids: Vec<String> = detail.shots.iter().map(|sh| sh.id.clone()).collect();
-                    let wid = detail.id.clone();
-                    s.active_walkthrough = Some(detail.clone());
-                    s.selected_walkthrough = Some(detail);
-                    if let Some(b) = s.backend.clone() {
-                        b.load_walkthrough_shot_thumbnails(wid, ids);
-                    }
-                    s.walkthrough_toast("Captured walkthrough step", tx);
+            move |s, tx, res| {
+                crate::windows::snap::saved(s, &saved_guide, res.is_ok());
+                s.wt_deep.snap_ready_emitted = false;
+                match res {
+                    Ok(detail) => crate::bridge_walkthrough::captured(s, detail, tx),
+                    Err(err) => s.toast(err, ToastTone::Danger, tx),
                 }
-                Err(err) => s.toast(err, ToastTone::Danger, tx),
             },
         );
     }
@@ -2553,11 +2524,8 @@ impl BackendBridge {
                     next.walkthroughs.walkthrough_write_up_notes = follow_notes;
                     next.walkthroughs.walkthrough_write_up_agent = writer_agent.clone();
                     next.walkthroughs.walkthrough_write_up_instructions = instructions.clone();
-                    next.walkthroughs.walkthrough_snap_mode = match snap_mode.as_str() {
-                        "window" => WalkthroughSnapMode::Window,
-                        "screen" | "full" => WalkthroughSnapMode::Screen,
-                        _ => WalkthroughSnapMode::Region,
-                    };
+                    next.walkthroughs.walkthrough_snap_mode =
+                        crate::state_walkthrough::parse_snap_mode(&snap_mode);
                     Ok(next)
                 })
                 .map_err(|e| e.to_string())
@@ -3430,12 +3398,17 @@ impl BackendBridge {
             |ctrl| ctrl.walkthrough_ready(),
             |s, tx, card_opt| {
                 if let Some(card) = card_opt {
-                    let wid = card.id.clone();
-                    s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
-                    crate::windows::walkthrough_ready::open(s, tx);
-                    if let Some(bridge) = s.backend.clone() {
-                        bridge.load_walkthrough_shot_thumbnails(wid, Vec::new());
+                    if let Some(ready) = &mut s.walkthrough_ready
+                        && ready.card.id == card.id
+                        && ready.card.version == card.version
+                    {
+                        ready.card = card;
+                    } else {
+                        s.wt_deep.ready_hydrated_key = None;
+                        s.wt_deep.ready_send_target = None;
+                        s.walkthrough_ready = Some(WalkthroughReadyUiState::from_card(card));
                     }
+                    crate::windows::walkthrough_ready::open(s, tx);
                 } else {
                     s.walkthrough_ready = None;
                     crate::windows::walkthrough_ready::close(s);
@@ -3742,7 +3715,7 @@ pub(crate) fn apply_backend_event(
                             crate::app_models::WindowMode::Normal
                         };
                         if payload["saved"] == true {
-                            s.window_mode = mode;
+                            s.apply_window_mode(mode);
                         } else if s.window_mode != mode {
                             s.switch_window_mode(mode);
                         }
@@ -3774,25 +3747,21 @@ pub(crate) fn apply_backend_event(
                         h.show();
                         h.focus();
                     }
-                    s.settings_open = true;
+                    crate::menus::open_settings(s);
                 }
                 "stats" => {
                     if let Some(h) = &s.main_handle {
                         h.show();
                         h.focus();
                     }
-                    s.stats_open = true;
-                    if let Some(b) = s.backend.clone() {
-                        b.refresh_stats();
-                        b.get_usage();
-                    }
+                    s.open_stats();
                 }
                 "history" => {
                     if let Some(h) = &s.main_handle {
                         h.show();
                         h.focus();
                     }
-                    s.history_open = true;
+                    s.show_history();
                 }
                 "switch_tab" | "quick_record" | "walkthrough" | "show_walkthrough" | "meeting" => {
                     let tab = if action == "switch_tab" {
@@ -3806,9 +3775,6 @@ pub(crate) fn apply_backend_event(
                         "meeting" => crate::state::Page::Meeting,
                         _ => return,
                     };
-                    if s.window_mode != crate::app_models::WindowMode::Normal {
-                        s.switch_window_mode(crate::app_models::WindowMode::Normal);
-                    }
                     s.navigate_to_page(page);
                     if tab == "upload" && s.page == page {
                         tx.focus_when_shown_and_reveal("qr-upload-pick", true);
@@ -3948,31 +3914,6 @@ pub(crate) fn apply_backend_event(
                 }
             }
         }
-        "walkthrough:updated" => {
-            if let Some(bridge) = s.backend.clone() {
-                let status = payload
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if matches!(status, "capturing" | "paused") {
-                    s.walkthrough_recording = true;
-                    s.walkthrough_paused = status == "paused";
-                    crate::windows::walkthrough_column::open(s, tx);
-                } else if matches!(status, "ready" | "completed" | "interrupted") {
-                    s.walkthrough_recording = false;
-                    s.walkthrough_paused = false;
-                    crate::windows::walkthrough_column::close(s);
-                    crate::windows::ink::end(s);
-                }
-                bridge.refresh_walkthroughs();
-            }
-        }
-        "walkthrough:note" => {
-            if let Some(held) = payload.get("held").and_then(Value::as_bool) {
-                s.walkthrough_ui.note_held = held;
-                tx.wake_after(Duration::ZERO);
-            }
-        }
         "walkthrough:ready" => {
             if payload.is_null() {
                 s.walkthrough_ready = None;
@@ -3981,20 +3922,6 @@ pub(crate) fn apply_backend_event(
             } else if let Some(bridge) = s.backend.clone() {
                 bridge.refresh_walkthrough_ready_async();
             }
-        }
-        "walkthrough:writing" => {
-            if payload.is_null() {
-                s.walkthrough_writing = false;
-                s.walkthrough_ui.writing_label = None;
-            } else {
-                s.walkthrough_writing = true;
-                s.walkthrough_ui.writing_label = payload
-                    .get("label")
-                    .or_else(|| payload.get("status"))
-                    .and_then(Value::as_str)
-                    .map(String::from);
-            }
-            tx.wake_after(Duration::ZERO);
         }
         "call:card" => {
             if let Some(bridge) = s.backend.clone() {
