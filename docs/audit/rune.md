@@ -56,7 +56,18 @@ I drove the Windows executable through Rune's live inspector with an isolated da
 | Select 3s and cancel the countdown | The saved mode stayed `delayed`. No step or picker appeared when the timer expired. |
 | Resize while recording | At 740 × 570 the screenshot button moved from y = 1156 to y = 514. At 420 × 520 the recording controls and the top of the finished review were visible without scrolling through settings. |
 
-Windows tests passed for `openwhisper-rune` and `ow-walkthrough` (157 total), along with workspace Clippy. The tests simulate hotkey events, delayed callbacks, transcription progress and scaled work areas. The offscreen run leaves native desktop capture and exclusion, physical keyboard hooks, speech recognition, cross-app paste and tray focus to verify on a signed-in desktop.
+Windows tests passed for `openwhisper-rune` and `ow-walkthrough` (157 total), along with workspace Clippy. The tests simulate hotkey events, delayed callbacks, transcription progress and scaled work areas.
+
+### Native Windows desktop
+
+After Windev gained a signed-in desktop for the test account, I reran Walkthrough on Windows session 1 at 1024 × 768. This run used the source at `50b4034`, built with `snap-tooling` for live inspection. It used native windows, real screen capture and a separate profile. No screen fixture, demo data or virtual display overrides were enabled in this build.
+
+- Started a guide, captured the screen, paused and resumed, then selected a region and marked it with a box. The saved PNGs measured 1024 × 768 and 530 × 332. Finish in the floating column produced the Ready card and opened the two-step storyboard through Review. Word passed the ZIP integrity check with two embedded images, and the PDF contained two image objects.
+- Edited the first step, saved it and used File → Exit. The edit was present in Markdown and reappeared in Review after restarting the app.
+- Sent Ctrl+Shift+F8 and Ctrl+Shift+F9 through Windows to start another guide and take a screenshot. Finishing by shortcut with the editor open saved the marked image. The second guide linked that image and the first guide retained its edited narration.
+- With Minimize to tray enabled, the main window hid during capture. Discard from the floating column restored it, closed the drawing bar and left both saved guides intact.
+
+The test app exited and the temporary profile, captures and test builds were removed from Windev. The VM had no compatible speech runtime. This run did not assess recognition accuracy, AI write-up, paste into another app or exclusion of overlays from captured pixels. One cold debug launch spent about 14 seconds initializing the window and GPU on the VM.
 
 ## Repeat the Windows checks
 
@@ -85,6 +96,6 @@ foreach ($scene in 'quick','light','recording','result','history','calendar','re
 
 ## Coverage limits
 
-These checks exercise selected flows with sample data. The broad [parity criteria](../PARITY.md#completion-criteria) remain open. In particular, test a packaged desktop with a real speech runtime, keyboard hooks, microphone and loopback changes, playback, focus and paste, multiple display scales, tray wake and shutdown. Check live pairing with a Python peer, capture and export a walkthrough, exercise external providers with consent, and restart through a signed update. Confirm the same behaviors on macOS and Linux.
+These checks exercise selected flows with test data. The broad [parity criteria](../PARITY.md#completion-criteria) remain open. In particular, test a packaged desktop with a real speech runtime, microphone and loopback changes, playback, focus and paste, multiple display scales, tray wake and shutdown. Check live pairing with a Python peer, compare spoken walkthrough exports, exercise external providers with consent, and restart through a signed update. Confirm the same behaviors on macOS and Linux.
 
 The calendar and export currently collect paged results in memory while in use. Measure latency and memory on a large real profile. Compare each output format against Python on the same recordings before claiming export fidelity.
