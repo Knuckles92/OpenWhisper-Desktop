@@ -3600,15 +3600,7 @@ fn delete_confirm_modal(s: &AppState, t: &Theme, [w, h]: [f32; 2]) -> El {
                     danger_button(t, "mtg-del-confirm", "Delete", Some(&icons::TRASH)).on_press(
                         move |s: &mut AppState, tx: &mut Tx| {
                             s.mtg_deep.delete_confirm_id = None;
-                            if let Some(b) = s.backend.clone() {
-                                b.delete_meeting(id.clone());
-                            } else {
-                                s.meetings.retain(|m| m.id != id);
-                                if s.selected_meeting.as_ref().is_some_and(|m| m.id == id) {
-                                    s.selected_meeting = None;
-                                }
-                                s.toast("Meeting deleted (demo)", ToastTone::Info, tx);
-                            }
+                            s.delete_meeting(&id, true, tx);
                         },
                     ),
                 ),

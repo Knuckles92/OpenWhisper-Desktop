@@ -502,23 +502,8 @@ pub fn confirm_dialog_modal(t: &Theme, confirm: &ConfirmDialogState, w: f32) -> 
                 delete_audio,
                 failed_only,
             } => {
-                if let Some(b) = s.backend.clone() {
-                    b.delete_history_entry(
-                        id.clone(),
-                        *failed_only || delete_audio.unwrap_or(false),
-                        *failed_only,
-                    );
-                } else {
-                    s.retry_queue.retain(|h| &h.id != id);
-                    s.history.retain(|h| &h.id != id);
-                    if s.last_result.as_ref().is_some_and(|e| &e.id == id) {
-                        s.last_result = None;
-                    }
-                    if s.viewing_entry.as_ref().is_some_and(|e| &e.id == id) {
-                        s.viewing_entry = None;
-                    }
-                    s.toast("Recording deleted", ToastTone::Info, tx);
-                }
+                let audio = *failed_only || delete_audio.unwrap_or(false);
+                s.delete_history_entry(id, audio, *failed_only, tx);
             }
             ConfirmAction::ClearLocalHistory { delete_audio } => {
                 let delete_audio = *delete_audio;

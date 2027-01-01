@@ -65,8 +65,16 @@ pub fn open_folder(s: &mut AppState) {
     }
 }
 
-pub fn ask_to_delete(s: &mut AppState) {
-    s.mtg_deep.delete_confirm_id = s.selected_meeting.as_ref().map(|m| m.id.clone());
+/// Deletes the open meeting, asking first unless the person turned that off.
+pub fn delete(s: &mut AppState, tx: &mut Tx) {
+    let Some(meeting) = s.selected_meeting.clone() else {
+        return;
+    };
+    if s.asks_before_deleting_meeting(&meeting) {
+        s.mtg_deep.delete_confirm_id = Some(meeting.id);
+    } else {
+        s.delete_meeting(&meeting.id, false, tx);
+    }
 }
 
 /// Works out again who said what.

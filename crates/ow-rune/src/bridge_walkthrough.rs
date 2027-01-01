@@ -434,6 +434,14 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
                     .unwrap_or(false);
                 crate::windows::walkthrough_column::open(s, tx);
                 show_drawing_bar(s, id, auto_mode);
+                if payload["minimize"] == true {
+                    crate::windows::main_window::put_away(s, id);
+                }
+            }
+        }
+        "walkthrough:stopped" => {
+            if let Some(id) = payload.get("walkthroughId").and_then(Value::as_str) {
+                crate::windows::main_window::walkthrough_stopped(s, id);
             }
         }
         "snap:requested" => {

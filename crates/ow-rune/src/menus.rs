@@ -748,8 +748,13 @@ fn entry_items(s: &AppState, t: &Theme) -> Vec<El> {
         ));
     }
     items.push(separator(t, "entry-sep"));
-    items.push(command(t, "entry-delete", "Delete…", "", move |s, _| {
-        history_panel::ask_to_delete(s, &entry);
+    let label = if s.asks_before_deleting_entry(&entry) {
+        "Delete…"
+    } else {
+        "Delete"
+    };
+    items.push(command(t, "entry-delete", label, "", move |s, tx| {
+        history_panel::delete(s, &entry, tx);
     }));
     items
 }
@@ -1149,8 +1154,13 @@ fn meeting_reader_items(s: &AppState, t: &Theme) -> Vec<El> {
         }));
     }
     items.push(separator(t, "mtg-reader-sep-2"));
-    items.push(command(t, "mtg-del", "Delete…", "", |s, _| {
-        meeting_reader::ask_to_delete(s);
+    let asks = s
+        .selected_meeting
+        .as_ref()
+        .is_none_or(|m| s.asks_before_deleting_meeting(m));
+    let label = if asks { "Delete…" } else { "Delete" };
+    items.push(command(t, "mtg-del", label, "", |s, tx| {
+        meeting_reader::delete(s, tx);
     }));
     items
 }

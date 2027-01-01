@@ -273,6 +273,7 @@ pub struct AppState {
     pub desktop_palette: Option<ow_platform::desktop_theme::DesktopPalette>,
     pub last_window_layout: Option<(WindowMode, u16)>,
     pub main_handle: Option<rune::AppHandle<AppState>>,
+    pub away_for_walkthrough: Option<crate::windows::main_window::Away>,
     pub tray: Option<Arc<Mutex<rune::tray::Tray>>>,
     pub last_tray_sig: String,
     pub file_drag_hover: bool,
@@ -519,6 +520,7 @@ impl AppState {
             desktop_palette: None,
             last_window_layout: None,
             main_handle: None,
+            away_for_walkthrough: None,
             tray: None,
             last_tray_sig: String::new(),
             file_drag_hover: false,
@@ -1536,6 +1538,75 @@ impl AppState {
         } else {
             WindowMode::Host
         });
+    }
+
+    /// Whether deleting this entry opens a dialog first. Failed recordings and another
+    /// computer's entries always ask, because deleting them can remove the only audio.
+    #[must_use]
+    pub fn asks_before_deleting_entry(&self, entry: &UiHistoryEntry) -> bool {
+        entry.origin_device_id.is_some()
+            || entry.source == "failed_recording"
+            || match &self.backend {
+                Some(b) => {
+                    b.controller()
+                        .core_settings_snapshot()
+                        .general
+                        .confirm_history_entry_delete
+                }
+                None => self
+                    .set_deep
+                    .core_bool("confirm_history_entry_delete", true),
+            }
+    }
+
+    /// Whether deleting this meeting opens a dialog first. Another computer's always ask.
+    #[must_use]
+    pub fn asks_before_deleting_meeting(&self, meeting: &UiMeetingDetail) -> bool {
+        meeting.origin_device_id.is_some()
+            || match &self.backend {
+                Some(b) => {
+                    b.controller()
+                        .core_settings_snapshot()
+                        .general
+                        .confirm_meeting_delete
+                }
+                None => self.set_deep.core_bool("confirm_meeting_delete", true),
+            }
+    }
+
+    pub fn delete_history_entry(
+        &mut self,
+        id: &str,
+        delete_audio: bool,
+        failed_only: bool,
+        tx: &mut rune::Tx,
+    ) {
+        if let Some(b) = self.backend.clone() {
+            b.delete_history_entry(id.to_owned(), delete_audio, failed_only);
+            return;
+        }
+        self.retry_queue.retain(|h| h.id != id);
+        self.history.retain(|h| h.id != id);
+        if self.last_result.as_ref().is_some_and(|e| e.id == id) {
+            self.last_result = None;
+        }
+        if self.viewing_entry.as_ref().is_some_and(|e| e.id == id) {
+            self.viewing_entry = None;
+        }
+        self.toast("Recording deleted", ToastTone::Info, tx);
+    }
+
+    /// Deletes a meeting. Its saved recordings stay on disk unless `recordings` is set.
+    pub fn delete_meeting(&mut self, id: &str, recordings: bool, tx: &mut rune::Tx) {
+        if let Some(b) = self.backend.clone() {
+            b.delete_meeting(id.to_owned(), recordings);
+            return;
+        }
+        self.meetings.retain(|m| m.id != id);
+        if self.selected_meeting.as_ref().is_some_and(|m| m.id == id) {
+            self.selected_meeting = None;
+        }
+        self.toast("Meeting deleted (demo)", ToastTone::Info, tx);
     }
 
     /// Hides the main window; the tray icon brings it back.

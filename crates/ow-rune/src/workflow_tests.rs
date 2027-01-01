@@ -1064,3 +1064,49 @@ fn screenshot_list_leaves_the_rest_of_the_gallery_to_the_picture() {
     let (picture, _) = span(&rt, "gal-loading");
     assert!((picture - right - 14.0).abs() < 0.5);
 }
+
+fn ask_before(s: &mut AppState, key: &str, on: bool) {
+    s.set_deep.core.insert(key.into(), on.into());
+}
+
+#[test]
+fn history_deletes_follow_the_ask_first_switch() {
+    let mut rt = desktop((1280.0, 800.0));
+    rt.update(|s, tx| {
+        let mut entry = s.history[0].clone();
+        entry.origin_device_id = None;
+        entry.source = "dictation".into();
+        let has = |s: &AppState| s.history.iter().any(|h| h.id == entry.id);
+
+        crate::pages::history_panel::delete(s, &entry, tx);
+        assert!(s.confirm_dialog.take().is_some() && has(s));
+
+        ask_before(s, "confirm_history_entry_delete", false);
+        for (origin, source) in [(Some("pc"), "dictation"), (None, "failed_recording")] {
+            let mut other = entry.clone();
+            other.origin_device_id = origin.map(str::to_owned);
+            other.source = source.into();
+            crate::pages::history_panel::delete(s, &other, tx);
+            assert!(s.confirm_dialog.take().is_some() && has(s));
+        }
+
+        crate::pages::history_panel::delete(s, &entry, tx);
+        assert!(s.confirm_dialog.is_none() && !has(s));
+    });
+}
+
+#[test]
+fn meeting_deletes_follow_the_ask_first_switch() {
+    let mut rt = scene("pop-meeting-delete", (1280.0, 800.0));
+    rt.update(|s, tx| {
+        s.mtg_deep.delete_confirm_id = None;
+        let id = s.selected_meeting.as_ref().unwrap().id.clone();
+        crate::pages::meeting_reader::delete(s, tx);
+        assert_eq!(s.mtg_deep.delete_confirm_id.take().as_ref(), Some(&id));
+
+        ask_before(s, "confirm_meeting_delete", false);
+        crate::pages::meeting_reader::delete(s, tx);
+        assert!(s.mtg_deep.delete_confirm_id.is_none());
+        assert!(s.selected_meeting.is_none() && s.meetings.iter().all(|m| m.id != id));
+    });
+}

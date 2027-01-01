@@ -849,8 +849,13 @@ fn retry_group(s: &AppState, t: &Theme) -> El {
         .children(s.retry_queue.iter().map(|e| history_card(s, t, e)))
 }
 
-/// Asks before removing an entry, and its audio when the reader ticks that.
-pub fn ask_to_delete(s: &mut AppState, entry: &UiHistoryEntry) {
+/// Removes an entry, and its audio when the reader ticks that in the dialog. With asking
+/// turned off, the audio stays on disk.
+pub fn delete(s: &mut AppState, entry: &UiHistoryEntry, tx: &mut Tx) {
+    if !s.asks_before_deleting_entry(entry) {
+        s.delete_history_entry(&entry.id, false, false, tx);
+        return;
+    }
     let audio = entry.audio_path.is_some() && entry.origin_device_id.is_none();
     s.confirm_dialog = Some(ConfirmDialogState {
         title: "Delete this transcription?".into(),

@@ -819,6 +819,10 @@ impl AppController {
             )
         };
         session.end();
+        if recorder.is_some() {
+            // Transcription and the write-up can take minutes after this.
+            self.emit_ui_event("walkthrough:stopped", json!({"walkthroughId": id}));
+        }
         detail.notes_enabled = false;
         let prefs = self.core_settings_snapshot().walkthroughs;
         let saved = (|| -> ControllerResult<bool> {
