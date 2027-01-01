@@ -429,9 +429,8 @@ pub fn open_page(s: &mut AppState, page: SettingsPage) {
     s.settings_page = page;
     s.menu = None;
     s.set_deep.review_consent_open = false;
-    if let Some(chapter) = chapter_of(page) {
-        s.set_deep.collapsed_chapters.remove(chapter.name);
-    }
+    // Shows the page in the list again, even if its chapter was folded while it was open.
+    s.set_deep.revealed_page = None;
     s.set_deep.walkthrough_title_input = TextEdit::new(s.set_deep.core_str("walkthrough_title"));
     s.set_deep.walkthrough_instructions_input =
         TextEdit::new(s.set_deep.core_str("walkthrough_write_up_instructions"));
@@ -507,17 +506,22 @@ fn close(s: &mut AppState) {
     }
 }
 
-/// Brings the open page into view in the list of pages, once for each page opened, so that a page
-/// reached from search or a link shows where it is.
+/// Unfolds the open page's chapter and brings the page into view in the list of pages, once for
+/// each page opened, so that a page reached from search or a link shows where it is. Closing
+/// Settings folds every chapter again.
 pub fn reveal_open_page(s: &mut AppState, tx: &mut Tx) {
     if !s.settings_open {
         s.set_deep.revealed_page = None;
+        s.set_deep.expanded_chapters.clear();
         return;
     }
     if s.set_deep.revealed_page == Some(s.settings_page) {
         return;
     }
     s.set_deep.revealed_page = Some(s.settings_page);
+    if let Some(chapter) = chapter_of(s.settings_page) {
+        s.set_deep.expanded_chapters.insert(chapter.name);
+    }
     let name = match s.settings_page {
         SettingsPage::Home => "home",
         page => words(page)[0],
@@ -786,15 +790,15 @@ fn rail(s: &AppState, t: &Theme) -> El {
         );
     for chapter in &CHAPTERS {
         let name = chapter.name;
-        let folded = s.set_deep.collapsed_chapters.contains(name);
+        let folded = !s.set_deep.expanded_chapters.contains(name);
         let holds_open = !searching && chapter.pages.contains(&s.settings_page);
         list = list.child(
             head(format!("set-chap-{name}"), name, chapter.mark, holds_open)
                 .role("button")
                 .expanded(!folded)
                 .on_press(move |s: &mut AppState| {
-                    if !s.set_deep.collapsed_chapters.remove(name) {
-                        s.set_deep.collapsed_chapters.insert(name);
+                    if !s.set_deep.expanded_chapters.remove(name) {
+                        s.set_deep.expanded_chapters.insert(name);
                     }
                 })
                 .child(
