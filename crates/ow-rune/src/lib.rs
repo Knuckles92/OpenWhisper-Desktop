@@ -296,6 +296,13 @@ fn collect_quit_reasons(s: &AppState) -> Vec<String> {
 }
 
 fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if rune::is_headless()
+        && s.headless_surface_preview == Some("snap")
+        && s.snap_session.is_some()
+        && windows::snap::on_snap_key(s, ev, tx)
+    {
+        return true;
+    }
     if let Some(hk) = &mut s.hotkey_capture {
         if ev.key == Key::Escape {
             if (ev.mods.ctrl || ev.mods.cmd) && ev.mods.alt {

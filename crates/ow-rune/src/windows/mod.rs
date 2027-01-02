@@ -18,6 +18,17 @@ pub mod walkthrough_ready;
 
 use crate::state::AppState;
 
+/// Whether floating walkthrough and live-ink control windows should be hidden from OS screen
+/// capture (`WDA_EXCLUDEFROMCAPTURE`). Excluded by default so walkthrough screenshots stay clean;
+/// opted in when Developer options → `Capture RustyWhisper's own windows` is enabled (or in
+/// `snap-tooling` builds with `OPENWHISPER_SHOW_INK_IN_CAPTURES`).
+#[must_use]
+pub(crate) fn exclude_capture_tools(s: &AppState) -> bool {
+    let env_opt_out = cfg!(feature = "snap-tooling")
+        && std::env::var_os("OPENWHISPER_SHOW_INK_IN_CAPTURES").is_some();
+    !s.captures_own_windows() && !env_opt_out
+}
+
 /// Close any secondary windows whose underlying session has transitioned to idle/closed,
 /// and reap handles that the user already closed via the OS window frame so reopening works.
 pub fn sync_secondary_windows(s: &mut AppState) {
@@ -27,7 +38,9 @@ pub fn sync_secondary_windows(s: &mut AppState) {
         .is_some_and(rune::WindowHandle::is_closed)
     {
         s.walkthrough_column_window = None;
+        s.wt_deep.column_excluded_from_capture = None;
     }
+    walkthrough_column::sync_capture_visibility(s);
     if s.walkthrough_ready_window
         .as_ref()
         .is_some_and(rune::WindowHandle::is_closed)

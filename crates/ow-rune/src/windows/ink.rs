@@ -51,6 +51,7 @@ pub struct InkWindows {
     controls_focused: bool,
     blurred_at: Option<Instant>,
     checked_displays: Option<Instant>,
+    last_excluded_from_capture: Option<bool>,
     #[cfg(windows)]
     previous: Option<isize>,
 }
@@ -66,6 +67,7 @@ impl InkWindows {
         for canvas in self.canvases.drain(..).flatten() {
             canvas.handle.close();
         }
+        self.last_excluded_from_capture = None;
     }
 
     fn is_open(&self) -> bool {
@@ -172,6 +174,34 @@ pub fn cancel_shot(s: &mut AppState, tx: &mut Tx) {
         let now = ink.live.now();
         ink.live.board().cancel_pending(now);
         tx.wake_after(Duration::ZERO);
+    }
+}
+
+/// Manual Mode 3-second delayed capture from the top bar's Snap button.
+pub fn snap_delayed(s: &mut AppState, tx: &mut Tx) {
+    commit_label(s, tx);
+    let Some(ink) = &mut s.ink_session else {
+        return;
+    };
+    let now = ink.live.now();
+    let at = now + 3000;
+    let target = pointer().and_then(|p| ink.live.board().pointed(p));
+    ink.live.board().manual(target, false, at);
+    ink.counting_until = Some(at);
+    tx.wake_after(Duration::ZERO);
+}
+
+/// Re-capture the active or most recently used region in one click (with display validation).
+pub fn repeat_area(s: &mut AppState, tx: &mut Tx) -> bool {
+    commit_label(s, tx);
+    let Some(ink) = &s.ink_session else {
+        return false;
+    };
+    if ink.live.repeat_area() {
+        tx.wake_after(Duration::ZERO);
+        true
+    } else {
+        false
     }
 }
 
@@ -357,11 +387,8 @@ fn options(position: (i32, i32)) -> WindowOptions {
         })
 }
 
-fn keep_out_of_screenshots(handle: &WindowHandle) {
-    // The pictures in a pull request are screenshots, so a tooling build can opt out.
-    let photographed = cfg!(feature = "snap-tooling")
-        && std::env::var_os("OPENWHISPER_SHOW_INK_IN_CAPTURES").is_some();
-    handle.set_exclude_from_capture(!photographed);
+fn keep_out_of_screenshots(handle: &WindowHandle, exclude: bool) {
+    handle.set_exclude_from_capture(exclude);
 }
 
 fn zoom(s: &AppState) -> f32 {
@@ -391,7 +418,7 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
         return;
     }
     watch_displays(s, &live);
-    let (displays, armed, region, inked) = {
+    let (displays, armed, active_tool, region, inked) = {
         let board = live.board();
         let inked: Vec<bool> = (0..board.displays.len())
             .map(|i| board.has_ink(i))
@@ -399,6 +426,7 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
         (
             board.displays.clone(),
             board.tool.is_some(),
+            board.tool,
             board.region,
             inked,
         )
@@ -408,6 +436,7 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
     };
     let zoom = zoom(s);
     let auto = live.auto;
+    let exclude = crate::windows::exclude_capture_tools(s);
 
     if armed && !s.ink_windows.armed {
         #[cfg(windows)]
@@ -446,7 +475,7 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
                     .open_inactive(),
                 );
                 let _ = handle.set_click_through(!armed);
-                keep_out_of_screenshots(&handle);
+                keep_out_of_screenshots(&handle, exclude);
                 *slot = Some(CanvasWindow {
                     handle,
                     shown: true,
@@ -479,10 +508,10 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
     }
     s.ink_windows.armed = armed;
 
-    let size =
-        ink_bar::window_size(auto, room(home.bounds, home.scale, zoom), picker).map(|n| n * zoom);
-    let bar_width = ink_bar::bar_size(auto, room(home.bounds, home.scale, zoom))[0] * zoom;
-    let left = (f64::from(home.bounds.width) - f64::from(bar_width) * home.scale) / 2.0;
+    let standalone = live.standalone();
+    let avail = room(home.bounds, home.scale, zoom);
+    let size = ink_bar::window_size(auto, avail, active_tool, standalone, picker).map(|n| n * zoom);
+    let left = (f64::from(home.bounds.width) - f64::from(size[0]) * home.scale) / 2.0;
     let place = (
         home.bounds.x + left.round().max(0.0) as i32,
         home.bounds.y + (f64::from(EDGE) * home.scale).round() as i32,
@@ -505,7 +534,7 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
                 .on_focus(control_focus)
                 .open_inactive(),
             );
-            keep_out_of_screenshots(&handle);
+            keep_out_of_screenshots(&handle, exclude);
             s.ink_windows.bar = Some((handle, size));
         }
         Some((handle, current)) if *current != size => {
@@ -515,7 +544,20 @@ pub fn sync(s: &mut AppState, tx: &mut Tx) {
         }
         Some(_) => {}
     }
-    sync_region_close(s, &displays, region, tx);
+    sync_region_close(s, &displays, region, exclude, tx);
+
+    if s.ink_windows.last_excluded_from_capture != Some(exclude) {
+        if let Some((handle, _)) = &s.ink_windows.bar {
+            keep_out_of_screenshots(handle, exclude);
+        }
+        if let Some((handle, _)) = &s.ink_windows.close {
+            keep_out_of_screenshots(handle, exclude);
+        }
+        for canvas in s.ink_windows.canvases.iter().flatten() {
+            keep_out_of_screenshots(&canvas.handle, exclude);
+        }
+        s.ink_windows.last_excluded_from_capture = Some(exclude);
+    }
 
     if let Some(until) = s.ink_windows.raise_until {
         let bar = s.ink_windows.bar.as_ref().map(|b| &b.0);
@@ -541,6 +583,7 @@ fn sync_region_close(
     s: &mut AppState,
     displays: &[ow_walkthrough::live::Display],
     region: Option<(usize, Rect)>,
+    exclude: bool,
     tx: &mut Tx,
 ) {
     let place = region.and_then(|(i, r)| {
@@ -576,7 +619,7 @@ fn sync_region_close(
                 .on_focus(control_focus)
                 .open_inactive(),
             );
-            keep_out_of_screenshots(&handle);
+            keep_out_of_screenshots(&handle, exclude);
             s.ink_windows.close = Some((handle, place));
             s.ink_windows.raise_until = Some(Instant::now() + RAISE_FOR);
         }
@@ -865,6 +908,7 @@ fn region_drag(s: &mut AppState, screen: usize, d: &Drag, at: PointF, tx: &mut T
     let Some(ink) = &mut s.ink_session else {
         return;
     };
+    let auto = ink.live.auto;
     let r = RectF::from_points(start, at);
     ink.region_draft = Some((
         screen,
@@ -882,6 +926,15 @@ fn region_drag(s: &mut AppState, screen: usize, d: &Drag, at: PointF, tx: &mut T
                 false,
                 tx,
             );
+            // In Manual Mode, dragging an Area immediately captures Step 1 and locks the area
+            // for 1-click repeat snaps (hold Shift to only lock the frame without snapping yet).
+            let locked = s
+                .ink_session
+                .as_ref()
+                .is_some_and(|i| i.live.board().region.is_some());
+            if !auto && locked && !d.press_mods.shift {
+                perform(s, Some(screen), Action::Capture, tx);
+            }
         }
     }
 }
@@ -1008,14 +1061,20 @@ pub fn ink_surface(s: &AppState, t: &Theme, size: [f32; 2]) -> El {
         return el();
     };
     let room = size[0] - 2.0 * EDGE;
-    let [w, _] = ink_bar::bar_size(ink.live.auto, room);
-    let [ww, wh] = ink_bar::window_size(ink.live.auto, room, ink.delay_open);
+    let active_tool = ink.live.board().tool;
+    let [ww, wh] = ink_bar::window_size(
+        ink.live.auto,
+        room,
+        active_tool,
+        ink.live.standalone(),
+        ink.delay_open,
+    );
     let mut root = el()
         .w_full()
         .h_full()
         .child(canvas_surface(s, t, 0, size))
         .child(
-            el().absolute(((size[0] - w) / 2.0).round(), EDGE)
+            el().absolute(((size[0] - ww) / 2.0).round(), EDGE)
                 .size(ww, wh)
                 .child(ink_bar::bar_window(ink, t, room)),
         );
@@ -1531,14 +1590,24 @@ mod tests {
     }
 
     #[test]
-    fn an_auto_mode_mark_takes_the_screenshot_and_leaves() {
+    fn an_auto_mode_mark_takes_the_screenshot_and_auto_drops_tool() {
         let mut rt = drawing("wt", true, 0);
         press(&mut rt, "ink-tool-pen");
         pull(&mut rt, (300.0, 300.0), (500.0, 420.0));
         assert!(live(&rt).board().has_marks());
         run_until(&mut rt, |live| !live.board().has_marks());
-        // The tool stays in hand for the next mark.
-        assert_eq!(tool(&rt), Some(Tool::Pen));
+        // Auto Mode drops the tool once capture lands so clicks go back to the user's app.
+        assert_eq!(tool(&rt), None);
+    }
+
+    #[test]
+    fn auto_hold_chip_toggles_click_capture_hold() {
+        let mut rt = drawing("wt", true, 0);
+        assert!(!live(&rt).auto_held());
+        press(&mut rt, "ink-auto-hold");
+        assert!(live(&rt).auto_held());
+        press(&mut rt, "ink-auto-hold");
+        assert!(!live(&rt).auto_held());
     }
 
     #[test]

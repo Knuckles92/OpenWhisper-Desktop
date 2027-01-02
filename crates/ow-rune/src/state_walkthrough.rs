@@ -349,6 +349,27 @@ pub struct PromptModalState {
     pub redo_walkthrough_id: Option<String>,
 }
 
+/// A chosen agent/thread destination for one-click delivery on `Done` or Ready Card.
+#[derive(Clone, Debug)]
+pub struct PinnedDeliveryTarget {
+    pub label: String,
+    pub display_name: String,
+    pub destination: ow_automation::actions::walkthrough::Destination,
+}
+
+impl PartialEq for PinnedDeliveryTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label
+            && self.display_name == other.display_name
+            && self.destination.target == other.destination.target
+            && self.destination.folder == other.destination.folder
+            && self.destination.thread_id == other.destination.thread_id
+            && self.destination.thread_title == other.destination.thread_title
+    }
+}
+
+impl Eq for PinnedDeliveryTarget {}
+
 /// Physical monitor metadata for multi-monitor Snap screen switching.
 #[derive(Clone, Debug)]
 pub struct SnapDisplayInfo {
@@ -626,6 +647,16 @@ pub struct WalkthroughDeepState {
     // Walkthrough Ready hydration & popover state
     pub ready_hydrated_key: Option<(String, u32)>,
     pub ready_send_target: Option<String>,
+    pub ready_receipt_label: Option<String>,
+
+    // Streamlined sidebar & Done delivery state
+    pub expanded_live_shot_id: Option<String>,
+    pub done_delivery_open: bool,
+    pub done_destination: Option<PinnedDeliveryTarget>,
+    pub last_sent_target: Option<PinnedDeliveryTarget>,
+    pub pending_auto_send: Option<(String, PinnedDeliveryTarget)>,
+    pub setup_options_open: bool,
+    pub column_excluded_from_capture: Option<bool>,
 
     // Cached saved document paths for native OS `El::drag_out` from Review & Library
     pub review_doc_key: Option<(String, u32)>,
@@ -703,6 +734,14 @@ impl Default for WalkthroughDeepState {
             ink_error: None,
             ready_hydrated_key: None,
             ready_send_target: None,
+            ready_receipt_label: None,
+            expanded_live_shot_id: None,
+            done_delivery_open: false,
+            done_destination: None,
+            last_sent_target: None,
+            pending_auto_send: None,
+            setup_options_open: false,
+            column_excluded_from_capture: None,
             review_doc_key: None,
             review_pdf_path: None,
             review_docx_path: None,

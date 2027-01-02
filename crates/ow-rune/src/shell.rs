@@ -145,6 +145,39 @@ pub fn window(s: &AppState, t: &Theme, size: [f32; 2], chrome: ChromeInsets) -> 
                     .child(windows::ink::ink_surface(s, t, size));
             }
             "ink-bar" => return windows::ink::bar_preview(s, t, size),
+            "walkthrough-desktop" => {
+                let demo_bg = make_demo_screenshot(0, 1280, 800);
+                let mut stage = el()
+                    .key("headless-wt-desktop-stage")
+                    .w_full()
+                    .h_full()
+                    .child(
+                        el().key("headless-wt-desktop-bg")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .pixels_fit(&demo_bg.pixels, SurfaceFit::Stretch),
+                    );
+                if let Some(ink) = &s.ink_session {
+                    let bar_w = (size[0] - 370.0).max(520.0);
+                    stage = stage.child(
+                        row()
+                            .key("headless-wt-desktop-bar")
+                            .pin(Some(16.0), Some(18.0), Some(356.0), None)
+                            .justify_center()
+                            .child(windows::ink_bar::bar_window(ink, t, bar_w)),
+                    );
+                }
+                stage = stage.child(
+                    el().key("headless-wt-desktop-col")
+                        .pin(None, Some(52.0), Some(18.0), Some(18.0))
+                        .w(328.0)
+                        .child(
+                            windows::walkthrough_column::column_card(s, t)
+                                .w_full()
+                                .h_full(),
+                        ),
+                );
+                return attach_global_overlays(stage, s, t, size);
+            }
             _ => {}
         }
     }

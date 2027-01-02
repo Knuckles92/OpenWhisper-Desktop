@@ -1825,3 +1825,208 @@ fn quick_record_remote_model_card_renders_all_states_and_sleeps_when_idle() {
     assert!(reconn.state.step(1.1));
     assert!(reconn.state.rem_deep.retry_remaining_secs < 3.0);
 }
+
+#[test]
+fn hybrid_walkthrough_sidebar_hides_mode_chips_gates_discard_behind_pause_and_folds_older_steps() {
+    let mut state = default_offline_state();
+    state.walkthrough_recording = true;
+    state.walkthrough_ui.auto_mode = true;
+    state.walkthrough_ui.elapsed_secs = 42.0;
+    if let Some(wt) = state.selected_walkthrough.as_mut() {
+        wt.auto_mode = true;
+    }
+    let ink = crate::live_ink::InkSession::demo("wt-sample-1", true, 2);
+    ink.live
+        .record_last_region(0, ow_walkthrough::snap::Rect::new(100, 100, 500, 320));
+    state.ink_session = Some(ink);
+    let mut rt = Runtime::new(
+        state,
+        |s, cx| {
+            windows::walkthrough_column::column_card(s, &theme_for_state(s, cx.system_dark()))
+                .w_full()
+                .h_full()
+        },
+        (328.0, 648.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.1);
+
+    // No 4-chip snap mode clutter at the bottom; Pause lives in header; Discard hidden until paused.
+    assert!(rt.find("wt-col-mode-region").is_none());
+    assert!(rt.find("wt-col-pause").is_some());
+    assert!(rt.find("wt-col-cancel").is_none());
+    assert!(rt.find("wt-col-hold-auto").is_some());
+    assert!(rt.find("wt-col-finish").is_some());
+    assert!(rt.find("wt-col-done-menu").is_some());
+    // Latest step carries Repeat Area + Undo directly on the card.
+    assert!(rt.find("wt-col-repeat-area").is_some());
+    assert!(rt.find("wt-col-undo-shot").is_some());
+
+    // Toggling Hold Auto pauses click-capture without pausing the whole walkthrough.
+    press(&mut rt, "wt-col-hold-auto");
+    assert!(rt.state.ink_session.as_ref().unwrap().live.auto_held());
+    assert!(!rt.state.walkthrough_paused);
+    press(&mut rt, "wt-col-hold-auto");
+    assert!(!rt.state.ink_session.as_ref().unwrap().live.auto_held());
+
+    // Older steps are folded (no thumbnail) while the newest step is expanded with a clickable thumbnail.
+    let shots = rt
+        .state
+        .selected_walkthrough
+        .as_ref()
+        .expect("demo walkthrough")
+        .shots
+        .clone();
+    assert!(shots.len() >= 2);
+    let first_id = &shots[0].id;
+    let last_id = &shots[shots.len() - 1].id;
+    assert!(rt.find(&format!("wt-col-thumb-{first_id}")).is_none());
+    assert!(rt.find(&format!("wt-col-thumb-{last_id}")).is_some());
+
+    // Clicking an older folded step expands it.
+    press(&mut rt, &format!("wt-col-shot-{first_id}"));
+    assert!(rt.find(&format!("wt-col-thumb-{first_id}")).is_some());
+
+    // Pausing reveals Discard safely in the Paused banner with Keep/Discard confirmation.
+    press(&mut rt, "wt-col-pause");
+    assert!(rt.state.walkthrough_paused);
+    assert!(rt.find("wt-col-cancel").is_some());
+    press(&mut rt, "wt-col-cancel");
+    assert!(rt.find("wt-col-keep").is_some());
+    assert!(rt.find("wt-col-discard").is_some());
+    press(&mut rt, "wt-col-keep");
+    assert!(!rt.state.walkthrough_ui.cancel_confirming);
+
+    // Done split arrow opens inline delivery drawer.
+    press(&mut rt, "wt-col-done-menu");
+    assert!(rt.find("wt-col-done-drawer").is_some());
+    assert!(rt.find("wt-col-dest-default").is_some());
+}
+
+#[test]
+fn hybrid_toolbar_sub_row_adapts_contextually_and_delay_cycles_inline() {
+    let mut state = default_offline_state();
+    state.ink_session = Some(crate::live_ink::InkSession::demo("wt-sample-1", true, 0));
+    let mut rt = Runtime::new(
+        state,
+        |s, cx| {
+            windows::ink::bar_preview(
+                s,
+                &theme_for_state(s, cx.system_dark()),
+                cx.window_size().into(),
+            )
+        },
+        (1280.0, 260.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.1);
+    assert!(rt.find("ink-sub-bar").is_none());
+    assert!(rt.find("ink-infill").is_none());
+    assert!(rt.find("ink-redact-blur").is_none());
+
+    // Normal click on Delay cycles Instant -> 1s -> 2s -> 3s without opening popup picker.
+    press(&mut rt, "ink-delay");
+    assert_eq!(rt.state.walkthrough_ui.capture_delay_secs, 1);
+    assert!(rt.find("ink-delay-picker").is_none());
+    press(&mut rt, "ink-delay");
+    assert_eq!(rt.state.walkthrough_ui.capture_delay_secs, 2);
+
+    // Selecting Box reveals contextual sub-row with Colors + Infill (no Redact styles).
+    press(&mut rt, "ink-tool-box");
+    assert!(rt.find("ink-sub-bar").is_some());
+    assert!(rt.find("ink-color-0").is_some());
+    assert!(rt.find("ink-infill").is_some());
+    assert!(rt.find("ink-redact-blur").is_none());
+
+    // Selecting Redact swaps Colors & Infill for Blackout/Blur/Pixelate.
+    press(&mut rt, "ink-tool-redact");
+    assert!(rt.find("ink-sub-bar").is_some());
+    assert!(rt.find("ink-redact-blur").is_some());
+    assert!(rt.find("ink-color-0").is_none());
+    assert!(rt.find("ink-infill").is_none());
+}
+
+#[test]
+fn hybrid_snap_corner_pill_start_presets_and_ready_pinned_delivery() {
+    // 1. Snap corner pill & direct Arrow markup entry
+    let mut snap_state = default_offline_state();
+    let mut sn = SnapSessionState::new(
+        SnapDestination::Standalone,
+        make_demo_screenshot(0, 1280, 800),
+        false,
+    );
+    sn.has_selection = true;
+    sn.selection = [0.14, 0.14, 0.72, 0.68];
+    snap_state.snap_session = Some(sn);
+    let mut snap_rt = Runtime::new(
+        snap_state,
+        |s, cx| {
+            windows::snap::snap_surface(
+                s,
+                &theme_for_state(s, cx.system_dark()),
+                cx.window_size().into(),
+            )
+        },
+        (1280.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    snap_rt.frame(0.1);
+    assert!(snap_rt.find("snap-corner-pill").is_some());
+    assert!(snap_rt.find("snap-corner-keep").is_some());
+    assert!(snap_rt.find("snap-corner-mark").is_some());
+    press(&mut snap_rt, "snap-corner-mark");
+    let sn = snap_rt.state.snap_session.as_ref().unwrap();
+    assert!(sn.editing_markup);
+    assert_eq!(sn.tool, SnapTool::Arrow);
+
+    // 2. Start presets & collapsible Options on Walkthrough page
+    let mut wt_rt = desktop((1220.0, 820.0));
+    wt_rt.update(|s, _| s.apply_page_switch(Page::Walkthrough));
+    wt_rt.frame(0.1);
+    assert!(wt_rt.find("wt-preset-bug").is_some());
+    assert!(wt_rt.find("wt-preset-howto").is_some());
+    assert!(wt_rt.find("wt-preset-spoken").is_some());
+    assert!(wt_rt.find("wt-copy-field").is_none());
+    press(&mut wt_rt, "wt-preset-bug");
+    assert_eq!(
+        wt_rt.state.settings.walkthrough_default_export,
+        "agent_task"
+    );
+    assert!(wt_rt.state.settings.walkthrough_ai_writeup);
+    press(&mut wt_rt, "wt-options-toggle");
+    assert!(wt_rt.find("wt-copy-field").is_some());
+
+    // 3. Ready Card pinned 1-click Send & non-duplicated More drawer
+    let mut rd_state = default_offline_state();
+    rd_state.walkthrough_ready = Some(crate::app_models::WalkthroughReadyUiState::from_card(
+        ow_app::controller::WalkthroughReady::preview_sample(
+            "wt-sample-1".into(),
+            "Configure GPU".into(),
+            Some("W-007".into()),
+            3,
+            95,
+        ),
+    ));
+    rd_state.wt_deep.last_sent_target = Some(crate::state_walkthrough::PinnedDeliveryTarget {
+        label: "T3 · openwhisper-rs".into(),
+        display_name: "T3 Code".into(),
+        destination: ow_automation::actions::walkthrough::Destination {
+            target: "t3".into(),
+            folder: "D:/coding/openwhisper-rs".into(),
+            thread_id: "thr-1".into(),
+            thread_title: "Walkthrough UX".into(),
+            remember: false,
+        },
+    });
+    let mut rd_rt = Runtime::new(
+        rd_state,
+        |s, cx| windows::walkthrough_ready::ready_card(s, &theme_for_state(s, cx.system_dark())),
+        (444.0, 420.0),
+        Env::new(true, 1.0),
+    );
+    rd_rt.frame(0.1);
+    assert!(rd_rt.find("wt-ready-send-pinned").is_some());
+    press(&mut rd_rt, "wt-ready-more");
+    assert!(rd_rt.find("wt-ready-more-reveal").is_some());
+    assert!(rd_rt.find("wt-ready-more-pdf").is_none());
+}

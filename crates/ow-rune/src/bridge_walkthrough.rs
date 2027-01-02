@@ -317,6 +317,9 @@ fn begin_recording(s: &mut AppState, id: &str, status: &str, tx: &mut rune::Tx) 
         s.walkthrough_ui.cancel_confirming = false;
         s.walkthrough_ui.note_held = false;
         s.wt_deep.finishing = false;
+        s.wt_deep.done_delivery_open = false;
+        s.wt_deep.expanded_live_shot_id = None;
+        s.wt_deep.ready_receipt_label = None;
         s.walkthrough_recording = true;
         if s.backend.is_some() {
             crate::windows::walkthrough_column::open(s, tx);
@@ -424,6 +427,7 @@ pub fn on_event(s: &mut AppState, event_name: &str, payload: &Value, tx: &mut ru
             if payload.is_null() {
                 s.wt_deep.ready_hydrated_key = None;
                 s.wt_deep.ready_send_target = None;
+                s.wt_deep.ready_receipt_label = None;
             }
         }
         "walkthrough:removed" => {
@@ -613,10 +617,24 @@ impl BackendBridge {
                             if let Some(b) = s.backend.clone() {
                                 b.load_walkthrough_shot_thumbnails(wid.clone(), ids);
                                 if ver > 1 {
-                                    b.get_walkthrough_writeup_screenshots(wid, ver);
+                                    b.get_walkthrough_writeup_screenshots(wid.clone(), ver);
                                 }
                                 b.refresh_walkthroughs();
                                 b.refresh_walkthrough_ready_async();
+                                if let Some((pending_id, target)) =
+                                    s.wt_deep.pending_auto_send.take()
+                                    && pending_id == wid
+                                {
+                                    s.wt_deep.send_busy = true;
+                                    s.wt_deep.ready_receipt_label =
+                                        Some(format!("Sending to {}…", target.label));
+                                    b.send_walkthrough_to_agent_checked(
+                                        wid.clone(),
+                                        ver,
+                                        target.destination,
+                                        target.display_name,
+                                    );
+                                }
                             }
                             if !(fmt == "agent_task" && s.settings.auto_paste) {
                                 if copied == Some(true) {
@@ -1134,22 +1152,42 @@ impl BackendBridge {
         id: String,
         version: u32,
         destination: WalkthroughSendDestination,
-        _display_name: String,
+        display_name: String,
     ) {
         let ctrl = Arc::clone(self.controller());
+        let remembered = crate::state_walkthrough::PinnedDeliveryTarget {
+            label: if !destination.thread_title.trim().is_empty() {
+                format!("{display_name} · {}", destination.thread_title.trim())
+            } else if let Some(folder_name) = std::path::Path::new(&destination.folder)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+            {
+                format!("{display_name} · {folder_name}")
+            } else {
+                display_name.clone()
+            },
+            display_name,
+            destination: destination.clone(),
+        };
         self.run_async(
             async move {
                 ctrl.send_walkthrough_to_agent(id, version, destination)
                     .await
                     .map_err(|e| e.to_string())
             },
-            |s, tx, res| {
+            move |s, tx, res| {
                 s.wt_deep.send_busy = false;
                 s.wt_deep.send_selected_target = None;
                 s.wt_deep.ready_send_target = None;
                 s.walkthrough_ui.send_menu_open = false;
                 match res {
                     Ok(msg) => {
+                        s.wt_deep.last_sent_target = Some(remembered.clone());
+                        if s.wt_deep.ready_receipt_label.is_some() {
+                            s.wt_deep.ready_receipt_label =
+                                Some(format!("Sent to {}", remembered.label));
+                        }
                         if let Some(r) = &mut s.walkthrough_ready {
                             r.send_open = false;
                             r.notice = Some((msg.clone(), false));
@@ -1157,6 +1195,7 @@ impl BackendBridge {
                         s.toast(msg, ToastTone::Success, tx);
                     }
                     Err(err) => {
+                        s.wt_deep.ready_receipt_label = None;
                         if let Some(r) = &mut s.walkthrough_ready {
                             r.notice = Some((err.clone(), true));
                         }

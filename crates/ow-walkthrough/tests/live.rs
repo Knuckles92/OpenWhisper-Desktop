@@ -319,6 +319,39 @@ fn display_removal_retains_other_marks_and_discards_stale_crops_and_timers() {
     draw(&mut b, 0, Tool::Region, false, 5011);
     desk.scale = 1.25;
     assert!(b.update_displays(vec![desk], 5012));
-    assert!(b.tool.is_none() && b.region.is_none());
+    assert!(b.tool.is_none() && b.region.is_none() && b.last_region.is_none());
     assert!(b.has_ink(0));
+}
+
+#[test]
+fn auto_hold_pauses_clicks_auto_drop_clears_tool_and_repeat_area_reuses_region() {
+    let mut b = board(true);
+    draw(&mut b, 0, Tool::Arrow, false, 10);
+    assert_eq!(b.tool, Some(Tool::Arrow));
+    let shot = b.due(10).unwrap();
+    assert_eq!(shot.screen, 0);
+    b.complete(0, true, 12);
+    // Auto Mode returns pointer control to the user's app after capture lands.
+    assert_eq!(b.tool, None);
+
+    // Holding Auto cancels a pending click shot and ignores subsequent clicks.
+    assert!(b.click(Point::new(100, 100), 20));
+    assert!(b.deadline().is_some());
+    b.set_auto_held(true);
+    assert!(b.deadline().is_none());
+    assert!(!b.click(Point::new(120, 120), 30));
+    b.set_auto_held(false);
+    assert!(b.click(Point::new(120, 120), 40));
+    assert!(b.due(400).is_some());
+    b.complete(0, true, 405);
+
+    // Repeat area works even after ClearRegion and restores the validated bounds.
+    draw(&mut b, 0, Tool::Region, false, 500);
+    let expected = b.region.unwrap();
+    b.apply(None, Action::ClearRegion, 510).unwrap();
+    assert!(b.region.is_none());
+    assert_eq!(b.repeatable_region(), Some(expected));
+    assert!(b.repeat_last_region(520));
+    let repeated = b.due(520).unwrap();
+    assert_eq!(repeated.bounds, expected.1);
 }

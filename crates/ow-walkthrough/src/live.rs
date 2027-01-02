@@ -252,8 +252,14 @@ pub struct Canvas {
 pub struct Board {
     pub displays: Vec<Display>,
     pub auto: bool,
+    /// When true in Auto Mode, desktop clicks do not schedule automatic shots while
+    /// microphone narration and manual drawing/captures remain active.
+    pub auto_held: bool,
     pub tool: Option<Tool>,
     pub region: Option<(usize, Rect)>,
+    /// Most recently selected capture region, retained after `ClearRegion` so
+    /// the sidebar's Repeat Area control can re-shoot it after validating the display.
+    pub last_region: Option<(usize, Rect)>,
     pub busy: bool,
     region_is_window: bool,
     color: usize,
@@ -273,6 +279,7 @@ impl Board {
             steps: vec![1; displays.len()],
             displays,
             auto,
+            auto_held: false,
             prefs,
             tool: None,
             busy: false,
@@ -281,6 +288,7 @@ impl Board {
             redo: vec![],
             waiting: vec![],
             region: None,
+            last_region: None,
             region_is_window: false,
             pending: None,
             interacting: None,
@@ -313,6 +321,9 @@ impl Board {
         }
         self.region = self
             .region
+            .and_then(|(i, r)| unchanged(i).then(|| (mapping[i].unwrap(), r)));
+        self.last_region = self
+            .last_region
             .and_then(|(i, r)| unchanged(i).then(|| (mapping[i].unwrap(), r)));
         let mut steps = vec![1; next.len()];
         for (i, index) in mapping.iter().enumerate() {
@@ -411,8 +422,56 @@ impl Board {
         }
     }
 
+    pub fn set_auto_held(&mut self, held: bool) {
+        self.auto_held = held;
+        if held && self.pending.is_some_and(|p| p.trigger == Trigger::Click) {
+            self.pending = None;
+        }
+    }
+
+    /// Record a capture area (in display-local physical pixels) for Repeat Area.
+    pub fn record_last_region(&mut self, screen: usize, rect: Rect) {
+        if let Some(d) = self.displays.get(screen) {
+            let local = Rect::new(0, 0, d.bounds.width, d.bounds.height);
+            let clipped = rect.intersect(local);
+            if !clipped.is_empty() {
+                self.last_region = Some((screen, clipped));
+            }
+        }
+    }
+
+    /// Validated capture area available for one-click Repeat Area.
+    #[must_use]
+    pub fn repeatable_region(&self) -> Option<(usize, Rect)> {
+        let (screen, rect) = self.region.or(self.last_region)?;
+        let d = self.displays.get(screen)?;
+        let local = Rect::new(0, 0, d.bounds.width, d.bounds.height);
+        let clipped = rect.intersect(local);
+        (!clipped.is_empty()).then_some((screen, clipped))
+    }
+
+    /// Re-capture the active or most recently used region without reopening the crop picker.
+    pub fn repeat_last_region(&mut self, now: u64) -> bool {
+        if self.busy {
+            return false;
+        }
+        let Some((screen, rect)) = self.repeatable_region() else {
+            return false;
+        };
+        self.region = Some((screen, rect));
+        if self.interacting.is_none() {
+            self.tool = None;
+        }
+        self.pending = Some(Pending {
+            screen,
+            trigger: Trigger::Manual,
+            at: now,
+        });
+        true
+    }
+
     pub fn click(&mut self, point: Point, now: u64) -> bool {
-        if !self.auto || self.busy || self.tool.is_some() {
+        if !self.auto || self.auto_held || self.busy || self.tool.is_some() {
             return false;
         }
         let Some(screen) = self.region.map(|r| r.0).or_else(|| self.pointed(point)) else {
@@ -604,6 +663,7 @@ impl Board {
                     };
                     if let Some(r) = crop {
                         self.region = Some((i, r));
+                        self.last_region = Some((i, r));
                         self.region_is_window = tool == Tool::Window;
                         self.cancel(now);
                     }
@@ -706,6 +766,9 @@ impl Board {
             self.ink.retain(|(i, m)| *i != screen || m.pinned);
             self.redo.clear();
             self.reset_empty_steps();
+            if self.auto && self.waiting.is_empty() {
+                self.tool = None;
+            }
         }
         self.expire_later(now);
         if let Some(screen) = self.waiting.pop() {

@@ -1211,20 +1211,10 @@ fn review_items(s: &AppState, t: &Theme) -> Vec<El> {
     items.push(command(t, "wt-more-redo", first, "", |s, tx| {
         walkthrough_review::redo(s, None, tx);
     }));
-    for style in s.wt_deep.effective_styles() {
-        let words = (style.name.clone(), style.instructions.clone());
-        items.push(command(
-            t,
-            format!("wt-redo-st-{}", style.id),
-            format!("{again} as {}", style.name),
-            "",
-            move |s, tx| walkthrough_review::redo(s, Some(words.clone()), tx),
-        ));
-    }
     items.push(command(
         t,
         "wt-more-redo-prompt",
-        format!("{again} with a new prompt…"),
+        format!("{again} with another style or prompt…"),
         "",
         |s, _| walkthrough_review::redo_with_prompt(s),
     ));
@@ -1232,7 +1222,7 @@ fn review_items(s: &AppState, t: &Theme) -> Vec<El> {
     items.push(command(
         t,
         "wt-more-library",
-        "Walkthrough library…",
+        "Walkthrough library & retention…",
         "",
         |s, _| {
             walkthrough::open_library(s);

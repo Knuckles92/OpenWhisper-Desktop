@@ -111,8 +111,8 @@ pub fn view(s: &AppState, t: &Theme, wide: bool, content_w: f32, content_h: f32)
                                     .w_full()
                                     .px(16.0)
                                     .pt(16.0)
-                                    .child(start_controls(s, t))
-                                    .child(options_column(s, t)),
+                                    .child(start_controls(s, t).key("wt-start-controls"))
+                                    .child(options_column(s, t).key("wt-options-col")),
                             ),
                     )
                     .child(settings_link(t).px(16.0).pt(10.0).pb(12.0)),
@@ -411,7 +411,7 @@ pub(crate) fn toggle_ink(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-fn start_walkthrough(s: &mut AppState, tx: &mut Tx) {
+pub(crate) fn start_walkthrough(s: &mut AppState, tx: &mut Tx) {
     if s.wt_deep.finishing || s.walkthrough_writing {
         return;
     }
@@ -441,6 +441,12 @@ pub(crate) fn finish_walkthrough(s: &mut AppState, id: String, tx: &mut Tx) {
     {
         return;
     }
+    s.wt_deep.done_delivery_open = false;
+    s.wt_deep.pending_auto_send = s
+        .wt_deep
+        .done_destination
+        .clone()
+        .map(|target| (id.clone(), target));
     if let Some(b) = s.backend.clone() {
         s.wt_deep.finishing = true;
         if !crate::windows::snap::keep_for_guide(s, &id, tx) {
@@ -472,12 +478,213 @@ fn discard_walkthrough(s: &mut AppState, id: String, tx: &mut Tx) {
 /// Auto Mode watches clicks, which only Windows and macOS allow.
 const AUTO_MODE_HERE: bool = cfg!(any(windows, target_os = "macos"));
 
+fn apply_walkthrough_preset(
+    s: &mut AppState,
+    auto: bool,
+    delay: u8,
+    ai_writeup: bool,
+    copy_key: &'static str,
+) {
+    if !s.walkthrough_recording {
+        s.walkthrough_ui.auto_mode = auto && AUTO_MODE_HERE;
+        s.walkthrough_ui.capture_delay_secs = delay;
+    }
+    s.settings.walkthrough_ai_writeup = ai_writeup;
+    s.settings.walkthrough_default_export = copy_key.to_owned();
+    persist_walkthrough_prefs(s);
+    s.dispatch_patch_settings(UiAppSettingsPatch {
+        walkthrough_ai_writeup: Some(ai_writeup),
+        walkthrough_default_export: Some(copy_key.to_owned()),
+        ..Default::default()
+    });
+}
+
+fn preset_chip(
+    t: &Theme,
+    key: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    active: bool,
+    enabled: bool,
+    on_click: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let mut tile = col()
+        .key(key)
+        .role("radio")
+        .label(format!("{title} · {subtitle}"))
+        .checked(active)
+        .grow(1.0)
+        .min_w(0.0)
+        .px(8.0)
+        .py(7.0)
+        .gap(2.0)
+        .radius(9.0)
+        .fill(if active { t.tint } else { t.field })
+        .border(
+            1.0,
+            if active {
+                t.accent.alpha(0.65)
+            } else {
+                t.border
+            },
+        )
+        .opacity(if enabled { 1.0 } else { 0.55 })
+        .child(
+            text(title)
+                .font(font(11.5, 650.0))
+                .color(if active { t.accent_soft } else { t.text })
+                .truncate(),
+        )
+        .child(
+            text(subtitle)
+                .font(font(10.0, 440.0))
+                .color(t.muted)
+                .truncate(),
+        );
+    if enabled {
+        tile = tile
+            .focusable(true)
+            .hover_fill(if active { t.tint } else { t.hover })
+            .on_press(on_click);
+    }
+    tile
+}
+
 fn options_column(s: &AppState, t: &Theme) -> El {
     let live = s.walkthrough_recording;
     let write_up = s.settings.walkthrough_ai_writeup;
     let ui = &s.walkthrough_ui;
+    let copy = parse_copy_format(&s.settings.walkthrough_default_export);
+    let copy_label = COPY_ON_FINISH
+        .iter()
+        .find(|(format, _, _)| *format == copy)
+        .map_or("PDF", |(_, _, label)| *label);
+    let writer = agent_display_label(&ui.writer_agent);
+    let style = style_for_instructions(&ui.writeup_prompt.text, s.wt_deep.effective_styles())
+        .map_or("Your own", |style| style.name.as_str());
 
-    let mut body = col().w_full().gap(2.0).child(section(t, "Capture"));
+    let bug_active =
+        (!AUTO_MODE_HERE || ui.auto_mode) && write_up && copy == WalkthroughCopyFormat::AgentTask;
+    let howto_active = !ui.auto_mode && write_up && copy == WalkthroughCopyFormat::Pdf;
+    let spoken_active = (!AUTO_MODE_HERE || ui.auto_mode) && !write_up;
+
+    let presets = col()
+        .key("wt-presets")
+        .w_full()
+        .pt(8.0)
+        .gap(6.0)
+        .child(rule(t))
+        .child(overline(t, "Quick presets").pt(8.0))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(preset_chip(
+                    t,
+                    "wt-preset-bug",
+                    "Bug → Agent",
+                    if AUTO_MODE_HERE {
+                        "Auto · AI"
+                    } else {
+                        "AI · Agent"
+                    },
+                    bug_active,
+                    !live,
+                    |s| apply_walkthrough_preset(s, true, 2, true, "agent_task"),
+                ))
+                .child(preset_chip(
+                    t,
+                    "wt-preset-howto",
+                    "How-to PDF",
+                    "Manual · PDF",
+                    howto_active,
+                    !live,
+                    |s| apply_walkthrough_preset(s, false, 0, true, "pdf"),
+                ))
+                .child(preset_chip(
+                    t,
+                    "wt-preset-spoken",
+                    "Spoken",
+                    "Fast · Raw",
+                    spoken_active,
+                    !live,
+                    |s| apply_walkthrough_preset(s, true, 0, false, "pdf"),
+                )),
+        );
+
+    let summary = format!(
+        "{} · {} · Copy {copy_label}",
+        if ui.auto_mode && AUTO_MODE_HERE {
+            format!("Auto ({})", delay_label(ui.capture_delay_secs))
+        } else {
+            "Manual".to_owned()
+        },
+        if write_up {
+            format!("{style} via {writer}")
+        } else {
+            "As spoken".to_owned()
+        },
+    );
+    let expanded = s.wt_deep.setup_options_open;
+    let toggle_row = row()
+        .key("wt-options-toggle")
+        .role("button")
+        .label(if expanded {
+            "Hide advanced walkthrough options"
+        } else {
+            "Show advanced walkthrough options"
+        })
+        .expanded(expanded)
+        .focusable(true)
+        .w_full()
+        .mt(8.0)
+        .px(10.0)
+        .py(7.0)
+        .gap(6.0)
+        .center_y()
+        .justify_between()
+        .radius(8.0)
+        .fill(t.field)
+        .border(1.0, t.border)
+        .hover_fill(t.hover)
+        .on_press(|s: &mut AppState| {
+            s.wt_deep.setup_options_open = !s.wt_deep.setup_options_open;
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text("Options").font(font(12.0, 600.0)).color(t.text))
+                .child(
+                    text(summary)
+                        .font(font(10.5, 430.0))
+                        .color(t.muted)
+                        .truncate(),
+                ),
+        )
+        .child(
+            icon(
+                if expanded {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                14.0,
+            )
+            .color(t.muted),
+        );
+
+    let mut out = col().w_full().gap(2.0).child(presets).child(toggle_row);
+    if !expanded {
+        return out;
+    }
+
+    let mut body = col()
+        .key("wt-options-body")
+        .w_full()
+        .gap(2.0)
+        .child(section(t, "Capture"));
     if AUTO_MODE_HERE {
         body = body
             .child(
@@ -515,7 +722,6 @@ fn options_column(s: &AppState, t: &Theme) -> El {
                 .help("Wait before each screenshot, to add marks or let the screen settle."),
             );
     }
-    let writer = agent_display_label(&ui.writer_agent);
     let mut writer_field =
         field_button(t, "wt-writer-field", "Written by", writer.clone(), write_up);
     if write_up && !writer_installed(s, &ui.writer_agent) {
@@ -523,111 +729,107 @@ fn options_column(s: &AppState, t: &Theme) -> El {
             .border(1.0, t.amber.alpha(0.55))
             .help(format!("{writer} was not found on this computer."));
     }
-    let style = style_for_instructions(&ui.writeup_prompt.text, s.wt_deep.effective_styles())
-        .map_or("Your own", |style| style.name.as_str());
-    let copy = parse_copy_format(&s.settings.walkthrough_default_export);
-    let copy_label = COPY_ON_FINISH
-        .iter()
-        .find(|(format, _, _)| *format == copy)
-        .map_or("PDF", |(_, _, label)| *label);
 
-    body.child(
-        form_row(
-            t,
-            "Minimize to tray",
-            true,
-            switch(
+    out = out.child(
+        body.child(
+            form_row(
                 t,
-                "wt-min-tray",
-                "Minimize to tray when a walkthrough starts",
-                ui.minimize_to_tray,
-                |s, _| {
-                    s.walkthrough_ui.minimize_to_tray = !s.walkthrough_ui.minimize_to_tray;
-                    persist_walkthrough_prefs(s);
-                },
-            ),
+                "Minimize to tray",
+                true,
+                switch(
+                    t,
+                    "wt-min-tray",
+                    "Minimize to tray when a walkthrough starts",
+                    ui.minimize_to_tray,
+                    |s, _| {
+                        s.walkthrough_ui.minimize_to_tray = !s.walkthrough_ui.minimize_to_tray;
+                        persist_walkthrough_prefs(s);
+                    },
+                ),
+            )
+            .help("Hides this window while you record and brings it back when you stop."),
         )
-        .help("Hides this window while you record and brings it back when you stop."),
-    )
-    .child(section(t, "Write-up"))
-    .child(
-        form_row(
-            t,
-            "AI write-up",
-            true,
-            switch(t, "wt-ai-writeup", "AI write-up", write_up, |s, _| {
-                let on = !s.settings.walkthrough_ai_writeup;
-                set_ai_writeup(s, on);
+        .child(section(t, "Write-up"))
+        .child(
+            form_row(
+                t,
+                "AI write-up",
+                true,
+                switch(t, "wt-ai-writeup", "AI write-up", write_up, |s, _| {
+                    let on = !s.settings.walkthrough_ai_writeup;
+                    set_ai_writeup(s, on);
+                }),
+            )
+            .help(if write_up {
+                format!("{writer} lays out a clean document from it. The as-spoken PDF is kept too.")
+            } else {
+                "Off: you get it as spoken.".to_owned()
             }),
         )
-        .help(if write_up {
-            format!("{writer} lays out a clean document from it. The as-spoken PDF is kept too.")
-        } else {
-            "Off: you get it as spoken.".to_owned()
-        }),
-    )
-    .child(form_row(
-        t,
-        "Written by",
-        write_up,
-        writer_field.on_press(|s: &mut AppState| {
-            if s.settings.walkthrough_ai_writeup {
-                s.open_menu(DropdownMenu::WalkthroughAgent, "wt-writer-field");
-            }
-        }),
-    ))
-    .child(form_row(
-        t,
-        "Style",
-        write_up,
-        field_button(t, "wt-style-field", "Style", style, write_up).on_press(
-            |s: &mut AppState| {
-                if s.settings.walkthrough_ai_writeup {
-                    load_styles(s);
-                    s.open_menu(DropdownMenu::WalkthroughStyle, "wt-style-field");
-                }
-            },
-        ),
-    ))
-    .child(
-        form_row(
+        .child(form_row(
             t,
-            "Follow my notes",
+            "Written by",
             write_up,
-            switch(
-                t,
-                "wt-follow-notes",
-                "Follow notes left for the agent",
-                ui.follow_notes,
-                |s, _| {
+            writer_field.on_press(|s: &mut AppState| {
+                if s.settings.walkthrough_ai_writeup {
+                    s.open_menu(DropdownMenu::WalkthroughAgent, "wt-writer-field");
+                }
+            }),
+        ))
+        .child(form_row(
+            t,
+            "Style",
+            write_up,
+            field_button(t, "wt-style-field", "Style", style, write_up).on_press(
+                |s: &mut AppState| {
                     if s.settings.walkthrough_ai_writeup {
-                        s.walkthrough_ui.follow_notes = !s.walkthrough_ui.follow_notes;
-                        persist_walkthrough_prefs(s);
+                        load_styles(s);
+                        s.open_menu(DropdownMenu::WalkthroughStyle, "wt-style-field");
                     }
                 },
+            ),
+        ))
+        .child(
+            form_row(
+                t,
+                "Follow my notes",
+                write_up,
+                switch(
+                    t,
+                    "wt-follow-notes",
+                    "Follow notes left for the agent",
+                    ui.follow_notes,
+                    |s, _| {
+                        if s.settings.walkthrough_ai_writeup {
+                            s.walkthrough_ui.follow_notes = !s.walkthrough_ui.follow_notes;
+                            persist_walkthrough_prefs(s);
+                        }
+                    },
+                )
+                .opacity(if write_up { 1.0 } else { 0.5 }),
             )
-            .opacity(if write_up { 1.0 } else { 0.5 }),
+            .help("Say \"note for the agent: skip the setup part\" while you talk, and the agent follows it instead of writing it into the document."),
         )
-        .help("Say \"note for the agent: skip the setup part\" while you talk, and the agent follows it instead of writing it into the document."),
-    )
-    .child(
-        row().w_full().h(24.0).center_y().justify_end().child(
-            link_button(t, "wt-open-prompt-modal", "Edit the prompt…")
-                .opacity(if write_up { 1.0 } else { 0.45 })
-                .help("See and change exactly what the agent is asked for")
-                .on_press(edit_prompt),
-        ),
-    )
-    .child(section(t, "Copy"))
-    .child(form_row(
-        t,
-        "On finish, copy",
-        true,
-        field_button(t, "wt-copy-field", "Copy when it finishes", copy_label, true)
-            .on_press(|s: &mut AppState| {
-                s.open_menu(DropdownMenu::WalkthroughCopy, "wt-copy-field");
-            }),
-    ))
+        .child(
+            row().w_full().h(24.0).center_y().justify_end().child(
+                link_button(t, "wt-open-prompt-modal", "Edit the prompt…")
+                    .opacity(if write_up { 1.0 } else { 0.45 })
+                    .help("See and change exactly what the agent is asked for")
+                    .on_press(edit_prompt),
+            ),
+        )
+        .child(section(t, "Copy"))
+        .child(form_row(
+            t,
+            "On finish, copy",
+            true,
+            field_button(t, "wt-copy-field", "Copy when it finishes", copy_label, true)
+                .on_press(|s: &mut AppState| {
+                    s.open_menu(DropdownMenu::WalkthroughCopy, "wt-copy-field");
+                }),
+        )),
+    );
+    out
 }
 
 fn section(t: &Theme, name: &str) -> El {

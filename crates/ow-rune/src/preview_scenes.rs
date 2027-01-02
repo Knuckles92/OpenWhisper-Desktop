@@ -652,4 +652,77 @@ pub(crate) const SCENES: &[Scene] = &[
         }
         s.rem_deep.link_pulse_phase = 0.18;
     }),
+    ("walkthrough-desktop-auto", |s| {
+        s.page = Page::Walkthrough;
+        s.walkthrough_recording = true;
+        s.walkthrough_ui.auto_mode = true;
+        s.walkthrough_ui.elapsed_secs = 42.0;
+        s.walkthrough_ui.writing_label = Some("Streaming live narration…".into());
+        s.settings.walkthrough_default_export = "pdf".into();
+        if let Some(wt) = s.selected_walkthrough.as_mut() {
+            wt.auto_mode = true;
+        }
+        s.wt_deep.last_sent_target = Some(crate::state_walkthrough::PinnedDeliveryTarget {
+            label: "T3 · Walkthrough UX".into(),
+            display_name: "T3 Code".into(),
+            destination: ow_automation::actions::walkthrough::Destination {
+                target: "t3".into(),
+                folder: "D:/coding/openwhisper-rs".into(),
+                thread_id: "thr-walkthrough-ux".into(),
+                thread_title: "Walkthrough UX".into(),
+                remember: false,
+            },
+        });
+        let ink = crate::live_ink::InkSession::demo("wt-sample-1", true, 0);
+        ink.live
+            .record_last_region(0, ow_walkthrough::snap::Rect::new(120, 96, 860, 560));
+        s.ink_session = Some(ink);
+        s.headless_surface_preview = Some("walkthrough-desktop");
+        for _ in 0..40 {
+            s.step(1.0 / 60.0);
+        }
+    }),
+    ("walkthrough-desktop-manual", |s| {
+        s.page = Page::Walkthrough;
+        s.walkthrough_recording = true;
+        s.walkthrough_ui.auto_mode = false;
+        s.walkthrough_ui.elapsed_secs = 28.0;
+        s.settings.walkthrough_default_export = "pdf".into();
+        if let Some(wt) = s.selected_walkthrough.as_mut() {
+            wt.auto_mode = false;
+        }
+        let ink = crate::live_ink::InkSession::demo("wt-sample-1", false, 0);
+        ink.live
+            .record_last_region(0, ow_walkthrough::snap::Rect::new(120, 96, 860, 560));
+        s.ink_session = Some(ink);
+        s.headless_surface_preview = Some("walkthrough-desktop");
+        for _ in 0..40 {
+            s.step(1.0 / 60.0);
+        }
+    }),
+    ("walkthrough-ready-pinned", |s| {
+        s.page = Page::Walkthrough;
+        s.wt_deep.done_destination = Some(crate::state_walkthrough::PinnedDeliveryTarget {
+            label: "T3 · Walkthrough UX".into(),
+            display_name: "T3 Code".into(),
+            destination: ow_automation::actions::walkthrough::Destination {
+                target: "t3".into(),
+                folder: "D:/coding/openwhisper-rs".into(),
+                thread_id: "thr-walkthrough-ux".into(),
+                thread_title: "Walkthrough UX".into(),
+                remember: false,
+            },
+        });
+        s.wt_deep.ready_receipt_label = None;
+        s.walkthrough_ready = Some(crate::app_models::WalkthroughReadyUiState::from_card(
+            ow_app::controller::WalkthroughReady::preview_sample(
+                "wt-sample-1".into(),
+                "Configure Parakeet GPU Acceleration".into(),
+                Some("W-007".into()),
+                3,
+                95,
+            ),
+        ));
+        s.headless_surface_preview = Some("walkthrough-ready");
+    }),
 ];

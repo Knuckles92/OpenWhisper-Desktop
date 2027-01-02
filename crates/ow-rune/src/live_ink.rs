@@ -141,6 +141,29 @@ impl LiveInk {
         self.board().click(point, self.now())
     }
 
+    #[must_use]
+    pub fn auto_held(&self) -> bool {
+        self.board().auto_held
+    }
+
+    pub fn set_auto_held(&self, held: bool) {
+        self.board().set_auto_held(held);
+    }
+
+    pub fn repeat_area(&self) -> bool {
+        let now = self.now();
+        self.board().repeat_last_region(now)
+    }
+
+    #[must_use]
+    pub fn has_repeatable_region(&self) -> bool {
+        self.board().repeatable_region().is_some()
+    }
+
+    pub fn record_last_region(&self, screen: usize, rect: ow_walkthrough::snap::Rect) {
+        self.board().record_last_region(screen, rect);
+    }
+
     /// Answer a request for a screenshot. `None` leaves it to the frozen-screen picker.
     pub fn route(&self, req: &Request, pointer: Option<Point>) -> Option<Routed> {
         if req.walkthrough_id.as_deref() != Some(self.id.as_str()) {
@@ -240,6 +263,8 @@ pub struct InkSession {
     pub shortcuts: [bool; 2],
     pub hidden: bool,
     pub counting_until: Option<u64>,
+    /// When true in Manual Mode, pressing Snap on the bar runs a 3-second countdown.
+    pub delayed_snap: bool,
 }
 
 impl InkSession {
@@ -256,6 +281,7 @@ impl InkSession {
             shortcuts: [false; 2],
             hidden: false,
             counting_until: None,
+            delayed_snap: false,
         }
     }
 

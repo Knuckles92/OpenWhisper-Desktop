@@ -395,6 +395,9 @@ pub struct SnapSessionState {
     pub redo: Vec<SnapMark>,
     pub draft: Option<SnapMark>,
     pub callout_input: TextEdit,
+    /// Inline click-to-type callout anchor `[nx, ny]` in `0.0..=1.0` when placing a Text mark.
+    pub inline_text_pos: Option<[f32; 2]>,
+    pub inline_text_edit: TextEdit,
     pub status_error: Option<String>,
 }
 
@@ -427,6 +430,8 @@ impl SnapSessionState {
             redo: Vec::new(),
             draft: None,
             callout_input: TextEdit::new("Click here"),
+            inline_text_pos: None,
+            inline_text_edit: TextEdit::new(""),
             status_error: None,
         }
     }

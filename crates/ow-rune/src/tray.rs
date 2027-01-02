@@ -19,6 +19,7 @@ const ID_SNAP: &str = "openwhisper.snap";
 const ID_MEETING: &str = "openwhisper.meeting";
 const ID_MEETING_DASHBOARD: &str = "openwhisper.meeting_dashboard";
 const ID_WALKTHROUGH: &str = "openwhisper.walkthrough";
+const ID_WALKTHROUGH_SETTINGS: &str = "openwhisper.walkthrough_settings";
 const ID_SCRATCHPAD: &str = "openwhisper.scratchpad";
 const ID_SHARE_HOST: &str = "openwhisper.share_host";
 const ID_COMPACT: &str = "openwhisper.compact";
@@ -34,6 +35,8 @@ struct TraySnapshot {
     recording: bool,
     meeting_recording: bool,
     walkthrough_recording: bool,
+    walkthrough_auto: bool,
+    walkthrough_copy: String,
     hosting: bool,
     client_only: bool,
     update_version: Option<String>,
@@ -58,6 +61,11 @@ impl TraySnapshot {
             recording: s.is_busy_dictating() || s.overlay_phase == OverlayPhase::Recording,
             meeting_recording: s.meeting_recording,
             walkthrough_recording: s.walkthrough_recording,
+            walkthrough_auto: s.walkthrough_ui.auto_mode,
+            walkthrough_copy: crate::state_walkthrough::copy_format_label(
+                &s.settings.walkthrough_default_export,
+            )
+            .to_owned(),
             hosting: s
                 .remote_status
                 .as_ref()
@@ -72,10 +80,12 @@ impl TraySnapshot {
 
     fn signature(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{:?}:{}:{}|{:?}",
+            "{}:{}:{}:{}:{}:{}:{}:{:?}:{}:{}|{:?}",
             self.recording,
             self.meeting_recording,
             self.walkthrough_recording,
+            self.walkthrough_auto,
+            self.walkthrough_copy,
             self.hosting,
             self.client_only,
             self.update_version,
@@ -212,6 +222,11 @@ pub fn install_tray(handle: AppHandle<AppState>) -> Option<Arc<Mutex<Tray>>> {
                             crate::pages::walkthrough::finish_walkthrough(s, active.id.clone(), tx);
                             return;
                         }
+                        crate::pages::walkthrough::start_walkthrough(s, tx);
+                    });
+                }
+                ID_WALKTHROUGH_SETTINGS => {
+                    handle.update(|s, _| {
                         if let Some(h) = &s.main_handle {
                             h.show();
                             h.focus();
@@ -389,11 +404,27 @@ fn build_menu(snap: &TraySnapshot) -> Vec<TrayItem> {
     items.push(TrayItem::action(
         ID_WALKTHROUGH,
         if snap.walkthrough_recording {
-            "Finish Walkthrough"
+            "Finish Walkthrough".to_owned()
         } else {
-            "Walkthrough Capture"
+            let mode = if snap.walkthrough_auto {
+                "Auto"
+            } else {
+                "Manual"
+            };
+            let copy = if snap.walkthrough_copy.is_empty() {
+                "PDF"
+            } else {
+                &snap.walkthrough_copy
+            };
+            format!("Start Walkthrough ({mode} · {copy})")
         },
     ));
+    if !snap.walkthrough_recording {
+        items.push(TrayItem::action(
+            ID_WALKTHROUGH_SETTINGS,
+            "Walkthrough Options…",
+        ));
+    }
     items.push(TrayItem::action(ID_SCRATCHPAD, "Floating Scratchpad"));
     items.push(TrayItem::Separator);
 

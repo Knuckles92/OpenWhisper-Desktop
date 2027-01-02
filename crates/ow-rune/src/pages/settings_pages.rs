@@ -2661,7 +2661,7 @@ fn developer(kit: &Kit) -> El {
                 &icons::CAMERA,
                 [
                     "Capture RustyWhisper's own windows",
-                    "Walkthroughs and Snap treat this app like any other window. The capture controls stay out of the picture.",
+                    "Walkthroughs, Snap, and external screen recorders (OBS, Zoom, Teams) can capture RustyWhisper's windows, including the floating walkthrough toolbar and sidebar.",
                 ],
                 s.captures_own_windows(),
                 |s, on| s.save_core("developer_capture_own_windows", on),

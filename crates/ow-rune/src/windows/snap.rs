@@ -6,7 +6,8 @@
 //! `keep_meeting_screenshot`, or OS image clipboard).
 
 use crate::app_models::{
-    SNAP_PALETTE_RGBA, SnapDestination, SnapDragMode, SnapMark, SnapTool, snap_color,
+    SNAP_PALETTE_RGBA, SnapDestination, SnapDragMode, SnapMark, SnapSessionState, SnapTool,
+    snap_color,
 };
 use crate::icons;
 use crate::state::{AppState, ToastTone};
@@ -82,6 +83,10 @@ pub(crate) fn escape(s: &mut AppState) -> bool {
     let Some(sn) = &mut s.snap_session else {
         return false;
     };
+    if sn.inline_text_pos.take().is_some() {
+        sn.inline_text_edit = rune::TextEdit::new("");
+        return true;
+    }
     if sn.editing_markup {
         sn.frame = sn.original_frame.clone();
         sn.editing_markup = false;
@@ -91,16 +96,69 @@ pub(crate) fn escape(s: &mut AppState) -> bool {
     true
 }
 
-fn on_snap_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn enter_markup_mode(sn: &mut SnapSessionState, tool: Option<SnapTool>) {
+    if !sn.editing_markup {
+        let mut surf = crate::media::RgbaSurface::from_cached(&sn.original_frame);
+        if sn.has_selection {
+            let x = (sn.selection[0] * surf.width as f32).round() as u32;
+            let y = (sn.selection[1] * surf.height as f32).round() as u32;
+            let w = (sn.selection[2] * surf.width as f32).round().max(8.0) as u32;
+            let h = (sn.selection[3] * surf.height as f32).round().max(8.0) as u32;
+            surf = surf.crop(x, y, w, h);
+        }
+        sn.frame = surf.into_cached();
+        sn.editing_markup = true;
+    }
+    if let Some(t) = tool {
+        sn.tool = t;
+    }
+}
+
+fn commit_inline_text(sn: &mut SnapSessionState) {
+    let Some(pos) = sn.inline_text_pos.take() else {
+        return;
+    };
+    let words = sn.inline_text_edit.text.trim().to_owned();
+    sn.inline_text_edit = rune::TextEdit::new("");
+    if words.is_empty() {
+        return;
+    }
+    let id = sn.next_id;
+    sn.next_id += 1;
+    sn.marks.push(SnapMark {
+        id,
+        tool: SnapTool::Text,
+        color_idx: sn.color_idx,
+        stroke_width: sn.stroke_width,
+        start: pos,
+        end: pos,
+        points: vec![pos],
+        step_num: 0,
+        text: words,
+        infill: sn.infill,
+        redact_style: sn.redact_style.clone(),
+    });
+    sn.redo.clear();
+}
+
+pub(crate) fn on_snap_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.snap_session.is_none() {
         return false;
     }
     let ctrl = ev.mods.ctrl || ev.mods.cmd;
     match &ev.key {
         Key::Escape => return escape(s),
-        Key::Enter if !tx.text_focused() => {
-            commit_snap_session(s, tx);
-            return true;
+        Key::Enter => {
+            if let Some(sn) = &mut s.snap_session
+                && sn.inline_text_pos.is_some()
+            {
+                commit_inline_text(sn);
+                return true;
+            }
+            if !tx.text_focused() {
+                commit_snap_session(s, tx);
+                return true;
+            }
         }
         _ => {}
     }
@@ -151,39 +209,27 @@ fn on_snap_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if let Some(sn) = &mut s.snap_session {
+        let picked_tool = match ch {
+            'a' => Some(SnapTool::Arrow),
+            'b' => Some(SnapTool::Box),
+            'o' => Some(SnapTool::Ellipse),
+            'p' => Some(SnapTool::Pen),
+            'h' => Some(SnapTool::Highlight),
+            't' => Some(SnapTool::Text),
+            'n' => Some(SnapTool::Step),
+            'r' => Some(SnapTool::Redact),
+            _ => None,
+        };
+        if let Some(tool) = picked_tool {
+            commit_inline_text(sn);
+            if !sn.editing_markup && sn.has_selection {
+                enter_markup_mode(sn, Some(tool));
+            } else {
+                sn.tool = tool;
+            }
+            return true;
+        }
         match ch {
-            'a' => {
-                sn.tool = SnapTool::Arrow;
-                return true;
-            }
-            'b' => {
-                sn.tool = SnapTool::Box;
-                return true;
-            }
-            'o' => {
-                sn.tool = SnapTool::Ellipse;
-                return true;
-            }
-            'p' => {
-                sn.tool = SnapTool::Pen;
-                return true;
-            }
-            'h' => {
-                sn.tool = SnapTool::Highlight;
-                return true;
-            }
-            't' => {
-                sn.tool = SnapTool::Text;
-                return true;
-            }
-            'n' => {
-                sn.tool = SnapTool::Step;
-                return true;
-            }
-            'r' => {
-                sn.tool = SnapTool::Redact;
-                return true;
-            }
             '1'..='8' => {
                 sn.color_idx = (ch as u8 - b'1') as usize;
                 return true;
@@ -441,7 +487,7 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
     let hit_layer = el()
         .key("snap-hit-surface")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .on_drag(|s: &mut AppState, d: &mut Drag, _tx: &mut Tx| {
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
             let targets = s.wt_deep.snap_window_targets.clone();
             let Some(snap) = &mut s.snap_session else {
                 return;
@@ -558,8 +604,23 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
             }
 
             // Markup drawing mode
+            if snap.tool == SnapTool::Text {
+                if d.phase == Phase::Down {
+                    let had_inline = snap.inline_text_pos.is_some();
+                    commit_inline_text(snap);
+                    if !had_inline {
+                        snap.inline_text_pos = Some([nx, ny]);
+                        let mut edit = rune::TextEdit::new("");
+                        edit.focused = true;
+                        snap.inline_text_edit = edit;
+                        tx.focus_when_shown_and_reveal("snap-inline-text", false);
+                    }
+                }
+                return;
+            }
             match d.phase {
                 Phase::Down => {
+                    commit_inline_text(snap);
                     let id = snap.next_id;
                     snap.next_id += 1;
                     let step_num = if snap.tool == SnapTool::Step {
@@ -568,16 +629,6 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                         n
                     } else {
                         0
-                    };
-                    let text_val = if snap.tool == SnapTool::Text {
-                        let v = snap.callout_input.text.trim();
-                        if v.is_empty() {
-                            "Note".to_string()
-                        } else {
-                            v.to_string()
-                        }
-                    } else {
-                        String::new()
                     };
                     snap.draft = Some(SnapMark {
                         id,
@@ -588,7 +639,7 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                         end: [nx, ny],
                         points: vec![[nx, ny]],
                         step_num,
-                        text: text_val,
+                        text: String::new(),
                         infill: snap.infill,
                         redact_style: snap.redact_style.clone(),
                     });
@@ -766,28 +817,7 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                             pill_button(t, "snap-annotate", "Annotate", Some(&icons::EDIT), false)
                                 .on_press(|s: &mut AppState| {
                                     if let Some(sn) = &mut s.snap_session {
-                                        // Non-destructive crop: keep `original_frame` intact so
-                                        // switching back to Region restores the full screenshot.
-                                        let mut surf = crate::media::RgbaSurface::from_cached(
-                                            &sn.original_frame,
-                                        );
-                                        if sn.has_selection {
-                                            let x = (sn.selection[0] * surf.width as f32).round()
-                                                as u32;
-                                            let y = (sn.selection[1] * surf.height as f32).round()
-                                                as u32;
-                                            let w = (sn.selection[2] * surf.width as f32)
-                                                .round()
-                                                .max(8.0)
-                                                as u32;
-                                            let h = (sn.selection[3] * surf.height as f32)
-                                                .round()
-                                                .max(8.0)
-                                                as u32;
-                                            surf = surf.crop(x, y, w, h);
-                                        }
-                                        sn.frame = surf.into_cached();
-                                        sn.editing_markup = true;
+                                        enter_markup_mode(sn, Some(SnapTool::Arrow));
                                     }
                                 }),
                         )
@@ -862,24 +892,112 @@ pub fn snap_surface(s: &AppState, t: &Theme, [vw, vh]: [f32; 2]) -> El {
                 ),
         );
 
+    // Floating corner pill anchored right beside the dragged region so your cursor
+    // never has to cross the monitor to the bottom bar.
+    let corner_pill = if !editing && snap.has_selection {
+        let right = (sel[0] + sel[2]) * canvas_w;
+        let bottom = (sel[1] + sel[3]) * canvas_h;
+        let pill_w = 196.0_f32;
+        let pill_h = 36.0_f32;
+        let left = (right - pill_w).clamp(8.0, (canvas_w - pill_w - 8.0).max(8.0));
+        let top = if bottom + pill_h + 8.0 <= canvas_h {
+            bottom + 6.0
+        } else {
+            (bottom - pill_h - 8.0).max(8.0)
+        };
+        Some(
+            row()
+                .key("snap-corner-pill")
+                .pin(Some(left), Some(top), None, None)
+                .px(6.0)
+                .py(4.0)
+                .gap(5.0)
+                .center_y()
+                .radius(10.0)
+                .fill(t.pill)
+                .border(1.0, t.pill_border)
+                .shadow(10.0, 24.0, t.shadow)
+                .child(
+                    pill_button(t, "snap-corner-keep", "Keep", Some(&icons::CHECK), true)
+                        .h(28.0)
+                        .on_press(commit_snap_session),
+                )
+                .child(
+                    pill_button(t, "snap-corner-mark", "Mark", Some(&icons::EDIT), false)
+                        .h(28.0)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(sn) = &mut s.snap_session {
+                                enter_markup_mode(sn, Some(SnapTool::Arrow));
+                            }
+                        }),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "snap-corner-cancel",
+                        "Cancel (Esc)",
+                        &icons::X,
+                        t.muted,
+                        28.0,
+                    )
+                    .on_press(cancel),
+                ),
+        )
+    } else {
+        None
+    };
+
+    // Inline click-to-type text callout editor directly on the markup canvas
+    let inline_editor = if editing && let Some([nx, ny]) = snap.inline_text_pos {
+        let x = (nx * canvas_w).clamp(8.0, (canvas_w - 188.0).max(8.0));
+        let y = (ny * canvas_h - 14.0).clamp(8.0, (canvas_h - 38.0).max(8.0));
+        Some(
+            el().key("snap-inline-text-wrap")
+                .pin(Some(x), Some(y), None, None)
+                .w(180.0)
+                .child(single_line_input(
+                    t,
+                    "snap-inline-text",
+                    "Type callout · Enter",
+                    &snap.inline_text_edit,
+                    |s| {
+                        if let Some(sn) = &mut s.snap_session {
+                            &mut sn.inline_text_edit
+                        } else {
+                            &mut s.wt_deep.fallback_edit
+                        }
+                    },
+                )),
+        )
+    } else {
+        None
+    };
+
+    let mut canvas_el = el()
+        .key("snap-canvas")
+        .pin(
+            Some((vw - canvas_w) * 0.5),
+            Some((vh - canvas_h) * 0.5),
+            None,
+            None,
+        )
+        .size(canvas_w, canvas_h)
+        .child(backdrop)
+        .child(vector_layer)
+        .child(text_overlay)
+        .child(hit_layer);
+    if let Some(pill) = corner_pill {
+        canvas_el = canvas_el.child(pill);
+    }
+    if let Some(editor) = inline_editor {
+        canvas_el = canvas_el.child(editor);
+    }
+
     el().key("snap-root")
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(
-            el().key("snap-canvas")
-                .pin(
-                    Some((vw - canvas_w) * 0.5),
-                    Some((vh - canvas_h) * 0.5),
-                    None,
-                    None,
-                )
-                .size(canvas_w, canvas_h)
-                .child(backdrop)
-                .child(vector_layer)
-                .child(text_overlay)
-                .child(hit_layer),
-        )
+        .child(canvas_el)
         .child(top_banner)
         .child(bottom_bar)
 }
@@ -1159,8 +1277,27 @@ fn commit_snap_session(s: &mut AppState, tx: &mut Tx) {
     let Some(mut snap) = s.snap_session.take() else {
         return;
     };
+    commit_inline_text(&mut snap);
     if let Some(draft) = snap.draft.take() {
         snap.marks.push(draft);
+    }
+    // Remember the cropped pixel region so the sidebar's Repeat Area can re-snap it in 1 click.
+    if matches!(
+        snap.destination,
+        SnapDestination::WalkthroughShot { shot_id: None, .. }
+    ) && snap.has_selection
+        && let Some(ink) = &s.ink_session
+    {
+        let fw = snap.original_frame.width as f32;
+        let fh = snap.original_frame.height as f32;
+        let rect = Rect::new(
+            (snap.selection[0] * fw).round() as i32,
+            (snap.selection[1] * fh).round() as i32,
+            (snap.selection[2] * fw).round().max(8.0) as i32,
+            (snap.selection[3] * fh).round().max(8.0) as i32,
+        );
+        ink.live
+            .record_last_region(s.wt_deep.snap_selected_display, rect);
     }
     let meeting_target = s.wt_deep.snap_meeting_target.take();
     let composited = snap.export_composited();
